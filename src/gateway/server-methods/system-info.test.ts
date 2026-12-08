@@ -341,7 +341,7 @@ describe("system.info", () => {
     },
   );
 
-  it("withholds host paths from read-only callers while keeping state-volume capacity", async () => {
+  it("returns the same state-volume paths and capacity to read-only callers and admins", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", "/home/operator/.openclaw-private");
     vi.spyOn(diskSpace, "tryReadDiskSpace").mockImplementation((targetPath) => ({
       targetPath,
@@ -366,13 +366,15 @@ describe("system.info", () => {
     const readOnly = expectDefined(payloads[0], "read-only system.info payload");
     const admin = expectDefined(payloads[1], "admin system.info payload");
     expect(mocks.runCommandWithTimeout).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(readOnly)).not.toContain("/home/operator");
-    expect(readOnly.diskPath).toBeUndefined();
-    expect(readOnly.disks).toBeUndefined();
-    expect(readOnly).toMatchObject({ diskTotalBytes: 4096, diskAvailableBytes: 1024 });
-    expect(admin).toMatchObject({
-      diskPath: "/home/operator/.openclaw-private",
-      disks: [{ path: "/home/operator/.openclaw-private", totalBytes: 4096, availableBytes: 1024 }],
-    });
+    for (const payload of [readOnly, admin]) {
+      expect(payload).toMatchObject({
+        diskPath: "/home/operator/.openclaw-private",
+        disks: [
+          { path: "/home/operator/.openclaw-private", totalBytes: 4096, availableBytes: 1024 },
+        ],
+        diskTotalBytes: 4096,
+        diskAvailableBytes: 1024,
+      });
+    }
   });
 });

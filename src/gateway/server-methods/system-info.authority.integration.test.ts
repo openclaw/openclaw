@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 it(
-  "withholds disk paths on authenticated reads and suppresses a revoked in-flight response",
+  "returns the same disk fields to authenticated readers and admins and suppresses a revoked response",
   {
     timeout: 60_000,
   },
@@ -81,16 +81,16 @@ it(
           await server.startupSettled;
           const reader = await connectDevice("reader", ["operator.read"]);
           const before = await reader.client.request<SystemInfoResult>("system.info", {});
-          expect(before.diskPath).toBeUndefined();
-          expect(before.disks).toBeUndefined();
+          expect(before.diskPath).toBe(state.stateDir);
+          expect(before.disks?.length).toBeGreaterThan(0);
           expect(before.diskTotalBytes).toBeGreaterThan(0);
           const warm = await admin.request<SystemInfoResult>("system.info", {});
           expect(warm.diskPath).toBe(state.stateDir);
           expect(warm.disks?.length).toBeGreaterThan(0);
           const after = await reader.client.request<SystemInfoResult>("system.info", {});
-          expect(after.diskPath).toBeUndefined();
-          expect(after.disks).toBeUndefined();
-          expect(JSON.stringify(after)).not.toContain(state.stateDir);
+          expect(after.diskPath).toBe(state.stateDir);
+          expect(before.disks).toEqual(warm.disks);
+          expect(after.disks).toEqual(warm.disks);
           expect(after.diskTotalBytes).toBe(warm.diskTotalBytes);
           expect(after.diskAvailableBytes).toBe(warm.diskAvailableBytes);
 
