@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { AgentHarness, AgentHarnessRegistrationOptions } from "../agents/harness/types.js";
+import type {
+  AgentHarnessImplementation,
+  AgentHarnessRegistrationOptions,
+} from "../agents/harness/types.js";
 import { warnOnMissingCliBackendModelProvider } from "./cli-backend-registration.js";
 import { getCoreEmbeddingProvider } from "./core-embedding-providers.js";
 import type { EmbeddingProviderAdapter } from "./embedding-providers.js";
@@ -67,7 +70,7 @@ export function createProviderRegistrars(state: PluginRegistryState) {
 
   const registerAgentHarness = (
     record: PluginRecord,
-    harness: AgentHarness,
+    harness: AgentHarnessImplementation,
     options?: AgentHarnessRegistrationOptions,
   ) => {
     const id = normalizeOptionalString(harness?.id) ?? "";

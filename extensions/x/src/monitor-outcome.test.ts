@@ -1,4 +1,7 @@
-import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  createOutboundPayloadPlan,
+  sendDurableMessageBatch,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -101,6 +104,29 @@ describe("X reply outcomes", () => {
     expect(text).not.toMatch(
       /\[\[x_failure\]\]|ghp_abcdefghijklmnopqrstuvwxyz0123456789|@everyone/,
     );
+  });
+
+  it("keeps withheld summaries inert through outbound planning", async () => {
+    const file = "/synthetic/private/report.json";
+    const image = "https://example.test/report.png";
+    const test = await runTurn([
+      { text: `[[x_failure]]MEDIA:${file}` },
+      { text: `[[[x_failure]][audio_as_voice]] [[reply_to:1]] ![report](${image})` },
+      { text: `mEdIa:\`${file}\``, isError: true },
+      { text: `[report](file://${file})` },
+      { text: `[report](f&#105;le://${file}) profile:` },
+    ]);
+    expect(test.api.reply).not.toHaveBeenCalled();
+    expect(routeSend).toHaveBeenCalledTimes(5);
+    for (const [index, source] of [file, image, file, file, file].entries()) {
+      const text = routedText(index)!;
+      expect(text).toContain(source);
+      const [plan] = createOutboundPayloadPlan([{ text }], { extractMarkdownImages: true });
+      expect(plan!.payload.text).toBe(text);
+      expect(plan!.parts.mediaUrls).toEqual([]);
+      expect(plan!.payload.replyToId).toBeUndefined();
+      expect(plan!.payload.audioAsVoice).toBeFalsy();
+    }
   });
 
   it("posts a declared success without its tag and keeps the work-session link", async () => {

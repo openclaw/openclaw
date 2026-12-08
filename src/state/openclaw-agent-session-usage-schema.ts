@@ -1,6 +1,8 @@
+import { getNodeSqliteKysely, executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
-import { ensureColumn } from "./openclaw-state-db-schema-helpers.js";
+import type { DB } from "./openclaw-agent-db.generated.js";
+import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
 /**
  * Report usage per transcript source in quarter-hour rows, written with its rollup. The usage
@@ -26,7 +28,13 @@ CREATE TABLE IF NOT EXISTS session_usage_sources (
   checkpoint_mtime_ms INTEGER,
   checkpoint_generation TEXT,
   timed INTEGER,
-  scanned_at INTEGER
+  scanned_at INTEGER,
+  applied_seq INTEGER,
+  agent_id TEXT,
+  created_actor_type TEXT,
+  created_actor_id TEXT,
+  private INTEGER,
+  family_key TEXT
 ) STRICT;
 
 -- quarter_time -1 holds usage without timestamps.
@@ -113,9 +121,10 @@ const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_U
 });
 
 /**
- * Rollup facts promoted to columns for SQL validity and freshness checks. They count only
+ * Facts promoted to source columns. The rollup facts (checkpoint, `applied_seq`) count only
  * while `facts_updated_at` equals `rollup_updated_at`: a build that upserts the source without
- * them leaves an older stamp behind.
+ * them leaves an older stamp behind. The session facts (agent, creator, private, family) are
+ * owned by the session entry writer and keep their last value when the session goes away.
  */
 const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
   "facts_updated_at INTEGER",
@@ -124,6 +133,13 @@ const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
   "checkpoint_generation TEXT",
   "timed INTEGER",
   "scanned_at INTEGER",
+  // Highest transcript `seq` the source's rows include, within `checkpoint_generation`.
+  "applied_seq INTEGER",
+  "agent_id TEXT",
+  "created_actor_type TEXT",
+  "created_actor_id TEXT",
+  "private INTEGER",
+  "family_key TEXT",
 ] as const;
 
 /**
@@ -143,4 +159,42 @@ export function ensureSessionUsageTables(db: EngineConnection): { factsAdded: bo
     factsAdded = ensureColumn(db, "session_usage_sources", column) || factsAdded;
   }
   return { factsAdded };
+}
+
+/** Session facts a usage source keeps (`bindSessionUsageSourceFacts`). */
+export type SessionUsageSourceFacts = {
+  agent_id: string | null;
+  created_actor_type: string | null;
+  created_actor_id: string | null;
+  private: 0 | 1;
+  family_key: string;
+};
+
+type SourceFactsDatabase = Pick<DB, "session_windows"> & {
+  session_usage_sources: Partial<SessionUsageSourceFacts> & { session_id: string | null };
+};
+
+/**
+ * Set the session facts on every usage source of a session key's windows, in the caller's
+ * write transaction. Stores without usage rows (or without these columns yet) are left
+ * alone: the usage writer fills the facts when it adds them.
+ */
+export function writeSessionUsageSourceFacts(
+  db: EngineConnection,
+  sessionKey: string,
+  facts: SessionUsageSourceFacts,
+): void {
+  if (isPostgresSqlConnection(db) || !tableHasColumn(db, "session_usage_sources", "family_key")) {
+    return;
+  }
+  const kysely = getNodeSqliteKysely<SourceFactsDatabase>(db);
+  executeSqliteQuerySync(
+    db,
+    kysely
+      .updateTable("session_usage_sources")
+      .set(facts)
+      .where("session_id", "in", (eb) =>
+        eb.selectFrom("session_windows").select("session_id").where("session_key", "=", sessionKey),
+      ),
+  );
 }

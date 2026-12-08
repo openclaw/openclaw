@@ -219,6 +219,7 @@ const frozenAdmissionClosure = [
   "scripts/lib/frozen-target-compat.sh",
   "scripts/lib/trusted-native-typescript.mjs",
   "scripts/lib/native-typescript.mts",
+  "scripts/lib/local-check-runtime.mts",
   "scripts/resolve-frozen-codex-live-suite.mjs",
   "scripts/resolve-fs-safe-native-contract.mjs",
   "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
@@ -8245,7 +8246,7 @@ test "$package_manager" = "pnpm@12.1.0"
       'kill -KILL -- "-$pnpm_pid"',
     ]);
     expectTextToIncludeAll(workflowStep(hydrate, "Fetch main ref").run, [
-      "timeout --signal=TERM --kill-after=10s 30s git",
+      "timeout --signal=TERM --kill-after=10s 120s git",
       "fetch --no-tags --prune --no-recurse-submodules --depth=50 origin",
       '"+refs/heads/main:refs/remotes/origin/main"',
     ]);
@@ -8789,6 +8790,12 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(dockerAcceptanceRegistry.if).toBe(
       "inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'existing-only'",
     );
+    expect(parsedWorkflow).toHaveProperty("cache-mode", "read");
+    for (const job of Object.values(parsedWorkflow.jobs ?? {})) {
+      if ("cache-mode" in job) {
+        expect(["read", "none"]).toContain(job["cache-mode"]);
+      }
+    }
     expect(parsedWorkflow.permissions).toEqual({
       actions: "read",
       contents: "read",
@@ -13207,14 +13214,27 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     }
   });
 
-  it("preserves the primary runtime token-efficiency failure", () => {
+  it("reports core results before independent restart checks without masking failures", () => {
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const runStep = workflowStep(job, "Run live core runtime-pair lane");
+    const restartStep = workflowStep(job, "Run pinned GPT-5.4 gateway restart runtime pair");
+    const fullAccessStep = workflowStep(job, "Run full-access gateway restart recovery");
     const reportStep = workflowStep(job, "Generate live runtime report");
 
     expect(runStep.run).toContain('mkdir -p "${output_dir}"');
     expect(runStep.run).toContain('> "${output_dir}/runtime-lane-started.txt"');
-    expect(reportStep.if).toContain("steps.run_lane.outcome == 'success'");
+    for (const step of [restartStep, fullAccessStep]) {
+      expect(step.if).toBe(
+        "${{ !cancelled() && matrix.lane == 'parity' && steps.run_lane.outcome == 'success' }}",
+      );
+      expect(step["continue-on-error"]).toBeUndefined();
+    }
+    expect(reportStep["continue-on-error"]).toBeUndefined();
+    const steps = job.steps ?? [];
+    expect(steps.indexOf(reportStep)).toBeGreaterThan(steps.indexOf(runStep));
+    expect(steps.indexOf(reportStep)).toBeLessThan(steps.indexOf(restartStep));
+    expect(steps.indexOf(reportStep)).toBeLessThan(steps.indexOf(fullAccessStep));
+    expect(reportStep.if).toBe("${{ !cancelled() && steps.run_lane.outcome == 'success' }}");
     expect(job.strategy?.matrix).toMatchObject({ lane: ["parity", "token-efficiency"] });
     expect(job.strategy?.["fail-fast"]).toBe(false);
     expect(job.env?.TOKEN_EFFICIENCY_ARG).toContain(
@@ -13379,7 +13399,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const credentialStep = workflowStep(job, "Validate required QA credential env");
     const runStep = workflowStep(job, "Run pinned GPT-5.4 gateway restart runtime pair");
-    const stepNames = job.steps?.map((step) => step.name) ?? [];
 
     expect(credentialStep.run).toContain('if [[ -z "${OPENAI_API_KEY:-}" ]]');
     expect(credentialStep.run).toContain("exit 1");
@@ -13392,9 +13411,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "steps.run_lane.outputs.output_dir }}/gateway-restart-gpt-5.4-runtime-pair",
     );
     expect(runStep.run).not.toContain("--allow-failures");
-    expect(stepNames.indexOf("Run pinned GPT-5.4 gateway restart runtime pair")).toBeLessThan(
-      stepNames.indexOf("Generate live runtime report"),
-    );
   });
 
   it("requires release-check QA evidence artifacts when lanes run", () => {

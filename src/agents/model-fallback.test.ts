@@ -961,6 +961,53 @@ describe("runWithModelFallback", () => {
     }
   });
 
+  it.each([
+    ["replacement", undefined, "anthropic"],
+    ["replacement", "anthropic:default", "fallback"],
+    ["anthropic:default", undefined, "fallback"],
+  ] as const)("routes configured key %s with pin %s to %s", async (apiKey, pin, expected) => {
+    const result = await runWithStoredAuth({
+      provider: "anthropic",
+      cfg: {
+        ...makeProviderFallbackCfg("anthropic"),
+        models: { providers: { anthropic: { auth: "api-key", apiKey, baseUrl: "", models: [] } } },
+      },
+      store: apiKeyStore(["anthropic"], {
+        "anthropic:default": {
+          disabledUntil: Date.now() + 600_000,
+          disabledReason: "auth_permanent",
+        },
+      }),
+      userLockedAuthProfileId: pin,
+      run: async (provider) => provider,
+    });
+    expect(result.result).toBe(expected);
+  });
+
+  it("tries the named fallback when the ordered account is disabled", async () => {
+    const store = apiKeyStore(["anthropic"], {
+      "anthropic:default": {
+        disabledUntil: Date.now() + 600_000,
+        disabledReason: "auth_permanent",
+      },
+    });
+    store.order = { anthropic: ["anthropic:default"] };
+    store.profiles["anthropic:backup"] = createApiKeyCredential("anthropic", "backup-key");
+    const result = await runWithStoredAuth({
+      cfg: {
+        ...createModelFallbackConfig("primary/m1", ["anthropic/claude@anthropic:backup"]),
+        models: {
+          providers: { anthropic: { auth: "api-key", apiKey: "literal", baseUrl: "", models: [] } },
+        },
+      },
+      store,
+      provider: "primary",
+      run: recoverAfter(new FailoverError("primary refused", { reason: "auth" }), "backup"),
+    });
+    expect(result.provider).toBe("anthropic");
+    expect(result.result).toBe("backup");
+  });
+
   it.each(["cooldown", "auth-disabled"] as const)(
     "skips unavailable profiles and preserves auth metadata: %s",
     async (state) => {
@@ -1346,6 +1393,39 @@ describe("model fallback live selection", () => {
     ).rejects.toBe(switchError);
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    {
+      label: "pinning a different auth profile",
+      userLockedAuthProfileId: "anthropic:personal",
+      selection: {
+        ...switchTarget,
+        authProfileId: "anthropic:work",
+        authProfileIdSource: "user" as const,
+      },
+    },
+    {
+      label: "clearing a user-locked auth profile",
+      userLockedAuthProfileId: "anthropic:work",
+      selection: switchTarget,
+    },
+  ])(
+    "returns auth-pin-changing live switches to the retry owner ($label)",
+    async ({ userLockedAuthProfileId, selection }) => {
+      const switchError = new LiveSessionModelSwitchError(selection);
+      const run = vi.fn().mockRejectedValue(switchError);
+
+      await expect(
+        runWithModelFallback({
+          skipAuthProfileRuntime: true,
+          ...configuredFallback("anthropic/claude-sonnet-4-6", ["openai/gpt-5.4"]),
+          userLockedAuthProfileId,
+          run,
+        }),
+      ).rejects.toBe(switchError);
+      expect(run).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("runWithModelFallback quota recovery", () => {

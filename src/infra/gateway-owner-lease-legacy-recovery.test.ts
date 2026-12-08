@@ -117,10 +117,19 @@ describe("legacy Gateway owner lease recovery", () => {
     },
   );
 
-  it.skipIf(process.platform !== "linux")(
-    "admits maintenance after an expired legacy Gateway lease without leftover lock files",
-    async () => {
-      const env = await seedClosedOwner({ expiresAt: Date.now() - 1 }, (stateEnv) => {
+  it.runIf(process.platform === "linux" || process.platform === "win32").each([
+    { kind: "dead local", pid: 2_147_483_647, host: undefined, admit: true },
+    { kind: "live local", pid: process.pid, host: undefined, admit: process.platform === "linux" },
+    {
+      kind: "foreign",
+      pid: 2_147_483_647,
+      host: "other-host",
+      admit: process.platform === "linux",
+    },
+  ])(
+    "handles an expired $kind legacy Gateway lease without lock files",
+    async ({ pid, host, admit }) => {
+      const env = await seedClosedOwner({ pid, host, expiresAt: Date.now() - 1 }, (stateEnv) => {
         withOpenClawStateStartupMigrationCheckpointDatabase(
           (db) => {
             db.prepare(
@@ -130,7 +139,12 @@ describe("legacy Gateway owner lease recovery", () => {
           { env: stateEnv },
         );
       });
-      const owner = await acquireLock(env, { role: "sqlite-maintenance", timeoutMs: 0 });
+      const acquired = acquireLock(env, { role: "sqlite-maintenance", timeoutMs: 0 });
+      if (!admit) {
+        await expect(acquired).rejects.toThrow("cannot verify Gateway ownership");
+        return;
+      }
+      const owner = await acquired;
       expect(owner).not.toBeNull();
       await owner?.release();
     },

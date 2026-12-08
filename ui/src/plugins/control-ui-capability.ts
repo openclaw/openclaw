@@ -34,6 +34,7 @@ export type ControlUiContributions = {
   accessories: ControlUiAccessory;
   widgets: ControlUiWidget;
   inlineViews: Parameters<ControlUiHost["ui"]["registerInlineView"]>[0];
+  noticeViews: Parameters<ControlUiHost["ui"]["registerNoticeView"]>[0];
   replacements: ControlUiReplacement;
 };
 

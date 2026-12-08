@@ -205,6 +205,7 @@ export const SessionRowSchema = Type.Object(
     status: Type.Optional(SessionRunStatusSchema),
     /** Running background exec processes; absent when none remain. */
     backgroundProcessCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    waitingForBackgroundProcess: Type.Optional(Type.Boolean()),
     lastRunError: Type.Optional(Type.String()),
     suppressErrorNotice: Type.Optional(Type.Boolean()),
     providerReview: Type.Optional(SessionProviderReviewProjectionSchema),
@@ -240,6 +241,7 @@ export const SessionRowSchema = Type.Object(
         Type.Literal("ready"),
         Type.Literal("removed-snapshot"),
         Type.Literal("removed-fresh"),
+        Type.Literal("unavailable"),
       ]),
     ),
     repositoryWorkspaceId: Type.Optional(NonEmptyString),

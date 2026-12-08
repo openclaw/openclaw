@@ -338,19 +338,23 @@ describe("sessions_search tool", () => {
     expect(Value.Check(tool.outputSchema!, error.details)).toBe(true);
   });
 
-  it("reports indexing and archived transcript exclusions", async () => {
+  it("keeps indexing and archive warnings alongside recall guidance for a main alias", async () => {
     const state = { indexing: true, archivedTranscriptsExcluded: 2 };
     const result = await createTool({
-      results: [hit()],
+      config: fixtureConfig("all"),
+      agentSessionKey: "main",
+      results: [hit({ sessionKey: MAIN })],
       ...state,
     }).execute("indexing-warning", { query: "text" });
 
     expect(result.details).toMatchObject({
       indexing: true,
       archivedTranscriptsExcluded: 2,
-      warning:
+      warning: expect.stringContaining(
         "Search completeness could not be confirmed; results may be incomplete. Retry sessions_search shortly. Search excludes 2 archived chats. Restore a chat to include it in search.",
+      ),
     });
+    expect(result.details).toHaveProperty("warning", expect.stringContaining("current session"));
     expect(Value.Check(createTool({}).outputSchema!, result.details)).toBe(true);
   });
 

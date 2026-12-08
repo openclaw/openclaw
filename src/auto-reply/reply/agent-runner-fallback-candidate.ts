@@ -1,7 +1,6 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
 import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
-import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
@@ -19,11 +18,9 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
-import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { formatThinkingLevelClampNotice } from "../thinking.shared.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
-import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
 import {
   invalidateTurnCompactionContext,
@@ -38,6 +35,7 @@ import type {
   AgentFallbackCycleParams,
 } from "./agent-runner-fallback-cycle.types.js";
 import { buildRunEntrySelection } from "./agent-runner-run-params.js";
+import { resolveReplyCandidateRuntime } from "./agent-runner-runtime.js";
 import {
   buildModelResolveContext,
   mintReplyMessageActionTurnCapability,
@@ -113,41 +111,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   });
   const selection = resolveModelFallbackOptions(params.effectiveRun, params.runtimeConfig);
   const sessionThinkLevel = turn.getActiveSessionEntry()?.thinkingLevel;
-  // A scheduled run resolves candidates on the runtime its account was captured for.
-  // The recorded provider runs on its account; other providers select one live.
-  const scheduledAuthProfileId = (provider: string) => {
-    const scheduled = params.scheduledInference?.runParams(provider);
-    return scheduled && "authProfileId" in scheduled ? scheduled.authProfileId : undefined;
-  };
-  const runtimeSessionEntry = (provider: string) => {
-    const entry = params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry();
-    return entry && params.scheduledInference
-      ? params.scheduledInference.runtimeSessionEntry(entry, provider)
-      : entry;
-  };
   const resolveCandidateRuntime = (
     provider: string,
     model: string,
     sessionRuntimeOverride: string | undefined,
-  ) => {
-    const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
-    const activeEntry = params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry();
-    const selectedAuthProfile = resolveRunAuthProfile(candidateRun, provider, {
+  ) =>
+    resolveReplyCandidateRuntime({
+      run: params.effectiveRun,
       config: params.runtimeConfig,
+      provider,
+      model,
+      sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
+      sessionRuntimeOverride,
     });
-    return {
-      candidateRun,
-      ...resolveRunEntryCliRuntime({
-        config: params.runtimeConfig,
-        provider,
-        model,
-        agentId: turn.followupRun.run.agentId,
-        authProfileId: scheduledAuthProfileId(provider) ?? selectedAuthProfile.authProfileId,
-        sessionRuntimeOverride,
-        pinnedHarnessId: resolveSessionPinnedHarnessId(activeEntry),
-      }),
-    };
-  };
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
@@ -167,7 +143,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           trigger: resolveReplyRunTrigger(turn),
         }),
       },
-      selection: buildRunEntrySelection(selection, turn.followupRun.run),
+      selection: {
+        ...buildRunEntrySelection(selection, turn.followupRun.run),
+        sessionEntry: turn.getActiveSessionEntry(),
+      },
       identity: {
         runId: params.runId,
         agentId: turn.followupRun.run.agentId,
@@ -186,7 +165,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         resolveRuntimeOverride: (provider) =>
           resolveSessionRuntimeOverrideForProvider({
             provider,
-            entry: runtimeSessionEntry(provider),
+            entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
             cfg: params.runtimeConfig,
           }),
         resolveContextEngineHost: (provider, model, runtimeOverride) => {
@@ -249,7 +228,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           workspaceDir: turn.followupRun.run.workspaceDir,
         });
         params.state.maintenanceAuthProfile = undefined;
-        params.state.compactionRequestBudget = undefined;
         invalidateTurnCompactionContext(params.state.compaction);
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
@@ -275,14 +253,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           modelId: model,
           agentId: turn.followupRun.run.agentId,
           sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
-          sessionEntry: runtimeSessionEntry(provider),
+          sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
           agentRuntime: runOptions.agentHarnessRuntimeOverride,
         });
-        params.scheduledInference?.assertCandidate(
-          provider,
-          runtime.useCliExecution,
-          candidateAgentRuntime,
-        );
         assertCronRuntimeAuthorityCandidate({
           authority: candidateRun.scheduledAutomation?.job.runtimeAuthority,
           candidateRuntime: candidateAgentRuntime,
@@ -463,7 +436,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               },
             });
             params.state.maintenanceAuthProfile = candidate.maintenanceAuthProfile;
-            params.state.compactionRequestBudget = candidate.compactionRequestBudget;
             result = candidate.result;
           }
           const thinking = result.meta.requestShaping?.thinking ?? candidateThinkLevel;

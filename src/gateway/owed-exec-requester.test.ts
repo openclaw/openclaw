@@ -7,6 +7,7 @@ import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
+import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
@@ -28,11 +29,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe } from "../sessions/owed.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { decideChannelOwnerPrincipal, readCommandSenderAdmission } from "./operator-admission.js";
-import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import {
+  captureChannelOperatorRunAuthority,
+  prepareGatewayOperatorRunAuthority,
+} from "./operator-run-authority.js";
 import {
   normalizeGatewayOperatorRecoverySnapshot,
   type QueuedOperatorRecoverySource,
@@ -44,6 +50,7 @@ import {
   type RecoveryFixture,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 
 const owner = { channelId: "discord", accountId: "default", senderId: "111" };
 const ownerConfig = { commands: { ownerAllowFrom: ["discord:111"] } };
@@ -85,6 +92,7 @@ const woken = (
 async function exitAfterRestart(
   exec: RecoveryFixture,
   operatorSource?: QueuedOperatorRecoverySource,
+  startedByRunId?: string,
 ) {
   const process = createProcessSessionFixture({ id: randomUUID(), backgrounded: true });
   Object.assign(process, {
@@ -95,6 +103,7 @@ async function exitAfterRestart(
     exited: true,
     exitCode: 0,
     operatorSource,
+    startedByRunId,
   });
   await prepareAdoptedDurableProcessNotification(process);
   addSession(process);
@@ -205,13 +214,17 @@ describe("restored process exit after a restart", () => {
         delegatedOperatorSource: source,
         createdActor: { type: "human", source: "profile", id: requester.id },
       });
-      await owe({
-        id: "exec:invited-child",
-        to: chatRef(child),
-        kind: "exec",
-        text: "Exec completed.",
-        originFacts: { operatorSource: source },
+      seedSubagentRunForReadTest({
+        runId: "launch-A",
+        childSessionKey: child.sessionKey,
+        childSessionIdentity: { sessionId: child.sessionId },
+        requesterSessionKey: exec.target.sessionKey,
+        requesterDisplayKey: exec.target.sessionKey,
+        task: "Wait for the background command",
+        cleanup: "keep",
+        pauseReason: "sessions_yield",
       });
+      await exitAfterRestart({ ...exec, target: child }, source, "launch-A");
       let admittedCompletion: ReturnType<typeof admitReplyTurn> | undefined;
       using wake = vi
         .spyOn(execNotify, "wakeOwedExec")
@@ -241,6 +254,7 @@ describe("restored process exit after a restart", () => {
         assertCurrent() {},
       });
       expect(wake).toHaveBeenCalledTimes(1);
+      expect(wake.mock.calls[0]?.[0].originFacts).toHaveProperty("sourceRunId", "launch-A");
       await wake.mock.results[0]?.value;
       expect((await admittedCompletion)?.status).toBe("owned");
       const wakeTarget = wake.mock.calls[0]?.[1]?.expectedTarget;
@@ -468,3 +482,24 @@ describe("configured channel owner's saved work after a restart", () => {
       });
     }));
 });
+
+it("recovers a local owner's process output only while local ownership remains configured", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const localProfile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const exec = await recoveryFixture(stateDir, localProfile.id, { device: pairedOperator() });
+    const cfg: OpenClawConfig = { gateway: { auth: { mode: "none" } } };
+    exec.setConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const client = createOperatorClient({ profileId: localProfile.id, scopes: ["operator.write"] });
+    client.internal = { isLocalClient: true };
+    client.authPolicy = captureGatewayAuthPolicy(cfg, { role: "operator", authMethod: "none" });
+    const admitted = await prepareGatewayOperatorRunAuthority({ client, context: exec.context });
+    expect(admitted).toBeDefined();
+    const source = captureQueuedOperatorRecoverySource(admitted?.authority);
+    admitted?.release();
+    expect(await exitAfterRestart(exec, source)).toEqual([
+      { profileId: localProfile.id, owner: false },
+    ]);
+    exec.setConfig({ gateway: { auth: { mode: "token", token: "synthetic-test-token" } } });
+    expect(await exitAfterRestart(exec, source)).toEqual([]);
+  }));

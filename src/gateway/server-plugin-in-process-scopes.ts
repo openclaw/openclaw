@@ -1,10 +1,13 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { readPersonalCronGrant } from "../agents/cron-creator-authority-context.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
+import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
 import { isInProcessSessionRun } from "./in-process-session-run.js";
 import { projectOperatorScopesForMethod, resolveAgentRuntimeCronScope } from "./method-scopes.js";
 import {
   ADMIN_SCOPE,
+  CRON_SCOPE,
   READ_SCOPE,
   SESSION_READ_SCOPE,
   SESSION_WRITE_SCOPE,
@@ -23,7 +26,7 @@ export function resolveInProcessSyntheticScopes({
   registeredScope,
   allowOwnSessionScope,
   clientScopes,
-  agentRuntime,
+  agentRuntimeIdentity,
 }: {
   method: string;
   params: unknown;
@@ -33,10 +36,10 @@ export function resolveInProcessSyntheticScopes({
   registeredScope?: string;
   allowOwnSessionScope?: boolean;
   clientScopes?: string[];
-  agentRuntime: boolean;
+  agentRuntimeIdentity?: AgentRuntimeIdentity;
 }) {
   const syntheticScopeMode = options?.syntheticScopeMode;
-  const cronScope = agentRuntime && resolveAgentRuntimeCronScope(method);
+  const cronScope = agentRuntimeIdentity && resolveAgentRuntimeCronScope(method);
   // Scheduling retains the initiating grant for the saved continuation, not only
   // permission to edit its job. Other scoped cron calls need just cron authority.
   const cronScopes = cronScope
@@ -65,10 +68,19 @@ export function resolveInProcessSyntheticScopes({
   // Narrow by authority, not literal membership: write also authorizes reads
   // and Talk, including tools called by a synthetic continuation.
   const participantPublication = readParticipantPublicationAuthority(method, params);
-  const participantLaunch = Boolean(
-    (isInProcessSessionRun(method, params) && operatorAuthority?.participationCeiling) ||
-    participantPublication,
-  );
+  const participantChild = isInProcessSessionRun(method, params)
+    ? operatorAuthority?.participationCeiling
+    : undefined;
+  const participantLaunch = Boolean(participantChild || participantPublication);
+  // The launch normally needs only read. Its child also needs the parent's existing scheduling scope.
+  const parent =
+    participantChild && readPersonalCronGrant(agentRuntimeIdentity?.operationalRunInstance.runId);
+  const participantScopes =
+    parent?.callerScopedCreation &&
+    parent.profileId === participantChild?.profileId &&
+    !participantChild.personalAutomationEdits
+      ? [READ_SCOPE, CRON_SCOPE]
+      : [READ_SCOPE];
   const syntheticScopes = operatorScopes
     ? syntheticScopeMode === "exact"
       ? requestedSyntheticScopes.filter((requestedScope) =>
@@ -81,7 +93,7 @@ export function resolveInProcessSyntheticScopes({
       : projectOperatorScopesForMethod({
           method,
           requestParams: params,
-          requestedScopes: participantLaunch ? [READ_SCOPE] : requestedSyntheticScopes,
+          requestedScopes: participantLaunch ? participantScopes : requestedSyntheticScopes,
           allowedScopes: operatorScopes,
           ...(allowOwnSessionScope ||
           isInProcessSessionRun(method, params) ||

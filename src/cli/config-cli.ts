@@ -5,7 +5,12 @@ import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
 import { formatConfigIssueLines, normalizeConfigIssues } from "../config/issue-format.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
 import { formatConfigFilePath } from "../config/logging.js";
-import { CONFIG_PATH, resolveConfigPath } from "../config/paths.js";
+import {
+  CONFIG_PATH,
+  resolveConfigPath,
+  resolveIsConfigReadOnly,
+  resolveIsNixMode,
+} from "../config/paths.js";
 import { danger, success, warn } from "../globals.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -251,11 +256,17 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
           parsedPath.every((segment, index) => managedPath[index] === segment) ||
           managedPath.every((segment, index) => parsedPath[index] === segment),
       );
-      const message = isConfigSchemaPath(schema, parsedPath)
-        ? autoManaged
-          ? `Config path is valid but unset: ${opts.path}. This path contains metadata managed automatically by OpenClaw on config writes; it cannot be authored with config set.`
-          : `Config path is valid but unset: ${opts.path}. The runtime default applies until you set an authored value with ${formatCliCommand(`openclaw config set ${quoteCliArg(opts.path)} <value>`)}.`
-        : `Unknown config path: ${opts.path}. Run ${formatCliCommand("openclaw config schema")} to inspect valid paths.`;
+      const message = !isConfigSchemaPath(schema, parsedPath)
+        ? `Unknown config path: ${opts.path}. Run ${formatCliCommand("openclaw config schema")} to inspect valid paths.`
+        : `Config path is valid but unset: ${opts.path}. ${
+            autoManaged
+              ? "This path contains metadata managed automatically by OpenClaw on config writes; it cannot be authored with config set."
+              : resolveIsConfigReadOnly()
+                ? resolveIsNixMode()
+                  ? "Set the value in your Nix source, rebuild your deployment, then rerun this command."
+                  : "Set the value in your external deployment source, deploy the updated config, then rerun this command."
+                : `The runtime default applies until you set an authored value with ${formatCliCommand(`openclaw config set ${quoteCliArg(opts.path)} <value>`)}.`
+          }`;
       if (opts.json) {
         writeRuntimeJson(runtime, formatCliJsonFailure(message));
         exitCliAfterOutput(runtime, 1);

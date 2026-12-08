@@ -27,6 +27,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   lifecycleGeneration?: string;
   /** Exact operational instance created by this controller registration. */
   operationalRunInstance?: OperationalRunInstanceRef;
+  /** Chat that assigned this peer run, for question presentation only. */
+  questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   /** Exact approval lease captured when this controller's execution was admitted. */
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;

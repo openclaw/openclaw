@@ -135,6 +135,11 @@ export async function assertStaleDoctorGatewayStopped(params: {
   signal: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<void> {
+  const remainingStopMs = () =>
+    Math.min(
+      params.stopDeadline - performance.now(),
+      params.remainingServiceInspectionMs() ?? Infinity,
+    );
   let legacy = await readLegacyGatewayLockIdentity(params.env);
   if (
     process.platform === "win32" &&
@@ -150,19 +155,31 @@ export async function assertStaleDoctorGatewayStopped(params: {
       heartbeat === undefined
         ? 0
         : Math.ceil(heartbeat + GATEWAY_OWNER_HEARTBEAT_STALE_MS - Date.now()) + 1;
-    if (
-      delay > 0 &&
-      delay <=
-        Math.min(
-          params.stopDeadline - performance.now(),
-          params.remainingServiceInspectionMs() ?? Infinity,
-        )
-    ) {
+    if (delay > 0 && delay <= remainingStopMs()) {
       await sleep(delay, params.signal);
       legacy = await readLegacyGatewayLockIdentity(params.env);
     }
   }
-  const runtime = await resolveGatewayService().readRuntime(params.env);
+  const service = resolveGatewayService();
+  let runtime = await service.readRuntime(params.env);
+  while (
+    params.stopped.stopped &&
+    runtime.systemd &&
+    (runtime.state === "deactivating" ||
+      (runtime.state === "active" && runtime.pid !== undefined && runtime.pid === params.stale.pid))
+  ) {
+    const remaining = remainingStopMs();
+    if (remaining <= 0) {
+      break;
+    }
+    await sleep(Math.min(100, remaining / 2), params.signal);
+    const timeoutMs = Math.ceil(remainingStopMs());
+    if (timeoutMs <= 0) {
+      break;
+    }
+    runtime = await service.readRuntime(params.env, { timeoutMs });
+    legacy = await readLegacyGatewayLockIdentity(params.env);
+  }
   const port = await probePortUsage(params.stale.port);
   params.assertCurrent?.();
   if (runtime.status !== "stopped" || (runtime.pid ?? 0) > 0 || port !== "free" || legacy) {

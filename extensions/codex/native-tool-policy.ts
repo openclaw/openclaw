@@ -65,6 +65,9 @@ export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "nodes",
   "mobile_ui",
   "presence",
+  // Codex Computer Use: the harness skips provisioning and disables every installed
+  // Computer Use plugin for the thread; shell, view_image and browser plugins stay.
+  "computer",
   // OpenClaw plugin management; Codex plugin discovery/suggestions stay disabled on managed threads.
   "plugins",
   // OpenClaw admin, credential, GitHub, and operator-UI suggestion tools have no native counterpart.
