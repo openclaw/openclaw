@@ -6,17 +6,22 @@ import { rebuildAgentPortProjections } from "./agent-port-projections.js";
 type Recorded = { sql: string; values: readonly unknown[] };
 
 function transcriptEvents(count: number) {
-  return Array.from({ length: count }, (_, seq) => ({
-    seq: String(seq),
-    created_at: "1",
-    event_json: JSON.stringify({
+  return Array.from({ length: count }, (_, seq) => {
+    const event = {
       type: "message",
       id: `m-${seq}`,
       parentId: seq === 0 ? null : `m-${seq - 1}`,
       timestamp: 1_000 + seq,
       message: { role: seq % 2 === 0 ? "user" : "assistant", content: `hello ${seq}` },
-    }),
-  }));
+    };
+    const navigation = { type: event.type, id: event.id, parentId: event.parentId };
+    return {
+      seq: String(seq),
+      created_at: "1",
+      event_json: JSON.stringify(event),
+      navigation_json: JSON.stringify({ navigation }),
+    };
+  });
 }
 
 /** A recording stand-in for the network connection; the batching contract is its query count. */
@@ -35,7 +40,21 @@ function recordingPostgres(eventsBySession: Record<string, ReturnType<typeof tra
         };
       }
       if (sql.includes("FROM transcript_events")) {
-        return { rows: eventsBySession[String(values[0])] ?? [] };
+        const rows = eventsBySession[String(values[0])] ?? [];
+        if (sql.includes("navigation_json")) {
+          return {
+            rows: rows.map((row) => ({
+              event_json: JSON.stringify(JSON.parse(row.navigation_json).navigation),
+              seq: row.seq,
+              created_at: row.created_at,
+            })),
+          };
+        }
+        if (sql.includes("ANY($2::bigint[])")) {
+          const seqs = values[1] as number[];
+          return { rows: rows.filter((row) => seqs.includes(Number(row.seq))) };
+        }
+        return { rows };
       }
       return { rows: [] };
     },
@@ -85,5 +104,57 @@ describe("rebuildAgentPortProjections on PostgreSQL", () => {
     const writes = queries.filter(({ sql }) => sql.includes("session_transcript_fts"));
     expect(writes).toHaveLength(1);
     expect(writes[0]!.values).toContain("session-a");
+  });
+
+  it("reads bodies only for the selected path after scanning navigation", async () => {
+    const root = {
+      type: "message",
+      id: "root",
+      parentId: null,
+      timestamp: 1_000,
+      message: { role: "user", content: "visible" },
+    };
+    const hidden = Array.from({ length: 24 }, (_, index) => ({
+      type: "message",
+      id: `hidden-${index}`,
+      parentId: "root",
+      timestamp: 2_000 + index,
+      message: { role: "assistant", content: "x".repeat(128 * 1024) },
+    }));
+    const leaf = {
+      type: "leaf",
+      id: "leaf",
+      parentId: hidden.at(-1)!.id,
+      targetId: "root",
+    };
+    const eventsBySession = {
+      "session-a": [root, ...hidden, leaf].map((event, seq) => {
+        const navigation = {
+          type: event.type,
+          id: event.id,
+          parentId: event.parentId,
+          ...("targetId" in event ? { targetId: event.targetId } : {}),
+        };
+        return {
+          seq: String(seq),
+          created_at: String(seq + 1),
+          event_json: JSON.stringify(event),
+          navigation_json: JSON.stringify({ navigation }),
+        };
+      }),
+    };
+    const { queries, db } = recordingPostgres(eventsBySession);
+
+    await rebuildAgentPortProjections({ engine: "postgres", db, namespace: "agent_port" });
+
+    const reads = queries.filter(({ sql }) => sql.includes("FROM transcript_events"));
+    expect(reads).toHaveLength(2);
+    expect(reads[0]!.sql).toContain("navigation_json");
+    expect(reads[0]!.sql).not.toContain("SELECT event_json, seq");
+    expect(reads[1]!.sql).toContain("ANY($2::bigint[])");
+    expect(reads[1]!.values).toEqual(["session-a", [0]]);
+    const writes = queries.filter(({ sql }) => sql.includes("session_transcript_fts"));
+    expect(writes.flatMap(({ values }) => values)).toContain("root");
+    expect(writes.flatMap(({ values }) => values)).not.toContain("hidden-0");
   });
 });
