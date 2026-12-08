@@ -15,6 +15,10 @@ import { resolveNormalizedProviderModelMaxTokens } from "../../../config/default
 import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agent-owner.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import {
+  modelPolicyWildcardMatches,
+  parseModelPolicyWildcardRef,
+} from "../../../config/model-policy-ref.js";
+import {
   cloneConfigWithResolutionFacts,
   copyConfigResolutionFactsThroughRewrite,
 } from "../../../config/resolution-facts.js";
@@ -218,7 +222,7 @@ function retainConflictingLegacyCliProviders(
         if (
           canonicalRuntime === migrated.runtime ||
           !refs.some(
-            (other) => !migrate(other) && canonicalModelRef(other) === migratedCanonicalRef,
+            (other) => !migrate(other) && canonicalModelRefMatches(other, migratedCanonicalRef),
           )
         ) {
           continue;
@@ -236,6 +240,14 @@ function retainConflictingLegacyCliProviders(
 function canonicalModelRef(ref: string): string {
   const { model } = splitTrailingAuthProfile(ref.trim());
   return normalizeKnownModelRef(model) ?? model;
+}
+
+function canonicalModelRefMatches(ref: string, canonicalTarget: string): boolean {
+  if (canonicalModelRef(ref) === canonicalTarget) {
+    return true;
+  }
+  const wildcard = parseModelPolicyWildcardRef(ref);
+  return Boolean(wildcard && modelPolicyWildcardMatches(wildcard.key, canonicalTarget));
 }
 
 function stringRefs(values: unknown[]): string[] {

@@ -474,6 +474,19 @@ describe("canonical model-reference migration", () => {
         hooks: { mappings: [{ match: { path: "triage" }, agentId: "hooks", model: cli }] },
       },
     ],
+    [
+      "a hook CLI override beside an agent modelPolicy.allow wildcard API entry on the same provider",
+      {
+        agents: {
+          defaults: { model: "openai/gpt-5.5" },
+          entries: {
+            chat: { modelPolicy: { allow: ["openai/gpt-5.5", "anthropic/*"] } },
+            hooks: {},
+          },
+        },
+        hooks: { mappings: [{ match: { path: "triage" }, agentId: "hooks", model: cli }] },
+      },
+    ],
   ])("keeps legacy CLI refs beside %s", (_case, config) => {
     const changes: string[] = [];
     const warnings: string[] = [];
