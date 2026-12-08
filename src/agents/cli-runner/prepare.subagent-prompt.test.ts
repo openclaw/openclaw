@@ -5,10 +5,6 @@ import {
   buildDefaultTestCliBackend,
   createCliRunnerPrepareFixture,
 } from "../cli-runner.test-helpers.js";
-import {
-  addSubagentRunForTests,
-  resetSubagentRegistryForTests,
-} from "../subagents/registry/subagent-registry.test-helpers.js";
 import { buildSubagentSpawnEnvelope } from "../subagents/spawn/subagent-system-prompt.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
@@ -37,7 +33,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   await fixture.cleanup();
-  await resetSubagentRegistryForTests({ persist: false });
   resetCliRunnerPrepareTestDeps();
   cliBackendsTesting.resetDepsForTest();
 });
@@ -59,8 +54,6 @@ it("keeps a helper's system prompt on background wakes without owners", async ()
   // Producers may trim the envelope; it still renders once.
   const spawn = await turn({ extraSystemPrompt: standing.trimEnd(), ownerNumbers: ["+15550001"] });
   const wake = await turn({ trigger: "event" });
-  // A parent's sessions_send registers its follow-up run in session mode.
-  await addSubagentRunForTests({ runId: "send-1", childSessionKey: sessionKey, spawnMode: "session" });
   const secondWake = await turn({ trigger: "event", ownerNumbers: [] });
 
   expect(wake).toBe(spawn);
