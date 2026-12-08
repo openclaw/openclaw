@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   getEmbeddingProvider,
   type AcquireConfiguredProviderLocalService,
@@ -10,8 +9,8 @@ import {
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
@@ -22,7 +21,6 @@ import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
   reconcileManagedLlamaServer as reconcileLocalService,
-  resolveLlamaCppEmbeddingFiles,
   resolveLlamaCppPresetPath,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
@@ -52,33 +50,22 @@ async function prepareEmbeddingServer(
     );
   }
   const mediaModels = resolveLlamaCppMediaModels(provider);
-  const files = preset
-    ? await resolveLlamaCppEmbeddingFiles(
-        await configuredLlamaCppEmbeddingSources(options.config),
-        cacheDir,
-        embeddingSource,
-      )
-    : [];
-  const requested = files.find((file) => file.source === embeddingSource);
   const embeddingModelPath = await ensureLlamaCppModel({
     source: embeddingSource,
-    cacheDir: requested?.cacheDir ?? cacheDir,
+    cacheDir,
     download: true,
+    embeddingSources: preset ? await configuredLlamaCppEmbeddingSources(options.config) : undefined,
   });
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath,
-    defaultEmbeddingModelPath: path.resolve(cacheDir, DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE),
-    configuredEmbeddingModelPaths: files.map((file) =>
-      file === requested ? embeddingModelPath : file.path,
-    ),
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
-  return server.embeddingModelId;
+  return server.embeddingModelId ?? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
 }
 
 export async function createLlamaCppEmbeddingProvider(

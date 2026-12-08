@@ -25,7 +25,6 @@ export type LlamaServerPresetOptions = {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
-  configuredEmbeddingModelPaths?: ReadonlyArray<string | undefined>;
   preserveEmbeddingBinding?: boolean;
   modelCwd?: string;
   defaultEmbeddingModelPath?: string;
@@ -198,30 +197,33 @@ function embeddingRouteId(file: string): string {
 }
 
 const EMBEDDING_ROUTE_PATTERN = /^openclaw-embedding-[0-9a-f]{32}$/u;
-const ROUTE_LOCAL_SETTINGS = new Set([
+const MODEL_SELECTORS = new Set([
   "model",
+  "model-url",
+  "mu",
   "alias",
   "a",
-  "LLAMA_ARG_ALIAS",
-  "load-on-startup",
-  "hf",
-  "hfr",
-  "hf-repo",
-  "LLAMA_ARG_HF_REPO",
-  "hff",
-  "hf-file",
-  "LLAMA_ARG_HF_FILE",
-  "mu",
-  "model-url",
-  "LLAMA_ARG_MODEL_URL",
-  "shard",
   "ple",
-  "LLAMA_ARG_SHARD",
-  "mmproj",
-  "mmproj-url",
+  "shard",
   "mmu",
-  "LLAMA_ARG_MMPROJ_URL",
+  "load-on-startup",
 ]);
+
+function isEmbeddingTuning(key: string) {
+  const name = (PRESET_KEY_ALIASES[key] ?? key)
+    .replace(/^LLAMA_ARG_/u, "")
+    .toLowerCase()
+    .replaceAll("_", "-");
+  return !MODEL_SELECTORS.has(name) && !name.startsWith("hf") && !name.startsWith("mmproj");
+}
+
+function presetModelPath(section: string | undefined, cwd?: string) {
+  const setting = [...(section ?? "").matchAll(PRESET_SETTING_PATTERN)].findLast(
+    ([, key]) => (PRESET_KEY_ALIASES[key!] ?? key) === "model",
+  );
+  const file = setting?.[3]?.trim();
+  return file && (path.isAbsolute(file) ? file : path.resolve(cwd ?? ".", file));
+}
 
 export function buildLlamaServerPreset(
   existing: string | undefined,
@@ -233,46 +235,32 @@ export function buildLlamaServerPreset(
     ? new Set(params.configuredChatModelIds.map(normalizePresetName))
     : undefined;
   const embeddingSectionId = DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
-  const template = sections.get(embeddingSectionId);
-  let boundPath: string | undefined;
-  for (const [, key, , value] of (template ?? "").matchAll(PRESET_SETTING_PATTERN)) {
-    if ((PRESET_KEY_ALIASES[key!] ?? key) === "model" && value?.trim()) {
-      const file = value.trim();
-      boundPath = path.isAbsolute(file) ? file : path.resolve(params.modelCwd ?? ".", file);
-    }
+  const bound =
+    params.preserveEmbeddingBinding &&
+    presetModelPath(sections.get(embeddingSectionId), params.modelCwd);
+  const primary = (params.embeddingModelPath && bound) || params.embeddingModelPath;
+  const otherFiles = new Set<string>();
+  if (params.embeddingModelPath && params.embeddingModelPath !== primary) {
+    otherFiles.add(params.embeddingModelPath);
   }
-  const paths = params.configuredEmbeddingModelPaths;
-  // A live primary address may still be held by a provider. Only a fresh setup candidate
-  // reassigns it; an ordinary config edit can add a route without redirecting that provider.
-  const primary =
-    paths && boundPath && (params.preserveEmbeddingBinding || paths.includes(boundPath))
-      ? boundPath
-      : (paths?.find((file) => file !== undefined) ?? params.embeddingModelPath);
-  const routes = new Map<string, string>();
-  for (const file of new Set([...(paths ?? []), params.embeddingModelPath])) {
-    if (file && file !== primary) {
-      const id = embeddingRouteId(file);
-      if (configuredIds?.has(id)) {
-        throw new Error(`llama.cpp already uses the embedding route ${id} for a configured model.`);
-      }
-      routes.set(id, file);
-    }
-  }
-  // A not-yet-resolved HF tag may already have a route prepared by another process.
-  const completeInventory = paths && !paths.includes(undefined);
-  const standaloneId =
-    params.defaultEmbeddingModelPath && embeddingRouteId(params.defaultEmbeddingModelPath);
-  for (const id of sections.keys()) {
+  for (const [id, section] of sections) {
     if (
-      id !== "*" &&
-      id !== embeddingSectionId &&
-      !(
-        EMBEDDING_ROUTE_PATTERN.test(id) &&
-        (!completeInventory || routes.has(id) || id === standaloneId)
-      ) &&
-      (params.chatModel.mode === "remove" ||
-        (configuredIds && !configuredIds.has(normalizePresetName(id))))
+      id === "*" ||
+      id === embeddingSectionId ||
+      (params.chatModel.mode !== "remove" && configuredIds?.has(normalizePresetName(id)))
     ) {
+      continue;
+    }
+    if (
+      EMBEDDING_ROUTE_PATTERN.test(id) &&
+      (params.preserveEmbeddingBinding || !params.embeddingModelPath)
+    ) {
+      const file = presetModelPath(section, params.modelCwd);
+      if (file) {
+        otherFiles.add(file);
+      }
+    }
+    if (configuredIds || params.chatModel.mode === "remove") {
       sections.delete(id);
     }
   }
@@ -350,8 +338,9 @@ export function buildLlamaServerPreset(
   if (!embeddingSection && params.mediaModels === undefined) {
     throw new Error("llama.cpp embedding model path is required for a new managed preset");
   }
-  const globalKeys = readSettingKeys(sections.get("*"));
-  const globalAlias = ["alias", "a", "LLAMA_ARG_ALIAS"].some((alias) => globalKeys.has(alias));
+  const globalSelectors = [...readSettingKeys(sections.get("*"))]
+    .filter((key) => key !== "model" && key !== "load-on-startup" && !isEmbeddingTuning(key))
+    .map((key) => `${key} =`);
   const embeddingModelId =
     params.embeddingModelPath && params.embeddingModelPath !== primary
       ? embeddingRouteId(params.embeddingModelPath)
@@ -360,17 +349,21 @@ export function buildLlamaServerPreset(
     // Native INI has global defaults, but no inheritance between named sections.
     // Project the stable section's tuning, keeping model selectors and aliases local to their route.
     const tuning = [...embeddingSection.matchAll(PRESET_SETTING_PATTERN)]
-      .filter(([, key]) => !ROUTE_LOCAL_SETTINGS.has(PRESET_KEY_ALIASES[key!] ?? key!))
+      .filter(([, key]) => isEmbeddingTuning(key!))
       .map(([line]) => line.replace(/[\r\n]+$/u, ""))
       .join(newline);
-    for (const [id, file] of routes) {
+    for (const file of otherFiles) {
+      const id = embeddingRouteId(file);
+      if (configuredIds?.has(id)) {
+        throw new Error(`llama.cpp model name already in use: ${id}`);
+      }
       sections.set(
         id,
         [
           `[${id}]`,
           `model = ${assertIniValue(file, "llama.cpp embedding model path")}`,
           tuning,
-          ...(globalAlias ? ["alias ="] : []),
+          ...globalSelectors,
           "load-on-startup = false",
         ].join(newline),
       );

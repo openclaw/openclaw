@@ -36,7 +36,6 @@ import {
   ensureManagedLlamaServerForChat,
   prepareManagedLlamaServer,
   reconcileManagedLlamaServer,
-  resolveLlamaCppEmbeddingFiles,
 } from "./managed-server.js";
 
 const servers: http.Server[] = [];
@@ -230,7 +229,7 @@ it("preserves configured preset settings for env/configure", async () => {
       chat +
       `[embeddinggemma-300m-qat-q8_0]${newline}; keep\u2028model = /models/comment.gguf${newline}model = /models/old.gguf ; embedding path${newline}pooling = mean${newline}ubatch-size = 256${newline}`,
   );
-  await prepareManagedLlamaServer({
+  const { embeddingModelId } = await prepareManagedLlamaServer({
     localService: {
       command: path.join(root, "custom-server"),
       cwd: root,
@@ -247,7 +246,12 @@ it("preserves configured preset settings for env/configure", async () => {
   expect(updated).not.toContain("[stale");
   expect(updated.indexOf("[chat]")).toBeLessThan(updated.indexOf("[sibling]"));
   expect(updated).toContain(`n-gpu-layers = 12${newline}`);
-  expect(updated).toContain(`model = /models/new.gguf ; embedding path${newline}`);
+  expect(updated).toContain(`model = /models/old.gguf ; embedding path${newline}`);
+  const secondary = updated.split(`[${embeddingModelId}]`)[1]!.split("[")[0];
+  expect(secondary).toContain(`model = /models/new.gguf${newline}`);
+  expect(secondary).toContain("pooling = mean");
+  expect(secondary).toContain("ubatch-size = 256");
+  expect(secondary).toContain("load-on-startup = false");
   expect(updated).toContain(`pooling = mean${newline}`);
   expect(updated).toContain(`; keep\u2028model = /models/comment.gguf${newline}`);
   expect(updated).toContain(`ubatch-size = 256${newline}`);
@@ -449,15 +453,21 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
   );
 });
 
-it("keeps same-named embedding downloads separate after an agent is removed", async () => {
-  const dir = tempDirs.make("llama-embedding-cache-");
+it("keeps different downloads with identical basenames separate, including after removal", async () => {
+  const cacheDir = tempDirs.make("llama-embedding-downloads-");
   const sources = ["https://one.example/model.gguf", "https://two.example/model.gguf"];
-  const [a, b] = await resolveLlamaCppEmbeddingFiles(sources, dir);
-  expect(a!.path).not.toBe(b!.path);
-  await fs.mkdir(b!.cacheDir, { recursive: true });
-  await fs.writeFile(b!.path!, "GGUF");
-  const [remaining] = await resolveLlamaCppEmbeddingFiles([b!.source], dir);
-  expect(remaining!.path).toBe(b!.path);
+  vi.spyOn(llamaServerInstall, "downloadVerifiedFile").mockImplementation(
+    async ({ destination, url }) => {
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.writeFile(destination, "GGUF" + url);
+    },
+  );
+  const load = (source: string, embeddingSources: string[]) =>
+    ensureLlamaCppModel({ source, cacheDir, download: true, embeddingSources });
+  const [a, b] = await Promise.all(sources.map((source) => load(source, sources)));
+  expect(await fs.readFile(a!, "utf8")).toBe("GGUF" + sources[0]);
+  expect(await fs.readFile(b!, "utf8")).toBe("GGUF" + sources[1]);
+  expect(await load(sources[1]!, [sources[1]!])).toBe(b);
 });
 
 it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {

@@ -107,7 +107,7 @@ export function resolveLlamaCppEmbeddingModel(
   };
 }
 
-function resolveHomePath(value: string): string {
+export function resolveHomePath(value: string): string {
   if (value === "~") {
     return os.homedir();
   }
@@ -115,18 +115,6 @@ function resolveHomePath(value: string): string {
     return path.join(os.homedir(), value.slice(2));
   }
   return value;
-}
-
-/** Local files are opened in place. Remote sources are resolved by the artifact loader. */
-export function resolveLocalLlamaCppModelPath(
-  source: string,
-  cacheDir: string,
-): string | undefined {
-  const expanded = resolveHomePath(source);
-  if (/^(?:hf|huggingface|https):/iu.test(expanded)) {
-    return undefined;
-  }
-  return path.isAbsolute(expanded) ? expanded : path.resolve(cacheDir, expanded);
 }
 
 export function resolveLlamaCppModelSource(model: {

@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
+import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { pathEntryExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -17,14 +18,13 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
-  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES,
   LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
   LLAMA_CPP_DEFAULT_PORT,
   resolveCachedLlamaCppModelPath,
-  resolveLocalLlamaCppModelPath,
+  resolveHomePath,
   resolveLlamaCppModelCacheDir,
   resolveLlamaCppModelSource,
   resolveLlamaCppPresetPath,
@@ -63,7 +63,7 @@ export type ManagedLlamaServer = {
   baseUrl: string;
   healthUrl: string;
   args: string[];
-  embeddingModelId: string;
+  embeddingModelId?: string;
 };
 
 const modelPromises = new Map<string, Promise<string>>();
@@ -104,21 +104,6 @@ function parseHuggingFaceSource(source: string) {
     revision: revisionPart || "main",
     tag: tagParts.length > 0 ? tagParts.join(":") : undefined,
   };
-}
-
-function huggingFaceCacheFile(
-  parsed: ReturnType<typeof parseHuggingFaceSource>,
-  file: string,
-): string {
-  return `hf_${[
-    parsed.user,
-    parsed.repository,
-    parsed.revision === "main" ? "" : parsed.revision,
-    ...file.split("/"),
-  ]
-    .filter(Boolean)
-    .join("_")
-    .replace(/[^a-z\d._-]+/giu, "_")}`;
 }
 
 async function resolveHuggingFaceArtifact(
@@ -201,6 +186,21 @@ async function resolveHuggingFaceArtifact(
   return { fileName: huggingFaceCacheFile(parsed, file), url, expectedSize, expectedSha256 };
 }
 
+function huggingFaceCacheFile(
+  parsed: ReturnType<typeof parseHuggingFaceSource>,
+  file: string,
+): string {
+  return `hf_${[
+    parsed.user,
+    parsed.repository,
+    parsed.revision === "main" ? "" : parsed.revision,
+    ...file.split("/"),
+  ]
+    .filter(Boolean)
+    .join("_")
+    .replace(/[^a-z\d._-]+/giu, "_")}`;
+}
+
 function defaultArtifact(source: string): ModelArtifact | undefined {
   const recipe = resolveLlamaCppCatalogArtifact(source) ?? resolveLlamaCppMediaArtifact(source);
   if (recipe) {
@@ -277,72 +277,30 @@ async function resolveCachedModelArtifact(
   return artifact;
 }
 
-/** Resolve router destinations without downloading an unused agent's GGUF. */
-export async function resolveLlamaCppEmbeddingFiles(
-  sources: readonly string[],
-  modelCacheDir: string,
-  requested?: string,
-  signal?: AbortSignal,
-) {
-  const cacheDir = path.resolve(modelCacheDir);
-  const files = await Promise.all(
-    [...new Set([...sources, ...(requested ? [requested] : [])])].map(async (source) => {
-      const file = {
-        source,
-        cacheDir,
-        path: resolveLocalLlamaCppModelPath(source, cacheDir),
-        customDownload: false,
-      };
-      if (file.path !== undefined) {
-        return file;
-      }
-      const known = defaultArtifact(source);
-      file.customDownload = !known;
-      let name = (known ?? resolvedModelArtifacts.get(`${cacheDir}\0${source}`))?.fileName;
-      try {
-        if (!name && /^(?:hf|huggingface):/iu.test(source)) {
-          const hf = parseHuggingFaceSource(source);
-          if (hf.file) {
-            name = huggingFaceCacheFile(hf, hf.file);
-          } else if (requested && requested !== source) {
-            // Don't contact the Hub for another agent's tag during a local search.
-            return file;
-          }
-        }
-        name ??= (await resolveCachedModelArtifact(source, cacheDir, signal)).fileName;
-        file.path = path.resolve(cacheDir, name);
-      } catch (error) {
-        if (source === requested || !requested || signal?.aborted) {
-          throw error;
-        }
-      }
-      return file;
-    }),
-  );
-  const counts = new Map<string, number>();
-  for (const file of files) {
-    if (file.path) {
-      counts.set(file.path, (counts.get(file.path) ?? 0) + 1);
-    }
+function localModelPath(source: string, cacheDir: string) {
+  const file = resolveHomePath(source);
+  if (/^(?:hf|huggingface|https):/iu.test(file)) {
+    return undefined;
   }
-  for (const file of files) {
-    if (!file.customDownload || !file.path) {
-      continue;
-    }
-    // Different downloads can have the same basename. Once disambiguated, reuse that
-    // verified location even when the other selection disappears from the configuration.
-    const dir = path.join(
-      cacheDir,
-      "embeddings",
-      createHash("sha256").update(file.source).digest("hex"),
-    );
-    const candidate = path.join(dir, path.basename(file.path));
-    if ((counts.get(file.path) ?? 0) > 1 || (await pathEntryExists(candidate))) {
-      file.cacheDir = dir;
-      file.path = candidate;
-    }
+  return path.isAbsolute(file) ? file : path.resolve(cacheDir, file);
+}
+
+// Determine possible collisions locally. A Hub tag without a filename can resolve to
+// a different cache entry; never make a sibling's memory search fetch its metadata.
+function embeddingCachePath(source: string, cacheDir: string): string | undefined {
+  const local = localModelPath(source, cacheDir);
+  if (local !== undefined) {
+    return local;
   }
-  return files;
+  const known = defaultArtifact(source);
+  if (known) {
+    return path.join(cacheDir, known.fileName);
+  }
+  if (/^https:/iu.test(source)) {
+    return path.join(cacheDir, path.basename(decodeURIComponent(new URL(source).pathname)));
+  }
+  const hf = parseHuggingFaceSource(source);
+  return hf.file ? path.join(cacheDir, huggingFaceCacheFile(hf, hf.file)) : undefined;
 }
 
 export async function resolveLlamaCppModelDownloadSize(
@@ -382,17 +340,40 @@ export async function ensureLlamaCppModel(params: {
   source: string;
   cacheDir: string;
   download: boolean;
+  embeddingSources?: readonly string[];
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 }): Promise<string> {
   params.signal?.throwIfAborted();
-  const localPath = resolveLocalLlamaCppModelPath(params.source, params.cacheDir);
+  const localPath = localModelPath(params.source, params.cacheDir);
   if (localPath !== undefined) {
     await assertGguf(localPath);
     return localPath;
   }
   const artifact = await resolveCachedModelArtifact(params.source, params.cacheDir, params.signal);
-  const destination = path.join(params.cacheDir, artifact.fileName);
+  let destination = path.resolve(params.cacheDir, artifact.fileName);
+  if (params.embeddingSources && !defaultArtifact(params.source)) {
+    const dir = path.join(
+      params.cacheDir,
+      "embeddings",
+      createHash("sha256").update(params.source).digest("hex"),
+    );
+    const distinct = params.embeddingSources.some((source) => {
+      if (source === params.source) {
+        return false;
+      }
+      try {
+        const other = embeddingCachePath(source, path.resolve(params.cacheDir));
+        return !other || other === destination;
+      } catch {
+        // An invalid sibling cannot safely establish unique ownership of this basename.
+        return true;
+      }
+    });
+    if (distinct || (await pathEntryExists(dir))) {
+      destination = path.resolve(dir, artifact.fileName);
+    }
+  }
   let load = modelPromises.get(destination);
   if (!load) {
     const shared = (async () => {
@@ -450,7 +431,6 @@ export async function ensureLlamaCppModel(params: {
 }
 
 async function writePreset(presetPath: string, contents: string): Promise<void> {
-  await fsp.mkdir(path.dirname(presetPath), { recursive: true });
   const temporary = `${presetPath}.tmp-${randomUUID()}`;
   try {
     await fsp.writeFile(temporary, contents, { mode: 0o600 });
@@ -464,7 +444,7 @@ async function updatePreset(
   presetPath: string,
   params: LlamaServerPresetOptions & { reconcileOrigin?: string; initialContents?: string },
 ): Promise<string> {
-  return await runPresetTransition(async () => {
+  async function update(locked: boolean): Promise<string> {
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
       if (asOptionalRecord(error)?.code === "ENOENT") {
         return undefined;
@@ -476,6 +456,15 @@ async function updatePreset(
       params,
     );
     if (next !== existing) {
+      if (!locked) {
+        // Only writers need a sidecar: reread under the lock to retain routes added by another process.
+        await fsp.mkdir(path.dirname(presetPath), { recursive: true });
+        const lock = {
+          stale: 30_000,
+          retries: { retries: 30, factor: 1.5, minTimeout: 10, maxTimeout: 100 },
+        };
+        return withFileLock(presetPath, lock, () => update(true));
+      }
       await writePreset(presetPath, next);
     }
     if (params.reconcileOrigin) {
@@ -483,7 +472,8 @@ async function updatePreset(
       presetState.desiredRevisions.set(params.reconcileOrigin, `${presetPath}\0${next}`);
     }
     return embeddingModelId;
-  });
+  }
+  return runPresetTransition(() => update(false));
 }
 
 export async function reconcileManagedLlamaServer(params: {
@@ -539,7 +529,6 @@ export async function prepareManagedLlamaServer(params: {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
-  configuredEmbeddingModelPaths?: ReadonlyArray<string | undefined>;
   defaultEmbeddingModelPath?: string;
   port?: number;
   reconcileBaseUrl?: string;
@@ -643,11 +632,7 @@ export async function prepareManagedLlamaServer(params: {
       presetState.desiredRevisions.delete(reconcileOrigin);
       presetState.appliedRevisions.delete(reconcileOrigin);
     });
-    return {
-      ...endpoint,
-      args: params.localService.args ?? [],
-      embeddingModelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
-    };
+    return { ...endpoint, args: params.localService.args ?? [] };
   }
   const defaultPreset = configuredPreset
     ? path.resolve(params.localService?.cwd ?? process.cwd(), configuredPreset)
@@ -658,8 +643,7 @@ export async function prepareManagedLlamaServer(params: {
     ? path.join(path.dirname(defaultPreset), `models-${randomUUID()}.ini`)
     : defaultPreset;
   const initialContents =
-    params.isolated &&
-    (params.mediaModels || (params.configuredEmbeddingModelPaths && configuredPreset))
+    params.isolated && (params.mediaModels || (params.embeddingModelPath && configuredPreset))
       ? await fsp.readFile(defaultPreset, "utf8").catch((error: unknown) => {
           if (
             (!params.mediaModels || !configuredPreset) &&
@@ -678,7 +662,6 @@ export async function prepareManagedLlamaServer(params: {
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
-      configuredEmbeddingModelPaths: params.configuredEmbeddingModelPaths,
       preserveEmbeddingBinding: !params.isolated,
       modelCwd: params.localService?.cwd,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,

@@ -56,7 +56,6 @@ import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
-  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
   resolveLegacyLlamaCppModelCacheDir,
 } from "./src/defaults.js";
@@ -77,7 +76,7 @@ beforeEach(() => {
   mocks.ensureModel.mockResolvedValue("/models/model.gguf");
   mocks.ensureRuntime.mockResolvedValue({ command: "/runtime/llama-server" });
   mocks.ensureChat.mockResolvedValue(undefined);
-  mocks.prepareServer.mockResolvedValue({ embeddingModelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID });
+  mocks.prepareServer.mockResolvedValue({});
   mocks.inspectRuntime.mockResolvedValue(runtimeFacts);
   mocks.genericCreate.mockResolvedValue(embeddingResult([0.6, 0.8], [[0.3, 0.4]]));
 });
@@ -270,6 +269,8 @@ describe("llama.cpp provider plugin", () => {
       if (modelPath) {
         fixture.providerConfig.models = [];
       }
+      const route = "openclaw-embedding-second";
+      mocks.prepareServer.mockResolvedValue({ embeddingModelId: route });
       const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
       expectCall(mocks.prepareServer, {
         chatModel: { mode: "preserve" },
@@ -287,6 +288,8 @@ describe("llama.cpp provider plugin", () => {
       const provider = expectDefined(result.provider, "local embedding provider");
       expect(provider.maxInputTokens).toBe(2044);
       await expect(provider.embed("hello")).resolves.toEqual([0.6, 0.8]);
+      expectCall(mocks.genericCreate, { model: route });
+      expectCall(mocks.inspectRuntime, { modelId: route });
       const readFacts = Reflect.get(provider, LOCAL_EMBEDDING_RUNTIME_FACTS);
       expect(readFacts()).toMatchObject(runtimeFacts);
     },
@@ -322,16 +325,6 @@ describe("llama.cpp provider plugin", () => {
         message: expect.stringContaining("reduce or remove memory.search.outputDimensionality"),
       });
     }
-  });
-
-  it("sends the prepared GGUF route to the embedding transport and status probe", async () => {
-    const route = "openclaw-embedding-second";
-    mocks.prepareServer.mockResolvedValue({ embeddingModelId: route });
-    const result = await createEmbedding(fixture.options);
-    await result.provider?.embed("query");
-    expectCall(mocks.genericCreate, { model: route });
-    expectCall(mocks.inspectRuntime, { modelId: route });
-    expect(result.provider?.model).toBe(DEFAULT_MODEL);
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {

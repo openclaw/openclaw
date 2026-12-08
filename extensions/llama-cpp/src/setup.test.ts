@@ -420,7 +420,7 @@ describe("llama.cpp managed setup", () => {
     expectNoDownload();
   });
 
-  it("prepares both configured embedding files after consent", async () => {
+  it("sets up the first embedding model without downloading another agent’s model", async () => {
     vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
     const ctx = authContext(true);
     delete ctx.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
@@ -430,16 +430,18 @@ describe("llama.cpp managed setup", () => {
         beta: { memory: localMemory(OTHER_CUSTOM_EMBEDDING_MODEL) },
       },
     };
-    mocks.ensureModel.mockImplementation(async ({ source }) =>
-      path.join(tempRoot, path.basename(source)),
+    const result = await runLlamaCppSetup(ctx);
+    expectConfirmation(ctx, "other agents’ models download on first use");
+    const agents = result.configPatch?.agents ?? ctx.config.agents;
+    expect(agents?.entries?.beta?.memory?.search?.local?.modelPath).toBe(
+      OTHER_CUSTOM_EMBEDDING_MODEL,
     );
-    await runLlamaCppSetup(ctx);
-    expectConfirmation(ctx, "2 configured local embedding models");
-    expectPrepared({
-      configuredEmbeddingModelPaths: [CUSTOM_EMBEDDING_MODEL, OTHER_CUSTOM_EMBEDDING_MODEL].map(
-        (source) => path.join(tempRoot, path.basename(source)),
-      ),
-    });
+    expect(mocks.ensureModel).toHaveBeenCalledWith(
+      expect.objectContaining({ source: CUSTOM_EMBEDDING_MODEL, download: true }),
+    );
+    expect(mocks.ensureModel).not.toHaveBeenCalledWith(
+      expect.objectContaining({ source: OTHER_CUSTOM_EMBEDDING_MODEL }),
+    );
   });
 
   it("does not replace an external llama.cpp provider used as an agent primary", async () => {
