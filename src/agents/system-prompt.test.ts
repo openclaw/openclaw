@@ -142,6 +142,12 @@ describe("buildAgentSystemPrompt", () => {
     ],
     ["adds reasoning tag hint when enabled", { reasoningTagHint: true }, ["## Reasoning Format"]],
     [
+      "lists supported Canvas actions",
+      { toolNames: ["canvas"] },
+      ["- canvas: Present/hide/navigate Canvas"],
+      ["eval/snapshot"],
+    ],
+    [
       "includes docs guidance when docsPath is provided",
       {
         docsPath: "/tmp/openclaw/docs",
