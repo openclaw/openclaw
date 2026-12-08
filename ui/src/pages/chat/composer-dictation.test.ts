@@ -855,6 +855,7 @@ describe("ComposerDictationOwner", () => {
       await waitForFast(() =>
         expect(onCommit).toHaveBeenCalledExactlyOnceWith("Keep the opening word", true),
       );
+      expect(listeners.size).toBe(0);
     },
   );
 

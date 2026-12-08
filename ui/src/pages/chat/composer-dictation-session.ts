@@ -290,6 +290,9 @@ export class ComposerDictationSession {
     ) {
       throw new Error(t("chat.composer.dictationAudioUnsupported"));
     }
+    if (this.stopped) {
+      return;
+    }
     // Listen before awaiting the permission prompt: a provider failure while it is
     // open must stop startup instead of capturing against a removed session.
     this.unsubscribe = this.client.addEventListener((frame) => {
