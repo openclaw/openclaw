@@ -116,6 +116,58 @@ async function runHistoryMessage(event: SlackMessageEvent) {
 }
 
 describe("Slack native history sender policy through monitor dispatch", () => {
+  it.each(["", "Please review this forwarded message."])(
+    "delivers forwarded root text on the first mentioned reply with note %j",
+    async (note) => {
+      historyConfig();
+      const threadTs = "1796643000.000001";
+      const quote = "The launch phrase is copper meadow 829.";
+      const richNote = `${note} Additional context is available in this richer forwarding note.`;
+      getSlackClient().conversations.replies.mockResolvedValue({
+        messages: [
+          {
+            user: "U1",
+            text: note,
+            ts: threadTs,
+            blocks: note
+              ? [
+                  {
+                    type: "rich_text",
+                    elements: [
+                      {
+                        type: "rich_text_section",
+                        elements: [{ type: "text", text: richNote }],
+                      },
+                    ],
+                  },
+                ]
+              : undefined,
+            attachments: [{ is_share: true, text: quote }],
+          },
+        ],
+        response_metadata: { next_cursor: "" },
+      });
+      const captured = captureReplyContexts<{
+        ThreadStarterBody?: string;
+        ThreadHistoryBody?: string;
+      }>();
+      await runHistoryMessage(
+        makeSlackMessageEvent({
+          text: "<@bot-user> what was the launch phrase?",
+          ts: "1796643002.000001",
+          thread_ts: threadTs,
+        }),
+      );
+      expect(captured).toHaveLength(1);
+      for (const body of [captured[0]?.ThreadStarterBody, captured[0]?.ThreadHistoryBody]) {
+        expect(body).toContain(quote);
+        if (note) {
+          expect(body).toContain(richNote);
+        }
+      }
+    },
+  );
+
   it("delivers forwarded root media on the first mentioned reply", async () => {
     historyConfig();
     const threadTs = "1796642000.000001";
