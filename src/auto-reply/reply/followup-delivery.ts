@@ -72,7 +72,10 @@ import {
 } from "./stalled-turn-recovery.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 import { createTypingSignaler } from "./typing-mode.js";
-import { buildWaitingStatusPayload } from "./waiting-status.js";
+import {
+  attachWaitingStatusProgressContinuation,
+  buildWaitingStatusPayload,
+} from "./waiting-status.js";
 
 /** Resolves one final queued delivery action without performing transport I/O. */
 export async function resolveFollowupDeliveryDecision(params: {
@@ -335,6 +338,15 @@ export async function resolveFollowupDeliveryDecision(params: {
   const waitingStatusPayload = terminalRunFailed
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
+  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
+    // The queued counterpart of prepareWaitingStatusContinuation: the waiting reply
+    // carries its children's progress continuation to the channel or batch owner.
+    await attachWaitingStatusProgressContinuation({
+      payload: waitingStatusPayload,
+      acceptedSessionSpawns: result.acceptedSessionSpawns,
+      operation: turn.operation,
+    });
+  }
   const fallbackPayload = terminalRunFailed
     ? accounting.terminalFailurePayload &&
       isInteractive &&

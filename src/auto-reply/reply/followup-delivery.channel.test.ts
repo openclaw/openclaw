@@ -13,7 +13,12 @@ import type { ReplyPayload } from "../types.js";
 import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import { createDefaults, createTurn as createBaseTurn } from "./followup-delivery.test-helpers.js";
+import {
+  createAccounting,
+  createDefaults,
+  createSettledExecution,
+  createTurn as createBaseTurn,
+} from "./followup-delivery.test-helpers.js";
 import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 
 const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: ChannelPlugin }>({
@@ -24,11 +29,18 @@ const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: C
 const channelState = vi.hoisted(() => ({
   outcomes: [] as Array<"delivered" | "failed" | "held" | "ambiguous">,
   deliver: vi.fn(),
+  adoptSubagentProgressDraft: vi.fn((..._args: unknown[]) => true),
 }));
 
 // mock-isolation: channel custody tests provide the follow-up route without loading model or auth plans.
 vi.mock("../../agents/runtime-plan/build.js", () => ({
   buildAgentRuntimeDeliveryPlan: () => ({ resolveFollowupRoute: () => undefined }),
+}));
+
+// The yielding turn's children own its progress draft; the registry is not under test here.
+vi.mock("../../agents/subagents/registry/subagent-progress-draft.js", () => ({
+  adoptSubagentProgressDraft: (...args: unknown[]) =>
+    channelState.adoptSubagentProgressDraft(...args),
 }));
 
 vi.mock("../../infra/outbound/deliver.js", () => ({
@@ -311,6 +323,61 @@ describe("follow-up delivery channel boundary", () => {
 
     expect(adoptQueuedFollowupProgressDraft).not.toHaveBeenCalled();
     expect(channelState.deliver).toHaveBeenCalledOnce();
+  });
+
+  it("offers a queued yield's waiting reply, with its children's progress draft, to the channel", async () => {
+    const spawns = [
+      {
+        runId: "child-a",
+        childSessionKey: "agent:main:subagent:a",
+        expectsCompletionMessage: true,
+      },
+      {
+        runId: "child-b",
+        childSessionKey: "agent:main:subagent:b",
+        expectsCompletionMessage: true,
+      },
+    ];
+    const turn = createBaseTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "slack";
+    turn.queued.run.terminalReplyExpectation = "required";
+    const execution = createSettledExecution();
+    Object.assign(execution.outcome.result, {
+      acceptedSessionSpawns: spawns,
+      meta: {
+        durationMs: 0,
+        yielded: true,
+        yieldAcknowledgment: "Two helpers are running; I will report back.",
+      },
+    });
+    const draft = { push: () => {}, retire: () => {} };
+    const adoptQueuedFollowupProgressDraft = vi.fn(
+      async (_payload: ReplyPayload, adopt: ProgressContinuationCapability["adopt"]) =>
+        adopt(draft),
+    );
+    channelState.adoptSubagentProgressDraft.mockClear();
+    const defaults = createDefaults(vi.fn(async () => {}));
+
+    const decision = await resolveFollowupDeliveryDecision({
+      turn,
+      execution,
+      accounting: createAccounting(),
+    });
+    expect(decision).toMatchObject({
+      kind: "deliver",
+      payloads: [{ text: "Two helpers are running; I will report back." }],
+    });
+    await deliverFollowupDecision({
+      decision,
+      turn,
+      defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+      runId: "run-1",
+      runFollowup: vi.fn(async () => {}),
+    });
+
+    expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledOnce();
+    expect(channelState.adoptSubagentProgressDraft).toHaveBeenCalledExactlyOnceWith(spawns, draft);
+    expect(channelState.deliver).not.toHaveBeenCalled();
   });
 
   it.each(["a2a", "slack"])(
