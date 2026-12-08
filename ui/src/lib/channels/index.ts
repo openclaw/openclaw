@@ -280,10 +280,11 @@ export function createChannelCapability(gateway: {
       await loadChannelPairing({ duringMutation: true });
       return isCurrent() ? { result } : null;
     } catch (error) {
-      if (!isCurrent()) {
-        return null;
+      if (isCurrent()) {
+        state.pairingError = formatUiError(error);
       }
-      state.pairingError = formatUiError(error);
+      // The caller owns the prompt lifetime. A connection loss retires state writes,
+      // not the result needed to tell the current prompt that the action is unconfirmed.
       throw error;
     } finally {
       if (isCurrent()) {
