@@ -78,6 +78,7 @@ const lifecycle = () => ({
 });
 
 let useRealDebouncer = false;
+let realDebouncer: ReturnType<DebouncerFactory>["debouncer"] | undefined;
 const enqueueMock = vi.fn(async (_entry: Record<string, unknown>) => {});
 const flushKeyMock = vi.fn(async (_key: string) => {});
 type DebouncerFactory =
@@ -113,7 +114,9 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
     ) => {
       onFlushCallbacks.push(params.onFlush);
       if (useRealDebouncer) {
-        return actual.createChannelInboundDebouncer(params);
+        const result = actual.createChannelInboundDebouncer(params);
+        realDebouncer = result.debouncer;
+        return result;
       }
       return {
         debounceMs: 10,
@@ -161,6 +164,7 @@ function createContext(overrides?: HandlerOverrides) {
     accountId: "default",
     app: { client: {} },
     runtime: {},
+    isSlackAgentView: async () => false,
     rememberSlackChannelType: (
       channel: string | null | undefined,
       channelType: string | null | undefined,
@@ -173,6 +177,7 @@ function createContext(overrides?: HandlerOverrides) {
 describe("createSlackMessageHandler", () => {
   beforeEach(() => {
     useRealDebouncer = false;
+    realDebouncer = undefined;
     clearRuntimeConfigSnapshot();
     enqueueMock.mockClear();
     flushKeyMock.mockClear();
@@ -250,6 +255,51 @@ describe("createSlackMessageHandler", () => {
     await handled;
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { scenario: "ordinary DMs", channel: "D12345678", agentView: false, followup: false },
+    { scenario: "Agent View roots", channel: "D12345679", agentView: true, followup: false },
+    { scenario: "Agent View followups", channel: "D12345680", agentView: true, followup: true },
+  ])(
+    "preserves conversation boundaries for $scenario",
+    async ({ channel, agentView, followup }) => {
+      useRealDebouncer = true;
+      const ctx = createContext({ cfg: debouncedConfig });
+      ctx.isSlackAgentView = async () => agentView;
+      const handler = testHandler({ ctx });
+      const dm = {
+        channel,
+        channel_type: "im" as const,
+        ...(followup ? { thread_ts: "800.000", parent_user_id: "U111" } : {}),
+      };
+
+      vi.useFakeTimers();
+      try {
+        await handler(makeMessage("800.001", "first", dm));
+        await handler(makeMessage("800.002", "second", dm));
+        await vi.advanceTimersByTimeAsync(10);
+        await realDebouncer!.drain();
+
+        if (agentView && !followup) {
+          expect(
+            prepareMock.mock.calls.map(([params]) => [params?.message.ts, params?.message.text]),
+          ).toEqual([
+            ["800.001", "first"],
+            ["800.002", "second"],
+          ]);
+          expect(dispatchMock).toHaveBeenCalledTimes(2);
+        } else {
+          expectPrepared(
+            { text: "first\nsecond", ...dm },
+            { sourceMessageIds: ["800.001", "800.002"] },
+          );
+          expect(dispatchMock).toHaveBeenCalledOnce();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });
