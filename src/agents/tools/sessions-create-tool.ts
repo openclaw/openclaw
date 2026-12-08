@@ -49,11 +49,6 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         | { parentSessionKey: string; parentSessionId: string; messageId: string }
         | undefined;
       if (parentMessageId) {
-        if (opts?.senderIsOwner !== true) {
-          throw new ToolInputError(
-            "Opening a channel-root session requires an authenticated owner request.",
-          );
-        }
         const runId = opts?.requesterTurnRunId?.trim();
         const sessionKey = opts?.agentSessionKey?.trim();
         const token = opts?.messageActionTurnCapability?.trim();

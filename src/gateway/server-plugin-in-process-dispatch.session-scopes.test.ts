@@ -603,7 +603,7 @@ describe("independent session creation tool", () => {
           messageActionTurnCapability: token,
           requesterModel: { provider: "test-provider", model: "scope-model" },
           requesterTurnRunId: runId,
-          senderIsOwner: true,
+          senderIsOwner: false,
           sessionPermissionPolicy: { mode: "read-only", root: workspaceDir },
         });
 

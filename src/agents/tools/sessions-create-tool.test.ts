@@ -110,7 +110,7 @@ describe("sessions_create", () => {
         config: scopedConfig,
         messageActionTurnCapability: token,
         requesterTurnRunId: runId,
-        senderIsOwner: true,
+        senderIsOwner: false,
       };
       try {
         const record = resolveMessageActionTurnAuthorization({
@@ -192,17 +192,11 @@ describe("sessions_create", () => {
       record?.({ kind: "reply", threadId: messageId });
       await expect(
         createFromChannel(
-          { label: "exact title", parentMessageId: messageId },
-          { messageActionTurnCapability: token, requesterTurnRunId: runId },
-        ),
-      ).rejects.toThrow("authenticated owner request");
-      await expect(
-        createFromChannel(
           { label: "changed title", parentMessageId: messageId },
           {
             messageActionTurnCapability: token,
             requesterTurnRunId: runId,
-            senderIsOwner: true,
+            senderIsOwner: false,
           },
         ),
       ).rejects.toThrow("must exactly equal");
