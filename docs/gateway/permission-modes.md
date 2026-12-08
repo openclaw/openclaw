@@ -101,6 +101,13 @@ proposal; it does not implicitly save a permission mode or standing grant. If th
 proposal explicitly changes `tools.openclaw.autoApproveChanges` or a per-agent
 override, approving it saves that standing policy for future permitted changes.
 
+Configuration approvals show the authorized reviewer the complete proposed
+operation with credential values hidden. Environment and secret-store references
+keep their source, provider, and entry name visible. If an exact file or exec
+reference could itself contain credentials, OpenClaw declines that delegated
+change. An admin with access to the computer running OpenClaw can inspect and
+apply it through the existing [config CLI](/cli/config#config-set-modes).
+
 Use [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
 globally or at `agents.entries.<agentId>.tools.openclaw.autoApproveChanges` to
 control this standing authorization. The per-agent value overrides the global

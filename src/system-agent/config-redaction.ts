@@ -13,22 +13,31 @@ import {
   collectPluginSchemaMetadataCore,
 } from "../config/channel-config-metadata.js";
 import { resolveChannelSchemaSelection } from "../config/channel-schema-selection.js";
+import { redactSensitiveArgv } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL, redactConfigObject } from "../config/redact-snapshot.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   buildConfigSchemaCore,
   classifyConfigSchemaPathSegment,
+  lookupConfigSchema,
   type ConfigSchemaResponse,
 } from "../config/schema.js";
 import { findWildcardHintMatch } from "../config/schema.shared.js";
 import { isSensitiveConfigPath } from "../config/sensitive-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { parseEnvTemplateSecretRef } from "../config/types.secrets.js";
 import { ChannelsSchema } from "../config/zod-schema.channels-config.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
+import {
+  isSecretRef,
+  isValidSecretRef,
+  SINGLE_VALUE_FILE_REF_ID,
+} from "../secrets/ref-contract.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import { mapNestedStrings } from "../shared/map-nested-strings.js";
+import type { SystemAgentOperation } from "./operation-types.js";
 
 type SystemAgentConfigRedactionSource = {
   config?: OpenClawConfig;
@@ -320,6 +329,127 @@ export function isSystemAgentSensitiveConfigValue(path: string, value: unknown):
   );
 }
 
+function configReviewHintPath(
+  path: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): string {
+  const result: string[] = [];
+  for (const [index, segment] of path.entries()) {
+    const kind = classifyConfigSchemaPathSegment(metadata.schema, path.slice(0, index), segment);
+    const parent = lookupConfigSchema(metadata.schema, result.join(".") || ".")?.schema;
+    const pureRecord =
+      parent &&
+      (!isRecord(parent.properties) || Object.keys(parent.properties).length === 0) &&
+      isRecord(parent.additionalProperties) &&
+      Object.keys(parent.additionalProperties).length > 0;
+    const namedOwner =
+      isSchemaDynamicSegment(path, index, metadata) &&
+      metadata.wildcardHintPaths.some(
+        (hint) =>
+          hint[index] === "*" &&
+          hint.slice(index + 1).some((part) => part !== "*") &&
+          hint.slice(0, index).every((part, at) => part === "*" || part === path[at]),
+      );
+    result.push(
+      kind === "array-index" || (kind === "record-key" && pureRecord) || namedOwner ? "*" : segment,
+    );
+  }
+  return result.join(".");
+}
+
+export function describeSystemAgentConfigApproval(
+  operation: SystemAgentOperation,
+): { description: string } | { unavailable: true } | undefined {
+  if (operation.kind !== "config-set" && operation.kind !== "config-set-ref") {
+    return undefined;
+  }
+  const metadata = resolveSystemAgentConfigRedactionMetadata();
+  let unavailable = false;
+  const project = (parts: string[], value: unknown, inheritedSensitive = false): unknown => {
+    if (isUnknownDynamicOwnerPath(parts, metadata)) {
+      unavailable = true;
+      return "<redacted>";
+    }
+    if (isSecretRef(value)) {
+      if (
+        !isValidSecretRef(value) ||
+        (value.source !== "env" &&
+          value.source !== "store" &&
+          !(value.source === "file" && value.id === SINGLE_VALUE_FILE_REF_ID))
+      ) {
+        unavailable = true;
+        return "<redacted>";
+      }
+      return value;
+    }
+    const hint = resolveConfigUiHint(
+      parts,
+      metadata.uiHints,
+      true,
+      (entry) => entry.sensitive !== undefined,
+    );
+    const canonicalPath = configReviewHintPath(parts, metadata);
+    const sensitive =
+      inheritedSensitive || hint?.sensitive === true || isSensitiveConfigPath(canonicalPath);
+    if (typeof value === "string" && parseEnvTemplateSecretRef(value)) {
+      return value;
+    }
+    if (Array.isArray(value)) {
+      const entries =
+        canonicalPath === "mcp.servers.*.args" && value.every((entry) => typeof entry === "string")
+          ? redactSensitiveArgv(value, "<redacted>")
+          : value;
+      return entries.map((entry, index) => project([...parts, String(index)], entry, sensitive));
+    }
+    if (isRecord(value)) {
+      return Object.fromEntries(
+        Object.entries(value).map(([key, entry]) => [
+          key,
+          project([...parts, key], entry, sensitive),
+        ]),
+      );
+    }
+    if (sensitive) {
+      return "<redacted>";
+    }
+    return typeof value === "string" &&
+      (hasSensitiveUrlHintTag(resolveConfigUiHint(parts, metadata.uiHints)) ||
+        isSensitiveUrlConfigPath(canonicalPath))
+      ? redactSensitiveUrlLikeString(value)
+      : value;
+  };
+  let parts: string[];
+  try {
+    parts = parseConfigSetPath(operation.path);
+  } catch {
+    return { unavailable: true };
+  }
+  if (isSystemAgentSensitiveConfigPathEmbedding(operation.path)) {
+    return { unavailable: true };
+  }
+  const value =
+    operation.kind === "config-set"
+      ? parseConfigSetValue(operation.value, false)
+      : {
+          source: operation.secret === undefined ? operation.source : "store",
+          provider: operation.provider ?? "default",
+          id: operation.id,
+        };
+  const projected = project(parts, value);
+  if (unavailable) {
+    return { unavailable: true };
+  }
+  if (operation.kind === "config-set-ref" && operation.secret !== undefined) {
+    const provider = operation.provider
+      ? `store provider ${JSON.stringify(operation.provider)}`
+      : "the existing or default store provider";
+    return {
+      description: `save the provided secret as a new entry based on ${JSON.stringify(operation.id)} using ${provider}, then set config ${operation.path} to the new SecretRef`,
+    };
+  }
+  return { description: `set config ${operation.path} to ${JSON.stringify(projected)}` };
+}
+
 function classifyConfigPath(
   path: string[],
   metadata: SystemAgentConfigRedactionMetadata,
@@ -351,9 +481,14 @@ function hasSensitiveSegmentPrefix(
   if (segment === undefined) {
     return false;
   }
+  const parentPath = hintsOnly
+    ? parsedPath.slice(0, index).join(".")
+    : configReviewHintPath(parsedPath.slice(0, index), metadata);
   for (let end = 1; end < segment.length; end += 1) {
     const prefixPath = [...parsedPath.slice(0, index), segment.slice(0, end)];
-    const canonicalPath = prefixPath.join(".");
+    const canonicalPath = parentPath
+      ? `${parentPath}.${segment.slice(0, end)}`
+      : segment.slice(0, end);
     if (
       (!hintsOnly &&
         (isSensitiveConfigPath(canonicalPath) || isSensitiveUrlConfigPath(canonicalPath))) ||
