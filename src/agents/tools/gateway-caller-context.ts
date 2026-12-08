@@ -59,6 +59,7 @@ import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js"
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
 type GatewayToolCallerIdentity = {
+  readOnly?: boolean;
   /** Exact direct-turn owner captured before private harness state is projected away. */
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
@@ -545,6 +546,7 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      readOnly: inheritedOwner?.readOnly === true || identity.readOnly === true ? true : undefined,
       sessionEventModel: inheritedValue("sessionEventModel"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
@@ -667,6 +669,7 @@ export function createGatewayToolCallerWrapper(
       ? {
           agentId,
           sessionKey: source.agentSessionKey.trim(),
+          readOnly: source.fsPolicy?.readOnly,
           gatewayUiCommandTarget: source.gatewayUiCommandTarget,
           turnSourceChannel: source.agentChannel,
           turnSourceTo: source.currentMessagingTarget ?? source.currentChannelId ?? source.agentTo,

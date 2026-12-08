@@ -67,6 +67,7 @@ export type SkillWorkshopToolOptions = {
   agentId: string;
   sessionKey?: string;
   runId?: string;
+  readOnly?: boolean;
   /**
    * Background review of this originating session: edits of existing skills require a prior
    * view, archive needs a why, and change rows credit the review to that conversation.
@@ -110,6 +111,11 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       assertLive: () => {
         signal?.throwIfAborted();
         options.assertInvocationCurrent?.();
+        if (options.readOnly) {
+          throw new WorkshopWriteError(
+            "This run is read-only. Present the proposed skill change in your reply for later authorized application.",
+          );
+        }
         // The operator may switch the learning mode mid-review.
         const mode = resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode;
         if (options.reviewOf && mode === "off") {
@@ -124,7 +130,10 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         }
       },
     };
-    const runMutation = <T>(run: () => Promise<T>) => run();
+    const runMutation = <T>(run: () => Promise<T>) => {
+      ctx.assertLive?.();
+      return run();
+    };
     if (action === "list") {
       const [skills, archive] = await Promise.all([
         listWorkshopSkills(options.config, options.agentId),

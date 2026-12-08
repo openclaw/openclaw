@@ -102,7 +102,7 @@ describe("resolveOpenClawToolsFsPolicy", () => {
         ...policy({ fs: { workspaceOnly: false } }),
         sessionPermissionPolicy: { mode: "workspace", root: "/work/root" },
       }),
-    ).toEqual({ workspaceOnly: true, root: "/work/root" });
+    ).toEqual({ workspaceOnly: true, readOnly: false, root: "/work/root" });
     expect(
       resolveOpenClawToolsFsPolicy({
         ...policy({ fs: { workspaceOnly: true } }),
@@ -117,9 +117,32 @@ describe("resolveOpenClawToolsFsPolicy", () => {
         ...policy({ fs: { workspaceOnly: true } }),
         attachmentReadRoot: "/state/attachments/child",
       }),
-    ).toEqual({ workspaceOnly: true, readOnlyRoots: ["/state/attachments/child"] });
+    ).toEqual({
+      workspaceOnly: true,
+      readOnly: false,
+      readOnlyRoots: ["/state/attachments/child"],
+    });
     expect(
       resolveOpenClawToolsFsPolicy({ cfg: {}, agentId: "main", attachmentReadRoot: "/x" }),
     ).toBeUndefined();
+  });
+
+  it("retains read-only session and participant restrictions", () => {
+    expect(
+      resolveOpenClawToolsFsPolicy({
+        sessionPermissionPolicy: { mode: "read-only", root: "/workspace" },
+      }),
+    ).toMatchObject({ readOnly: true, workspaceOnly: true });
+    expect(
+      resolveOpenClawToolsFsPolicy({
+        sessionPermissionPolicy: { mode: "full", sourceMode: "full", root: "/workspace" },
+        participationCeiling: {
+          kind: "send",
+          profileId: "participant",
+          sessionKey: "agent:main:shared",
+          permission: "read-only",
+        },
+      }),
+    ).toMatchObject({ readOnly: true, workspaceOnly: true });
   });
 });

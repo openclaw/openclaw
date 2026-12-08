@@ -50,6 +50,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   assertMemoryAudienceCurrent?: () => void;
   /** Whether this turn's tool/runtime surface is sandboxed. */
   sandboxed?: boolean;
+  readOnly?: boolean;
   workspaceDir?: string;
   /** Absolute source of the root memory note admitted to this prompt. */
   workspaceMemoryPath?: string;

@@ -82,6 +82,7 @@ import {
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { isAgentRunDirectAbortReason } from "./run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -286,6 +287,12 @@ async function runPreparedCliAgentOwned(
   });
   const hookContext = {
     runId: params.runId,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: params.sessionEntry?.permissionMode
+        ? { mode: params.sessionEntry.permissionMode }
+        : undefined,
+      participationCeiling: readRunOperatorAuthority(context.params)?.participationCeiling,
+    }),
     jobId: params.jobId,
     agentId: params.agentId,
     sessionKey: params.sessionKey,

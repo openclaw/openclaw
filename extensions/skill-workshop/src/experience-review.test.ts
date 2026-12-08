@@ -11,6 +11,7 @@ import { setWorkshopRuntime } from "./runtime.js";
 const mocks = vi.hoisted(() => ({
   listWorkshopChanges: vi.fn(),
   postWorkshopChangeNotice: vi.fn(async () => {}),
+  postWorkshopProposalNotice: vi.fn(async () => {}),
 }));
 vi.mock("openclaw/plugin-sdk/skill-workshop-host-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/skill-workshop-host-runtime")>()),
@@ -19,6 +20,7 @@ vi.mock("openclaw/plugin-sdk/skill-workshop-host-runtime", async (importOriginal
 vi.mock("./review-outcome.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./review-outcome.js")>()),
   postWorkshopChangeNotice: mocks.postWorkshopChangeNotice,
+  postWorkshopProposalNotice: mocks.postWorkshopProposalNotice,
 }));
 
 type ForkParams = Parameters<PluginRuntime["subagent"]["runForkedTurn"]>[0];
@@ -60,6 +62,7 @@ beforeEach(() => {
   outcome = { runId: "", ok: true, source: { sessionId: "session-1", lifecycleRevision: "rev-2" } };
   mocks.listWorkshopChanges.mockReset().mockResolvedValue([]);
   mocks.postWorkshopChangeNotice.mockReset().mockResolvedValue(undefined);
+  mocks.postWorkshopProposalNotice.mockReset().mockResolvedValue(undefined);
   setWorkshopRuntime({
     config: { current: () => config },
     agent: { resolveAgentTimeoutMs: () => 600_000 },
@@ -90,6 +93,22 @@ it("forks the finished turn with only skill_workshop and the agent's run timeout
     timeoutMs: 600_000,
   });
   expect(forks[0]?.runId).toMatch(/^skill-workshop-review:/);
+});
+
+it("carries the finished turn's restriction to the fork owner", async () => {
+  outcome = {
+    runId: "",
+    ok: true,
+    source: { sessionId: "session-1", lifecycleRevision: "rev-2" },
+    text: "Check the reconciled balance before closing the account.",
+  };
+  await runSkillExperienceReview({ ...candidate, readOnly: true });
+  expect(forks[0]?.readOnly).toBe(true);
+  expect(mocks.postWorkshopProposalNotice).toHaveBeenCalledWith({
+    generation: { ...generation, lifecycleRevision: "rev-2" },
+    runId: forks[0]?.runId,
+    text: outcome.text,
+  });
 });
 
 it("announces changes committed before the review run failed, to the admitted generation", async () => {

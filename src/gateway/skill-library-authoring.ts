@@ -121,6 +121,20 @@ export async function prepareGatewaySkillAuthoring(
     caller.receiptAuthority();
   };
   const currentAuthority = { ...authority, assertCurrent, namespace: "personal" as const };
+  const assertMutationCurrent = () => {
+    assertCurrent();
+    if (getGatewayToolCallerIdentity()?.readOnly) {
+      throw new SkillLibraryError(
+        "FORBIDDEN",
+        "This run is read-only. Present the proposed skill change in your reply for later authorized application.",
+      );
+    }
+  };
+  const mutationAuthority = {
+    ...currentAuthority,
+    assertCurrent: assertMutationCurrent,
+    assertFileMutationAllowed: assertMutationCurrent,
+  };
   return {
     target: "personal",
     defaultTarget: library.defaultTarget,
@@ -176,6 +190,9 @@ export async function prepareGatewaySkillAuthoring(
     },
     async invoke(input) {
       assertCurrent();
+      if (input.action !== "list" && input.action !== "read") {
+        assertMutationCurrent();
+      }
       if (input.action === "list") {
         return listSkillLibrary(currentAuthority);
       }
@@ -187,7 +204,7 @@ export async function prepareGatewaySkillAuthoring(
           return readSkillLibrary(currentAuthority, input.skillId, input.revision);
         }
         return activateLibrarySelection(
-          { ...options, sessionMutationCommitGuard: assertCurrent },
+          { ...options, sessionMutationCommitGuard: assertMutationCurrent },
           { sessionKey, action: "attach", skillId: input.skillId, revision: input.revision },
         );
       }
@@ -210,7 +227,7 @@ export async function prepareGatewaySkillAuthoring(
             "Creating a skill requires name (the human slug) and complete proposal_content.",
           );
         }
-        return saveSkillLibrary(currentAuthority, {
+        return saveSkillLibrary(mutationAuthority, {
           slug,
           content,
           files: mergeSkillLibrarySupportFiles(
@@ -222,7 +239,7 @@ export async function prepareGatewaySkillAuthoring(
           expectedRevision: input.action === "create" ? null : input.expectedRevision!,
         });
       }
-      return mutateSkillLibrary(currentAuthority, {
+      return mutateSkillLibrary(mutationAuthority, {
         action: input.action,
         skillId: input.skillId!,
         expectedRevision: input.expectedRevision!,

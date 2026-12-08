@@ -85,6 +85,7 @@ const prepareTurn = (owner: SkillLibraryRequestOwner, prepare = async () => {}) 
 async function admitted(
   capability: NonNullable<Awaited<ReturnType<typeof prepareGatewaySkillAuthoring>>>,
   runId = "ordinary-turn",
+  readOnly = false,
 ) {
   const admission = prepareSystemAgentRunAdmission({}, runId, "main", "test");
   const context = await admission.admit("embedded");
@@ -94,6 +95,7 @@ async function admitted(
       {
         agentId: "main",
         sessionKey,
+        readOnly,
         operationalRunInstance: context.operationalRunInstance,
         receiptAuthority: () => true,
       },
@@ -112,6 +114,54 @@ async function admitted(
 }
 
 describe("human personal namespace authority", () => {
+  it("refuses every read-only mutation while preserving reads and direct operator authoring", async () => {
+    const { alice, request } = await setup();
+    const owner = request(alice.id);
+    const direct = libraryAuthority(owner);
+    const saved = await saveSkillLibrary(direct, {
+      slug: "ordinary",
+      content,
+      expectedRevision: null,
+    });
+    using run = await admitted(await authoring(owner), "read-only-turn", true);
+    const before = await readSkillLibrary(direct, saved.entry.skillId);
+    await expect(run.invoke({ action: "list" })).resolves.toMatchObject({
+      entries: [expect.objectContaining({ skillId: saved.entry.skillId })],
+    });
+    await expect(run.invoke({ action: "read", skillId: saved.entry.skillId })).resolves.toEqual(
+      before,
+    );
+    for (const action of [
+      "create",
+      "update",
+      "share",
+      "unshare",
+      "transfer",
+      "activate",
+      "remove",
+      "rollback",
+    ] as const) {
+      await expect(
+        run.invoke({
+          action,
+          skillId: saved.entry.skillId,
+          expectedRevision: saved.entry.revision,
+          revision: saved.entry.revision,
+          slug: "blocked",
+          content: content + "Changed.\n",
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("read-only") });
+    }
+    expect(await readSkillLibrary(direct, saved.entry.skillId)).toEqual(before);
+    expect((await listSkillLibrary(direct)).entries).toHaveLength(1);
+    await saveSkillLibrary(direct, {
+      slug: "operator-created",
+      content,
+      expectedRevision: null,
+    });
+    expect((await listSkillLibrary(direct)).entries).toHaveLength(2);
+  });
+
   it("decides workspace authority once, from the turn grant", async () => {
     const { alice, request } = await setup();
     const owner = request(alice.id);

@@ -34,6 +34,7 @@ function createConfiguredSkillWorkshopTool(ctx: OpenClawPluginToolContext<2>) {
     ...(runId ? { runId } : {}),
     ...(reviewOf ? { reviewOf } : {}),
     assertInvocationCurrent: ctx.assertInvocationCurrent,
+    readOnly: ctx.fsPolicy?.readOnly === true,
   });
 }
 

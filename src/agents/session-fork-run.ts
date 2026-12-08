@@ -73,6 +73,7 @@ type SessionForkRunParams = {
   /** The completed transcript entry the fork reads through. */
   source: TranscriptEntryAnchor;
   prompt: string;
+  readOnly?: boolean;
   /** Tools the fork may execute, as admitted by `prepareSessionFork`; empty for a tool-free fork. */
   tools: readonly string[];
   /** Caller-chosen id, so the caller can find what the fork's tools recorded even when it fails. */
@@ -678,7 +679,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       sessionManager,
       workspaceDir: executionWorkspaceDir,
-      permissionMode: sourceEntry.permissionMode,
+      permissionMode: params.readOnly ? "read-only" : sourceEntry.permissionMode,
       abortSignal,
       prompt: params.prompt,
       provider: params.model.provider,

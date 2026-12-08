@@ -147,17 +147,20 @@ describe("settled fork cache identity and fastMode propagation", () => {
   async function runSettledPrewarmFixture(params: {
     label: string;
     fastMode?: boolean;
+    readOnly?: boolean;
+    permissionMode?: "full" | "read-only";
     boundaryCount: number;
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
     await withSessionState(params.label, async ({ scope, state: fixtureState }) => {
       sourceSessionId = scope.sessionId;
-      if (params.fastMode !== undefined) {
+      if (params.fastMode !== undefined || params.permissionMode !== undefined) {
         await upsertSessionEntryCore(scope, {
           sessionId: scope.sessionId,
           updatedAt: 1,
           fastMode: params.fastMode,
+          permissionMode: params.permissionMode,
         });
       }
       const manager = SessionManager.open(scope);
@@ -204,6 +207,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
           config: { agents: { defaults: { fastModeDefault: true } } },
           source: anchor!,
           prompt: " ",
+          readOnly: params.readOnly,
           tools: [],
           runId: `test-prewarm-${params.label}`,
           owner: "core:prompt-cache-keep-warm",
@@ -222,6 +226,16 @@ describe("settled fork cache identity and fastMode propagation", () => {
     });
     return { capturedCall, sourceSessionId };
   }
+
+  it("does not broaden a read-only fork when its source session later permits writes", async () => {
+    const { capturedCall } = await runSettledPrewarmFixture({
+      label: "retained-read-only",
+      boundaryCount: 3,
+      readOnly: true,
+      permissionMode: "full",
+    });
+    expect(capturedCall?.permissionMode).toBe("read-only");
+  });
 
   it("forwards fastModeDefault and authoritative pin boundaryCount/sessionId on settled prewarms", async () => {
     const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({

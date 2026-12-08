@@ -154,6 +154,7 @@ export async function runPluginForkedTurn<T>(
           },
           ...(params.through ? { entryId: params.through.entryId } : {}),
           prompt: params.prompt,
+          readOnly: params.readOnly,
           tools: [...(runtimePluginToolGrant?.toolNames ?? []), ...sessionTools],
           runtimePluginToolGrant,
           ...(params.provider && params.model
@@ -194,6 +195,7 @@ export async function forkPluginSession<T>(input: {
   /** The entry the fork reads through; the session's latest entry when omitted. */
   entryId?: string;
   prompt: string;
+  readOnly?: boolean;
   tools: readonly string[];
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   override?: { provider: string; model: string };
@@ -310,6 +312,7 @@ export async function forkPluginSession<T>(input: {
         config: cfg,
         source,
         prompt: input.prompt,
+        readOnly: input.readOnly,
         tools: input.tools,
         runId: input.runId,
         // Lane, admission origin and diagnostics belong to the calling plugin.
