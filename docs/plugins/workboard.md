@@ -147,7 +147,13 @@ and agent tools keep using the native status names. A card whose status the boar
 does not show stays visible in an **Other statuses** lane after the board's columns,
 labeled with its native status; move it from there into one of the board's columns.
 Status tabs and status pickers on that board offer its visible statuses with their
-labels. **All boards** keeps every status.
+labels; a status filter you already picked for a left-out status stays listed until you
+clear it. **All boards** keeps every status. A Board widget for that board follows the
+same columns, labels and empty-column default.
+
+Existing boards need no configuration: a board without saved columns, including every
+board created before this setting existed, keeps every status in the default order.
+No database migration runs; the setting is stored only when someone saves it.
 
 `visible` lists 1-9 unique statuses; `labels` maps statuses to 1-40 character labels,
 and unlabeled statuses keep their translated names. `emptyColumnMode` is the board's
