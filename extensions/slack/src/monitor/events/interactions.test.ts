@@ -315,6 +315,47 @@ describe("registerSlackInteractionEvents", () => {
     });
   });
 
+  it.each([
+    ["shortcut", "U_DM", false],
+    ["shortcut", "U_ALLOWED", true],
+    ["shortcut", "U_OWNER", true],
+    ["modal", "U_DM", false],
+    ["modal", "U_ALLOWED", true],
+    ["modal", "U_OWNER", true],
+  ] as const)("applies channel users to %s from %s", async (kind, senderId, allowed) => {
+    const { getShortcutHandler, submit } = setupInteractions({
+      cfg: { commands: { ownerAllowFrom: ["slack:U_OWNER"] } },
+      allowFrom: ["U_DM"],
+      channelsConfig: { C1: { users: ["U_ALLOWED"] } },
+    });
+    if (kind === "shortcut") {
+      await getShortcutHandler()({
+        ack,
+        body: {
+          ...shortcutBody(),
+          type: "message_action",
+          user: { id: senderId },
+          channel: { id: "C1" },
+          message: { type: "message", user: senderId, ts: "200.300", text: "Selected message" },
+          message_ts: "200.300",
+        },
+      });
+    } else {
+      await submit(
+        modalView(
+          { id: "V123", callback_id: "openclaw:deploy_form" },
+          { channelId: "C1", channelType: "channel", userId: senderId },
+        ),
+        senderId,
+      );
+    }
+    expect(ack).toHaveBeenCalledOnce();
+    expect(enqueueEvent).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    if (!allowed) {
+      expect(dispatchPlugin).not.toHaveBeenCalled();
+    }
+  });
+
   it("acknowledges mismatched shortcuts before dropping them", async () => {
     const order: string[] = [];
     const { getShortcutHandler } = setupInteractions({
@@ -850,6 +891,25 @@ describe("registerSlackInteractionEvents", () => {
 
   it.each([
     ["global allowlist", { allowFrom: ["U_OWNER"] }, "U_ATTACKER", "C1", "250.251", false],
+    [
+      "DM allowlist does not override channel users",
+      { allowFrom: ["U_OWNER"], channelsConfig: { C1: { users: ["U_ALLOWED"] } } },
+      "U_OWNER",
+      "C1",
+      "252.253",
+      false,
+    ],
+    [
+      "configured command owner",
+      {
+        cfg: { commands: { ownerAllowFrom: ["slack:U_OWNER"] } },
+        channelsConfig: { C1: { users: ["U_ALLOWED"] } },
+      },
+      "U_OWNER",
+      "C1",
+      "254.255",
+      true,
+    ],
     [
       "channel allowlist",
       { allowFrom: ["U_OWNER"], channelsConfig: { C1: { users: ["U_ALLOWED"] } } },
