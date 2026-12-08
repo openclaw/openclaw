@@ -177,6 +177,9 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           release: () => {
             if (roots.get(params.threadId) === registration) {
               roots.delete(params.threadId);
+              if (params.retainPrefix === false) {
+                placements.delete(params.threadId);
+              }
               drain();
             }
             registration.text = "";

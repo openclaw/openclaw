@@ -386,6 +386,38 @@ describe("native inference context", () => {
     expect(relayIndexes(rebuiltBody)).toHaveLength(1);
   });
 
+  it("drops a released fork's relay placement but keeps an ordinary thread's", async () => {
+    const { context, register, prepare } = fixture();
+    const parent = await register("context A");
+    prepare(request("root", parent.generation));
+    const first = await forkContext(context);
+    prepare(request("fork", first.generation));
+    first.release();
+    parent.release();
+
+    const changed = await register("context B");
+    prepare(request("root", changed.generation));
+    const second = await forkContext(context);
+    const question = { role: "user", content: "second side question" };
+    expect(
+      prepare({
+        ...request("fork", second.generation),
+        previous_response_id: "fork-response",
+        input: [question],
+      }).body.input,
+    ).toEqual([question]);
+    second.release();
+
+    changed.release();
+    const next = await register("context B");
+    const continued = prepare({
+      ...request("root", next.generation),
+      previous_response_id: "root-response",
+      input: [{ role: "user", content: "next turn" }],
+    }).body;
+    expect(relayIndexes(continued)).toEqual([]);
+  });
+
   it("refreshes and removes parent instructions without rewriting native history or affecting children", async () => {
     const { context, register, prepare, rejects } = fixture();
     const first = await register("persona A");
