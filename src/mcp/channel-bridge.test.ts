@@ -129,7 +129,7 @@ test.each([
     expect(onStarted).not.toHaveBeenCalled();
     expect(startup.options).toMatchObject({ tlsFingerprint: "sha256:local" });
     expect(startup.options?.notifyOnStartupRetry).not.toBe(true);
-    const beforeHello = startup.request.mock.calls.slice();
+    expect(startup.request).not.toHaveBeenCalled();
     const onHelloOk = startup.options?.onHelloOk;
     if (typeof onHelloOk !== "function") {
       throw new Error("Expected Gateway hello callback");
@@ -137,7 +137,6 @@ test.each([
     onHelloOk();
     await started;
     expect(await result).toEqual({ ok: true });
-    expect(beforeHello).toEqual([]);
     expect(startup.request.mock.calls).toEqual([
       ["sessions.subscribe", {}],
       [`${kind}.approval.resolve`, { id: "pending-approval", decision }],
