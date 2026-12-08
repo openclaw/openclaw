@@ -85,6 +85,108 @@ requests as Funnel traffic but sends tailnet peers through its Serve identity pa
 OpenClaw recognizes both paths on its dedicated listener and still requires the configured
 Funnel password.
 
+## Headscale and external HTTPS
+
+[Headscale](https://headscale.net/stable/) coordinates Tailscale clients. Its
+login URL needs a valid HTTPS certificate. Choose the control server when
+enrolling the client, before starting the Gateway:
+
+```bash
+tailscale up --login-server=https://headscale.example.com
+tailscale status
+```
+
+OpenClaw uses the client's existing network connection; it does not enroll the
+client or select its control server. On a host with a Tailscale network interface,
+the [direct Tailnet bind](/gateway/tailscale#tailnet-only-bind-to-tailnet-ip) works with standard
+token or password auth.
+
+For a private HTTPS dashboard with your own certificate, leave OpenClaw's
+Serve/Funnel automation off and use an HTTPS reverse proxy:
+
+```text
+Headscale-connected browser
+  -> private tailnet address:443
+  -> HTTPS reverse proxy
+  -> Gateway at 127.0.0.1:18789
+```
+
+1. Point a hostname such as `openclaw.example.com` at the Gateway host's tailnet
+   address. Keep the proxy reachable only through the private network.
+2. Obtain a certificate for that hostname and configure the proxy to forward
+   HTTP and WebSocket traffic to `http://127.0.0.1:18789`. ACME DNS-01 validation
+   can issue a certificate without a public HTTP listener.
+3. Configure the Gateway as below, set `OPENCLAW_GATEWAY_TOKEN` in its service
+   environment to a persistent random secret, and restart the Gateway.
+
+```json5
+{
+  gateway: {
+    bind: "loopback",
+    tailscale: { mode: "off" },
+    auth: { mode: "token" },
+    trustedProxies: ["127.0.0.1"],
+    controlUi: {
+      allowedOrigins: ["https://openclaw.example.com"],
+    },
+  },
+}
+```
+
+This example trusts a same-host proxy connecting over IPv4 loopback. For a proxy
+on another host, use its actual immediate source address and a Gateway listener
+it can reach. The proxy must overwrite forwarded headers, including
+`X-Forwarded-For` with the original client's tailnet address and
+`X-Forwarded-Proto` with `https`. See [reverse proxy configuration](/gateway/security/network-exposure#reverse-proxy-configuration).
+
+Keep token or password authentication enabled. This route uses ordinary Gateway
+auth; it does not gain managed Serve identity-header auth from
+`gateway.auth.allowTailscale`.
+
+### Containers and Kubernetes
+
+A userspace Tailscale sidecar does not create a bindable tailnet interface in the
+Gateway container. Keep the Gateway on loopback and put the TLS proxy in the same
+pod or shared network namespace. Forward the sidecar's tailnet TCP port `443` to
+the proxy's loopback TLS listener. Preserve the original client address across
+that TCP hop, for example with PROXY protocol supported by both the forwarder
+and proxy, before setting `X-Forwarded-For`.
+
+Persist the Tailscale client's state and make its state directory writable and
+owned by its runtime user. In Kubernetes, [cert-manager DNS-01](https://cert-manager.io/docs/configuration/acme/dns01/)
+can provide the hostname's certificate. Mount the certificate Secret as a
+directory, not a `subPath`, and configure the proxy to reload renewed
+certificates. See [Kubernetes deployment](/install/kubernetes).
+
+TCP forwarding configuration is not a port firewall. Userspace Tailscale can also
+forward connections to other local listeners, including port `18789`. Use
+Headscale access controls to restrict peers and ports when required.
+
+### Verify access and pair the browser
+
+From another Headscale-connected device:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://openclaw.example.com/
+```
+
+Expect `200` and a valid certificate without `--insecure`. Open the same URL in
+the browser, authenticate with your Gateway token, and complete device approval
+on the Gateway host:
+
+```bash
+openclaw devices list
+openclaw devices approve <requestId>
+```
+
+Verify that the pending request belongs to your browser before approving it.
+See [Control UI pairing](/web/control-ui/connect-and-pair).
+
+Headscale's HTTPS Serve capabilities depend on its version and certificate
+configuration. Check [Headscale feature compatibility](https://headscale.net/stable/about/features/)
+before choosing managed Serve. Tailscale Funnel depends on Tailscale's public
+ingress infrastructure and is not provided by Headscale.
+
 ## CLI examples
 
 ```bash
