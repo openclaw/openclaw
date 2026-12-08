@@ -248,6 +248,7 @@ struct ChatReadingPolicy {
 
     private(set) var mode: ScrollFollowTarget? = .latest
     private(set) var anchor: Anchor?
+    private(set) var isRestoring = false
     private(set) var disclosure: Disclosure?
     private(set) var prepend: Prepend?
     private(set) var jump: Jump?
@@ -256,6 +257,10 @@ struct ChatReadingPolicy {
 
     /// Send, session open, a turn leaving the transcript, the reader's scroll starting.
     mutating func setMode(_ mode: ScrollFollowTarget?) {
+        if self.isRestoring {
+            self.isRestoring = false
+            self.anchor = nil
+        }
         guard mode != self.mode else { return }
         self.mode = mode
         self.anchor = nil
@@ -334,6 +339,7 @@ struct ChatReadingPolicy {
 
     /// Only reaching the actual bottom resumes following. A short drag away is still a reading position.
     mutating func readerSettled(_ geometry: ChatReadingGeometry, topRow: @autoclosure () -> ChatReadingRow?) {
+        self.isRestoring = false
         if geometry.isAtBottom {
             self.setMode(.latest)
         } else {
@@ -597,6 +603,7 @@ struct ChatReadingPolicy {
             return nil
         }
         guard let current = row(anchor.key) else {
+            if self.isRestoring { return nil }
             if case let .answerBlock(run, _) = anchor.key {
                 // The block can be absent during replacement or change text. Keep the owning
                 // answer in place while waiting for a matching laid-out block.
@@ -606,6 +613,12 @@ struct ChatReadingPolicy {
             }
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
             return nil
+        }
+        if self.isRestoring {
+            self.isRestoring = false
+            let y = geometry.clamped(anchor.target(for: current))
+            self.anchor = Anchor(current, offsetY: y)
+            return Self.write(y, .anchor, from: geometry)
         }
         // A live paragraph's intermediate layout can move as more text arrives below it. Hold the
         // answer cell instead, retaining the paragraph's original position for a rewrap or final row.
@@ -623,6 +636,12 @@ struct ChatReadingPolicy {
         let write = Self.write(y, .anchor, from: geometry)
         self.anchor = Anchor(current, offsetY: write?.y ?? geometry.offsetY)
         return write
+    }
+
+    mutating func restore(_ anchor: Anchor) {
+        self.setMode(nil)
+        self.anchor = anchor
+        self.isRestoring = true
     }
 
     /// The target, or the glide's way to it: the distance left shrinks on the spring while the
@@ -717,7 +736,7 @@ final class ChatReadingPosition {
     private var jumpClock: JumpClock?
     private var prependClock: JumpClock?
     /// Scrolls List to a row by its ForEach identity.
-    var seekPrependRow: ((ChatAssistantListCell.ID) -> Void)?
+    var seekRow: ((ChatAssistantListCell.ID) -> Void)?
     /// ForEach identities of the captured prepend anchors, read while they were laid out.
     private var prependListIDs: [ChatReadingRowKey: ChatAssistantListCell.ID] = [:]
     /// The List's current cells, for finding captured rows the older page re-identified.
@@ -754,6 +773,36 @@ final class ChatReadingPosition {
 
     var mode: ScrollFollowTarget? {
         self.policy.mode
+    }
+
+    init(bookmark: ChatReadingPolicy.Anchor? = nil) {
+        if let bookmark { self.policy.restore(bookmark) }
+    }
+
+    func bookmark() -> ChatReadingPolicy.Anchor? {
+        guard self.mode != .latest else { return nil }
+        guard let collection = self.scroller, let geometry = self.geometry(collection),
+              let row = self.topRow(in: collection, geometry) else { return self.policy.anchor }
+        return ChatReadingPolicy.Anchor(self.withContentTop(row, in: collection), offsetY: geometry.offsetY)
+    }
+
+    func restoreListRow() {
+        guard self.policy.isRestoring else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.policy.isRestoring, let anchor = self.policy.anchor,
+                  let seek = self.seekRow else { return }
+            let key: ChatReadingRowKey = if case let .answerBlock(run, _) = anchor.key {
+                .answer(run)
+            } else {
+                anchor.key
+            }
+            guard let cell = self.listCells?().first(where: { ChatReadingRowKey($0) == key }) else {
+                self.setMode(.latest)
+                return
+            }
+            seek(cell.id)
+            self.sentinel?.setNeedsLayout()
+        }
     }
 
     func setMode(_ mode: ScrollFollowTarget?) {
@@ -868,7 +917,7 @@ final class ChatReadingPosition {
         // The seek is a scroll command; it never moves the transcript under the reader's finger.
         if let scroller = self.scroller, self.readerOwnsScroll(scroller) { return }
         guard let id = self.prependListIDs[key] else { return }
-        self.seekPrependRow?(id)
+        self.seekRow?(id)
     }
 
     func jumpToLatest() {
@@ -1224,6 +1273,10 @@ final class ChatReadingPosition {
         // A sent turn's row registers after the layout pass that added it; that pass found no
         // row to place, so place it now instead of leaving it under the composer.
         var awaited = key == self.policy.sentTurn?.key
+        if self.policy.isRestoring {
+            awaited = awaited || key == self.policy.anchor?.key
+            if case let .answerBlock(run, _)? = self.policy.anchor?.key, key == .answer(run) { awaited = true }
+        }
         if case let .turn(id) = self.policy.mode, key == .cell(.row(id)) { awaited = true }
         if awaited { self.sentinel?.setNeedsLayout() }
     }

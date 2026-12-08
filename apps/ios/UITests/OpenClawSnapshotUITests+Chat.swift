@@ -1092,7 +1092,7 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "reader-latest-after-clock-jump")
     }
 
-    private func assertLatestReplyVisible(_ reply: XCUIElement, in transcript: XCUIElement) {
+    func assertLatestReplyVisible(_ reply: XCUIElement, in transcript: XCUIElement) {
         let visible = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
                 reply.exists && !reply.frame.isEmpty && reply.frame.intersects(transcript.frame)

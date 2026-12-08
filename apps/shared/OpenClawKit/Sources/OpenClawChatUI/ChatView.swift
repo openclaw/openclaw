@@ -34,6 +34,7 @@ public struct OpenClawChatView: View {
     @State private var projectedHistory = ChatTranscriptPresentation.History()
     @State private var listHistory = ChatAssistantListCell.History()
     @State private var readerHistorySnapshot: ChatReaderHistorySnapshot?
+    @State private var readerNavigationTarget: OpenClawChatSessionTarget
     @State private var olderHistory = ChatOlderHistoryReader()
     #endif
     @State private var isKeyboardVisible = false
@@ -127,6 +128,15 @@ public struct OpenClawChatView: View {
         firstConnectionNotice: OpenClawChatFirstConnectionNotice? = nil)
     {
         self.viewModel = viewModel
+        #if os(iOS)
+        let navigation = viewModel.readerNavigationState.flatMap {
+            $0.target == viewModel.currentSessionTarget ? $0 : nil
+        }
+        self._scroll = State(initialValue: ChatScrollFollowState(bookmark: navigation?.anchor))
+        self._readerHistorySnapshot = State(initialValue: navigation?.history)
+        self._readerNavigationTarget = State(initialValue: viewModel.currentSessionTarget)
+        self._hasPerformedInitialScroll = State(initialValue: navigation != nil || !viewModel.isLoading)
+        #endif
         self.resolveComposerModel = resolveComposerModel
         self.loadsOnAppear = loadsOnAppear
         self.drawsBackground = drawsBackground
@@ -170,6 +180,9 @@ public struct OpenClawChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear {
             self.isOnScreen = true
+            #if os(iOS)
+            self.viewModel.readerNavigationState = nil
+            #endif
             self.viewModel.refreshSourceContext()
             // A persistent chat owner loads at creation and reconnect, not on each return from a detail.
             if self.loadsOnAppear { self.viewModel.load() }
@@ -480,15 +493,16 @@ extension OpenClawChatView {
                 .onAppear {
                     let history = self.listHistory
                     self.scroll.readingPosition.listCells = { history.cells }
-                    self.scroll.readingPosition.seekPrependRow = { id in
+                    self.scroll.readingPosition.seekRow = { id in
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
                         withTransaction(transaction) { proxy.scrollTo(id, anchor: .top) }
                     }
+                    self.scroll.readingPosition.restoreListRow()
                 }
                 .onDisappear {
                     self.scroll.readingPosition.endOlderPageLanding()
-                    self.scroll.readingPosition.seekPrependRow = nil
+                    self.scroll.readingPosition.seekRow = nil
                     self.scroll.readingPosition.listCells = nil
                 }
             }
@@ -626,6 +640,14 @@ extension OpenClawChatView {
             self.isOnScreen = false
             #if os(iOS)
             self.widgetPages.scope = nil
+            if self.readerNavigationTarget == self.viewModel.currentSessionTarget {
+                self.viewModel.readerNavigationState = self.scroll.readingPosition.bookmark().map {
+                    ChatReaderNavigationState(
+                        target: self.readerNavigationTarget,
+                        anchor: $0,
+                        history: self.readerHistorySnapshot)
+                }
+            }
             #endif
             self.viewModel.setComposerPresentationActive(false)
             self.speech?.stop()
@@ -676,6 +698,7 @@ extension OpenClawChatView {
     private func resetTranscriptSession() {
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
+        self.readerNavigationTarget = self.viewModel.currentSessionTarget
         self.readerHistorySnapshot = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false

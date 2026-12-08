@@ -1,5 +1,11 @@
 import Foundation
 
+struct ChatReaderNavigationState {
+    let target: OpenClawChatSessionTarget
+    let anchor: ChatReadingPolicy.Anchor
+    let history: ChatReaderHistorySnapshot?
+}
+
 /// Keeps trimmed history while reading, but never across an authoritative deletion.
 struct ChatReaderHistorySnapshot: Equatable {
     let messages: [OpenClawChatMessage]

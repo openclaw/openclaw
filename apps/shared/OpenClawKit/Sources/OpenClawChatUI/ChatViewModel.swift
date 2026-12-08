@@ -185,6 +185,7 @@ public final class OpenClawChatViewModel {
     }
 
     var readerHistoryDeletionRevision: UInt64 = 0
+    @ObservationIgnored var readerNavigationState: ChatReaderNavigationState?
 
     public private(set) var streamingAssistantText: String?
     @ObservationIgnored private(set) var streamingAssistantRunID: String?
@@ -1323,6 +1324,7 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
+        self.readerNavigationState = nil
         self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()

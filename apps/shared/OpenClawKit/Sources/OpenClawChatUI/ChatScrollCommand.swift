@@ -81,7 +81,7 @@ enum ScrollFollowTarget: Equatable {
 final class ChatScrollFollowState {
     #if os(iOS)
     /// The iOS transcript's only offset writer. It owns the mode; reads here are not observed.
-    @ObservationIgnored let readingPosition = ChatReadingPosition()
+    @ObservationIgnored let readingPosition: ChatReadingPosition
     var followTarget: ScrollFollowTarget? {
         get { self.readingPosition.mode }
         set { self.readingPosition.setMode(newValue) }
@@ -96,9 +96,14 @@ final class ChatScrollFollowState {
     var isKeyboardTransitioning = false
     #endif
 
-    init() {
+    init(bookmark: ChatReadingPolicy.Anchor? = nil) {
         #if os(iOS)
+        self.readingPosition = ChatReadingPosition(bookmark: bookmark)
         self.readingPosition.follow = self
+        if bookmark != nil {
+            self.isAtLiveEdge = false
+            self.hasNewerContentBelow = true
+        }
         #endif
     }
 }
