@@ -51,12 +51,17 @@ case "$1" in
   add)
     printf 'add:%s launcher:%s\\n' "$*" "$OPENCLAW_PACKAGE_BUN_LAUNCHER" >> "$FIXTURE_ROOT/effects"
     if command -v node >/dev/null; then echo 'Node visible during Bun install' >&2; exit 77; fi
+    if [[ -f "$HOME/.bun/bin/openclaw" && ! -L "$HOME/.bun/bin/openclaw" ]]; then echo 'error: failed to link openclaw: EEXIST' >&2; exit 1; fi
+    if [[ "\${FAIL_BUN_ADD:-0}" == 1 ]]; then exit 79; fi
     mkdir -p "$HOME/.bun/bin" "$HOME/package/scripts/lib"
     if [[ "\${OMIT_PACKAGE_PIN:-0}" != 1 ]]; then
       cp "$FIXTURE_ROOT/\${PACKAGE_PIN:-pin.json}" "$HOME/package/scripts/lib/openclaw-bun.json"
     fi
-    printf '#!/bin/sh\\nexec "%s" "%s/package/openclaw.mjs" "$@"\\n#openclaw-bun=%s\\n#openclaw-entry=%s/package/openclaw.mjs\\n' "$0" "$HOME" "$0" "$HOME" > "$HOME/.bun/bin/openclaw"
-    chmod +x "$HOME/.bun/bin/openclaw"
+    printf '{"name":"openclaw"}' > "$HOME/package/package.json"
+    touch "$HOME/package/openclaw.mjs"
+    cp "$LAUNCHER_SOURCE" "$HOME/package/scripts/lib/bun-cli-launcher.mjs"
+    ln -sf "$HOME/package/openclaw.mjs" "$HOME/.bun/bin/openclaw"
+    "$REAL_NODE" -e 'const { installBunCliLauncher } = require(process.env.LAUNCHER_SOURCE); installBunCliLauncher({ packageRoot: process.env.HOME + "/package", bunPath: process.argv[1], binDir: process.env.HOME + "/.bun/bin" });' "$0"
     ;;
   */openclaw.mjs)
     shift
@@ -184,6 +189,7 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
         OPENCLAW_INSTALL_BUN_RELEASE_BASE_URL: "https://release.test",
         FIXTURE_ROOT: root,
         REAL_NODE: node,
+        LAUNCHER_SOURCE: join(process.cwd(), "scripts/lib/bun-cli-launcher.mjs"),
         ...env,
       },
     });
@@ -196,6 +202,26 @@ function output(result: ReturnType<ReturnType<typeof fixture>["run"]>) {
 }
 
 describe("install.sh Bun runtime", () => {
+  it("reinstalls its launcher and preserves it on package failure or foreign content", () => {
+    const f = fixture("home with spaces");
+    const args = ["--runtime", "bun", "--no-onboard"];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = f.run(args);
+      expect(result.status, output(result)).toBe(0);
+    }
+    const launcher = join(f.home, ".bun/bin/openclaw");
+    const installed = readFileSync(launcher, "utf8");
+    const failed = f.run(args, { FAIL_BUN_ADD: "1" });
+    expect(failed.status, output(failed)).toBe(79);
+    expect(readFileSync(launcher, "utf8")).toBe(installed);
+    writeFileSync(launcher, `${installed}# user command\n`);
+    const foreign = f.run(args);
+    expect(foreign.status, output(foreign)).toBe(1);
+    expect(readFileSync(launcher, "utf8")).toBe(`${installed}# user command\n`);
+    expect(readdirSync(join(f.home, ".bun/bin"))).toEqual(["openclaw"]);
+    expect(readdirSync(f.tmp)).toEqual([]);
+  });
+
   it("rejects an archive-shaped registry version before downloading a runtime", () => {
     const f = fixture();
     writeFileSync(join(f.root, "registry.json"), JSON.stringify({ latest: "2026.10.1-beta.TAR" }));
