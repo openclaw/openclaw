@@ -626,8 +626,8 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     {
       verifyPayloads: true,
       ...(authenticatedPayloads ? { authenticatedPayloads } : {}),
-      // Large Docker bodies may need the full transfer budget; metadata stays capped at 60s.
-      dockerArchiveTimeoutMs: 4 * 60_000,
+      // Stream large Docker archives within the recovery job budget without extending metadata requests.
+      dockerArchiveTimeoutMs: 10 * 60_000,
       expectedPackage: {
         fileName: binding.package.fileName,
         sha256: binding.package.packageSha256,
