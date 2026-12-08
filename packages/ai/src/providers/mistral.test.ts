@@ -516,9 +516,9 @@ describe("Mistral provider", () => {
     });
   });
 
-  it("strips the internal cache boundary marker from the system message", async () => {
+  it("strips internal attempt and cache boundary markers from the system message", async () => {
     await runSimpleMistralFixture({
-      systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic`,
+      systemPrompt: `<!-- openclaw:attempt:STABLE -->\nStable\n<!-- /openclaw:attempt:STABLE -->${SYSTEM_PROMPT_CACHE_BOUNDARY}<!-- openclaw:attempt:DYNAMIC -->\nDynamic\n<!-- /openclaw:attempt:DYNAMIC -->`,
       messages: [{ role: "user", content: "hello", timestamp: 0 }],
     });
 

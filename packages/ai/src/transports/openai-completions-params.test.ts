@@ -121,6 +121,39 @@ it("derives relocated instructions once for repeated requests using one prompt r
   }
 });
 
+it("keeps attempt metadata out of provider instructions without changing user comments", () => {
+  const comments =
+    "<!-- ordinary comment -->\n&lt;!-- openclaw:attempt:STABLE -->\n<!-- openclaw:attempt:OTHER -->";
+  const systemPrompt =
+    `<!-- openclaw:attempt:STABLE -->\nStable\n${comments}\n<!-- /openclaw:attempt:STABLE -->` +
+    SYSTEM_PROMPT_CACHE_BOUNDARY +
+    "<!-- openclaw:attempt:DYNAMIC -->\nDynamic\n<!-- /openclaw:attempt:DYNAMIC -->" +
+    "\nHook addition\n<!-- openclaw:attempt:PERMISSION -->\nPermission notice\n<!-- /openclaw:attempt:PERMISSION -->";
+  const userText =
+    "<!-- openclaw:attempt:STABLE -->\nUser comment\n<!-- /openclaw:attempt:STABLE -->";
+  const context: Context = {
+    systemPrompt,
+    preparedSystemPrompt: prepareSystemPrompt(systemPrompt),
+    messages: [{ role: "user", content: userText, timestamp: 1 }],
+  };
+  const expected = `Stable\n${comments}\nDynamic\nHook addition\nPermission notice`;
+  const responses = buildOpenAIResponsesParams(
+    { ...native, api: "openai-responses" },
+    context,
+    undefined,
+  );
+  expect(responses.instructions).toBe(expected);
+  expect(responses.input).toEqual([
+    { type: "message", role: "user", content: [{ type: "input_text", text: userText }] },
+  ]);
+  expect(buildOpenAICompletionsParams(native, context, undefined).messages).toEqual([
+    { role: "developer", content: expected },
+    { role: "user", content: userText },
+  ]);
+  expect(context.systemPrompt).toBe(systemPrompt);
+  expect(context.preparedSystemPrompt?.text).toBe(systemPrompt);
+});
+
 describe("OpenAI completions output budgets", () => {
   it.each([
     { tokens: 1_000, output: 8_999 },
