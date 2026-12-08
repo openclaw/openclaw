@@ -8,7 +8,11 @@ import {
   sessionsResult,
 } from "./session-capability.test-support.ts";
 import * as sessionKeys from "./session-key.ts";
-import { listRequest, rosterFixture } from "./session-roster-refresh.test-support.ts";
+import {
+  listRequest,
+  rosterFixture,
+  rosterReadFixture,
+} from "./session-roster-refresh.test-support.ts";
 import type { SessionListScope, SessionListSnapshot } from "./session-types.ts";
 
 const query = {
@@ -40,10 +44,9 @@ it("does not reprocess another held window when a child read becomes empty", asy
   let children = [
     { ...row, key: "agent:main:child", sessionId: "child", spawnedBy: childQuery.spawnedBy },
   ];
-  const request = listRequest<{ spawnedBy?: string }>((params) =>
-    sessionsResult(params?.spawnedBy ? children : [row]),
+  const { sessions, watch } = rosterReadFixture((params) =>
+    sessionsResult(params.spawnedBy ? children : [row]),
   );
-  const { sessions, watch } = rosterFixture(request);
   watch(query);
   watch(childQuery);
   await sessions.refreshList(query);
