@@ -9,14 +9,13 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { RealtimeTalkAudioInputBudget } from "./audio-input-budget.ts";
-import { RealtimeTalkPcmOutputQueue } from "./audio-output.ts";
 import {
-  floatToPcm16,
   measureRealtimeTalkAudioFrame,
   RealtimeTalkMediaStreamMeter,
   RealtimeTalkPcmInputPump,
 } from "./audio.ts";
 import type { DelayedToolResult, GatewayRelayEvent } from "./gateway-relay-types.ts";
+import { floatToPcm16, RealtimeTalkPcmOutputQueue } from "./pcm.ts";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
