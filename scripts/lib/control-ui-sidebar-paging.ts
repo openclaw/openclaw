@@ -477,7 +477,6 @@ export async function runSidebarPagingSample(params: {
       const anchorAfter = await sessionRow(anchor.key).boundingBox();
       assert.ok(anchorAfter, "clicked group's existing row stays mounted");
       const anchorShiftPx = Math.abs(anchorAfter.y - anchor.top);
-      assert.ok(anchorShiftPx <= 1, `clicked-group viewport shifted ${anchorShiftPx}px`);
       clicks.push({
         pointerToVisibleMs,
         automationMs,
@@ -589,10 +588,16 @@ export async function runSidebarPagingSample(params: {
       ...timing,
       childNavigation: true,
       olderNavigation: true,
+      viewportStable: clicks.every((click) => click.anchorShiftPx <= 1),
       finalRows: await retainedListRows(activePage, rpc.requests),
       allPages: rpc.requests,
     };
     await writeFile(path.join(sampleDir, "sidebar-result.json"), JSON.stringify(result, null, 2));
+    phase = "viewport stability";
+    assert.ok(
+      result.viewportStable,
+      `clicked-group viewport shifted ${Math.max(...clicks.map((click) => click.anchorShiftPx))}px`,
+    );
     return result;
   } catch (error) {
     await writeFile(
@@ -618,23 +623,6 @@ export async function runSidebarPagingSample(params: {
         .catch((captureError: unknown) =>
           writeFile(path.join(sampleDir, "capture-error.txt"), String(captureError)),
         );
-      const observed = await page
-        .evaluate(() => ({
-          more: window.sidebarPagingMoreProbe,
-          switch: window.sidebarPagingSwitchProbe,
-          sections: Array.from(document.querySelectorAll("[data-session-section]"), (element) => ({
-            id: element.getAttribute("data-session-section"),
-            rows: Array.from(element.querySelectorAll("[data-session-key]"), (row) =>
-              row.getAttribute("data-session-key"),
-            ),
-            buttons: Array.from(
-              element.querySelectorAll(".sidebar-session-pagination__button"),
-              (button) => ({ text: button.textContent, busy: button.getAttribute("aria-busy") }),
-            ),
-          })),
-        }))
-        .catch((captureError: unknown) => ({ error: String(captureError) }));
-      await writeFile(path.join(sampleDir, "failure.json"), JSON.stringify(observed, null, 2));
     }
     throw error;
   } finally {

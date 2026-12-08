@@ -525,6 +525,18 @@ it.each([
   { label: "Inbox with workers", category: "Inbox", workers: true },
   { label: "Other with workers", category: undefined, workers: true },
   { label: "Inbox without workers", category: "Inbox", workers: false },
+  {
+    label: "first presentation page hidden",
+    category: "Inbox",
+    workers: true,
+    hiddenPresentation: "first",
+  },
+  {
+    label: "all presentation rows hidden",
+    category: "Inbox",
+    workers: true,
+    hiddenPresentation: "all",
+  },
   { label: "concurrent groups with workers", category: "Inbox", workers: true, concurrent: true },
   {
     label: "Inbox with missing worker ancestry",
@@ -534,7 +546,7 @@ it.each([
   },
 ])(
   "finds older rows without wasted paging ($label)",
-  async ({ category, workers, lateChild, concurrent }) => {
+  async ({ category, workers, lateChild, concurrent, hiddenPresentation }) => {
     const parent = "agent:main:current";
     const sibling = "agent:main:sibling";
     const older = "agent:main:older";
@@ -554,6 +566,10 @@ it.each([
       ),
       ...(lateChild ? [lateWorker, grandchild] : []),
       ...(concurrent ? [olderSibling] : []),
+      ...Array.from(
+        { length: hiddenPresentation ? 199 : 0 },
+        (_, index) => `agent:main:outside-${index}`,
+      ),
       older,
     ];
     const all = createSessionState("main", keys).result;
@@ -573,6 +589,21 @@ it.each([
     }));
     const pageSize = workers ? 20 : 200;
     const harness = createSessionsHarness("main", []);
+    if (hiddenPresentation) {
+      // Accepted server pages can have no locally presentable rows.
+      const observe = harness.sessions.observeList.bind(harness.sessions);
+      vi.spyOn(harness.sessions, "observeList").mockImplementation((scope, onChange) =>
+        observe(scope, (snapshot) =>
+          onChange(
+            scope.excludeSubagents &&
+              snapshot.pagination &&
+              (hiddenPresentation === "all" || snapshot.pagination.hasMore)
+              ? { ...snapshot, result: null }
+              : snapshot,
+          ),
+        ),
+      );
+    }
     const page = (options: Parameters<typeof harness.sessions.list>[0] = {}) => {
       const rows = all.sessions.filter(
         (row) => !options?.excludeSubagents || !row.key.includes(":subagent:"),
@@ -642,7 +673,17 @@ it.each([
       continuationGate.resolve();
     }
     await vi.waitFor(() => {
-      expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull();
+      if (hiddenPresentation === "all") {
+        expect(
+          sidebar.querySelector(
+            `[data-session-section="${section}"] button[aria-label="Show more"]`,
+          ),
+        ).toBeNull();
+        expect(sidebar.querySelector(`[data-session-key="${older}"]`)).toBeNull();
+        expect(sidebar.querySelectorAll('button[aria-label="Show more"]')).toHaveLength(0);
+      } else {
+        expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull();
+      }
     });
     expect(siblings()).toEqual(concurrent ? [...before, olderSibling] : before);
     if (concurrent) {
@@ -650,7 +691,14 @@ it.each([
     }
     const roots = sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState());
     expect(roots.find((row) => row.key === parent)?.runningChildCount).toBe(1);
-    if (lateChild) {
+    if (hiddenPresentation) {
+      expect(
+        harness.list.mock.calls
+          .filter(([query]) => query?.excludeSubagents)
+          .map(([query]) => query?.offset ?? 0),
+      ).toEqual([0, 200]);
+      expect(harness.sessions.state.result?.sessions).toHaveLength(pageSize);
+    } else if (lateChild) {
       expect(roots.some((row) => row.key === grandchild)).toBe(false);
       expect(
         roots.find((row) => row.key === parent)?.children.some((row) => row.key === grandchild),
@@ -674,7 +722,7 @@ it.each([
     expect(
       sidebar.querySelector(`[data-session-section="${section}"] button[aria-label="Show more"]`),
     ).toBeNull();
-    if (workers && category && !lateChild && !concurrent) {
+    if (workers && category && !lateChild && !concurrent && !hiddenPresentation) {
       // A fresh managed-query observation must not leave accepted off-page rows
       // frozen when they acquire an ancestor outside the primary prefix.
       all.sessions = all.sessions.map((row) =>

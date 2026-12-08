@@ -487,10 +487,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         !this.sessionData.sidebarContinuationBlocked &&
         (this.sessionData.sidebarContinuationSnapshot !== undefined ||
           (window !== undefined && canSkipWorkers()));
-      const previous = continuation
-        ? this.sessionData.sidebarContinuationSnapshot?.result
-        : this.sessionData.sessionsResult;
-      const offset = previous?.nextOffset ?? previous?.sessions.length;
+      const previousSnapshot = continuation
+        ? this.sessionData.sidebarContinuationSnapshot
+        : undefined;
+      const previous = continuation ? previousSnapshot?.result : this.sessionData.sessionsResult;
+      const previousPage = previousSnapshot?.pagination ?? previous;
+      const offset = previousPage?.nextOffset ?? previous?.sessions.length;
       if (continuation) {
         await this.sessionData.loadMoreSidebarGroup();
       } else {
@@ -511,10 +513,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       }
       const snapshot = continuation ? this.sessionData.sidebarContinuationSnapshot : undefined;
       const result = continuation ? snapshot?.result : this.sessionData.sessionsResult;
+      const page = snapshot?.pagination ?? result;
       const more =
-        result?.hasMore &&
-        result.nextOffset !== null &&
-        (result.nextOffset ?? result.sessions.length) !== offset;
+        page?.hasMore &&
+        page.nextOffset !== null &&
+        (page.nextOffset ?? result?.sessions.length) !== offset;
       if (window) {
         for (const group of groups()) {
           if (window.readers.has(group.id) && this.revealHeldPage(group)) {

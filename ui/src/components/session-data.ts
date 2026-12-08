@@ -96,17 +96,17 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return this.continuedResult.read(
       () => [base, result, snapshot?.pagination, this.continuation?.blocked],
       () => {
-        if (!base || !result) {
+        const page = this.sidebarContinuationBlocked ? base : (snapshot?.pagination ?? result);
+        if (!base || !page) {
           return base;
         }
         const rows = new Map(base.sessions.map((row) => [row.key, row]));
-        for (const row of result.sessions) {
+        for (const row of result?.sessions ?? []) {
           if (!rows.has(row.key)) {
             rows.set(row.key, row);
           }
         }
         const sessions = [...rows.values()];
-        const page = this.sidebarContinuationBlocked ? base : (snapshot?.pagination ?? result);
         return {
           ...base,
           sessions,
@@ -144,9 +144,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         if (this.continuation !== current) {
           return;
         }
-        // Persistent children can be reached through hidden workers. If this
-        // window cannot connect that ancestry, withdraw it and let the existing
-        // paging owner recover the original roster, including between clicks.
         const known = collectKnownSessionRows(
           [...(snapshot.result?.sessions ?? []), ...(this.sessionsResult?.sessions ?? [])],
           this.childSessionRowsByParent,

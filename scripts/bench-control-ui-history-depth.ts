@@ -1111,8 +1111,7 @@ try {
           `[history-depth] ${bundle.label} pair ${pair + 1} failed: ${formatErrorMessage(error)}`,
         );
         if (options.sidebarSessions) {
-          await save();
-          throw error;
+          process.exitCode = 1;
         }
       }
       await save();
