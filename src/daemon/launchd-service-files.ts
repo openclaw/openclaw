@@ -213,13 +213,16 @@ async function prepareLaunchAgentPlist(
     }
   };
   let installedExtraCa: string | undefined;
+  let installedPolicy: string[] | undefined;
   try {
     // Read the actual installed service before replacing its private env file.
     // The invoking updater shell does not own the service's CA configuration.
     const installed = await readLaunchAgentProgramArgumentsFromFile(params.plistPath, {
       ...resolveLaunchAgentEnvironmentReadOptions(params.env, params.label),
       requireEffective: true,
+      forRewrite: params.preservePolicy?.length === 0,
     });
+    installedPolicy = installed?.preservePolicy;
     installedExtraCa = installed?.environment?.NODE_EXTRA_CA_CERTS;
   } catch (error) {
     rethrowCaMigrationAuthorityError(error);
@@ -288,7 +291,10 @@ async function prepareLaunchAgentPlist(
     // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
   });
-  if (!params.preservePolicy && !params.parkIdleLaunchAgent) {
+  // An empty reconciliation audit also occurs when no native policy could be read.
+  const preservePolicy =
+    params.preservePolicy?.length === 0 ? installedPolicy : params.preservePolicy;
+  if (!preservePolicy && !params.parkIdleLaunchAgent) {
     return plist;
   }
   const { preserveServicePolicyXml, rebindLaunchAgentCommandXml } =
@@ -297,7 +303,7 @@ async function prepareLaunchAgentPlist(
   if (params.parkIdleLaunchAgent) {
     return rebindLaunchAgentCommandXml(previous, plist);
   }
-  const keys = params.preservePolicy ?? [];
+  const keys = preservePolicy ?? [];
   return preserveServicePolicyXml(
     plist,
     previous,
