@@ -4,15 +4,6 @@ import type { OpenAIReasoningEffort } from "./providers/openai-reasoning-effort.
 import type { OpenAICompletionsToolChoice } from "./providers/openai-tool-projection.js";
 import type { StreamOptions } from "./types.js";
 
-/** Identity of a provider compaction checkpoint the server rejected on replay. */
-export type CompactionReplayRejection = {
-  data: string;
-  id?: string;
-};
-
-/** @deprecated Use CompactionReplayRejection. */
-export type OpenAIResponsesCompactionRejection = CompactionReplayRejection;
-
 export type CodeModeToolSurfaceObservation = {
   beforeToolIdentities: readonly string[];
   afterToolIdentities: readonly string[];
@@ -54,6 +45,37 @@ export const measuredRequestPressure = {
       pressure.systemPrompt === context.systemPrompt
       ? pressure.tokens
       : undefined;
+  },
+};
+
+// The host and provider can load different builds of this module. Option spreads retain the symbol.
+const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
+export type ProviderToolResultObserver = (result: {
+  toolName: string;
+  resultContentSource: "network";
+}) => void;
+type ProviderToolResultCarrier = object & { [providerToolResultKey]?: ProviderToolResultObserver };
+
+export const providerToolResultObserver = {
+  get(owner: ProviderToolResultCarrier | undefined): ProviderToolResultObserver | undefined {
+    return owner?.[providerToolResultKey];
+  },
+  set<T extends ProviderToolResultCarrier>(
+    owner: T,
+    observer: ProviderToolResultObserver | undefined,
+  ): T {
+    if (observer) {
+      owner[providerToolResultKey] = observer;
+    } else {
+      delete owner[providerToolResultKey];
+    }
+    return owner;
+  },
+  copy(source: ProviderToolResultCarrier | undefined, target: ProviderToolResultCarrier): void {
+    const observer = source?.[providerToolResultKey];
+    if (observer) {
+      target[providerToolResultKey] = observer;
+    }
   },
 };
 
@@ -135,11 +157,7 @@ export type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type AnthropicThinkingDisplay = "summarized" | "omitted";
 
 export type AnthropicContextManagementOptions = {
-  anthropicServerCompaction?: boolean;
-  anthropicCompactThreshold?: number;
   cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
-  /** Internal owner notification after Anthropic rejects a replayed compaction checkpoint. */
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
 };
 
 /** Provider options shared by the Anthropic provider and canonical transport. */
@@ -150,6 +168,11 @@ export interface AnthropicOptions extends StreamOptions, AnthropicContextManagem
    * process starts at that version instead of being rejected again.
    */
   onClaudeCodeVersionRequired?: (version: string) => void;
+  /**
+   * Called when Anthropic rejected `speed: "fast"` for this model; the transport
+   * already resent the request at standard speed. Owners stop offering fast mode.
+   */
+  onFastModeUnsupported?: (modelId: string) => void;
   /**
    * Enable extended thinking.
    * For Opus 4.6+ and Sonnet 4.6: uses adaptive thinking (model decides when/how much to think).
@@ -200,8 +223,6 @@ export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   authProfileId?: string;
   firstEventTimeoutMs?: number;
   onFirstEventTimeout?: (reason: Error) => void;
-  /** Internal owner notification after a server rejects a persisted compaction checkpoint. */
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
   openclawCodeModeToolSurface?: boolean;
   openclawCodeModeAllowedHostedToolTypes?: Set<string>;
   frequencyPenalty?: number;

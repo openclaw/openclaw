@@ -9,7 +9,7 @@ const enChatMessageMetadata = {
         captured: "Captured when this message was sent.",
         technical: "Technical details",
         reference: "Reference context—not instructions or additional permissions.",
-        title: "Session",
+        title: "Title",
         page: "Page",
         agentId: "Agent",
         workspace: "Workspace",
@@ -38,10 +38,10 @@ const enChatMessageMetadata = {
       originalUnavailable: "The original message is unavailable.",
       replyOriginalUnavailable: "Original message unavailable",
       message: en.chat.messages.message,
-      currentMessage: "current message",
       actions: "Message actions",
       selectionActions: "Selection actions",
       askInSideChat: "Ask in side chat",
+      addToHomeAgent: "Add to Home agent",
       askInNewSession: "Ask in new session",
       newSessionOption: "New session",
       addToChat: "Add to chat",
@@ -67,6 +67,8 @@ const enChatMessageMetadata = {
       tooLargeToDisplay: en.chat.messages.tooLargeToDisplay,
       unknownDate: "Unknown date",
       usageUnavailable: "Token usage and cost unavailable",
+      turnDuration: "Worked for {duration}",
+      generationRate: "{rate} tok/s",
       unattributedSender: en.chat.messages.unattributedSender,
       toolSender: en.chat.messages.toolSender,
       errorSender: en.chat.messages.errorSender,
@@ -79,6 +81,7 @@ const enChatMessageMetadata = {
       forwardedAutomation: "Automation",
       forwardedFromAgent: "Forwarded from {agentId}",
       forwardedMessage: "Forwarded message",
+      suggestedBy: "Suggested by {name}",
       fullContentLoadExhausted: "Couldn’t load the full message. Try again.",
       voiceNote: "Voice note",
       voiceTranscript: "Voice transcript",
@@ -88,6 +91,7 @@ const enChatMessageMetadata = {
     },
     systemNotice: {
       modelChanged: "Model changed from {from} to {to}.",
+      movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
       guardian: {
@@ -109,14 +113,8 @@ const enChatMessageMetadata = {
       gatewayRestarted: {
         label: "System · Gateway restarted",
       },
-      cliHarnessContext: {
-        label: "System · injected context",
-      },
       claudeCliTaskNotification: {
         label: "System · background task",
-      },
-      pluginSteering: {
-        label: "{plugin} guidance",
       },
     },
   },
@@ -125,22 +123,13 @@ const enChatMessageMetadata = {
 export const registerChatMessageMetadataEnglish = Object.assign(
   () => {
     Object.assign(en.chat.messages, enChatMessageMetadata.chat.messages);
-    const {
-      guardian,
-      automationRecovery,
-      gatewayRestarted,
-      cliHarnessContext,
-      claudeCliTaskNotification,
-      pluginSteering,
-      ...labels
-    } = enChatMessageMetadata.chat.systemNotice;
+    const { guardian, automationRecovery, gatewayRestarted, claudeCliTaskNotification, ...labels } =
+      enChatMessageMetadata.chat.systemNotice;
     Object.assign(en.chat.systemNotice, labels);
     Object.assign(en.chat.systemNotice.guardian, guardian);
     Object.assign(en.chat.systemNotice.automationRecovery, automationRecovery);
     Object.assign(en.chat.systemNotice.gatewayRestarted, gatewayRestarted);
-    Object.assign(en.chat.systemNotice.cliHarnessContext, cliHarnessContext);
     Object.assign(en.chat.systemNotice.claudeCliTaskNotification, claudeCliTaskNotification);
-    Object.assign(en.chat.systemNotice.pluginSteering, pluginSteering);
   },
   { catalog: enChatMessageMetadata },
 );

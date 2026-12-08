@@ -127,12 +127,39 @@ and output schemas. `defineFeaturePlugin` implements them through
 action transport. Queries require `operator.read`; actions require
 `operator.write`.
 
-An operation with a `tool` declaration also registers an agent tool. Optional
-command adapters parse the actual command context and format the result. The
+An operation with a `tool` declaration also registers an agent tool. Returning `false`
+from `isToolAvailable(operation, toolContext)` prevents the factory from building it.
+A session can still show a previously pinned definition until its tool list is refreshed;
+the pinned definition cannot execute an unavailable tool. Session actions and grants do not change.
+Optional command adapters parse the actual command context and format the result. The
 handler receives a discriminated invocation context: `source` is
 `session-action`, `tool`, or `command`, with the original context for that
 surface. Tool policy, authenticated command handling, and Gateway scope checks
 remain owned by their existing execution paths.
+
+To present several existing operations as one tool, set `toolRoutes[operation]` in the backend definition. Each route maps the presented input to the target's input, or returns `undefined` when it does not match. Routes are tried in order **among the admitted operations**. Use `direct.input` for the original operation's narrower input when its tool schema includes selectors. Every selected target still validates its canonical input. Keep targets in the same plugin and of the same kind (queries or actions). Tools with an `action` field use the existing Gateway action policy rather than grouping.
+
+Declare the additional operation IDs in `toolMetadata.<tool>.policyOperations`. For example, `["revision"]` on `knowledge_history` keeps `knowledge_revision` as an independent policy name. An exact allow of `knowledge_history` does not grant revision reads, and a revision-only allow can use the same tool presentation without gaining the list operation. Plugin groups still cover their admitted operations. No saved policy or job needs rewriting.
+
+Operation count is not tool count: a custom UI can use many typed session
+actions without exposing them to the agent. Contracts have no operation-count,
+tool-count, or declared event-type cap. Operation and event IDs, schemas, bounded
+JSON payloads, and authorization checks still apply.
+
+OpenClaw logs advisory warnings when plugin registration or an embedded turn's
+tool preparation takes more than five seconds, and when a session's effective tool
+catalog exceeds 64 tools. These are diagnostic thresholds, not capacity limits.
+Catalog warnings are deduplicated by session and catalog; Code Mode and deferred
+discovery can expose fewer tool definitions to the model than the catalog holds.
+
+For session actions, thrown handler errors return `ok: false` with code
+`OPERATION_FAILED` and the error's message (or stringified thrown value), limited
+to 2,000 UTF-16 code units without splitting surrogate pairs. Blank messages use
+`Feature operation failed`. Validation failures retain `INVALID_INPUT` or
+`INVALID_OUTPUT`. `createFeatureClient.invoke` rejects with the returned message.
+Use caller-safe error messages: stacks, causes, and other error fields are not
+included. Tools and commands retain their existing error handling; the Gateway
+still masks uncaught errors from directly registered session actions.
 
 Use `createFeatureClient(contract, context.host)` inside a browser view:
 
@@ -189,7 +216,24 @@ Its id must match the plugin manifest. Register contributions through
 | `registerAccessory`                     | Session header content.                                                                                                                 |
 | `registerInlineView`                    | Data-populated native views in the chat transcript.                                                                                     |
 | `registerWidget`                        | Native dashboard widget views.                                                                                                          |
-| `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, or `tool-result`.                                                                |
+| `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                        |
+
+The `run-failure-feedback` replacement occupies only the feedback action beside
+an existing terminal run failure. Its props are `{ sessionKey, agentId, runId,
+repeatCount }`; `runId` identifies the displayed failed run, not the currently
+running reply. The host preserves the original error details, copying, and
+recovery controls. The built-in failure row has no feedback action, so no
+replacement, a disabled plugin, or a failed mount shows nothing there, and
+`context.mountDefault(container)` mounts nothing.
+
+Plugins can render their own feedback actions and status receipts in this slot
+without appending a transcript message or starting a model turn. Rendering the
+slot does not establish reporting eligibility or authorize a report: keep
+classification, privacy checks, durable idempotency, delivery state, and any
+report submission in the plugin's backend. Changing the agent, session, or
+failed run retires the view and its host handles. Check `context.signal` before
+publishing an asynchronous result, and retain only verified report identifiers
+and links.
 
 Panels can supply an optional `icon` with a fixed host icon-registry name, such as
 `bookOpenText`, `barChart`, `activity`, or `terminal`:
@@ -210,6 +254,11 @@ Omitted or unknown names fall back to `plug`; URLs, raw SVG, and emoji are not
 accepted as registry names. A plugin's [manifest-provided SVG](/plugins/manifest/surfaces#controlui-reference)
 takes precedence over this per-panel choice. If that artwork cannot render, the
 host uses the registered icon, or `plug` when no known icon was selected.
+
+A navigation item's `icon` takes a built-in icon name or an emoji. For a plugin's
+own artwork, omit `icon` and declare a
+[manifest navigation SVG](/plugins/manifest/surfaces#controlui-reference); it
+replaces the `plug` fallback for every entry without a built-in name or emoji.
 
 Set a navigation item's `parent` to another navigation ID in the same plugin to
 show it nested while the parent or a child destination is active; children only
@@ -264,6 +313,87 @@ the view's agent. Changing either part of that identity retires the old view's
 handles, including retained composer operations. Header and composer actions also
 retire when their pane stops being presented. A later return to that pane allows
 new actions; it does not revive handles from an earlier invocation.
+
+A composer action's `run` context also receives `composer`, bound to the pane
+that invoked it. `composer.draft` returns that pane's draft when read, and
+`composer.setDraft(text)` replaces it. Both throw once the action's `signal`
+aborts, so a retained handle never reads or edits the draft of a later session.
+Header and session actions receive no `composer`.
+
+```typescript
+host.ui.registerAction({
+  id: "shout",
+  label: "Uppercase draft",
+  placement: "composer",
+  run({ composer }) {
+    composer?.setDraft(composer.draft.toUpperCase());
+  },
+});
+```
+
+A composer action with a host icon-registry `icon` renders as a compact button in
+the composer toolbar, after the attachment menu, with `label` as its accessible
+name and tooltip. On mobile, open **+** and choose the plugin by name to see
+its icon actions. The menu shows the [plugin icon](/plugins/manifest/surfaces#plugin-icon)
+beside its name, or a plug if the artwork is unavailable. Composer actions
+without an icon keep the text button above
+the composer, as do icon actions beside a replacement composer. A composer
+action's `resolve` receives the pane's current `draft`, so an action that needs
+text can return `{ disabled: !draft.trim() }`; the host re-resolves as the user
+types.
+
+For work that produces a draft, such as rewriting, translating or shortening it,
+call `composer.startTask({ title })`. The host shows one card above the input
+that changes in place, so the composer never moves:
+
+- **Working:** the title, an elapsed clock, **Cancel**, and the steps you report
+  with `task.update({ steps, summary })`. The invoking action shows as pressed;
+  clicking it again cancels. Cancel, a chat switch, or the action retiring aborts
+  `task.signal`; stop your work when it aborts.
+- **Proposal:** `task.propose(text, { title })` shows the text with **Use** (Tab)
+  and **Dismiss** (Escape). Nothing changes and nothing is sent until the user
+  accepts. Accepting replaces the draft as one editor step, so undo, or the
+  receipt's **Undo**, restores the previous draft with its mentions. The promise
+  resolves `"accepted"` or `"dismissed"`. Pass `insert: true` to replace the draft
+  at once instead, with the same single undo step and **Undo** receipt; while
+  dictation or a pending goal locks the editor, the proposal waits for **Use**.
+  Pass `send: true` to insert and then send it as if the user pressed Enter, with
+  the same admission and follow-up queueing; when the composer cannot send yet,
+  the inserted draft stays unsent with its **Undo** receipt.
+- **Failure:** `task.fail(message)` shows the message with **Dismiss** and **Try
+  again**, which runs the action again.
+
+`composer.propose(text, { title })` offers a draft without a working phase. A
+replacement composer has no task card, so `startTask` throws and `propose`
+rejects there; fall back to `setDraft` or report the error.
+
+Work that outlives the card, such as a Gateway run, can show itself again when
+the user returns to the chat. Give the action an `attach` handler: the host
+calls it, with the same context as `run`, each time a built-in composer shows the
+chat. Start a task again there (pass `startedAt` to keep the clock) and follow
+the work, or return at once when there is none. Leaving the chat aborts the
+action's `signal` and retires the card; keep the work going then, and stop it
+only when the task's own signal aborts while `signal` has not, which is the user
+pressing **Cancel**.
+
+```typescript
+host.ui.registerAction({
+  id: "rewrite",
+  label: "Rewrite",
+  icon: "pencilSparkles",
+  placement: "composer",
+  async run({ composer }) {
+    if (!composer) return;
+    const task = composer.startTask({ title: "Rewriting your draft" });
+    try {
+      const text = await rewrite(composer.draft, task.signal, (steps) => task.update({ steps }));
+      await task.propose(text, { title: "Rewritten draft" });
+    } catch (error) {
+      if (!task.signal.aborted) task.fail(error instanceof Error ? error.message : String(error));
+    }
+  },
+});
+```
 
 Replacements can compose the built-in view by calling
 `context.mountDefault(container)`. A workspace replacement should use this
@@ -371,8 +501,10 @@ The picker matches option labels, values, and descriptions.
 Check `host.dock` before offering a dock action. From a mounted view, use
 `context.host.dock.openSession({ sessionKey, agentId, label, context })` to open
 the named conversation alongside your plugin page. `label` supplies the dock
-tab title; the optional `context` is `{ page, detail? }`, where `page` can be
-your plugin page id and `detail` contains string reference fields.
+tab title; the optional `context` is `{ page, title?, detail? }`, where `page`
+can be your plugin page id, `title` labels it, and `detail` contains string
+reference fields. The composer shows it as a removable "Working on" line for the
+next message.
 
 The host reuses the Home dock's placement controls, chat pane, drafts, and
 attachments. Page navigation keeps the conversation dock open; ending the
@@ -380,6 +512,54 @@ plugin activation closes a dock that activation still owns. Use
 `host.subscribe(...)` to refresh your action when `host.dock.openSessionKey`
 changes. See the [dock contract](/plugins/sdk-subpaths#control-ui-conversation-dock)
 for replacement, visibility, access, and context limits.
+
+## Disclosures from transcript notices
+
+A plugin can make its own transcript-only receipt expandable in Control UI
+without running a tool or model. Include `"inline"` in the manifest's
+`uiCapabilities` and use the same backend descriptor as a tool view. Set its ID to your notice
+type and choose an exact interface version (an integer from 1 to 65535):
+
+```typescript
+api.session.controls.registerControlUiDescriptor({
+  id: "checkpoint-saved",
+  surface: "inline",
+  label: "Checkpoint saved",
+  requiredScopes: ["operator.read"],
+  version: 1,
+});
+
+await api.runtime.system.postSessionNotice({
+  generation,
+  idempotencyKey: `checkpoint:${recordId}`,
+  notice: {
+    type: "checkpoint-saved",
+    text: "Checkpoint saved.",
+    viewVersion: 1,
+    data: { recordId },
+  },
+});
+```
+
+In your browser entry's `activate(host)`, call
+`host.ui.registerNoticeView?.({ id: "checkpoint-saved", version: 1, mount })`.
+The host matches the installed plugin's own notice type and version. It calls
+`mount(element, context)` only after the viewer expands that row. Use
+`context.props` for the host-selected `agentId`, `sessionKey`, transcript
+`messageId`, `noticeType`, and the notice's `data`. Fetch only that record
+through `context.host.request`. On the server, authorize the current viewer
+against the target session and record and check that the reference belongs to
+the receipt. A record or message ID is not a grant. Render responses as data,
+honor `context.signal`, and dispose subscriptions and DOM on teardown. Do not
+prefetch during activation or retain the body after close.
+
+Both the Gateway and Control UI need a build with notice views. With no matching
+admitted renderer, including older hosts and clients, only the text receipt is
+shown. Previously saved notices that did not record `viewVersion` remain text
+receipts. History reload starts closed. Keep `text` and `data` safe for every
+transcript reader: store only non-secret references in `data`, never details,
+credentials, or file access grants. Omit both `deliver` and `systemEvent` to keep
+the receipt in the transcript only.
 
 ## Inline views from tools
 
@@ -463,9 +643,13 @@ protocol in this version. Use plugin-owned state and `host.ui.invalidate()`
 for interactive state shared with another view.
 
 - **Live:** the view appears as soon as its successful tool result arrives,
-  after its summary, without waiting for the agent final reply or expanding
-  tool details. Direct and nested Tool Search calls use their actual call identity.
-- **History:** reload reconstructs the display from the stored descriptor,
+  without waiting for the agent final reply or expanding tool details. A mounted
+  view uses its summary as an accessible label, not a second line in the chat.
+  If the view cannot mount, the summary appears as text instead. When tool calls
+  are visible, each view follows the call that produced it. Direct and nested
+  Tool Search calls use their actual call identity.
+- **History:** a mounted view keeps its local state when its saved tool result
+  replaces the live one. Reload reconstructs the display from the stored descriptor,
   never by rerunning the agent or tool. Only rows near the scroll viewport mount
   components. Offscreen instances are disposed/aborted; a measured-height
   placeholder preserves scrolling while the row remains present. Virtualization
@@ -614,12 +798,50 @@ Declare the placement alongside the built entry:
     "entry": "dist/control-ui/<content-hash>/index.js",
     "activation": "settings-only",
     "settingsViews": [
-      { "section": "memory", "panel": "overview" },
-      { "section": "memory", "panel": "memories" }
+      {
+        "section": "memory",
+        "panel": "overview",
+        "settings": {
+          "plugin.memory-core.dreamingSchedule": { "label": "Dreaming schedule" },
+          "plugin.memory-core.dreamingPhase.*": { "label": "Dreaming phase" }
+        }
+      },
+      { "section": "memory", "panel": "memories", "settings": {} }
     ]
   }
 }
 ```
+
+#### Setting IDs
+
+Each Settings view lists, in `settings`, every setting it draws: the setting ID and the
+row's English title. A view that draws no setting may omit `settings`. A link to
+`/settings/<page>#<setting-id>` then opens the page, scrolls to the row, and marks it, as it
+does for core settings. Memory views live on `/settings/memory` and
+`/settings/memory/memories`; a channel detail opens from
+`/settings/channels?channel=<channel-id>`, for example
+`/settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone`.
+
+A setting ID continues a namespace the plugin owns:
+
+- `channels.<channel-id>.` for a channel listed in the manifest's `channels`
+- `plugins.entries.<plugin-id>.` for the plugin's own config
+- `plugin.<plugin-id>.` for a UI-only name, such as a status the plugin shows as a setting
+
+Use a config path when the row edits that config value and no other Settings row draws it.
+A key ending in `.*` names one row per item: `plugin.nostr.profile.*` covers
+`plugin.nostr.profile.about`. Labels are plain ASCII, at most 80 characters. An ID may
+belong to only one view. Manifest loading rejects any other ID with an error that names it.
+
+Rows drawn with the host components take the ID as a prop:
+`context.components.mountRow(container, { setting: "plugin.memory-core.dreamingSchedule", title })`.
+Rows that show a fact, a status, or an action instead pass `info: true`. `mountNavigation`
+takes the same two props. The host throws when a row names a setting ID the manifest does
+not declare for that view, so a plugin cannot draw another owner's setting. Rows drawn
+with the plugin's own markup carry the ID as the row element's `id` and the
+`data-settings-info` attribute for an information row. For bundled plugins,
+`pnpm check:control-ui-setting-ids` requires every row to do one of the two and every
+declared ID to be drawn exactly once.
 
 The browser module exports `pluginId` and a `settingsViews` array of
 `ControlUiSettingsView` from `openclaw/plugin-sdk/control-ui`. Each view declares
@@ -629,7 +851,7 @@ and `dispose()`. Memory views support the overview and Memories panel. A channel
 `ControlUiChannelSettingsView`. The channel must appear in the declaring manifest's `channels`.
 These placements do not register arbitrary Settings routes.
 
-The host supplies the selected Settings agent, engine availability, connection
+The host supplies the selected Settings agent, engine ID, availability, optional installed-engine display label, connection
 state, advertised Gateway methods, locale, shared Settings components, and bounded navigation. Authenticated
 operator RPC remains trusted native UI authority, bound to the mounted view's
 lifetime. A memory view stays mounted through a same-client reconnect: `connected` and

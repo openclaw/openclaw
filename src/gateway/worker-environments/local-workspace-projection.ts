@@ -1,6 +1,10 @@
 import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-workspace-quiescence.js";
-import type { SandboxConfig } from "../../agents/sandbox/types.js";
-import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
+import type { LocalWorkspacePausePhase, SandboxConfig } from "../../agents/sandbox/types.js";
+import {
+  startWorktreePreparationPhase,
+  timeWorktreePreparationPhase,
+} from "../../agents/worktrees/preparation-timing.js";
 import {
   captureWorktreeRegistryReadGuard,
   prepareWorktreeRegistryGuard,
@@ -143,14 +147,9 @@ export function checkpointLocalWorkspace(
     (beginCapture) =>
       withLocalWorkspaceStore({ ...owner, worktreeId: owner.worktree.id }, async (store) => {
         beginCapture();
-        let snapshotCapture = false;
         if (
           !options.knownMutation &&
-          (await probeUnchangedLocalWorkspace(owner, store, ["canonical"], (entries, elapsedMs) => {
-            // A probe stops at its first edit. The accepted inventory also covers
-            // large trees whose changed file happens to sort first.
-            snapshotCapture = entries >= 20_000 || elapsedMs >= 500;
-          }))
+          (await probeUnchangedLocalWorkspace(owner, store, ["canonical"]))
         ) {
           await removeLocalWorkspaceCheckpointCapture(store.get()!.projection_path, {
             signal: store.signal,
@@ -169,7 +168,7 @@ export function checkpointLocalWorkspace(
                 quiescence &&
                 (() => timeWorktreePreparationPhase("runtimeResume", quiescence.resume)),
             }),
-          { reason: "checkpoint", snapshotCapture },
+          { reason: "checkpoint" },
         );
       }),
     options,
@@ -183,7 +182,7 @@ export async function withSettledLocalWorkspace<T>(
     env?: NodeJS.ProcessEnv;
     assertCurrent?: () => void;
     workerAuthority?: WorktreeWorkerAuthority;
-    retireRuntime?: boolean;
+    retireRuntime?: true | "archive";
     restoreSnapshot?: boolean;
     finishRestore?: boolean;
     sessionOwner?: Pick<
@@ -191,13 +190,6 @@ export async function withSettledLocalWorkspace<T>(
       "agentId" | "sessionKey" | "sessionId" | "lifecycleRevision"
     >;
   },
-  operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
-): Promise<T> {
-  return await settleLocalWorkspace(params, operation);
-}
-
-async function settleLocalWorkspace<T>(
-  params: Parameters<typeof withSettledLocalWorkspace>[0],
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
@@ -225,31 +217,35 @@ async function settleLocalWorkspace<T>(
           worktree: params.worktree,
           env,
           assertCurrent: params.assertCurrent ?? (() => {}),
+          workerAuthority: params.workerAuthority,
         };
-        assertLocalWorkspaceProjectionOwner(
-          reply.row,
-          expectedOwner,
-          localWorkspaceProjectionPath(expectedOwner),
-        );
+        const projectionPath = await localWorkspaceProjectionPath(expectedOwner);
+        context.admission.assertCurrent();
+        params.assertCurrent?.();
+        params.workerAuthority?.assertCurrent?.();
+        assertLocalWorkspaceProjectionOwner(reply.row, expectedOwner, projectionPath);
       }
       const { readRegistry } = await import("../../agents/sandbox/registry.js");
       const { prepareSandboxPersistentExecRetirement } =
         await import("../../agents/sandbox/persistent-exec-retirement.js");
-      for (const runtime of (await readRegistry({ path: context.admission.databasePath, env }))
-        .entries) {
-        if (runtime.workspaceDir === reply.row.projection_path) {
-          persistentRetirements.push(
-            await prepareSandboxPersistentExecRetirement({
-              containerName: runtime.containerName,
-              env,
-              assertCurrent: () => {
-                context.admission.assertCurrent();
-                params.assertCurrent?.();
-                params.workerAuthority?.assertCurrent?.();
-              },
-            }),
-          );
-        }
+      for (const runtime of (
+        await readRegistry({
+          path: context.admission.databasePath,
+          env,
+          workspaceDir: reply.row.projection_path,
+        })
+      ).entries) {
+        persistentRetirements.push(
+          await prepareSandboxPersistentExecRetirement({
+            containerName: runtime.containerName,
+            env,
+            assertCurrent: () => {
+              context.admission.assertCurrent();
+              params.assertCurrent?.();
+              params.workerAuthority?.assertCurrent?.();
+            },
+          }),
+        );
       }
     }
   }
@@ -322,27 +318,34 @@ async function settleLocalWorkspace<T>(
             await quiescence?.retire();
           }
           const current = state.current();
+          quiescence?.markPhase("operation.callback");
           return await operation(
             current.baseline_ref
               ? {
                   worktreeId: worktree.id,
                   projectionPath: current.projection_path,
                   projectionRevision: current.revision,
-                  prepareArchive: state.prepareArchive,
+                  ...(params.retireRuntime === "archive" && {
+                    archiveSnapshot: state.archiveSnapshot,
+                  }),
                   canonicalPaths: state.canonicalPaths,
+                  resume: quiescence?.resume,
                   synchronizeProjection: () => state.synchronize("projection"),
+                  markPhase: quiescence?.markPhase,
                   assertCurrent: state.current,
                   workerAuthority: state.workerAuthority,
                 }
               : {
                   worktreeId: worktree.id,
                   projectionRevision: current.revision,
+                  markPhase: quiescence?.markPhase,
                   assertCurrent: store.assertCurrent,
                   workerAuthority: store.workerAuthority,
                 },
           );
         },
         {
+          archive: params.retireRuntime === "archive",
           reason: params.retireRuntime
             ? "retirement"
             : params.restoreSnapshot || params.finishRestore
@@ -382,78 +385,59 @@ export function reuseLocalWorkspaceProjection(
       using phases = observeDiagnosticsTimelinePhases(
         "attempt.setup.sandbox.workspace_selection.reuse.reconcile",
       );
+      let finishPhase = startWorktreePreparationPhase("reuse.operation");
+      const markPhase = (
+        phase:
+          | LocalWorkspacePausePhase
+          | "capturePreparation"
+          | "probeCanonical"
+          | "probeProjection",
+      ) => {
+        finishPhase();
+        finishPhase = startWorktreePreparationPhase(`reuse.${phase}`);
+      };
       try {
         if (store.get()?.baseline_ref) {
           beginCapture?.();
         }
         return (
-          (await probeUnchangedLocalWorkspace(owner, store, ["canonical", "projection"])) ??
+          (await probeUnchangedLocalWorkspace(owner, store, ["canonical", "projection"], (target) =>
+            markPhase(target === "canonical" ? "probeCanonical" : "probeProjection"),
+          )) ??
           (await runLocalWorkspaceProjection(owner, store, (state) => state.reuse(), {
             reason: "preparation",
+            onPhase: markPhase,
           }))
         );
       } finally {
+        finishPhase();
         phases.mark("attempt.setup.sandbox.workspace_selection.reuse.release");
       }
     },
   );
 }
 
-/** A live probe can prove there is nothing to publish; changed bytes still require quiescence. */
+/** A live probe can prove there is nothing to publish; changes need a consistent capture. */
 async function probeUnchangedLocalWorkspace(
   owner: LocalWorkspaceOwner,
   store: LocalWorkspaceStore,
   targets: readonly ("canonical" | "projection")[],
-  observeProbe?: (entries: number, elapsedMs: number) => void,
+  markProbe?: (target: "canonical" | "projection") => void,
 ) {
-  let row = store.get();
+  const row = store.get();
   if (
-    !row?.baseline_ref ||
-    !row.tree_root_digest ||
+    !row ||
     row.session_id !== owner.sessionId ||
-    row.lifecycle_revision !== owner.lifecycleRevision ||
-    row.pending_ref ||
-    row.journal_json ||
-    row.paused_runtimes_json
+    row.lifecycle_revision !== owner.lifecycleRevision
   ) {
     return undefined;
   }
-  // Bind the row before observation; acceptance retains the same lease and live authority.
-  projectionOperations(owner, store, row).current();
-  for (const target of targets) {
-    const selected = row;
-    const started = performance.now();
-    const snapshot = await timeWorktreePreparationPhase(
-      target === "canonical" ? "synchronizeCanonical" : "synchronizeProjection",
-      async () => {
-        try {
-          return await store.manifest(selected, {
-            kind: "probe",
-            target,
-            canonicalRoot: owner.worktree.path,
-          });
-        } catch {
-          // Live writers can interrupt discovery; retry under the existing pause owner.
-          store.signal.throwIfAborted();
-          store.assertCurrent();
-          return undefined;
-        }
-      },
-    );
-    observeProbe?.(
-      snapshot?.kind === "rescan" ? (snapshot.entryCount ?? 0) : 0,
-      performance.now() - started,
-    );
-    store.assertCurrent();
-    if (snapshot?.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
-      return undefined;
-    }
-    // Acceptance failures must propagate, never retry an uncertain write.
-    if (snapshot.observation) {
-      row = await store.accept(snapshot.observation, owner.workerAuthority);
-    }
-  }
-  return row.projection_path;
+  return await projectionOperations(
+    owner,
+    store,
+    row,
+    await localWorkspaceProjectionPath(owner),
+  ).probeUnchanged(targets, markProbe);
 }
 
 /** Every operation owns the same renewable, cross-process reconciliation lease. */
@@ -490,7 +474,7 @@ export async function expireLocalWorkspaceProjection(params: {
       if (params.worktree.removedAt === undefined) {
         throw new Error("Cannot expire a live sandbox workspace");
       }
-      const accept = captureWorktreeRegistryReadGuard(context, "lifecycle");
+      const accept = captureWorktreeRegistryReadGuard(context, "lifecycle", params.worktree);
       const record = await readRegistryWorktree(context, params.worktree.id);
       const assertWorktreeCurrent = accept(record);
       params.assertCurrent();
@@ -529,7 +513,11 @@ export async function resolveLocalWorkspaceOwner(params: {
   storePath?: string;
   env?: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
+  stateOwnerPath?: SandboxStateOwnerPath;
 }): Promise<(LocalWorkspaceOwner & Disposable) | undefined> {
+  using phases = observeDiagnosticsTimelinePhases(
+    "attempt.setup.sandbox.workspace_selection.owner.session",
+  );
   const context = captureWorktreeRunEndContext(params.env ?? process.env);
   const env = { ...(params.env ?? process.env), ...context.environment };
   const scope = {
@@ -554,7 +542,7 @@ export async function resolveLocalWorkspaceOwner(params: {
   const assertActive = () => {
     params.assertCurrent?.();
     if (lifetime.disposed) {
-      throw new Error("Local sandbox workspace authority changed");
+      throw new Error("Local sandbox workspace was released. Start a new turn.");
     }
   };
   const metadata = captureSessionEntryMetadataRead(scope, assertActive);
@@ -599,7 +587,9 @@ export async function resolveLocalWorkspaceOwner(params: {
       release();
       return undefined;
     }
-    const accept = captureWorktreeRegistryReadGuard(context, "lifecycle");
+    phases.mark("attempt.setup.sandbox.workspace_selection.owner.registry");
+    const selection = { id: entry.worktree.id, ownerKind: "session" } as const;
+    const accept = captureWorktreeRegistryReadGuard(context, "lifecycle", selection);
     const worktree = await readRegistryWorktree(context, entry.worktree.id);
     const assertWorktreeCurrent = accept(worktree);
     if (
@@ -617,7 +607,7 @@ export async function resolveLocalWorkspaceOwner(params: {
       if (!metadata) {
         assertActive();
         if (!retained?.isCurrent()) {
-          throw new Error("Local sandbox workspace authority changed");
+          throw new Error("Local sandbox workspace changed. Start a new turn.");
         }
         return;
       }
@@ -628,7 +618,7 @@ export async function resolveLocalWorkspaceOwner(params: {
         now?.archivedAt !== undefined ||
         now?.worktree?.id !== worktree.id
       ) {
-        throw new Error("Local sandbox workspace authority changed");
+        throw new Error("Local sandbox workspace changed. Start a new turn.");
       }
     };
     const assertCurrent = () => {
@@ -644,6 +634,7 @@ export async function resolveLocalWorkspaceOwner(params: {
       worktree,
       assertCurrent,
       workerAuthority: {
+        stateOwnerPath: params.stateOwnerPath,
         assertCurrent: assertSessionCurrent,
         predicates: [{ kind: "live-binding", record: worktree }],
       },
@@ -651,6 +642,7 @@ export async function resolveLocalWorkspaceOwner(params: {
       [Symbol.dispose]: release,
     };
     if (entry.localWorkspaceHandoff) {
+      phases.mark("attempt.setup.sandbox.workspace_selection.owner.handoff");
       const handoff = entry.localWorkspaceHandoff;
       await finishLocalWorkspaceHandoff(owner, handoff);
       await patchSessionEntryCore(scope, (current) => {

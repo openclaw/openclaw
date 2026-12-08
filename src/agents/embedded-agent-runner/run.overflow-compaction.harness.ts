@@ -160,7 +160,7 @@ export const mockedCompactDirect = mockedContextEngine.compact;
 const mockedResolveContextEngine = vi.fn(async () => mockedContextEngine);
 const mockedResolveContextEngineOwnerPluginId = vi.fn(() => undefined);
 const buildMockAgentRuntimePlan = () => makeMockRuntimePlan() as AgentRuntimePlan;
-export const mockedBuildAgentRuntimePlan = vi.fn<() => AgentRuntimePlan>(buildMockAgentRuntimePlan);
+const mockedBuildAgentRuntimePlan = vi.fn<() => AgentRuntimePlan>(buildMockAgentRuntimePlan);
 export const mockedAcquireAgentRunPreparedModelRuntime = vi.fn(
   acquireOverflowCompactionPreparedModelRuntime,
 );
@@ -284,7 +284,7 @@ const mockedExtractObservedOverflowTokenCount = vi.fn(extractObservedOverflowTok
 export const mockedFormatAssistantErrorText = vi.fn(() => "");
 const mockedIsAuthAssistantError = vi.fn(() => false);
 const mockedIsBillingAssistantError = vi.fn(() => false);
-export const mockedIsCompactionFailureError = vi.fn(() => false);
+const mockedIsCompactionFailureError = vi.fn(() => false);
 export const mockedIsFailoverAssistantError = vi.fn<MockAssistantErrorProbe>(() => false);
 function matchesCanonicalOverflowFixture(msg?: string): boolean {
   const raw = msg ?? "";
@@ -294,7 +294,7 @@ function matchesCanonicalOverflowFixture(msg?: string): boolean {
     matchesContextOverflowMessage(raw, "failover-hint")
   );
 }
-export const mockedIsLikelyContextOverflowError = vi.fn(matchesCanonicalOverflowFixture);
+const mockedIsLikelyContextOverflowError = vi.fn(matchesCanonicalOverflowFixture);
 const mockedParseImageSizeError = vi.fn(() => null);
 const mockedParseImageDimensionError = vi.fn(() => null);
 export const mockedIsRateLimitAssistantError = vi.fn<MockAssistantErrorProbe>(() => false);
@@ -1054,4 +1054,3 @@ export async function warmRunOverflowCompactionHarness(
     runId: params?.runId ?? "run-overflow-compaction-harness-warmup",
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

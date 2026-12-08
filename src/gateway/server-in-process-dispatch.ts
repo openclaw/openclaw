@@ -9,6 +9,7 @@ import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { PreparedQuestionCallerRead } from "../agents/harness/host-private-capabilities.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { registerDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-execution-liveness.js";
+import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { GatewayMethodRegistry } from "./methods/registry.js";
@@ -19,6 +20,8 @@ import type { GatewayRequestOptions } from "./server-methods/types.js";
 export type { GatewayMethodDispatchResponse } from "./server-in-process-dispatch.types.js";
 
 type InProcessGatewayDispatchOptions = {
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
+  parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestOptions["context"];
   expectFinal?: boolean;
@@ -33,6 +36,7 @@ type InProcessGatewayDispatchOptions = {
   assertPreparationCurrent?: () => void;
   questionCallerRead?: PreparedQuestionCallerRead;
   sessionMutationCommitGuard?: () => void;
+  expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   assertCreatedInputSourceCurrent?: () => void;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -205,6 +209,8 @@ export async function dispatchGatewayRequestInProcessRaw(
               req,
               requestEntry: entry,
               client: options.client,
+              parentHttpRequestAuthority: options.parentHttpRequestAuthority,
+              sessionSendCompletionOwner: options.sessionSendCompletionOwner,
               isWebchatConnect: options.isWebchatConnect ?? (() => false),
               respond: (ok, payload, error, meta) => {
                 const response = { ok, payload, error, ...(meta ? { meta } : {}) };
@@ -222,6 +228,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               methodRegistry: options.methodRegistry,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
+              expectedSessionMutationTarget: options.expectedSessionMutationTarget,
               ...(options.hasCurrentClientAuthority
                 ? { hasCurrentClientAuthority: options.hasCurrentClientAuthority }
                 : {}),

@@ -6,12 +6,13 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
-import { pathLooksMutableForShellPayloadSync } from "../infra/system-run-mutable-file-policy.js";
+import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
+import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
@@ -71,9 +72,41 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       cwd: root,
       pathPrepend: [binDir, "/usr/bin", "/bin"],
       runId: "dispatch-binding-run",
+      sessionId: "dispatch-session",
       messageProvider: "webchat",
     });
   }
+
+  it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
+    using audit = collectToolAuditEvents();
+    autoReviewer.mockResolvedValue({ decision: "deny", risk: "high", rationale: "private reason" });
+    const tool = makeTool("auto");
+    const execute = () => tool.execute("review-id", { command: "ls private-marker" });
+    const result = await execute();
+    expect(audit.events).toMatchObject([
+      {
+        sessionId: "dispatch-session",
+        runId: "dispatch-binding-run",
+        data: {
+          name: "exec",
+          phase: "review",
+          toolCallId: "review-id",
+          reviewId: expect.any(String),
+          reviewTrigger: "allowlist-miss",
+          decision: "deny",
+        },
+      },
+    ]);
+    expect(result.details.approvalReviews?.[0]).toMatchObject({
+      id: audit.events[0]?.data.reviewId,
+      rationale: "private reason",
+    });
+    expect(JSON.stringify(audit.events[0]?.data)).not.toMatch(/private-marker|private reason/);
+    const repeated = await execute();
+    expect(audit.events[1]?.data.reviewId).toBe(repeated.details.approvalReviews?.[0]?.id);
+    expect(audit.events[1]?.data.reviewId).not.toBe(audit.events[0]?.data.reviewId);
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it.each([
     { approval: "auto", executable: "env", command: "env ls *.txt" },
@@ -88,7 +121,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
           useCache: false,
         });
         expect(resolved).toBeDefined();
-        expect(pathLooksMutableForShellPayloadSync(resolved ?? "")).toBe(false);
+        expect(await pathLooksMutableForShellPayload(resolved ?? "")).toBe(false);
       }
       const replacement = path.join(binDir, executable);
       let approved = false;

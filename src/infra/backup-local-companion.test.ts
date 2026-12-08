@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { expect, it, vi } from "vitest";
 import { createBackupResourcePlan } from "../commands/backup-resource-inventory.js";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
@@ -195,7 +195,6 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       file: result.archivePath,
       onentry: (entry) => {
         entries.push(entry.path);
-        entry.resume();
       },
     });
     expect(entries.some((entry) => entry.includes(".postgres/"))).toBe(false);

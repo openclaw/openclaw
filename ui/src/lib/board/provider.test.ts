@@ -431,7 +431,7 @@ describe("board snapshots and refreshes", () => {
     f.p.restoreSnapshot(f.initial, Date.now());
     expect(f.p.snapshot$.value.tabs).toEqual([]);
   });
-  it.each(["UNAVAILABLE", "FORBIDDEN"] as const)(
+  it.each(["UNAVAILABLE", "FORBIDDEN", "INVALID_REQUEST"] as const)(
     "stops definitive %s polling until reconnect",
     async (code) => {
       vi.useFakeTimers();
@@ -449,7 +449,7 @@ describe("board snapshots and refreshes", () => {
       expect(f.request).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
       expect(f.p.snapshot$.value).toEqual(
-        code === "FORBIDDEN" ? snapshot(0, { tabs: [] }) : f.initial,
+        code === "UNAVAILABLE" ? f.initial : snapshot(0, { tabs: [] }),
       );
       expect(f.p.loadError$.value).toBe(error.message);
       f.request.mockResolvedValue(recovered);
@@ -459,6 +459,33 @@ describe("board snapshots and refreshes", () => {
       expect(f.request).toHaveBeenCalledTimes(3);
       expect(f.p.snapshot$.value).toEqual(recovered);
       expect(f.p.loadError$.value).toBeNull();
+    },
+  );
+  it.each([
+    { code: "UNAVAILABLE", retryable: true },
+    { code: "INVALID_REQUEST", retryable: true },
+    {
+      code: "INVALID_REQUEST",
+      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method: "board.get" },
+    },
+  ] as const)(
+    "keeps the last board and retries a recoverable read without another event (%j)",
+    async (error) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      await vi.advanceTimersByTimeAsync(0);
+      const recovered = snapshot(2);
+      f.request
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestError({ ...error, message: "Retry the read" }),
+        )
+        .mockResolvedValue(recovered);
+      f.changed(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.p.snapshot$.value).toEqual(f.initial);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f.p.snapshot$.value).toEqual(recovered);
+      expect(f.request).toHaveBeenCalledTimes(3);
     },
   );
   it.each([false, true])(
@@ -627,6 +654,7 @@ describe("board snapshots and refreshes", () => {
       sandboxUrl: "https://sandbox.example/host",
       sandboxPort: 18_790,
       sandboxOrigin: "https://sandbox.example:18790",
+      sandboxShellHtml: "<p>Trusted shell</p>",
     };
     const layout = snapshot(2, { widgets: [{ ...plain, sizeW: 8 }] });
     const grant = snapshot(3, { widgets: [{ ...layout.widgets[0]!, grantState: "granted" }] });

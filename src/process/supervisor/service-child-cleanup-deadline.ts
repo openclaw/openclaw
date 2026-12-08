@@ -57,6 +57,15 @@ export function createServiceChildCleanupDeadline(params: {
     get budget() {
       return budget;
     },
+    /**
+     * Shutdown bound for lineage EOF after the group KILL. A descendant that left
+     * the group keeps lineage open for its whole life, so the budget does not
+     * extend this one join; budget expiry still caps it. Without a budget the
+     * deadline is already this short.
+     */
+    get lineageWaitMs() {
+      return budget ? GRACEFUL_CANCEL_TIMEOUT_MS : undefined;
+    },
     begin,
     cancel(signal: "SIGTERM" | "SIGKILL") {
       const shutdownBudget = getProcessCleanupBudget();
@@ -66,4 +75,29 @@ export function createServiceChildCleanupDeadline(params: {
     },
     clear,
   };
+}
+
+/** Bounded expiry report: pending joins in the message, owner identity in the cause. */
+export function createCleanupExpiryError(
+  pending: Record<string, boolean>,
+  owner: Record<string, string | number | undefined>,
+  diagnostics: { durationMs: number; escalationAfterMs?: number; signalError?: Error },
+): Error {
+  return new Error(
+    "service child cleanup did not complete before its hard deadline; pending: " +
+      JSON.stringify(pending),
+    {
+      // Stability bundles retain bounded Error messages, not arbitrary cause objects.
+      // Keep owner attribution payload-free and the signaling failure in the error graph.
+      cause: new Error(
+        "service child cleanup owner: " +
+          JSON.stringify({
+            ...owner,
+            durationMs: diagnostics.durationMs,
+            escalationAfterMs: diagnostics.escalationAfterMs,
+          }),
+        { cause: diagnostics.signalError },
+      ),
+    },
+  );
 }

@@ -10,12 +10,14 @@ import {
   type Admission,
   type SqliteDatabaseAdmissionCursor,
   type SqliteDatabaseAdmissions,
+  type SqliteDatabaseAdmissionLocation,
   type SqliteDatabaseAdmissionExchange as Exchange,
   type StagedAdmissionFact,
 } from "./sqlite-database-admission-record.js";
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sqliteDatabaseAdmissions"), () => ({
   registry: new SqliteDatabaseAdmissionRegistry(),
+  descriptorPreparation: Promise.resolve(),
   connections: new WeakMap<DatabaseSync, Admission>(),
   openedIdentities: new WeakMap<DatabaseSync, string>(),
   unproven: new WeakSet<DatabaseSync>(),
@@ -94,7 +96,8 @@ export function installSqliteDatabaseAdmissions(admissions: SqliteDatabaseAdmiss
 export function exchangeSqliteDatabaseAdmission(
   target: string | Admission,
   create?: boolean,
-  onlyChanged = false,
+  mode?: "changed" | "references",
+  observedLocation?: SqliteDatabaseAdmissionLocation,
 ): void {
   const current = state.exchange.getStore();
   if (!current || state.exchanging) {
@@ -103,8 +106,8 @@ export function exchangeSqliteDatabaseAdmission(
   state.exchanging = true;
   try {
     const scope = typeof target === "string" ? { location: target } : { admissions: [target] };
-    const admissions = state.registry.captureExchange(scope, target);
-    if (onlyChanged && admissions.length === 0) {
+    const admissions = state.registry.captureExchange(scope, target, mode === "references");
+    if (mode === "changed" && admissions.length === 0) {
       return;
     }
     installSqliteDatabaseAdmissions(
@@ -113,6 +116,7 @@ export function exchangeSqliteDatabaseAdmission(
         // Publications already name their generation; only opens request pathname discovery.
         typeof target === "string" ? target : undefined,
         create,
+        observedLocation,
       ),
     );
   } catch (error) {

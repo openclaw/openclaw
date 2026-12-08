@@ -46,6 +46,13 @@ the Gateway checks its pairing identity and generation against the persisted
 approval and limits access to the capabilities and commands that connection
 declared.
 
+Node-originated agent requests and voice transcripts retain the pairing identity
+and generation that admitted them. If a turn waits in the session queue, the
+Gateway rechecks that authority when the turn is selected, before preflight or
+model execution. Removing and re-pairing the node does not restore an older
+queued turn. Reconnecting with the same pairing remains valid, and work that
+already started may finish.
+
 An initial unapproved surface has no effective commands. While a later expansion
 waits, previously approved commands remain effective only if the node still
 declares them and Gateway command policy allows them.
@@ -106,8 +113,11 @@ and explicitly approve the signed redemption, which includes the node's
 self-reported name, platform, commands, and capabilities.
 
 On the first connection for each newly approved node listing, the Gateway
-automatically pairs the node device once. Only commands and capabilities within the description
-the owner approved qualify for automatic surface approval. Additional access uses
+automatically pairs the node device once. Only commands and capabilities within
+the description the owner approved qualify for automatic surface approval. The
+OS permission states the node reports on that first connection are recorded with
+the approved surface, so reconnects that declare the same or less access need no
+approval. Additional commands, capabilities, or newly granted OS permissions use
 the normal `node.pair` approval flow. Gateway command policy, node-local execution
 approvals, and OS permissions still apply.
 
@@ -218,6 +228,8 @@ Notes:
 - Reconnects with an unchanged surface reuse the pending request; repeated
   requests refresh the stored node metadata and the latest allowlisted
   declared command snapshot for operator visibility.
+- Requests for additional access use the device's approved name, including changes
+  made with `openclaw nodes rename`. First-time requests use the reported name.
 - Operator scope levels and approval-time checks are summarized in
   [Operator scopes](/gateway/operator-scopes).
 - `node.pair.approve` uses the pending request's declared commands to enforce
@@ -271,6 +283,12 @@ intended trusted surface. Notification-driven or node-triggered flows that
 previously relied on broader host or session tool access may need adjustment.
 This hardening keeps node events from escalating into host-level tool access
 beyond what the node's trust boundary permits.
+
+An `agent.request` node event can deliver a reply and a standard receipt through
+the named session's saved channel route. If that session has no saved route, the
+agent request still runs without external delivery. Clients that need to choose
+another recipient or send custom text must use the operator-authorized `agent`
+or `send` RPC.
 
 Durable node presence updates follow the same identity boundary: the
 `node.presence.alive` event is accepted only from authenticated node device
@@ -465,6 +483,9 @@ removal event is broadcast.
 
 Boundaries:
 
+- Each browser profile and each macOS or Linux desktop install keeps its own
+  pairing, even on a shared computer. If you stop using one, remove its pairing
+  with `openclaw devices remove <deviceId>`.
 - Only records whose latest approval was same-host local (`silent`) are
   eligible, as trigger and as target. Trusted-CIDR and SSH-verified pairings
   cross hosts where display metadata is not a machine identity, so they are

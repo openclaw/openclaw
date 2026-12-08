@@ -23,6 +23,7 @@ import {
 } from "../serialized-json.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { GatewayClientRegistry } from "./client-registry.js";
+import { createWorkerFrameWriteObserver } from "./worker-frame-write.js";
 import { GATEWAY_PER_MESSAGE_DEFLATE, installGatewayDeflateCodec } from "./ws-compression.js";
 import { createGatewayWebSocketTransport } from "./ws-transport.js";
 
@@ -56,6 +57,53 @@ async function connectTransport(perMessageDeflate: ClientOptions["perMessageDefl
   const transport = createGatewayWebSocketTransport(socket, request.socket, codec);
   return { peer, socket, request, codec, transport };
 }
+
+it("observes the node send callback with physical compressed bytes after encoding", async () => {
+  const { peer, request, transport } = await connectTransport({});
+  const frame = JSON.stringify({
+    type: "event",
+    event: "node.invoke.request",
+    payload: "synthetic".repeat(48_000),
+  });
+  const received = once(peer, "message");
+  const log = { debug: vi.fn(), isEnabled: () => true };
+  const observe = createWorkerFrameWriteObserver(transport, log, "Worker launch phase", {})!;
+  const before = request.socket.bytesWritten;
+  let finish!: () => void;
+  const completed = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  expect(
+    sendNodeWebSocketEvent(
+      transport,
+      "node.invoke.request",
+      () => frame,
+      (bytes) => {
+        expect(bytes).toBe(Buffer.byteLength(frame));
+        const written = observe(bytes);
+        return (error) => {
+          written(error);
+          finish();
+        };
+      },
+    ),
+  ).toBe(true);
+  expect(log.debug).not.toHaveBeenCalled();
+  const [[data]] = await Promise.all([received, completed]);
+  expect(rawDataToString(data)).toBe(frame);
+  const wireBytes = request.socket.bytesWritten - before;
+  expect(wireBytes).toBeLessThan(Buffer.byteLength(frame) / 10);
+  expect(log.debug).toHaveBeenCalledWith(
+    "Worker launch phase",
+    expect.objectContaining({
+      phase: "frame-written",
+      frameBytes: Buffer.byteLength(frame),
+      socketBytesWritten: wireBytes,
+      bufferedAmountAtSend: 0,
+      outcome: "written",
+    }),
+  );
+});
 function send(
   transport: ReturnType<typeof createGatewayWebSocketTransport>,
   frame: Buffer | SerializedGatewayFrame,
@@ -209,7 +257,7 @@ it.each(["small", "large"])("owns and reuses %s offset segments per window", asy
   const bytes = storage.subarray(8, -8);
   const messages = new SerializedJsonArray(bytes);
   const activity = new SerializedJsonArray(Buffer.from('[{"messageId":"tool","items":[]}]'));
-  const retained = new Map<number, Uint8Array>();
+  const retained = new Map<number, readonly Uint8Array[]>();
   for (const windowBits of [15, 10]) {
     const {
       peer: client,
@@ -237,26 +285,52 @@ it.each(["small", "large"])("owns and reuses %s offset segments per window", asy
       ]);
       using materialize = vi.spyOn(SerializedGatewayFrame.prototype, "toBuffer");
       using compress = vi.spyOn(codec, "compress");
+      using ownedCopies = vi.spyOn(Buffer, "allocUnsafeSlow");
+      using concatenations = vi.spyOn(Buffer, "concat");
       const received = once(client, "message");
+      transport.batchWrites?.();
       const sent = send(transport, frame);
+      // Retained output copies each byte once, including multi-chunk streams.
+      const retainedBytes =
+        ownedCopies.mock.calls.reduce((sum, [allocated]) => sum + allocated, 0) +
+        concatenations.mock.results.reduce(
+          (sum, result) => sum + (result.type === "return" ? result.value.length : 0),
+          0,
+        );
       expect(materialize).not.toHaveBeenCalled();
       const payload = compress.mock.results[0]?.value;
       expect(payload).toBeInstanceOf(SerializedGatewayFrame);
-      const segment = (payload instanceof SerializedGatewayFrame ? payload.segments : []).find(
-        (chunk): chunk is Buffer => Buffer.isBuffer(chunk) && chunk.equals(compressed),
-      );
+      const output = payload instanceof SerializedGatewayFrame ? payload.segments : [];
+      const from = Buffer.concat(output).indexOf(compressed);
+      expect(from).toBeGreaterThanOrEqual(0);
+      let offset = 0;
+      const segments = output.filter((chunk) => {
+        const start = offset;
+        offset += chunk.byteLength;
+        return start >= from && offset <= from + compressed.length;
+      });
+      expect(Buffer.concat(segments)).toEqual(compressed);
+      for (const segment of segments) {
+        expect(segment.buffer.byteLength).toBe(segment.byteLength);
+      }
+      // Overwrite all scratch chunks while the first frame is still corked.
+      codec.compress(randomBytes(encoded.length));
       const [[data, binary]] = await Promise.all([received, sent]);
+      if (!process.versions.bun) {
+        expect(retainedBytes).toBeLessThanOrEqual(compressed.length + 4096);
+      }
       expect([binary, data.toString()]).toEqual([false, frame.toString()]);
-      const byteLength = compressed.byteLength;
-      expect([segment?.byteLength, segment?.buffer.byteLength]).toEqual([byteLength, byteLength]);
       if (sequence === 0) {
-        retained.set(windowBits, segment!);
+        retained.set(windowBits, segments);
       } else {
-        expect(segment).toBe(retained.get(windowBits));
+        expect(segments.length).toBe(retained.get(windowBits)?.length);
+        segments.forEach((segment, index) =>
+          expect(segment).toBe(retained.get(windowBits)?.[index]),
+        );
       }
     }
   }
-  expect(retained.get(10)).not.toBe(retained.get(15));
+  expect(retained.get(10)?.[0]).not.toBe(retained.get(15)?.[0]);
 });
 
 it.each([512, 2048])(
@@ -295,6 +369,31 @@ it.each([512, 2048])(
     expect(retained.get(10)).not.toBe(retained.get(15));
   },
 );
+
+it("preserves a direct JSON frame across a deflate output chunk boundary", async () => {
+  const text = randomBytes(96 * 1024).toString("base64");
+  const inputFor = (length: number) => Buffer.from(JSON.stringify({ text: text.slice(0, length) }));
+  const compress = (input: Buffer) => deflateRawSync(input, { level: 1, finishFlush });
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (compress(inputFor(middle)).length <= 64 * 1024) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  const input = inputFor(low);
+  const compressed = compress(input).subarray(0, -4);
+  const { peer, request, transport } = await connectTransport({});
+  using writes = vi.spyOn(request.socket, "write");
+  const received = once(peer, "message");
+  await send(transport, input);
+  expect((await received)[0]).toEqual(input);
+  const wire = Buffer.concat(writes.mock.calls.map(([chunk]) => Buffer.from(chunk)));
+  expect(wire.subarray(compressed.length < 65536 ? 4 : 10)).toEqual(compressed);
+});
 
 it("compresses broadcast audiences once without allocating input-sized output per update", async () => {
   const clients = new GatewayClientRegistry();

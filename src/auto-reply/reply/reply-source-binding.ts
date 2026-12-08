@@ -1,8 +1,10 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../../config/sessions/paths.js";
+import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -12,6 +14,7 @@ import {
   retireSessionControllerInput,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
+import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
@@ -74,7 +77,7 @@ export async function prepareReplySourceInput(
   options: InternalGetReplyOptions | undefined,
 ): Promise<{ options: InternalGetReplyOptions; input?: SessionControllerInput; created: boolean }> {
   const prepared = { ...options };
-  const sessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
+  const sourceSessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
   const existing = readReplySourceInput(prepared);
   if (existing) {
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
@@ -84,14 +87,33 @@ export async function prepareReplySourceInput(
         : signal;
     return { options: bindReplySourceInput(prepared, existing), input: existing, created: false };
   }
-  if (!sessionKey) {
+  if (!sourceSessionKey) {
     return { options: prepared, created: false };
   }
-  const agentId = resolveSessionAgentId({ sessionKey, config: cfg, fallbackAgentId: ctx.AgentId });
+  const agentId = resolveSessionAgentId({
+    sessionKey: sourceSessionKey,
+    config: cfg,
+    fallbackAgentId: ctx.AgentId,
+  });
+  // Reserve the persisted identity used by initialization, not its transport spelling.
+  const sessionKey = canonicalizeMainSessionAlias({
+    cfg,
+    agentId,
+    sessionKey: resolveSessionKey(
+      cfg.session?.scope ?? "per-sender",
+      { ...ctx, SessionKey: sourceSessionKey },
+      cfg.session?.mainKey,
+      agentId,
+    ),
+  });
   const storePath =
-    resolveExplicitSessionStorePathForScope({ agentId, sessionKey }) ??
+    resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??
     resolveSessionStorePathCore(cfg.session?.store, { agentId });
-  const policy = resolveQueueSettingsCore({ cfg, channel: ctx.Provider ?? ctx.Surface });
+  const policy = resolveQueueSettingsCore({
+    cfg,
+    channel: ctx.Provider ?? ctx.Surface,
+    chatType: ctx.ChatType,
+  });
   // Ambient events may not preempt a user turn. Full directive
   // resolution refines policy on this same input before queue publication.
   if (ctx.InboundEventKind === "room_event") {
@@ -106,7 +128,12 @@ export async function prepareReplySourceInput(
     return { options: { ...prepared, abortSignal: signal }, created: false };
   }
   signal?.throwIfAborted();
-  options?.operatorAuthority?.assertCurrent();
+  // A fresh FIFO reservation would block the recovery input it is waiting for.
+  const preparation = waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal });
+  if (preparation) {
+    await preparation;
+    signal?.throwIfAborted();
+  }
   const input = reserveSessionControllerSource(sessionKey, {
     sourceTurnId: readChannelSourceTurnId(ctx),
     protocolRunId: options?.runId,
@@ -114,12 +141,16 @@ export async function prepareReplySourceInput(
     target: captureSessionTarget({
       storeScope: storePath,
       sessionKey,
+      aliases: [sourceSessionKey],
       agentId,
       incarnation: options?.expectedExistingSessionId,
     }),
     adapter: {
       signal,
       authority: options?.operatorAuthority,
+      // The retained person (a scheduled job's captured source, a linked channel sender) may stop
+      // this turn. Hook and session-principal turns carry no operatorAuthority at reservation.
+      initiatingPersonalOperator: options?.operatorAuthority,
     },
   });
   prepared.abortSignal = input.abortSignal;

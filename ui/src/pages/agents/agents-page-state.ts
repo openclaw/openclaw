@@ -1,23 +1,18 @@
 import { createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { pathForAgentPanel } from "../../app-route-paths.ts";
+import { pathForAgentPanel, routeSearch } from "../../app-route-paths.ts";
 import { togglePinnedAgent } from "../../app/bootstrap-navigation-preferences.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canDeleteAgent, deleteAgent } from "../../lib/agents/delete-agent.ts";
-import { buildToolsEffectiveRequestKey, type AgentsState } from "../../lib/agents/index.ts";
 import { setDefaultAgent } from "../../lib/agents/mutations.ts";
 import { DEFAULT_AGENT_PANEL, type AgentsPanel } from "../../lib/agents/panels.ts";
+import { resolveAgentSettingsAccess } from "../../lib/agents/settings-access.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { createInitialCronState } from "../../lib/cron/index.ts";
-import {
-  hasCronInventoryEvents,
-  isCronInventoryInvalidation,
-} from "../../lib/cron/inventory-connection.ts";
-import type { CronState } from "../../lib/cron/types.ts";
+import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
 import {
   canCallGatewayMethod,
-  canPresentGatewayMethod,
   type GatewayMethodOperatorScope,
 } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
@@ -30,13 +25,10 @@ import { createAgentConfigActions } from "./agent-config-actions.ts";
 import { createAgentCronPresenter } from "./agent-cron-presenter.ts";
 import { createAgentIdentityEditor } from "./agent-identity-editor.ts";
 import { createAgentModelCatalog } from "./agent-model-catalog.ts";
+import type { AgentsPageData, AgentsViewData } from "./agents-page-data.ts";
 import { createAgentsPageLifetime } from "./agents-page-lifetime.ts";
-import { createAgentFilePanel, type AgentFilesState, type AgentFilesViewState } from "./files.ts";
-import {
-  type AgentIdentityDraft,
-  type AgentIdentityOutcome,
-  resetIdentityDraft,
-} from "./identity-actions.ts";
+import { createAgentFilePanel } from "./files.ts";
+import { resetIdentityDraft } from "./identity-actions.ts";
 import type { AgentMemoryTarget } from "./memory/memory-panel-state.ts";
 import {
   navigateToAgent,
@@ -45,36 +37,8 @@ import {
 } from "./route-navigation.ts";
 import type { AgentsRouteData } from "./route.ts";
 import { createAgentSelectionDrafts } from "./selection-drafts.ts";
-import {
-  createAgentSkillsReset,
-  createAgentSkillsReader,
-  type AgentSkillsState,
-} from "./skills.ts";
-import { createAgentToolsCatalog, createAgentEffectiveTools } from "./tools.ts";
-
-type AgentsPageData = Omit<AgentsState, "agentsLoading" | "agentsError" | "agentsList"> &
-  AgentFilesState &
-  AgentFilesViewState &
-  AgentSkillsState & {
-    readonly agentsList: AgentsState["agentsList"];
-    chatModelCatalogRead: Promise<void> | null;
-    identityDraft: AgentIdentityDraft;
-    identitySaving: boolean;
-    identityOutcome: Promise<AgentIdentityOutcome> | null;
-    cron: CronState;
-    sessionKey: string;
-    agentsPanel: AgentsPanel;
-  };
-type AgentsViewData = Omit<
-  AgentsPageData,
-  | "client"
-  | "connected"
-  | "agents"
-  | "sessions"
-  | "sessionsResult"
-  | "sessionKey"
-  | "agentFileWriteRevisions"
->;
+import { createAgentSkillsReset, createAgentSkillsReader } from "./skills.ts";
+import { createAgentToolsReads } from "./tools.ts";
 
 export type AgentsPageView = ReturnType<ReturnType<typeof createAgentsPageState>["read"]>;
 
@@ -180,7 +144,6 @@ export function createAgentsPageState(
   });
   const modelCatalog = createAgentModelCatalog(context, state, publish);
   let routeDataInitialized = false;
-  let applyingRouteSelection = false;
   let routeSelectionSuperseded = false;
   let normalizedLocation = "";
   const configActions = createAgentConfigActions({
@@ -190,10 +153,8 @@ export function createAgentsPageState(
     getReport: () => state.agentSkillsReport,
     onPrimaryChanged: () => effectiveTools.ensure(true),
   });
-  const githubIdentity = createGitHubIdentityView({
-    runExternalMutation: (task, options) =>
-      context.runtimeConfig.runExternalMutation(task, options),
-  });
+  const githubIdentity = createGitHubIdentityView();
+  let readAccessKey = "";
   const gateway = new GatewayPageBinding(() => publish(), {
     getGateway: () => context.gateway,
     // A new source or client owns a new set of drafts. A same-client reconnect
@@ -210,6 +171,12 @@ export function createAgentsPageState(
       identitySaves = selectionDrafts.bindContext(context);
       selectionDrafts.observeGateway(gatewaySnapshot);
       syncGatewayState();
+      previewSession.ensure();
+      const nextReadAccessKey = Object.values(settingsAccess().reads).join(",");
+      if (readAccessKey !== nextReadAccessKey) {
+        readAccessKey = nextReadAccessKey;
+        ensureInitialData();
+      }
       if (gatewaySnapshot.phase === "connected" && !canCall("tools.catalog", "operator.read")) {
         toolsCatalog.reset();
       }
@@ -225,24 +192,16 @@ export function createAgentsPageState(
       }
     },
     ensureInitialData: () => ensureInitialData(),
-    onPageActivation: () => effectiveTools.ensure(),
+    onPageActivation: () => {
+      effectiveTools.ensure();
+      previewSession.ensure();
+    },
   });
-  const isCurrentToolsRead = (client: GatewayBrowserClient, generation: number, agentId: string) =>
-    isCurrentRequest(client, generation, agentId, {});
-  const toolsCatalog = createAgentToolsCatalog({
+  const { toolsCatalog, effectiveTools, previewSession } = createAgentToolsReads({
+    getGateway: () => context.gateway,
     scope: () => state,
-    canRead: () =>
-      canPresentGatewayMethod(context.gateway.snapshot, "tools.catalog", "operator.read"),
-    isCurrent: isCurrentToolsRead,
-  });
-  const effectiveTools = createAgentEffectiveTools({
-    scope: () => state,
-    canRead: () =>
-      canPresentGatewayMethod(context.gateway.snapshot, "tools.effective", "operator.read"),
-    isCurrent: isCurrentToolsRead,
+    isCurrent: (client, generation, agentId) => isCurrentRequest(client, generation, agentId, {}),
     isSessionAgent: (agentId) => agentId === chatAgentId(),
-    isPresented: () => state.agentsPanel === "tools",
-    key: (agentId, sessionKey) => buildToolsEffectiveRequestKey(state, { agentId, sessionKey }),
     changed: publish,
   });
 
@@ -252,6 +211,7 @@ export function createAgentsPageState(
       normalizedLocation = syncAgentsCanonicalLocation(context, routeData, normalizedLocation);
     }
     ensureInitialData();
+    previewSession.ensure();
   }
 
   function syncGatewayState() {
@@ -259,7 +219,13 @@ export function createAgentsPageState(
       // In-flight cron loaders mutate their captured state; same-client
       // snapshots must retain it or loading never clears in the visible state.
       cron.retire();
-      state.cron = { ...state.cron, client: state.client, connected: state.connected };
+      state.cron = {
+        ...state.cron,
+        client: state.client,
+        connected: state.connected,
+        cronMutations: new Map(),
+        cronActionFeedback: new Map(),
+      };
     }
   }
 
@@ -274,8 +240,20 @@ export function createAgentsPageState(
 
   function syncSettingsSelection() {
     const selection = context.settingsAgentSelection;
+    // Only the collection can fall back to the shared selection. An explicit route
+    // continues to name the same agent across roster refreshes, even while absent.
+    const requested =
+      routeDataInitialized && !routeSelectionSuperseded ? routeData?.requestedAgentId : null;
+    const selectedId = requested
+      ? (state.agentsList?.agents.find(
+          (agent) => agent.kind !== "system" && agent.id === requested.toLowerCase(),
+        )?.id ?? null)
+      : selection.state.selectedId;
+    if (requested && selectedId && selectedId !== selection.state.selectedId) {
+      selection.set(selectedId, { background: true });
+    }
     const restoredIdentity = selectionDrafts.select({
-      selectedId: selection.state.selectedId,
+      selectedId,
       profileId: context.gateway.snapshot.selfUser?.id ?? null,
     });
     if (restoredIdentity) {
@@ -307,7 +285,8 @@ export function createAgentsPageState(
       cronJobsReloadPending: false,
       cronJobsReloadPendingTableFilters: false,
       cronRunsLoadingMore: false,
-      cronBusy: false,
+      cronMutations: new Map(),
+      cronActionFeedback: new Map(),
     };
   }
 
@@ -323,16 +302,6 @@ export function createAgentsPageState(
       data.settingsAgentSelection === selection &&
       data.selectionIntentRevision === selection.intentRevision;
     routeSelectionSuperseded = !ownsIntent;
-    if (data.requestedAgentId && ownsIntent) {
-      // Loaders and preloads only record URL intent. Apply it when the route commits,
-      // unless a newer sidebar choice (including an ABA change) has superseded it.
-      applyingRouteSelection = true;
-      try {
-        selection.set(data.requestedAgentId);
-      } finally {
-        applyingRouteSelection = false;
-      }
-    }
     syncSettingsSelection();
     if (!ownsIntent && data.requestedAgentId && state.agentsSelectedId) {
       context.replace("agents", {
@@ -359,7 +328,9 @@ export function createAgentsPageState(
     if (!state.connected || !state.client || !routeDataInitialized || !routeData) {
       return;
     }
-    void context.runtimeConfig.ensureLoaded();
+    if (settingsAccess().reads.config) {
+      void context.runtimeConfig.ensureLoaded();
+    }
     if (!state.agentsList && !context.agents.state.agentsLoading) {
       void refreshAgents("ensure");
       return;
@@ -385,8 +356,17 @@ export function createAgentsPageState(
     );
   }
 
+  function settingsAccess() {
+    return resolveAgentSettingsAccess(
+      context.gateway.snapshot,
+      state.agentsSelectedId === chatAgentId(),
+    );
+  }
+
   function ensureSelectedIdentity() {
-    void context.agentIdentity.ensure([state.agentsSelectedId]);
+    if (settingsAccess().reads.identity) {
+      void context.agentIdentity.ensure([state.agentsSelectedId]);
+    }
   }
 
   function loadActivePanelData() {
@@ -395,11 +375,13 @@ export function createAgentsPageState(
       return;
     }
     const agentId = state.agentsSelectedId;
-    if (!agentId) {
+    if (!agentId || settingsAccess().panels[state.agentsPanel] !== "available") {
       return;
     }
     if (state.agentsPanel === "overview") {
-      modelCatalog.ensure();
+      if (settingsAccess().reads.models) {
+        modelCatalog.ensure();
+      }
       return;
     }
     if (state.agentsPanel === "files" && state.agentFilesList?.agentId !== agentId) {
@@ -455,12 +437,9 @@ export function createAgentsPageState(
           }
         : null,
       statusReadable: hasScope("tools.github.status", "operator.read"),
-      configurable: hasScope("tools.github.configure", "operator.admin"),
-      authorizable: [
-        "tools.github.authorize.start",
-        "tools.github.authorize.poll",
-        "tools.github.authorize.cancel",
-      ].every((method) => hasScope(method, "operator.admin")),
+      // This panel only reads the account; Profile → GitHub accounts changes it.
+      configurable: false,
+      authorizable: false,
       clientRevision: state.requestGeneration,
     });
   }
@@ -525,6 +504,7 @@ export function createAgentsPageState(
     const configState = context.runtimeConfig.state;
     const selectedAgentId = state.agentsSelectedId;
     const access = {
+      settings: settingsAccess(),
       canDeleteAgent: Boolean(selectedAgentId && canDeleteAgent(context, selectedAgentId)),
       canCreateAgent: canCall("openclaw.chat", "operator.admin"),
       canPatchConfig: canCall("config.patch", "operator.admin"),
@@ -542,6 +522,11 @@ export function createAgentsPageState(
       basePath: context.basePath,
       listRead: context.agents.listRead,
       selectedAgentId,
+      unavailableAgentId:
+        !routeSelectionSuperseded && state.agentsList && !selectedAgentId
+          ? (routeData?.requestedAgentId ?? null)
+          : null,
+      onOpenAgents: () => context.navigate("agents"),
       memoryTarget,
       config: configState,
       channels: {
@@ -569,7 +554,11 @@ export function createAgentsPageState(
         // Availability facts (provider keys added/removed, new models) go
         // stale in the per-agent cache; opening the picker re-reads them,
         // mirroring the chat composer's on-open refresh.
-        onModelCatalogOpen: () => modelCatalog.ensure({ refresh: true }),
+        onModelCatalogOpen: () => {
+          if (settingsAccess().reads.models) {
+            modelCatalog.ensure({ refresh: true });
+          }
+        },
       },
       agentSkills: {
         get filter() {
@@ -579,7 +568,7 @@ export function createAgentsPageState(
           setSkillsFilter(next);
         },
         onRefresh: () => {
-          if (selectedAgentId) {
+          if (selectedAgentId && canCall("skills.status", "operator.read")) {
             skills.refresh(selectedAgentId);
           }
         },
@@ -587,6 +576,8 @@ export function createAgentsPageState(
         onClear: (agentId: string) => skillReset.clear(agentId),
       },
       tools: {
+        targetAnchorId: routeData?.location.hash.slice(1) ?? "",
+        rawDraftPending: configState.configFormDirty && configState.configFormMode === "raw",
         readCatalog: toolsCatalog.read,
         catalogRequest: toolsCatalog.request(),
         readEffective: effectiveTools.read,
@@ -601,6 +592,7 @@ export function createAgentsPageState(
         onOpenGitHubConnections: () =>
           context.navigate("profile", { hash: "#settings-profile-github-connections" }),
         runtimeSessionKey: state.sessionKey,
+        runtimeSessionTitle: previewSession.title,
         runtimeSessionMatchesSelectedAgent: selectedAgentId === chatAgentId(),
         ...configActions.tools,
       },
@@ -617,8 +609,12 @@ export function createAgentsPageState(
       onTogglePinnedAgent: (agentId: string) => togglePinnedAgent(context.navigation, agentId),
       // Refresh is this page's one way to pick up edits made outside it, config included.
       onRefresh: () => {
-        void refreshAgents();
-        void context.runtimeConfig.refresh({ background: true });
+        if (canCall("agents.list", "operator.read")) {
+          void refreshAgents();
+        }
+        if (settingsAccess().reads.config) {
+          void context.runtimeConfig.refresh({ background: true });
+        }
       },
       onCreateAgent: () => {
         if (canCall("openclaw.chat", "operator.admin")) {
@@ -628,7 +624,8 @@ export function createAgentsPageState(
       onSelectPanel: (panel: AgentsPanel) =>
         navigateToAgentPanel(context, selectedAgentId, state.agentsPanel, panel),
       onConfigRetry: () => void context.runtimeConfig.refresh(),
-      onOpenMemoryImport: () => context.navigate("memory-import"),
+      onOpenMemoryImport: () =>
+        context.navigate("memory-import", { search: routeSearch({ agent: selectedAgentId }) }),
       onOpenMemorySettings: () => context.navigate("memory"),
       onOpenAgentDefaults: () => context.navigate("ai-agents"),
       onSetDefault: selectDefaultAgent,
@@ -647,12 +644,11 @@ export function createAgentsPageState(
     let intentRevision = selection.intentRevision;
     const stops = [
       context.gateway.subscribeEvents((event) => {
-        if (hasCronInventoryEvents(context.gateway.snapshot)) {
-          if (isCronInventoryInvalidation(event, context.gateway.snapshot)) {
-            cron.onRefresh(false);
-          } else if (event.event === "cron") {
-            cron.onRuntime(event.payload);
-          }
+        previewSession.onEvent(event);
+        if (isCronInventoryInvalidation(event)) {
+          cron.onRefresh(false);
+        } else if (event.event === "cron") {
+          cron.onRuntime(event.payload);
         }
       }),
       listen(document, "visibilitychange", () => {
@@ -665,13 +661,15 @@ export function createAgentsPageState(
         const explicitSelection = selection.intentRevision !== intentRevision;
         intentRevision = selection.intentRevision;
         const previousId = state.agentsSelectedId;
+        if (explicitSelection) {
+          routeSelectionSuperseded = true;
+        }
         syncSettingsSelection();
         ensureSelectedIdentity();
         const agentId = state.agentsSelectedId;
         const route = context.router.getState();
         if (
           explicitSelection &&
-          !applyingRouteSelection &&
           routeDataInitialized &&
           routeData &&
           agentId &&
@@ -681,6 +679,7 @@ export function createAgentsPageState(
           navigateToAgent(context, agentId, previousId, state.agentsPanel);
         }
         loadActivePanelData();
+        previewSession.ensure();
         publish();
       }),
       // Roster and file publications adopt metadata before dependent file reads can settle.

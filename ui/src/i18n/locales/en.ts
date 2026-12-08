@@ -5,7 +5,6 @@ import * as agentEn from "./en-agents.ts";
 
 type EnglishCatalog = TranslationMap & {
   languages: TranslationMap;
-  onboarding: TranslationMap & { memoryImport: TranslationMap };
   execApproval: TranslationMap & { labels: TranslationMap; scope: TranslationMap };
   sessionProgressCard: TranslationMap & {
     refresh: TranslationMap;
@@ -20,7 +19,7 @@ type EnglishCatalog = TranslationMap & {
   capacityMeter: TranslationMap;
   skillGroups: TranslationMap;
   skillStatus: TranslationMap;
-  labsPage: TranslationMap & { swarm: TranslationMap };
+  labsPage: TranslationMap;
   agentChip: TranslationMap;
   agentsHome: TranslationMap;
   logbook: TranslationMap;
@@ -33,14 +32,15 @@ type EnglishCatalog = TranslationMap & {
       "allowedHosts" | "allowedHostsPlaceholder" | "protectedSecret" | "agentReadable" | "hint",
       string
     >;
-  pluginsPage: TranslationMap & Record<"installed" | "official" | "install", string>;
+  pluginsPage: TranslationMap &
+    Record<"installed" | "official" | "install" | "needsAttention", string>;
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
+  accessPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
-  githubConnections: TranslationMap &
-    Record<"title" | "mine" | "system" | "forMe" | "forSystem", string>;
+  githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
   board: TranslationMap & { announcement: TranslationMap; widget: TranslationMap };
   browser: TranslationMap & { errors: TranslationMap; annotatePrompt: TranslationMap };
   pluginUi: TranslationMap & { surface: TranslationMap };
@@ -57,7 +57,6 @@ type EnglishCatalog = TranslationMap & {
       | "reactions"
       | "sessionHeader"
       | "board"
-      | "taskSuggestions"
       | "view"
       | "workspaceConflict"
       | "skillLearned"
@@ -95,12 +94,7 @@ type EnglishCatalog = TranslationMap & {
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
       systemNotice: TranslationMap &
         Record<
-          | "guardian"
-          | "automationRecovery"
-          | "gatewayRestarted"
-          | "cliHarnessContext"
-          | "claudeCliTaskNotification"
-          | "pluginSteering",
+          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
           TranslationMap
         >;
       mermaid: TranslationMap;
@@ -249,11 +243,16 @@ type EnglishCatalog = TranslationMap & {
     failureGuidance: TranslationMap;
   };
   newSession: TranslationMap &
-    Record<"title" | "hint" | "placementReloadBlocked" | "discardUnsavedAndReload", string>;
+    Record<"title" | "placementReloadBlocked" | "discardUnsavedAndReload", string>;
   commandPalette: TranslationMap;
   palette: TranslationMap & {
     placeholder: string;
     attachmentPrompt: string;
+    searchPlaceholder: string;
+    composePlaceholder: string;
+    modeLabel: string;
+    modes: { search: string; compose: string };
+    modeSwitch: { search: string; compose: string };
     categories: TranslationMap & { navigation: string };
   };
   sessionsView: TranslationMap &
@@ -263,7 +262,9 @@ type EnglishCatalog = TranslationMap & {
       | "automationPrefix"
       | "actionRequiresConnection"
       | "actionUnavailable"
-      | "actionRequiresScope"
+      | "actionPermissionDenied"
+      | "movePermissionDenied"
+      | "createPermissionDenied"
       | "actionRequiresOwnership"
       | "draftCleanupFailed"
       | "createdBy"
@@ -321,6 +322,7 @@ type EnglishCatalog = TranslationMap & {
       | "incognito"
       | "incognitoLabel"
       | "incognitoDescription"
+      | "incognitoDescriptionTooltip"
       | "incognitoLimits"
       | "cloudWorkerPlacement"
       | "placementWorkspaceConflict"
@@ -352,7 +354,7 @@ type EnglishCatalog = TranslationMap & {
 const startupEnglish = {
   runtimeErrors: {
     socketInsecure:
-      "Browser refused the Gateway WebSocket for security reasons. Use wss:// when the Control UI is served over HTTPS/Tailscale Serve, or open the loopback dashboard at http://127.0.0.1:18789.",
+      "Browser refused the Gateway WebSocket for security reasons. Use wss:// when OpenClaw is served over HTTPS/Tailscale Serve, or open it on loopback at http://127.0.0.1:18789.",
     socketRefused:
       "Browser refused the Gateway WebSocket for security reasons. Check the Gateway WebSocket URL and browser security policy.",
     socketCreateFailed:
@@ -378,7 +380,6 @@ const startupEnglish = {
     dashboard: "Dashboard",
   },
   common: {
-    reportBug: "Report a bug",
     suggestFeature: "Suggest a feature",
     showDetails: "Show details",
     uploadsDisabled: "File and image uploads are disabled.",
@@ -438,7 +439,7 @@ const startupEnglish = {
     running: "Running",
     queued: "Queued",
     completed: "Completed",
-    cancelled: "Cancelled",
+    cancelled: "Canceled",
     linked: "Linked",
     mode: "Mode",
     system: "System",
@@ -452,7 +453,6 @@ const startupEnglish = {
     authAge: "Auth age",
     credential: "Credential",
     audience: "Audience",
-    publicKey: "Public Key",
     probeOk: "Connection check passed",
     probeFailed: "Connection check failed",
     multiSelect: {
@@ -468,19 +468,14 @@ const startupEnglish = {
     colorMode: "Color mode",
     colorModeOption: "Color mode: {mode}",
     search: "Search",
+    clearSearch: "Clear search",
     pickerNoMatches: "No matches",
     save: "Save",
     saving: "Saving…",
-    saveAndPublish: "Save & Publish",
     importing: "Importing…",
-    importFromRelays: "Import from Relays",
-    showAdvanced: "Show Advanced",
-    hideAdvanced: "Hide Advanced",
     unsavedChanges: "You have unsaved changes",
-    working: "Working…",
-    showQr: "Show QR",
+    working: "Working",
     relink: "Relink",
-    waitForScan: "Wait for scan",
     logout: "Logout",
     skipToMainContent: "Skip to main content",
   },
@@ -493,14 +488,13 @@ const startupEnglish = {
     skip: "Skip for now",
   },
   nativeConversation: {
-    openDashboardFailed: "Couldn't open that page in the Dashboard",
+    openDashboardFailed: "Couldn't open that page",
   },
   nativeLinkMenu: {},
   browserLinkPreferences: {
-    openInControlUi: "Open links in Control UI browser",
+    openInControlUi: "Open links in the built-in browser",
   },
   filePreview: {
-    bundle: {},
     label: "Support files",
   },
   mcpApp: {},
@@ -562,6 +556,12 @@ const startupEnglish = {
     description: "The agent is getting ready. This view will load automatically.",
     short: "Starting up…",
   },
+  routeNotFound: {
+    title: "Page not found",
+    description:
+      "This link is invalid or no longer available. Check the address or return to chat.",
+    goToChat: "Go to chat",
+  },
   lazyView: {
     errorTitle: "Couldn’t load this panel.",
     genericSubtitle: "Try again.",
@@ -575,13 +575,10 @@ const startupEnglish = {
   },
   communityInvite: {
     title: "Pull up a chair.",
-    body: "There’s a place for you in the AI future. Join the Community on Reddit, Discord, and X.",
-    join: "Join",
-    follow: "Follow",
+    body: "There’s a place for you in the AI future. Join the Community on Discord.",
+    joinDiscord: "Join Discord",
     dismissForever: "Dismiss and don't show again",
     dismissFailed: "Invitation dismissed, but your preference couldn't be saved.",
-    joinPlatform: "Join the OpenClaw community on {platform}",
-    followPlatform: "Follow OpenClaw on {platform}",
   },
   updates: {
     campaign: {
@@ -626,7 +623,7 @@ const startupEnglish = {
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
       buildDirty:
         "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
-      uiBuildFailed: "Couldn’t rebuild the Control UI. Fix the UI build error and retry.",
+      uiBuildFailed: "Couldn’t rebuild the web app. Fix the build error and retry.",
       globalInstallFailed:
         "The global package install did not verify on disk. Retry or reinstall from the CLI.",
       restartDisabled:
@@ -634,7 +631,7 @@ const startupEnglish = {
       restartUnavailable:
         "This global install cannot be safely replaced while restarts are disabled and no supervisor is present.",
       externalSupervisorUpdateRequired:
-        "This Gateway is managed by an external supervisor. Use your server or deployment's update workflow to update OpenClaw and restart the Gateway. The Control UI and `openclaw update` cannot update this installation. No package changes or Gateway restart were attempted.",
+        "This Gateway is managed by an external supervisor. Use your server or deployment's update workflow to update OpenClaw and restart the Gateway. The OpenClaw app and `openclaw update` cannot update this installation. No package changes or Gateway restart were attempted.",
       restartUnhealthy:
         "The replacement process never became healthy. The previous process stayed up so you can recover.",
       restartRevisionMismatch:
@@ -677,7 +674,6 @@ const startupEnglish = {
   agentScope: agentEn.agentScope,
   newSession: {
     title: "New session",
-    hint: "Pick where this session works, then say what to do.",
     placementReloadBlocked: "Recovery needs a reload. Unsaved starts will be lost.",
     discardUnsavedAndReload: "Discard unsaved starts and reload",
   },
@@ -696,7 +692,9 @@ const startupEnglish = {
     automationPrefix: "Automation:",
     actionRequiresConnection: "Connect to the Gateway to change sessions.",
     actionUnavailable: "This Gateway does not support this session action.",
-    actionRequiresScope: "This action requires {scope} access.",
+    actionPermissionDenied: "You don’t have permission to do this.",
+    movePermissionDenied: "You don’t have permission to move this session.",
+    createPermissionDenied: "You don’t have permission to create a session.",
     actionRequiresOwnership: "Only the session creator or an admin can make this change.",
     draftCleanupFailed: "Session deleted; browser draft remains. Clear site data.",
     createdBy: "Created by {name}",
@@ -744,7 +742,8 @@ const startupEnglish = {
     provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
-    backgroundWorkRunning: "Background work running",
+    waitingForBackgroundProcess: "Waiting for a background command",
+    waitingForSubagents: "Waiting for subagents",
     subagentsWorking: "Subagents working",
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
@@ -756,6 +755,8 @@ const startupEnglish = {
     incognitoLabel: "Incognito",
     incognitoDescription:
       "Incognito session. History expires 24 hours after creation or when the Gateway restarts, whichever comes first.",
+    incognitoDescriptionTooltip:
+      "History expires after 24 hours or a Gateway restart, whichever comes first.",
     incognitoLimits:
       "Your model provider still processes messages. Tools, plugins, and uploads may save data.",
     cloudWorkerPlacement: "Placement: {state}",
@@ -787,6 +788,7 @@ const startupEnglish = {
     deleteSessionsStale: {},
     groupMenu: "Group options for {group}",
     groupOptions: "Group options",
+    openSessionsPage: "Open Sessions",
     newSessionInGroup: "New session in {group}",
     groupDefaultsStale: "Gateway connection replaced before the defaults were saved. Try again.",
     moveToTopLevel: "Move to top level",
@@ -799,6 +801,8 @@ const startupEnglish = {
     default: "Default",
     setDefault: {},
     ...agentEn.pinning,
+    unavailableTarget: {},
+    openSettings: {},
     selectTitle: {},
     selectSubtitle: {},
     tabs: {},
@@ -808,12 +812,9 @@ const startupEnglish = {
       selectedSkills: "{count} selected",
       allSkills: "All skills",
       modelSelection: {},
-      primaryModel: {},
-      primaryModelDefault: {},
       notSet: {},
       inheritDefault: {},
       inheritDefaultModel: {},
-      fallbacks: {},
       addFallback: {},
     },
     toolCatalog: {},
@@ -888,7 +889,7 @@ const startupEnglish = {
       externalPost: "Posts externally to {target}",
     },
 
-    reviewOnly: "You need approval access to approve.",
+    reviewOnly: "You can review this request, but you don’t have permission to approve or deny it.",
 
     labels: {},
   },
@@ -898,6 +899,7 @@ const startupEnglish = {
   skillsPage: {},
   skillStatus: {},
   nav: {
+    automationFailure: "An automation needs attention",
     gateway: {
       sectionLabel: "Gateway",
       primaryTag: "primary",
@@ -916,6 +918,7 @@ const startupEnglish = {
     settings: "Settings",
     askOpenClaw: "Ask OpenClaw",
     askBrand: "Ask {brand}",
+    settingsGroupPreferences: "Preferences",
     settingsGroupDevice: "This Mac",
     settingsGroupThisComputer: "This computer",
     settingsGroupThisIPhone: "This iPhone",
@@ -923,10 +926,11 @@ const startupEnglish = {
     settingsGroupThisDevice: "This device",
     settingsGroupConnections: "Connections",
     settingsGroupAgents: "Agents & Tools",
+    settingsGroupTeam: "Team",
     settingsGroupSecurity: "Privacy & security",
     settingsGroupSystem: "System",
     settingsSearchLabel: "Search settings",
-    settingsSearchPlaceholder: "Search settings…",
+    settingsSearchPlaceholder: "Search",
     settingsSearchNoResults: "No settings match your search.",
     settingsSearchClear: "Clear settings search",
     settingsLoadFailed: "Settings navigation could not load.",
@@ -938,6 +942,7 @@ const startupEnglish = {
     pin: "Pin",
     unpin: "Unpin",
     customize: "Edit pinned items",
+    installedPlugins: "Installed",
   },
   terminal: {
     title: "Terminal",
@@ -952,20 +957,14 @@ const startupEnglish = {
     stop: {},
     profile: {},
     title: "Browser",
-    open: "Open",
-    openPanel: "Open browser panel",
     moreActions: "More actions",
     copyUrl: "Copy URL",
-    openNewTab: "Open in new tab",
-    openWithinOpenClaw: "Open in OpenClaw",
     toggle: "Toggle browser panel",
     close: {},
     resize: {},
     newTab: "New tab",
     closeTab: "Close tab",
     untitledTab: {},
-    tweetPost: "Post on X",
-    openPost: "Open post",
     back: {},
     forward: {},
     reload: {},
@@ -992,6 +991,7 @@ const startupEnglish = {
   desktop: {
     title: "Desktop",
     openWindow: "Open desktop in new window",
+    openWindowTooltip: "Open in new window",
     unavailable: "Desktop viewing is unavailable for this connection.",
     toggle: "Toggle desktop panel",
     reconnect: "Reconnect",
@@ -1012,8 +1012,11 @@ const startupEnglish = {
     apps: "Apps",
     portals: "Portals",
     approvals: "Approvals",
+    roles: "Roles",
+    access: "Remote access",
     workboard: "Workboard",
     worktrees: "Worktrees",
+    projects: "Projects",
     channels: "Channels",
     connection: "Gateway",
     sessions: "Sessions",
@@ -1022,6 +1025,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
+    customize: "Customize",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
@@ -1064,7 +1068,6 @@ const startupEnglish = {
     missingAuth: "No account is available for this model. Add one in Models.",
     commandHint: "Try /models or /help.",
     heading: {},
-    intro: {},
     required: {
       title: "No model set up",
       body: "Choose an account or set up a local model to send messages.",
@@ -1087,7 +1090,6 @@ const startupEnglish = {
       retry: {},
       testingButton: {},
     },
-    nativeDiscovery: {},
     nativeModels: {},
     empty: {},
     signIn: {},
@@ -1103,15 +1105,9 @@ const startupEnglish = {
     },
     errors: {},
     wizard: {},
-    waitingForApproval: {},
     providerConnected: {},
   },
   memoryImport: {},
-  onboarding: {
-    memoryImport: {
-      title: "Bring your agent memory with you",
-    },
-  },
   assistantPanel: {
     title: "Assistant sidebar",
     home: "Home",
@@ -1121,6 +1117,8 @@ const startupEnglish = {
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
     dockRight: "Dock assistant sidebar at right",
+    expand: "Expand assistant sidebar",
+    collapse: "Collapse assistant sidebar",
   },
   custodian: {
     title: {},
@@ -1136,12 +1134,9 @@ const startupEnglish = {
     thinking: {},
     earlier: {},
     requestFailed: {},
-    connectionChanged: {},
     sessionRestarted: {},
-    unsupportedGateway: {},
     accessRequired: {},
     autoSetup: { thisComputer: "This computer" },
-    panel: {},
     history: {},
     nudge: {},
   },
@@ -1156,25 +1151,22 @@ const startupEnglish = {
     installed: "Installed",
     official: "Official",
     install: "Install",
+    needsAttention: "Needs attention",
   },
   labsPage: {
-    sectionDescription:
-      "Changes save without restarting the Gateway. Code Mode and Tool Search apply to future replies.",
+    sectionDescription: "Changes save without restarting the Gateway.",
     restartRequired: "Gateway restart required.",
     saveErrorTitle: "Couldn’t save this setting. Try again.",
     saveFailed: "The feature setting could not be saved.",
     decisionAssistance: {},
-    codeMode: {},
-
-    swarm: {},
-    toolSearch: {},
+    usageRankedToolIndex: {},
 
     hostDesktop: {},
     openclawId: {},
     workerDesktop: {},
   },
   aboutPage: {
-    artifactDetails: "Control UI build details",
+    artifactDetails: "Web app build details",
     commit: "Commit",
     built: "Built",
     unavailable: "Unavailable",
@@ -1191,6 +1183,7 @@ const startupEnglish = {
     },
     rosterTitle: "Online",
     usersTitle: "Users",
+    peopleTitle: "People",
     allUsers: "All users",
     directoryFailed: "Could not load all users. Retry",
     filters: {
@@ -1212,7 +1205,6 @@ const startupEnglish = {
     active: "Active",
     onlineActive: "Online · Active",
     onlineIdle: "Online · Idle",
-    idle: "Idle",
     offline: "Offline",
     sessions: {
       openCount: "{count}\u00a0open",
@@ -1226,15 +1218,13 @@ const startupEnglish = {
       loadFailed: "Could not open details. Try again, or open this person’s Activity page.",
       ariaLabel: "Activity for {name}",
       person: "Person",
-      onlineFor: "Online for",
-      where: "Where",
-      reportedTimeZone: "Reported time zone: {zone}",
-      lastActivity: "Last interaction",
-      notObserved: "Activity unavailable",
+      guest: "Guest",
+      idleFor: "Idle for",
+      localTime: "{time} local time",
       viewingNow: "Viewing now",
       recentSessions: "Recent sessions",
       noRecentSessions: "No recent visible sessions.",
-      ago: "ago",
+      recentSessionsUnavailable: "Recent sessions unavailable.",
       viewActivity: "View activity",
       web: "Web app",
       cli: "Command line",
@@ -1254,9 +1244,7 @@ const startupEnglish = {
   githubConnections: {
     title: "GitHub accounts",
     mine: "My GitHub",
-    system: "System GitHub",
-    forMe: "For me",
-    forSystem: "For the system",
+    system: "Shared agent account",
   },
   profilePage: {
     personalInstructions: {
@@ -1326,7 +1314,7 @@ const startupEnglish = {
     restoring: "Restoring…",
     "reload-required": "Refresh required",
     offline: "Disconnected",
-    reconnecting: "Reconnecting…",
+    reconnecting: "Reconnecting",
     interruptedRetrying: "Disconnected. Reconnecting automatically. (WebSocket {code})",
     interrupted: "Disconnected. Check your connection and reconnect. (WebSocket {code})",
     restarting: "Restarting…",
@@ -1400,15 +1388,21 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Inbox loader renders before its diagnostics catalog loads.
+  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
-    issues: "Inbox",
+    issues: "Notifications",
   },
   standingGrants: {},
   approvalHistory: {},
   commandPalette: {},
   palette: {
     placeholder: "Search or start a task…",
+    modeLabel: "Command palette mode",
+    modes: { search: "Search", compose: "Compose" },
+    // Footer key hint: "Tab compose" switches to the other mode.
+    modeSwitch: { search: "search", compose: "compose" },
+    searchPlaceholder: "Search…",
+    composePlaceholder: "Ask me anything, or hand me something to do",
     attachmentPrompt: "What would you like to do with these files?",
     categories: { navigation: "Navigation" },
   },
@@ -1418,21 +1412,13 @@ const startupEnglish = {
   usage: {
     common: {
       emptyValue: "—",
-      unknown: "unknown",
     },
-    loading: {
-      badge: "Loading usage…",
-    },
-    metrics: {
-      tokens: "Tokens",
-      cost: "Cost",
-    },
+    loading: {},
+    metrics: {},
+    // Settings search uses these headings before the Usage route loads.
     heatmap: {
       title: "Token activity",
       subtitle: "Daily token intensity in this range, up to one year.",
-      cellTokens: "{tokens} tokens",
-      less: "Less",
-      more: "More",
     },
     providerUsage: {},
     presets: {},
@@ -1443,15 +1429,11 @@ const startupEnglish = {
     cacheStatus: {},
     empty: {},
     daily: {},
-    costWindows: {},
     breakdown: {
       output: "Output",
       input: "Input",
       cacheWrite: "Cache write",
       cacheRead: "Cache read",
-      total: "Total",
-      tokensByType: "Tokens by type",
-      costByType: "Cost by type",
     },
     overview: {
       title: "Usage overview",
@@ -1482,7 +1464,6 @@ const startupEnglish = {
       contextOutOfDate: {},
       systemPromptBreakdown: {},
       collapse: "Collapse",
-      collapseAll: {},
       expandAll: {},
       baseContextPerMessage: {},
       system: {},
@@ -1491,21 +1472,8 @@ const startupEnglish = {
       tools: {},
       files: {},
       ofInput: {},
-      of: {},
-      timelineFiltered: {},
       loadedIntervalMessages: {},
-      conversation: {},
-      noMessages: {},
-      tool: {},
-      toolResult: {},
-      hasTools: {},
-      searchConversation: {},
-      filterByRole: {},
-      filterByTool: {},
-      you: {},
-      noMessagesMatch: {},
     },
-    mosaic: {},
   },
   // Login copy lives in the lazy en-login catalog; the anchor keeps its merge target.
   login: {},
@@ -1530,35 +1498,37 @@ const startupEnglish = {
     },
     agentDatabaseWarming: "This agent is still starting. Retry in a moment.",
     historyRequestTimedOut: "Couldn’t load the conversation in time. Try again.",
+    historySessionChanged:
+      "This session changed before OpenClaw could finish checking for updates. Try again.",
     clawhub: {},
     modelAccounts: {
       section: "Account",
-      automatic: "Automatic (new-chat default)",
+      automatic: "Automatic",
+      automaticTrigger: "Account: Auto",
       manage: "Manage saved accounts…",
     },
     mentions: {},
-    cloudWorkerFailed: "Couldn’t continue this session. Check its device and try again. {error}",
     errorDetails: "Error details",
     errorSummary: "Couldn’t complete this action. Try again.",
-    errorReplySummary: "Couldn't finish this reply. Check the conversation before trying again.",
     errorReplyTitle: "Couldn’t finish this reply",
     historyUnavailableTitle: "Couldn’t load this conversation",
     historyUnavailableBody: "Try again to load its messages.",
     recovery: {
-      retrying: "Retrying…",
+      retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
-      tryingFallback: "Trying fallback model…",
+      tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
       billingProblem: "{provider} reports a billing problem",
       openModels: "Open Models",
       failedRepeatCount: "{count} times",
       tryAgain: "Try again",
+      startNewSession: "Start a new session",
+      harnessUpdatePrompt:
+        "My last message in another session failed with this error:\n\n{summary}\n\nDo the update it asks for on this machine, confirm the installed version, and tell me if I still need to restart the OpenClaw Gateway.",
       continuePrompt:
         "Continue from where you stopped. Check which actions already completed before retrying anything.",
     },
-    errorBusySummary: "OpenClaw is busy. Check status before trying again.",
-    errorSignInSummary: "Couldn't sign in to the AI service. Sign in again under Models.",
     errorStartSummary: "Couldn’t start this session. Try again.",
     checkStatus: "Check status",
     details: "Details",
@@ -1571,22 +1541,22 @@ const startupEnglish = {
     diskSpace: {},
     workerRuntimeInstall: {},
     sendErrors: {},
-    waitingForApproval: "Waiting for approval…",
+    waitingForApproval: "Waiting for approval",
     waitingOnSubagents: "Waiting on subagents",
     waitingForMessage: "Waiting for a message",
-    waitingOnSubagent: "Waiting on {name}",
-    waitingOnSessions: "Waiting on {count} sessions",
-    sessionsNeedInputOne: "1 needs your input",
-    sessionsNeedInput: "{count} need your input",
-    sessionsPaused: "{count} paused",
-    sessionPausedNote: "{name} is paused",
-    sessionsPausedNote: "{count} sessions are paused",
     handoffResumed: "Resumed · {duration} later",
+    continuationSource: {
+      exec: "A background command finished",
+      restart: "The Gateway restarted",
+      subagent: "Picked up after an agent finished",
+    },
+    continuationDelay: "{duration} later",
     handoffSessionsOne: "1 session",
     handoffSessions: "{count} sessions",
     handoffSessionStatus: {
       attention: "Needs your input",
       paused: "Paused",
+      background: "Running in background",
       running: "Running",
       failed: "Failed",
       stopped: "Stopped",
@@ -1595,21 +1565,27 @@ const startupEnglish = {
     subagentsRunning: "{count} subagents running",
     subagentsRunningOne: "1 subagent running",
     startupStatus: {
-      preparingWorkspace: "Preparing workspace…",
-      namingWorktree: "Naming worktree…",
-      updatingRepository: "Updating repository…",
-      creatingWorktree: "Creating worktree…",
-      runningSetup: "Running setup…",
-      provisioningEnvironment: "Provisioning environment…",
-      startingFromSnapshot: "Starting from snapshot…",
-      preparingCloudEnvironment: "Preparing cloud environment…",
-      savingSnapshot: "Saving snapshot…",
-      preparingContext: "Preparing reply…",
-      memoryFlushing: "Saving conversation memory…",
+      preparingWorkspace: "Preparing workspace",
+      namingWorktree: "Naming worktree",
+      updatingRepository: "Updating repository",
+      creatingWorktree: "Creating worktree",
+      runningSetup: "Running setup",
+      provisioningEnvironment: "Provisioning environment",
+      startingFromSnapshot: "Starting from snapshot",
+      allocating: "Allocating cloud device",
+      booting: "Booting cloud device",
+      "preparing-repository": "Preparing repository",
+      enrolling: "Enrolling cloud device",
+      starting: "Starting",
+      saving: "Saving snapshot",
+      preparingCloudEnvironment: "Preparing cloud environment",
+      savingSnapshot: "Saving snapshot",
+      preparingContext: "Preparing reply",
+      memoryFlushing: "Saving conversation memory",
       startingModel: "Waiting for a response",
       waitingForLocalModel: "Waiting for the local model to respond",
       waitingForModelSlot: "Waiting for a free model slot",
-      waitingForState: "Temporarily busy—retrying…",
+      waitingForState: "Temporarily busy—retrying",
     },
     archivedSessionDisabled: "This session is archived. Unarchive it to continue the conversation.",
     subagentViewOnly: "View-only subagent",
@@ -1623,7 +1599,7 @@ const startupEnglish = {
     commandResults: {
       emptyExport: "No messages to export yet.",
       exportPathUnsupported:
-        "Control UI exports Markdown through your browser. Run /export without a file path.",
+        "The web app exports Markdown through your browser. Run /export without a file path.",
       help: {},
       compaction: {},
       model: {},
@@ -1657,7 +1633,6 @@ const startupEnglish = {
       "Codex supervision is off. Enable it in plugin settings to continue this session.",
     openCodexSettings: "Open settings",
     catalog: {},
-    taskSuggestions: {},
     pullRequests: {
       open: "Open",
       draft: "Draft",
@@ -1689,7 +1664,10 @@ const startupEnglish = {
     codeBlock: {},
     workspaceConflict: {},
     compaction: {
-      savedTokens: "saved {count} tokens",
+      running: "Compacting",
+      completed: "Compacted context",
+      duration: "Duration: {duration}",
+      savedTokensWithPercent: "saved {count} tokens ({percent}%)",
     },
     sessionReset: {
       label: "Session reset",
@@ -1708,8 +1686,6 @@ const startupEnglish = {
     outboxRecoveryGoal: {},
     outboxRecoveryReply: {},
     outboxRecoveryAttachments: {},
-    outboxRecoveryUnconfirmedLabel: {},
-    outboxRecoveryUnconfirmed: {},
     outboxRecoveryAttachmentMissing: {},
     outboxRecoveryDelete: {},
     outboxRecoveryDeleteTitle: {},
@@ -1731,9 +1707,7 @@ const startupEnglish = {
       guardian: {},
       automationRecovery: {},
       gatewayRestarted: {},
-      cliHarnessContext: {},
       claudeCliTaskNotification: {},
-      pluginSteering: {},
     },
     skillLearned: {},
     progressLabels: {},
@@ -1757,6 +1731,7 @@ const startupEnglish = {
       panePosition: "Column {column}, row {row} ({pane})",
       dropSplit: "Split",
       dropOpenHere: "Open here",
+      dropReference: "Add to message",
     },
     sidebar: {
       mySessions: "My sessions",
@@ -1783,6 +1758,7 @@ const startupEnglish = {
       menuDisplay: "Display",
       sortSessions: "Filter & sort",
       sessionSources: "Session sources",
+      viewAllSessions: "View all sessions",
       noActiveSessionsForFilter: "No active sessions match this filter",
       sortUpdated: "Last updated",
       sessionMenu: "Actions for {session}",
@@ -1798,7 +1774,6 @@ const startupEnglish = {
       queue: "Queue",
       queueMessage: "Queue message",
       stop: "Stop",
-      stopWithShortcut: "Stop (Esc)",
       stopGenerating: "Stop generating",
       send: "Send",
       sendMessage: "Send message",
@@ -1871,6 +1846,7 @@ const startupEnglish = {
       hideChat: "Hide this conversation",
       conversationEmpty: "The conversation for this task.",
       minimize: "Minimize side panel",
+      minimizeTooltip: "Minimize",
       resize: "Resize side panel",
       review: "Review",
       reviewEmpty: "Open a change, file, image, or tool result to review it here.",
@@ -1920,7 +1896,6 @@ const startupEnglish = {
       loadMoreSessions: "Show more",
       loadMoreRosterSessions: "Load more sessions",
       model: "Chat model",
-      modelSection: "Model",
       modelLocked: "Locked",
       modelLockedLabel: "Model selection controlled for this session",
       lockedSessionModel: "Session model",
@@ -1928,6 +1903,7 @@ const startupEnglish = {
     },
     permissions: {},
     toolCards: {
+      tool: "Tool",
       activity: {},
       review: {},
       verbs: {},
@@ -1935,8 +1911,6 @@ const startupEnglish = {
     workRun: {
       workedFor: "Worked for {duration}",
       worked: "Worked",
-      toolCallsOne: "1 tool call",
-      toolCallsMany: "{count} tool calls",
     },
     sessionDiff: {
       title: "Changes",
@@ -1981,6 +1955,8 @@ const startupEnglish = {
   },
 
   openclawId: {},
+
+  accessPage: {},
 } satisfies TranslationMap;
 
 export const en: typeof startupEnglish & EnglishCatalog = startupEnglish;

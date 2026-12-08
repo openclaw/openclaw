@@ -9,7 +9,6 @@ import {
   type SessionRowWire,
 } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import type { SessionEventRowsResetCause } from "../infra/diagnostic-rpc-types.js";
-import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import {
   recordSessionEventRowReset,
   updateSessionEventRowRetention,
@@ -56,7 +55,7 @@ type PreparedAncestor = {
 const preparedAncestors = new WeakMap<SessionRow, PreparedAncestor>();
 
 /** Prepare immutable viewer content once, before consulting connection delivery history. */
-export function prepareSessionAncestor(row: SessionRow) {
+export function prepareSessionAncestor(row: Readonly<SessionRow>) {
   const cached = preparedAncestors.get(row);
   if (cached) {
     return cached;
@@ -68,10 +67,7 @@ export function prepareSessionAncestor(row: SessionRow) {
     content: createHash("sha256").update(serialized).digest("base64url"),
     chars: serialized.length,
   };
-  // Presentation replacement retires these facts; mutable callers still encode each sample.
-  if (isDeeplyFrozenPlainData(row)) {
-    preparedAncestors.set(row, prepared);
-  }
+  preparedAncestors.set(row, prepared);
   return prepared;
 }
 
@@ -198,13 +194,29 @@ export class ConnectionSessionRows {
       let result: SessionRowWire | undefined;
       let encoding: string | undefined;
       if (retain && previous && sameGeneration) {
-        const patch = { ...header, base: previous.version, ...diff(previous.fields, fields, row) };
-        const patchJSON = JSON.stringify(patch);
-        const patchBytes = Buffer.byteLength(patchJSON);
+        const delta = diff(previous.fields, fields, row);
+        const patchHeader = { ...header, base: previous.version };
+        const prefix = JSON.stringify(patchHeader).slice(0, -1);
+        const prefixBytes = Buffer.byteLength(prefix);
+        let serialized = delta.encoding;
+        if (!serialized) {
+          const json = JSON.stringify({ ...patchHeader, ...delta.patch });
+          // Keep a view of the first encoding, not a second large body string.
+          delta.encoding = serialized = {
+            suffix: json.slice(prefix.length),
+            utf8Bytes: Buffer.byteLength(json) - prefixBytes,
+            headers: new Map([[prefix, json]]),
+          };
+        }
+        const patchBytes = prefixBytes + serialized.utf8Bytes;
         // Each serialized member needs at least `"":0,` (five bytes), plus the outer braces.
         if (patchBytes < 5 * fields.fieldCount + 1 || patchBytes < fullRowByteLength(row, header)) {
-          result = patch;
-          encoding = patchJSON;
+          result = { ...patchHeader, ...delta.patch };
+          encoding = serialized.headers.get(prefix);
+          if (encoding === undefined) {
+            encoding = `${prefix}${serialized.suffix}`;
+            serialized.headers.set(prefix, encoding);
+          }
         }
       }
       encoded.push(encoding);
@@ -254,6 +266,9 @@ export class ConnectionSessionRows {
       if (certified?.ancestorRevision !== revision) {
         certified = { ...row, ancestorRevision: revision };
         prepared.certified = new WeakRef(certified);
+      }
+      if (requireWireBaseline) {
+        prepareSessionRowDeltaFields(certified, undefined, row);
       }
       ancestorSessions.push(certified);
       (updates ??= new Map()).set(

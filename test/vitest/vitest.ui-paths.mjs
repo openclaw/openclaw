@@ -16,31 +16,51 @@ export function getRepositoryFileInventory(directory, selected, pathspecMode = "
     return inventories.get(fullInventory);
   }
   if (!inventories.has(key)) {
+    const prefix = [
+      "ls-files",
+      "--cached",
+      "--others",
+      "--deleted",
+      "--exclude-standard",
+      "-t",
+      "-z",
+    ];
+    const baseArgs = selected ? [...prefix, "--"] : prefix;
+    const baseBytes = ["git", ...baseArgs].reduce(
+      (total, arg) => total + Buffer.byteLength(arg, "utf8") + 3,
+      0,
+    );
+    const batches = [[...baseArgs]];
+    let batchBytes = baseBytes;
+    for (const file of selected ?? []) {
+      const arg = `:(${pathspecMode})${file}`;
+      const bytes = Buffer.byteLength(arg, "utf8") + 3;
+      // Leave room for quoting on platforms with small command-line limits.
+      if (batchBytes > baseBytes && batchBytes + bytes > 24 * 1024) {
+        batches.push([...baseArgs]);
+        batchBytes = baseBytes;
+      }
+      batches.at(-1).push(arg);
+      batchBytes += bytes;
+    }
     // Share working-tree facts without probing each inventoried owner. Include
     // untracked destinations and remove indexed paths deleted by unstaged renames.
-    const result = spawnSync(
-      "git",
-      [
-        "ls-files",
-        "--cached",
-        "--others",
-        "--deleted",
-        "--exclude-standard",
-        "-t",
-        "-z",
-        ...(selected ? ["--", ...selected.map((file) => `:(${pathspecMode})${file}`)] : []),
-      ],
-      {
+    let files = new Set();
+    for (const args of batches) {
+      const result = spawnSync("git", args, {
         cwd,
         encoding: "utf8",
         maxBuffer: 16 * 1024 * 1024,
         stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-    let files = null;
-    if (!result.error && result.status === 0) {
+      });
+      if (result.error || result.status !== 0) {
+        files = null;
+        break;
+      }
       const entries = result.stdout.split("\0").filter(Boolean);
-      files = new Set(entries.map((entry) => entry.slice(2)));
+      for (const entry of entries) {
+        files.add(entry.slice(2));
+      }
       for (const entry of entries) {
         if (entry.startsWith("R ")) {
           files.delete(entry.slice(2));
@@ -82,6 +102,7 @@ export const uiTimingTestFiles = ["ui/src/components/markdown.progress.node.test
 // These files launch Playwright from Node; all other .browser tests run in Chromium.
 export const uiNodeDrivenBrowserTestFiles = [
   "ui/src/pages/chat/chat-responsive.browser.test.ts",
+  "ui/src/pages/chat/chat-run-spacing.browser.test.ts",
   "ui/src/pages/chat/chat-rhythm-alignment.browser.test.ts",
   "ui/src/pages/chat/chat-search-layout.browser.test.ts",
   "ui/src/pages/chat/chat-footer-layout.browser.test.ts",
@@ -145,11 +166,16 @@ export function isUiTestTarget(relative) {
 }
 
 export const uiE2eRealGatewayTestFiles = [
+  "ui/src/e2e/theme-startup.real-gateway.e2e.test.ts",
+  "ui/src/e2e/guest-owner-filter.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-pair-code.real-gateway.e2e.test.ts",
+  "ui/src/e2e/browser-talk-end-detach.real-gateway.e2e.test.ts",
+  "ui/src/e2e/template-upload.real-gateway.e2e.test.ts",
   "ui/src/e2e/slack-inline-identity.e2e.test.ts",
   "ui/src/e2e/gateway-fresh-visit.real-gateway.e2e.test.ts",
-  "ui/src/e2e/guest-personal-groups.real-gateway.e2e.test.ts",
+  "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
+  "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
   "ui/src/e2e/plugin-inline-view.real-gateway.e2e.test.ts",
   "ui/src/e2e/deepseek-search.real-gateway.e2e.test.ts",
@@ -157,6 +183,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/chat-session-diff-folding.real-gateway.e2e.test.ts",
   "ui/src/pages/workboard/workboard-distribution.e2e.test.ts",
   "ui/src/e2e/chat-wait-clock.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-yield-pending-reply.real-gateway.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
   "ui/src/e2e/quiet-automations.real-gateway.e2e.test.ts",
   "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
@@ -165,7 +192,10 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/sidebar-running-counts.real-gateway.e2e.test.ts",
   "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-api-keys.real-gateway.e2e.test.ts",
+  "ui/src/e2e/provider-browser-login-first-model.real-gateway.e2e.test.ts",
+  "ui/src/e2e/provider-browser-login-leave.real-gateway.e2e.test.ts",
   "ui/src/e2e/provider-browser-login.real-gateway.e2e.test.ts",
+  "ui/src/e2e/required-human-action.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-catalog-partial-refresh.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-add-provider-to-chat.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-connection-check.real-gateway.e2e.test.ts",
@@ -174,6 +204,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/worker-initial-setup.real-gateway.e2e.test.ts",
   "ui/src/e2e/agent-file-lifecycle.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-composer-websearch-kill-switch.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts",
   "ui/src/e2e/skill-workshop-plugin-enable.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts",
@@ -186,18 +217,24 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-finished-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-long-turn.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-external-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-deferred-custody.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-send-now.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-thinking-metadata.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-tts-supplement.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
   "ui/src/e2e/command-palette-catalog.real-gateway.e2e.test.ts",
   "ui/src/e2e/command-palette-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/control-ui-auth-transports.e2e.test.ts",
   "ui/src/e2e/config-form.real-gateway.e2e.test.ts",
+  "ui/src/e2e/labs-graduation.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-human-owner.real-gateway.e2e.test.ts",
   "ui/src/e2e/device-alias-rename.real-gateway.e2e.test.ts",
@@ -206,7 +243,11 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/logs-lifecycle.e2e.test.ts",
   "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
   "ui/src/e2e/model-picker-search.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-auth-order.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-disconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-in-use.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-remove-offline.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-setup-agent.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-setup-provider-errors.real-gateway.e2e.test.ts",
   "ui/src/e2e/profile-page.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
@@ -214,6 +255,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/task-pull-requests.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-progress-hovercard.real-gateway.e2e.test.ts",
+  "ui/src/e2e/unknown-route.real-gateway.e2e.test.ts",
   "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
@@ -244,7 +286,9 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/chat-session-diff-folding.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-finished-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-long-turn.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-incognito-send.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-new-session-readers.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-thinking-metadata.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-tts-supplement.real-gateway.e2e.test.ts",
@@ -264,6 +308,8 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/model-add-provider-to-chat.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-connection-check.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-key-save-check.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-auth-order.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-disconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-in-use.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-picker-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-setup-provider-errors.real-gateway.e2e.test.ts",
@@ -277,6 +323,7 @@ export const uiE2ePrebuiltParallelTestFiles = [
   "ui/src/e2e/sidebar-running-counts.real-gateway.e2e.test.ts",
   "ui/src/e2e/stale-build-recovery.production.e2e.test.ts",
   "ui/src/e2e/task-pull-requests.real-gateway.e2e.test.ts",
+  "ui/src/e2e/unknown-route.real-gateway.e2e.test.ts",
   "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
   "ui/src/e2e/worker-initial-setup.real-gateway.e2e.test.ts",
   "ui/src/pages/workboard/workboard-distribution.e2e.test.ts",

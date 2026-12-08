@@ -1,6 +1,7 @@
 import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
+import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
@@ -20,7 +21,11 @@ export type SubagentLifecycleOptions = {
   subagentAnnounceTimeoutMs: number;
   getRuntimeConfig(): OpenClawConfig;
   clearPendingLifecycleError(runId: string): void;
-  countPendingDescendantRuns(rootSessionKey: string, assertCurrent: () => void): Promise<number>;
+  countPendingDescendantRuns(
+    rootSessionKey: string,
+    assertCurrent: () => void,
+    options?: { excludeSettledDelivery?: boolean },
+  ): Promise<number>;
   getLatestRunForChildSession(
     childSessionKey: string,
     matches?: (entry: SubagentRunRecord) => boolean,
@@ -35,6 +40,11 @@ export type SubagentLifecycleOptions = {
     runId: string,
     entry: SubagentRunRecord,
     assertCurrent?: () => void,
+  ): Promise<void>;
+  adoptDescendantReview(
+    child: SubagentRunRecord,
+    review: PreparedSessionRun,
+    assertChildCurrent: () => void,
   ): Promise<void>;
   resumeSubagentRun(runId: string): void;
   /** Confirms a provisional kill once its run's controller operation settles. */

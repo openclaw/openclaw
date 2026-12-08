@@ -29,6 +29,13 @@ the `anthropic/*` one.
   An Anthropic Default row also uses this label when it will clear a pinned session runtime:
   the current session route does not describe the configured route being restored.
 
+For native login, the web picker's Claude CLI group reads the billing label from
+Claude Code's `claude auth status --json`: a Claude account shows its recognized
+plan or **Subscription**, API authentication shows **API**, and an unrecognized
+login type shows **Native login**. An explicitly selected saved account takes
+precedence. This does not import a saved account or change who manages login
+and token refresh.
+
 The web picker shows route details on hover or keyboard focus. Telegram `/models`
 shows route guidance before selection and labels models when their runtime is
 known. Model IDs and explicit runtime choices remain unchanged.
@@ -62,7 +69,7 @@ for the new tokenizer and account-bound thinking requirements.
 OpenClaw detects the available Anthropic credential and selects the matching usage surface:
 
 - OpenClaw-managed subscription/setup credentials show quota windows and optional extra-usage budget.
-- Native Claude CLI logins stay under Claude's exclusive refresh control, so OpenClaw does not poll their quota endpoint.
+- File-backed native Claude CLI logins show the same quota windows on demand (`/status`, `openclaw status --usage`, Control UI **Usage**) when no other Anthropic credential reports them and config routes Claude through `claude-cli`. Quota is fetched directly from Anthropic's usage endpoint and stays local (`openclaw models status` only prints usage next to stored OAuth/token profiles).
 - `ANTHROPIC_ADMIN_KEY` or `ANTHROPIC_ADMIN_API_KEY` shows 30 days of provider-reported organization cost and Messages API usage in Control UI **Usage**, including daily spend, token/cache totals, top models, and cost categories.
 - An `sk-ant-admin...` credential stored in the Anthropic provider profile is detected as an Admin API key automatically.
 
@@ -182,15 +189,18 @@ OpenClaw release:
         an explicit logged-out response or a `claude` executable missing from
         `PATH` blocks the native route, while a timeout or unreadable response
         allows Claude to try the request. Captures expire
-        after one minute. If a selected native login is unavailable, spawn admission
-        rechecks it immediately, so signing in does not require a Gateway restart.
+        after one minute. Model lists, chat model pickers, and `/model` recheck an
+        expired capture, and spawn admission rechecks an unavailable native login
+        immediately, so signing in after Gateway start does not require a restart.
 
         For native-login users, the model picker reads Claude Code's own model menu
         in the background, without sending a prompt or using an inference turn.
         It shows unique native model IDs as `anthropic/<id>` on the Claude CLI
         runtime, with the effort levels reported by Claude Code. Models that allow
         thinking to be disabled also offer `/think off`, independently of those
-        effort levels. Models with mandatory adaptive thinking do not offer `off`.
+        effort levels. Claude Code's menu reports which models allow disabled
+        thinking and which support fast mode; OpenClaw reads those flags instead of
+        model-name rules.
         Account and organization restrictions therefore affect the menu. The hosted
         OpenClaw catalog adds metadata only to those exact IDs; it cannot add native models.
         New native models do not require an OpenClaw upgrade or a catalog edit.
@@ -216,10 +226,10 @@ OpenClaw release:
         models available in the picker without a native `claude auth login`;
         switching models preserves the configured Claude CLI runtime.
         Existing sessions keep their account until you select another
-        or remove its saved profile. Native-tool approvals remain under OpenClaw
-        control. Schema-valid native calls pass through OpenClaw's shared
-        tool policy before native approval. Isolated side-question completions
-        and paired-node execution retain the supervised CLI path.
+        or remove its saved profile. Schema-valid native calls pass through
+        OpenClaw's `before_tool_call` policy; OpenClaw's exec approvals do not
+        gate Claude's own tools. Isolated side-question completions and
+        paired-node execution retain the supervised CLI path.
 
         Consecutive agent turns reuse the same warm Claude Code subprocess
         when their authenticated session and execution policy
@@ -477,56 +487,45 @@ OpenClaw's Anthropic adapter converts a forced tool choice to `auto`
 when thinking is enabled. State in the prompt when a particular tool must run;
 see Anthropic's [migration guide](https://platform.claude.com/docs/en/models/fable-5-1/migration-guide).
 
+Opus 5.5, Sonnet 5.5, Fable, and Mythos return
+[progress updates](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates)
+(the short notes they write between tool calls) as signed `thinking` blocks.
+OpenClaw shows them as normal replies, so what the model says while it keeps
+working appears in chat. On the next request, OpenClaw sends the original signed
+block back unchanged.
+
 Fable 5.1 binds retained thinking to the preceding system prompt, tools, and
-conversation history. Changing that prefix can invalidate later thinking
-blocks. On direct Anthropic API-key Messages routes, OpenClaw enables
-`inHistorySystemUpdates` for Opus 4.8, Opus 5/5.5, Sonnet 5/5.5, Fable 5/5.1,
-and Mythos 5/5.1. It pins the complete system prompt and appends changed, added,
-or removed prompt sections as system messages after the current user turn.
-Workspace instructions, skills, and permission changes therefore preserve the
-earlier prefix. Changing the provider, model, transport, or selected personal
-profile, or compacting the session, starts a new prefix series. After a Gateway restart, the saved series
-continues and any refreshed sections arrive as appended updates. Dynamic suffix
-changes use the same update path.
+chat history. Changing that prefix can invalidate later thinking blocks.
+OpenClaw pins the complete system prompt on every Anthropic route and preserves
+earlier runtime context in its original user-side position. Tool loops, retries,
+and later turns append to that history instead of moving or replacing context.
 
-These routes also keep runtime context append-only as turn-scoped system
-messages, without user-message delimiters. OpenClaw sends
-`clear_at: "next_user_message"` with the
-`mid-conversation-system-clear-at-2026-08-21` beta: earlier carriers stay in the
-transcript but consume no input tokens after the next user message. Persistent
-prompt updates need no beta header. Operator system messages follow all other
-context for their user turn, including tool results.
-When replay excludes a Talk consult prompt, OpenClaw inserts a neutral user
-anchor (`.`) before any stranded system updates. This preserves their content,
-order, and lifetime without changing the pinned system prompt.
-Tool results and queued extension context also clear turn-scoped messages, so
-OpenClaw renews the current user turn's runtime context after those continuations.
+Workspace instructions, skills, and permission changes arrive as appended prompt
+updates. The transport chooses their supported role. Direct Anthropic API-key
+routes that support mid-conversation system messages use that channel for
+persistent prompt updates, not runtime facts. Other routes use user-role notes.
 
-OAuth, proxies, Bedrock, Vertex, and Foundry keep their existing behavior.
-Every Claude model binds its thinking to the request prefix except a closed list
-of older generations: Claude 3, Claude 4.x, Opus 5, Sonnet 5, Fable 5, Mythos 5,
-and Mythos Preview. That list never grows, so a Claude model released after this
-OpenClaw version (such as Fable 5.2) is treated as prefix-binding without an update.
-Prefix-binding models such as Fable 5.2, Fable 5.1, Opus 5.5, and Sonnet 5.5 retain hidden
-user-role runtime-context carriers and inline inbound metadata, preserving
-consecutive user turns on the Messages API; Bedrock Converse still merges
-consecutive user turns. Those carriers contain the delimited context body,
-with interpretation guidance once in the stable system prompt. Routes without
-either capability keep transient carriers and normal user-turn merging.
-Fallback attempts keep the same route-specific context format without repeating
-the original user message or attachments.
-Transient carriers remain the cheaper shape on routes without in-history
-system updates when thinking does not bind the prefix: old carriers consume no
-later context or repeated cache-read charges.
+Changing the provider, model, transport, or selected personal profile, or
+compacting the session, starts a new prefix series. After a Gateway restart,
+the saved series continues and refreshed sections arrive as appended updates.
+Runtime context remains in the context window until compaction.
+Messages API routes preserve consecutive user turns. Bedrock Converse merges
+them in its wire format.
 
-Direct Anthropic API-key requests with adaptive thinking send the
-`thinking-binding-controls-2026-08-01` beta and
+Provider plugins cannot disable runtime-context retention. The legacy
+`appendOnlyRuntimeContext` and `inHistorySystemUpdates` replay-policy fields are
+deprecated and ignored. Fallback attempts preserve the original user message
+and attachments without submitting them again.
+See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
+
+Direct Anthropic API-key requests and Amazon Bedrock Claude requests with
+adaptive thinking send the `thinking-binding-controls-2026-08-01` beta and
 `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`. Anthropic drops
-invalidated replayed thinking server-side, and OpenClaw logs a warning with the
-count and up to five affected paths. These controls are not sent for OAuth,
-proxies, Bedrock, Vertex, Foundry, or budget-based, disabled, or `between_tools`
-thinking.
-Client-side compaction removes stale thinking signatures; a provider-confirmed
+invalidated replayed thinking server-side; on direct API-key requests OpenClaw
+also logs a warning with the count and up to five affected paths. These controls
+are not sent for OAuth, proxies, Bedrock GovCloud, Vertex, Foundry, or
+budget-based, disabled, or `between_tools` thinking.
+Client-side compaction drops stale thinking from every later request; a provider-confirmed
 thinking rejection can still trigger one retry without prior thinking and
 persist the successful repair. Adaptive mode remains enabled,
 but a response may contain no thinking block. Integrations that build Messages API
@@ -551,9 +550,10 @@ Sonnet 5.5 blocks) and keeps thinking from older, unbound generations. Anthropic
 drops any kept block the new model cannot read, unbilled, so OpenClaw keeps no
 table of which model reads which. Switching away and back does not restore the
 pre-switch reasoning of a prefix-binding model when the switch changed the
-system prompt. On direct API-key routes Anthropic drops such blocks server-side
-and OpenClaw logs the drop; elsewhere, organizations that enforce the prefix
-check reject the request once and the embedded runtime retries without prior
+system prompt. On direct API-key and Bedrock routes Anthropic drops such blocks
+server-side (direct API-key routes also log the drop); elsewhere, organizations
+that enforce the prefix check reject the request once and the embedded runtime
+retries without prior
 thinking. Changing the thinking level with `/think` has the same effect. Pick
 the model and thinking level when you start the session when reasoning
 continuity matters.
@@ -919,8 +919,12 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
 
 <AccordionGroup>
   <Accordion title="Fast mode">
-    For Claude Opus 5.5, Opus 5, and Opus 4.8, OpenClaw's shared `/fast` toggle uses
-    Anthropic's native fast mode for direct API-key traffic to `api.anthropic.com`.
+    For Claude Fable 5.2, Opus 5.5, Opus 5, Opus 4.8, and Claude models released after
+    this OpenClaw version, OpenClaw's shared `/fast` toggle uses Anthropic's native fast
+    mode for direct API-key traffic to `api.anthropic.com`. If Anthropic answers that a
+    model does not support the `speed` parameter, OpenClaw resends that request at
+    standard speed and stops offering native fast mode for the model, including after a
+    restart. That one resent request is estimated at fast-mode prices.
 
     | Command | Maps to |
     | --- | --- |
@@ -942,97 +946,16 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     ```
 
     <Note>
-    - Native fast mode is a research preview with up to 2.5x higher output-token throughput. It is billed at `$8/$40` per million input/output tokens for Opus 5.5 and `$10/$50` for Opus 5 and Opus 4.8. OpenClaw applies the same 2x multiplier to cache pricing in its cost estimate.
-    - Native fast mode only applies to direct `api.anthropic.com` requests made with an API key. OAuth/subscription-token requests, Claude CLI, proxies, Bedrock, Vertex, and Foundry never receive the beta or `speed` field.
+    - Native fast mode is a research preview with up to 2.5x higher output-token throughput. It is billed at twice the standard rates, for example `$16/$80` per million input/output tokens for Fable 5.2, `$8/$40` for Opus 5.5, and `$10/$50` for Opus 5 and Opus 4.8. OpenClaw applies the same 2x multiplier to cache pricing in its cost estimate.
+    - Native fast mode only applies to direct `api.anthropic.com` requests made with an API key, and to the Claude CLI runtime. OAuth/subscription-token API requests, proxies, Bedrock, Vertex, and Foundry never receive the beta or `speed` field.
+    - On the Claude CLI runtime, `/fast on` launches Claude Code with `--fast-mode on` for models whose Claude Code menu reports fast mode. Claude Code sends the fast request; when Anthropic refuses it (for example, without usage credits), Claude Code resends the turn at standard speed.
     - Accounts need fast-mode access and a non-zero fast-mode rate limit. Anthropic returns a fast-specific `429` when the separate fast quota is exhausted or zero.
     - For other direct Anthropic models, `/fast` retains the existing Priority Tier mapping: on uses `service_tier: "auto"` and off uses `service_tier: "standard_only"`.
     - Explicit `serviceTier` or `service_tier` params override `/fast` when both are set.
     - Claude Sonnet 5.5 and Sonnet 5 support neither native fast mode nor Priority Tier, so OpenClaw omits both fields.
-    - The Control UI disables confirmed no-op Fast choices, including Claude CLI, Sonnet 5.5, Sonnet 5, and requests governed by an explicit service tier. Saved Fast preferences remain clearable; unknown route or auth facts preserve existing controls.
+    - The Control UI disables confirmed no-op Fast choices, including Claude CLI models whose menu does not report fast mode, Sonnet 5.5, Sonnet 5, and requests governed by an explicit service tier. Saved Fast preferences remain clearable; unknown route or auth facts preserve existing controls.
 
     </Note>
-
-  </Accordion>
-
-  <Accordion title="Server-side compaction">
-    OpenClaw enables Anthropic server-side compaction by default for direct
-    `api.anthropic.com` requests authenticated with an API key on the models
-    Anthropic documents for threshold compaction: Claude Fable 5.1, Mythos 5.1,
-    Fable 5, Mythos 5, Mythos Preview, Opus 5.5, Opus 5, Opus 4.8, Opus 4.7,
-    Opus 4.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6, and Haiku 5.5. To turn it off
-    for one model:
-
-    ```json5
-    {
-      agents: {
-        defaults: {
-          models: {
-            "anthropic/claude-sonnet-4-6": {
-              params: { anthropicServerCompaction: false },
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    Set `anthropicServerCompaction: true` to opt in another direct Claude model.
-    Memory flush turns never use server-side compaction, so they can extract
-    durable memories from the unsummarized history.
-
-    OpenClaw adds the `compact-2026-01-12` beta header and sends an Anthropic
-    `context_management` compaction edit. The edit carries summarization
-    instructions that tell Claude not to call tools while summarizing, because
-    a tool call during summarization returns an empty compaction block. When
-    compaction occurs, OpenClaw assembles the streamed summary and stores it
-    with the provider's opaque compaction metadata as hidden replay state. Both
-    survive session reopening and are sent first on the next matching request.
-    Summary text and opaque metadata are preserved without secret masking for
-    replay. The full transcript remains local; only the outbound
-    history before the checkpoint is omitted. An empty compaction block is not
-    stored as a checkpoint, so the next request sends the same history as
-    before and OpenClaw's client-side compaction stays available. If Anthropic
-    rejects a stored checkpoint, that turn reports the provider error and the
-    following turn falls back to full local history.
-
-    When `anthropicCompactThreshold` is omitted, OpenClaw uses
-    `max(50000, floor(budget * 0.7))`, where the budget is the model's
-    `contextTokens` cap when set and its `contextWindow` otherwise. Explicit session
-    context-window choices still apply when live model discovery is unavailable.
-    With the default trigger, Anthropic compacts before local preflight compaction
-    would. If a trigger falls inside the local compaction reserve, for example
-    the 50000 minimum on a small window, local compaction may run first; that
-    only skips server compaction, never overflows. An explicit
-    `anthropicServerCompaction: true` delays the outer pre-run check to the
-    trigger; checkpoint safety guards can still compact locally first. To
-    choose a different input-token trigger:
-
-    ```json5
-    {
-      agents: {
-        defaults: {
-          models: {
-            "anthropic/claude-sonnet-4-6": {
-              params: {
-                anthropicCompactThreshold: 120000,
-              },
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    Configured thresholds below `50000` are clamped to `50000`.
-
-    <Warning>
-    Anthropic server-side compaction is a beta feature. It applies only to
-    direct Anthropic API requests authenticated with an API key.
-    OAuth/subscription tokens, Claude CLI, proxies, Bedrock, Vertex, and
-    Foundry are excluded. OpenClaw does not send `pause_after_compaction`.
-    </Warning>
-
-    See Anthropic's [compaction guide](https://platform.claude.com/docs/en/build-with-claude/compaction).
 
   </Accordion>
 
@@ -1099,12 +1022,24 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     window by default; no `params.context1m: true` needed.
   </Accordion>
 
-  <Accordion title="Claude Code native subagents on managed turns">
-    `plugins.entries.anthropic.config.managedNativeTools` keeps selected Claude
-    Code orchestration tools on `claude-cli` turns that OpenClaw manages. It is
-    off by default. `default` applies to every agent; `agents.<id>` replaces it
-    for one agent, and `[]` opts that agent out. Accepted values: `Agent`,
-    `Workflow`.
+  <Accordion title="Claude Code native subagents and web search on managed turns">
+    `plugins.entries.anthropic.config.managedNativeTools` chooses the Claude Code
+    tools kept on `claude-cli` turns that OpenClaw manages. Without a `default`
+    list, agents keep only `WebSearch`: Claude Code's server-side search, billed to
+    the Claude login, so no OpenClaw search provider is needed. It is kept only
+    while the agent's tool policy allows `web_search`, web search is enabled, and
+    no OpenClaw search provider is configured; a configured provider keeps search
+    on OpenClaw's `web_search`. `default` applies to every agent and replaces the
+    built-in list; `agents.<id>` replaces it for one agent. Set `default: []` to
+    turn native web search off, or `[]` for one agent.
+    Accepted values: `Agent`, `Workflow`, `WebSearch`.
+
+    Upgrading from a release before `WebSearch` became the default changes the
+    launch tool list. Each existing `claude-cli` conversation starts one fresh
+    Claude Code session on its next turn (logged as `reason=prompt-tools`).
+    OpenClaw keeps the chat history; earlier turns reach the new session as a
+    history notice rather than being replayed, and that first turn rebuilds the
+    cached prompt prefix once.
 
     ```json5
     {
@@ -1112,7 +1047,10 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
         entries: {
           anthropic: {
             config: {
-              managedNativeTools: { default: ["Agent", "Workflow"], agents: { ops: [] } },
+              managedNativeTools: {
+                default: ["Agent", "Workflow", "WebSearch"],
+                agents: { ops: [] },
+              },
             },
           },
         },
@@ -1141,8 +1079,11 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     ```bash
     claude auth status --text
     claude auth login
-    openclaw gateway restart
     ```
+
+    Retry the turn after signing in. The running Gateway rechecks expired login
+    captures when you open a model picker or use `/model`. A picker may show
+    the previous sign-in state on its first read while the check runs.
 
     Claude Code owns its login and refresh lifecycle; do not copy an OAuth token into OpenClaw.
 

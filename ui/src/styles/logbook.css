@@ -40,13 +40,28 @@
   gap: 5px;
   padding: 3px 9px;
   border-radius: 999px;
-  font-size: var(--control-ui-text-xs);
+  font-size: 11px;
   color: var(--muted);
   background: color-mix(in oklab, var(--panel) 80%, transparent);
   white-space: nowrap;
 }
 
+.logbook__device,
+.logbook__device-details {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.logbook__device {
+  white-space: normal;
+}
+
+.logbook__device-details[open] svg:last-child {
+  rotate: 180deg;
+}
+
 .logbook__chip svg {
+  flex: none;
   width: 12px;
   height: 12px;
 }
@@ -109,10 +124,13 @@
 
 .logbook__empty-sub {
   color: var(--muted);
-  font-size: var(--control-ui-text-sm);
+  font-size: 12px;
 }
 
 .logbook-card {
+  display: grid;
+  grid-template-columns: max-content 4px minmax(0, 1fr);
+  column-gap: 10px;
   border: 1px solid color-mix(in oklab, var(--muted) 18%, transparent);
   border-radius: var(--radius-md);
   background: var(--card);
@@ -121,8 +139,8 @@
 
 .logbook-card__header {
   display: grid;
-  grid-template-columns: max-content 4px minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
   width: 100%;
   padding: 10px 12px;
@@ -133,13 +151,18 @@
   text-align: left;
 }
 
+.logbook-card__header:focus-visible {
+  /* Keep the full outline above the expanded image in the next grid row. */
+  z-index: 1;
+}
+
 .logbook-card__header:hover {
   background: color-mix(in oklab, var(--panel) 60%, transparent);
 }
 
 .logbook-card__time {
   font-variant-numeric: tabular-nums;
-  font-size: var(--control-ui-text-sm);
+  font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -157,8 +180,17 @@
   background: hsl(var(--logbook-hue, 200) 65% 55%);
 }
 
+.logbook-card__content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
 .logbook-card__heading {
   display: flex;
+  flex: 1 1 14rem;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -173,25 +205,28 @@
 
 .logbook-card__summary {
   color: var(--muted);
-  font-size: var(--control-ui-text-sm);
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.logbook-card--expanded .logbook-card__title,
 .logbook-card--expanded .logbook-card__summary {
+  overflow-wrap: anywhere;
   white-space: normal;
 }
 
 .logbook-card__meta {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
 }
 
 .logbook-card__category {
-  font-size: calc(10px * var(--control-ui-text-scale));
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -202,21 +237,24 @@
 }
 
 .logbook-card__app {
-  font-size: var(--control-ui-text-xs);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 11px;
   color: var(--muted);
 }
 
 .logbook-card__duration {
-  font-size: var(--control-ui-text-xs);
+  font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
 .logbook-card__body {
   display: flex;
+  grid-column: 3 / -1;
   flex-direction: column;
   gap: 10px;
-  padding: 0 12px 12px 118px;
+  padding: 0 12px 12px 0;
 }
 
 .logbook-card__keyframe {
@@ -231,14 +269,15 @@
   justify-content: center;
   height: 120px;
   color: var(--muted);
-  font-size: var(--control-ui-text-sm);
+  font-size: 12px;
 }
 
 .logbook-card__detail {
   margin: 0;
-  font-size: calc(13px * var(--control-ui-text-scale));
+  font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .logbook-card__distractions {
@@ -249,7 +288,7 @@
 }
 
 .logbook-card__distractions-label {
-  font-size: calc(10px * var(--control-ui-text-scale));
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -257,7 +296,7 @@
 }
 
 .logbook-card__distraction {
-  font-size: var(--control-ui-text-xs);
+  font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
   color: var(--muted);
@@ -265,8 +304,8 @@
 }
 
 @media (max-width: 768px) {
-  .logbook-card__header {
-    grid-template-columns: 4px minmax(0, 1fr);
+  .logbook-card {
+    grid-template-columns: max-content minmax(0, 1fr);
   }
 
   .logbook-card__time,
@@ -275,6 +314,7 @@
   }
 
   .logbook-card__body {
+    grid-column: 1 / -1;
     padding-left: 12px;
   }
 }
@@ -315,23 +355,23 @@
 .logbook-stats__focus-legend {
   display: flex;
   justify-content: space-between;
-  font-size: var(--control-ui-text-xs);
+  font-size: 11px;
   color: var(--muted);
   margin-top: 4px;
 }
 
 .logbook-stats__categories {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
+  gap: 5px 8px;
 }
 
 .logbook-stats__category {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 8px;
-  font-size: var(--control-ui-text-xs);
+  font-size: 11px;
 }
 
 .logbook-stats__category-name {
@@ -355,6 +395,7 @@
 }
 
 .logbook-stats__category-time {
+  justify-self: end;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -366,7 +407,11 @@
 }
 
 .logbook-stats__app {
-  font-size: var(--control-ui-text-xs);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
   color: var(--muted);
@@ -374,7 +419,10 @@
 }
 
 .logbook-standup__body {
-  font-size: calc(13px * var(--control-ui-text-scale));
+  font-size: 13px;
+  /* Reading text keeps macOS stem darkening; app chrome stays antialiased via body. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .logbook-ask__form {
@@ -393,7 +441,7 @@
 
 .logbook-ask__answer {
   margin: 0;
-  font-size: calc(13px * var(--control-ui-text-scale));
+  font-size: 13px;
   line-height: 1.5;
   padding: 10px;
   border-radius: var(--radius-md);

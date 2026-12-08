@@ -28,6 +28,7 @@ struct OnboardingWizardView: View {
     @State private var manualPortText: String = "18789"
     @State private var manualTLS: Bool = true
     @State private var manualContextPath: String?
+    @State private var proxyLoginTarget: GatewayProxyLoginDestination?
     @State private var gatewayAuthFields = GatewayConnectionController.ManualAuthOverride.Fields()
     @State private var connectMessage: String?
     @State private var localConnectionFailure: String?
@@ -54,27 +55,27 @@ struct OnboardingWizardView: View {
     @FocusState private var focusedField: OnboardingFocusedField?
     private static let pairingAutoResumeTicker = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
+    @State private var showNewUserGuide: Bool = false
     let allowSkip: Bool
+    let offersNewUserGuide: Bool
     let onRequestLocalNetworkAccess: (String) -> Void
     let onClose: () -> Void
     let onComplete: () -> Void
 
     init(
         allowSkip: Bool,
+        offersNewUserGuide: Bool,
         onRequestLocalNetworkAccess: @escaping (String) -> Void,
         onClose: @escaping () -> Void,
         onComplete: @escaping () -> Void)
     {
         self.allowSkip = allowSkip
+        self.offersNewUserGuide = offersNewUserGuide
         self.onRequestLocalNetworkAccess = onRequestLocalNetworkAccess
         self.onClose = onClose
         self.onComplete = onComplete
         _step = State(
             initialValue: OnboardingStateStore.shouldPresentFirstRunIntro() ? .intro : .welcome)
-    }
-
-    private var isFullScreenStep: Bool {
-        self.step == .intro || self.step == .welcome || self.step == .success
     }
 
     private var currentProblem: GatewayConnectionProblem? {
@@ -134,68 +135,45 @@ struct OnboardingWizardView: View {
     }
 
     private var lifecycleContent: some View {
-        NavigationStack {
+        NavigationStack(path: self.pushedSteps) {
             Group {
                 switch self.step {
                 case .intro:
                     OnboardingIntroStep(onContinue: self.advanceFromIntro)
-                case .welcome:
-                    self.welcomeStep
                 case .success:
                     self.successStep
                 default:
-                    Form {
-                        if self.dynamicTypeSize.isAccessibilitySize {
-                            Section {
-                                self.stepHeading
-                                    .frame(maxWidth: .infinity)
-                                    .multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .listRowBackground(Color.clear)
-                            }
-                        }
-                        switch self.step {
-                        case .mode:
-                            self.modeStep
-                        case .connect:
-                            self.connectStep
-                        case .auth:
-                            self.authStep
-                        default:
-                            EmptyView()
-                        }
-                    }
-                    .formStyle(.grouped)
-                    .scrollContentBackground(.hidden)
-                    .background(Color(uiColor: .systemGroupedBackground))
-                    .scrollDismissesKeyboard(.interactively)
+                    // Also under the manual steps: a back swipe reveals it.
+                    self.welcomeStep
                 }
             }
-            .navigationTitle(self.isFullScreenStep || self.dynamicTypeSize.isAccessibilitySize ? "" : self.step.title)
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .tint(OpenClawBrand.activationPrimaryAction)
-            .toolbar {
-                if !self.isFullScreenStep, self.dynamicTypeSize.isAccessibilitySize {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Back", systemImage: "chevron.left", action: self.navigateBack)
-                            .labelStyle(.iconOnly)
-                    }
-                }
-                if !self.isFullScreenStep, !self.dynamicTypeSize.isAccessibilitySize {
-                    ToolbarItem(placement: .principal) {
-                        self.stepHeading
-                    }
-                }
+            .navigationDestination(for: OnboardingStep.self) { step in
+                self.manualStep(step)
             }
         }
         .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
             self.keyboardDismissControl
         }
-        .overlay(alignment: .topLeading) {
-            if self.isFullScreenStep || !self.dynamicTypeSize.isAccessibilitySize {
-                self.leadingChromeButton
-                    .padding(.leading, 16)
-                    .padding(.top, 10)
+        // A toolbar item would give these screens a navigation bar and push the hero down; the
+        // overlay sits where a sheet's close button does.
+        .overlay(alignment: .topTrailing) {
+            if self.allowSkip, self.step.pushedSteps.isEmpty {
+                Button {
+                    self.invalidateSetupAttempt()
+                    self.onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 18, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel("Close")
+                .padding(.trailing, 16)
             }
         }
         .gatewayTrustPromptAlert()
@@ -220,6 +198,21 @@ struct OnboardingWizardView: View {
             content: {
                 self.qrScannerSheet
             })
+        .sheet(item: self.$proxyLoginTarget) { destination in
+            NavigationStack {
+                GatewayProxyLoginSettingsView(destination: destination)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { self.proxyLoginTarget = nil } label: {
+                                Text("Close").font(OpenClawType.body)
+                            }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: self.$showNewUserGuide) {
+            OnboardingNewUserGuideSheet()
+        }
         .sheet(isPresented: self.$showGatewayProblemDetails) {
             if let currentProblem = self.currentProblem {
                 GatewayProblemDetailsSheet(
@@ -270,9 +263,9 @@ struct OnboardingWizardView: View {
             self.clearStagedGatewaySetupLink()
         }
         .onChange(of: self.appModel.lastGatewayProblem) { _, newValue in
-            self.updateConnectionIssue(problem: newValue, statusText: self.appModel.gatewayStatusText)
+            self.updateConnectionIssue(problem: newValue, statusText: self.appModel.gatewayDisplayStatusText)
         }
-        .onChange(of: self.appModel.gatewayStatusText) { _, newValue in
+        .onChange(of: self.appModel.gatewayDisplayStatusText) { _, newValue in
             self.updateConnectionIssue(problem: self.appModel.lastGatewayProblem, statusText: newValue)
         }
         .onChange(of: self.appModel.gatewaySetupRequestID) { _, _ in
@@ -367,26 +360,51 @@ struct OnboardingWizardView: View {
         }
     }
 
-    @ViewBuilder
-    private var leadingChromeButton: some View {
-        if self.step.canGoBack {
-            Button {
-                self.navigateBack()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(OpenClawType.subheadSemiBold)
-                    .accessibilityLabel("Back")
+    /// The path is derived from `step`. Only the system back button and the back swipe write
+    /// it, and they pop one step at a time.
+    private var pushedSteps: Binding<[OnboardingStep]> {
+        Binding(
+            get: { self.step.pushedSteps },
+            set: { path in
+                guard path.count < self.step.pushedSteps.count else { return }
+                self.navigateBack(to: path.last ?? .welcome)
+            })
+    }
+
+    private func manualStep(_ step: OnboardingStep) -> some View {
+        Form {
+            if self.dynamicTypeSize.isAccessibilitySize {
+                Section {
+                    self.stepHeading(step)
+                        .frame(maxWidth: .infinity)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .listRowBackground(Color.clear)
+                }
             }
-            .buttonStyle(OpenClawCloseButtonStyle())
-        } else if self.allowSkip {
-            Button {
-                self.invalidateSetupAttempt()
-                self.onClose()
-            } label: {
-                Text("Close")
-                    .font(OpenClawType.subheadSemiBold)
+            switch step {
+            case .mode:
+                self.modeStep
+            case .connect:
+                self.connectStep
+            case .auth:
+                self.authStep
+            default:
+                EmptyView()
             }
-            .buttonStyle(OpenClawCloseButtonStyle())
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(self.dynamicTypeSize.isAccessibilitySize ? "" : step.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !self.dynamicTypeSize.isAccessibilitySize {
+                ToolbarItem(placement: .principal) {
+                    self.stepHeading(step)
+                }
+            }
         }
     }
 
@@ -402,7 +420,7 @@ struct OnboardingWizardView: View {
                     .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(OpenClawBrand.activationPrimaryAction)
+            .foregroundStyle(.primary)
             .background(.ultraThinMaterial, in: Capsule(style: .continuous))
             .overlay {
                 Capsule(style: .continuous)
@@ -428,7 +446,8 @@ struct OnboardingWizardView: View {
                 self.invalidateSetupAttempt()
                 self.statusLine = ""
                 self.navigate(to: .mode)
-            })
+            },
+            onShowNewUserGuide: self.offersNewUserGuide ? { self.showNewUserGuide = true } : nil)
     }
 
     @ViewBuilder
@@ -512,7 +531,8 @@ struct OnboardingWizardView: View {
             onConnect: {
                 Task { await self.connectStagedGatewaySetupLink() }
             },
-            onUseManualSetup: self.clearStagedGatewaySetupLink)
+            onUseManualSetup: self.clearStagedGatewaySetupLink,
+            onProxyLogin: link.tls ? { self.proxyLoginTarget = GatewayProxyLoginDestination(link: link) } : nil)
     }
 
     @ViewBuilder
@@ -535,6 +555,7 @@ struct OnboardingWizardView: View {
             self.onboardingTextField("Port", text: self.manualPortTextBinding, focusedField: .manualPort)
                 .keyboardType(.numberPad)
             ManualGatewaySecurityRows(presentation: self.manualTransport, useTLS: self.manualTLSBinding)
+            self.manualProxyLoginButton
             self.manualConnectButton
         } header: {
             Text("Developer Local")
@@ -667,12 +688,12 @@ extension OnboardingWizardView {
         return "Gateway Status"
     }
 
-    private var stepHeading: some View {
+    private func stepHeading(_ step: OnboardingStep) -> some View {
         VStack(spacing: 2) {
-            Text(self.step.title)
+            Text(step.title)
                 .font(OpenClawType.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text(self.step.manualProgressTitle)
+            Text(step.manualProgressTitle)
                 .font(OpenClawType.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -710,7 +731,7 @@ extension OnboardingWizardView {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .controlSize(.regular)
-                .tint(OpenClawBrand.activationPrimaryAction)
+                .tint(.primary)
                 .disabled(!self.canApplySetupCode)
             }
             .frame(minHeight: 50)
@@ -754,10 +775,21 @@ extension OnboardingWizardView {
                     text: self.gatewayCredentialBinding(\.password),
                     focusedField: .gatewayPassword)
             }
+            self.manualProxyLoginButton
             self.manualConnectButton
         } header: {
             Text(title)
                 .font(OpenClawType.footnoteSemiBold)
+        }
+    }
+
+    @ViewBuilder
+    private var manualProxyLoginButton: some View {
+        if let destination = self.manualProxyLoginDestination {
+            Button { self.proxyLoginTarget = destination } label: {
+                Text("Proxy login").font(OpenClawType.subheadSemiBold)
+            }
+            .accessibilityIdentifier("Onboarding.ProxyLogin")
         }
     }
 
@@ -806,8 +838,7 @@ extension OnboardingWizardView {
             "",
             text: text,
             prompt: Text(placeholder)
-                .font(OpenClawType.subhead)
-                .foregroundStyle(.tertiary))
+                .font(OpenClawType.subhead))
             .font(OpenClawType.subhead)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -883,14 +914,9 @@ extension OnboardingWizardView {
         let link = await self.gatewayController.selectReachableSetupLink(parsedLink)
         guard self.setupAttemptID == attemptID else { return }
 
-        guard await self.applyGatewayLink(link) else { return }
         self.setupCode = ""
-        self.setupCodeStatus = "Setup code applied. Connecting…"
-        self.connectMessage = "Connecting via setup code…"
-        self.statusLine = "Setup code loaded. Connecting to \(link.host):\(link.port)…"
         await self.prepareFocusedFieldForStepTransition()
-        self.navigate(to: .connect)
-        await self.connectManual(setupAttemptID: attemptID)
+        self.stageGatewaySetupLink(link)
     }
 
     private func queueScannedResult(_ result: QRScannerResult, scanID: UInt64) {
@@ -929,16 +955,15 @@ extension OnboardingWizardView {
         }
         let link = await self.gatewayController.selectReachableSetupLink(parsedLink)
         guard self.setupAttemptID == attemptID else { return }
-        guard await self.applyGatewayLink(link) else { return }
-        self.qrCodeCompletion.stage(link)
-        self.connectMessage = "Connecting via setup code…"
-        self.statusLine = "Setup code loaded. Connecting to \(link.host):\(link.port)…"
-        self.navigate(to: .connect)
-        await self.connectManual(setupAttemptID: attemptID)
+        self.stageGatewaySetupLink(link)
     }
 
     private func applyPendingGatewaySetupLinkIfNeeded() {
         guard let link = self.appModel.consumePendingGatewaySetupLink() else { return }
+        self.stageGatewaySetupLink(link)
+    }
+
+    private func stageGatewaySetupLink(_ link: GatewayConnectDeepLink) {
         self.qrCodeCompletion.cancel()
         self.showQRScanner = false
         self.scannerResultHandoff.cancel()
@@ -975,6 +1000,7 @@ extension OnboardingWizardView {
         await self.appModel.resetGatewaySessionsForTargetSwitch()
         guard self.stagedGatewaySetupLink == link else { return }
         guard await self.applyGatewayLink(link, disconnectExistingGatewayForBootstrap: false) else { return }
+        self.qrCodeCompletion.stage(link)
         self.stagedGatewaySetupLink = nil
         self.setupCodeStatus = "Setup link applied. Connecting…"
         self.issue = .none
@@ -1073,9 +1099,8 @@ extension OnboardingWizardView {
 
     private func resumeAfterPairingApproval(silent: Bool = false) {
         // We intentionally stop reconnect churn while unpaired to avoid generating multiple pending requests.
-        self.appModel.gatewayAutoReconnectEnabled = true
-        self.appModel.gatewayPairingPaused = false
-        self.appModel.gatewayPairingRequestId = nil
+        // The forced reconnect below leaves the pause and allows reconnects when it commits; resuming
+        // here too would let the waiting loops attempt first and send a second pairing request.
         // Pairing state is sticky to prevent UI flip-flop during reconnect churn.
         // Once the user explicitly resumes after approving, clear the sticky issue
         // so new status/auth errors can surface instead of being masked as pairing.
@@ -1092,6 +1117,9 @@ extension OnboardingWizardView {
         guard self.step == .auth else { return }
         guard self.issue.needsPairing else { return }
         guard self.connectingGateway == nil else { return }
+        // The view's pairing issue is sticky; retry automatically only while every live pause is a
+        // pairing approval, never alongside a rate limit or rejected credential.
+        guard self.appModel.connection.isPausedOnlyForPairing else { return }
 
         let now = Date()
         if let last = lastPairingAutoResumeAttemptAt, now.timeIntervalSince(last) < 6 {
@@ -1104,23 +1132,22 @@ extension OnboardingWizardView {
     private func updateConnectionIssue(problem: GatewayConnectionProblem?, statusText: String) {
         let wasOnAuthStep = self.step == .auth
         let next = GatewayConnectionIssue.detect(problem: problem)
-        let fallback = next == .none ? GatewayConnectionIssue.detect(from: statusText) : next
 
         // Avoid "flip-flopping" the UI by clearing actionable issues when the underlying connection
         // transitions through intermediate statuses (e.g. Offline/Connecting while reconnect churns).
-        if self.issue.needsPairing, fallback.needsPairing {
-            let mergedRequestId = fallback.requestId ?? self.issue.requestId ?? self.pairingRequestId
+        if self.issue.needsPairing, next.needsPairing {
+            let mergedRequestId = next.requestId ?? self.issue.requestId ?? self.pairingRequestId
             self.issue = .pairingRequired(requestId: mergedRequestId)
-        } else if self.issue.needsPairing, !fallback.needsPairing {
+        } else if self.issue.needsPairing, !next.needsPairing {
             // Ignore non-pairing statuses until the user explicitly retries/scans again, or we connect.
-        } else if self.issue.needsAuthCredentials, !fallback.needsAuthCredentials, !fallback.needsPairing {
+        } else if self.issue.needsAuthCredentials, !next.needsAuthCredentials, !next.needsPairing {
             // Same idea for auth: once we learn credentials are missing/rejected, keep that sticky until
             // the user retries/scans again or we successfully connect.
         } else {
-            self.issue = fallback
+            self.issue = next
         }
 
-        if let requestId = problem?.requestId ?? fallback.requestId, !requestId.isEmpty {
+        if let requestId = problem?.requestId ?? next.requestId, !requestId.isEmpty {
             self.pairingRequestId = requestId
         }
 
@@ -1166,8 +1193,7 @@ extension OnboardingWizardView {
         self.onRequestLocalNetworkAccess(reason)
     }
 
-    private func navigateBack() {
-        guard let target = step.previous else { return }
+    private func navigateBack(to target: OnboardingStep) {
         self.invalidateSetupAttempt()
         self.qrCodeCompletion.cancel()
         self.localConnectionFailure = nil
@@ -1193,7 +1219,14 @@ extension OnboardingWizardView {
 
     private func navigate(to target: OnboardingStep) {
         self.focusedField = nil
-        self.step = target
+        guard target == .success else {
+            self.step = target
+            return
+        }
+        // Success replaces the manual steps; popping them animated would read as going back.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { self.step = target }
     }
 
     private func beginSetupAttempt() -> GatewaySetupAttempt? {
@@ -1279,6 +1312,18 @@ extension OnboardingWizardView {
             guard !Task.isCancelled else { return }
             self.gatewayController.restartDiscovery()
         }
+    }
+
+    private var manualProxyLoginDestination: GatewayProxyLoginDestination? {
+        guard let stableID = self.currentManualGatewayStableID,
+              let port = self.resolvedManualPort(host: self.manualHost),
+              let url = self.gatewayController.buildGatewayURL(
+                  host: self.manualHost,
+                  port: port,
+                  useTLS: self.manualTransport.effectiveTLS,
+                  contextPath: self.manualContextPath)
+        else { return nil }
+        return GatewayProxyLoginDestination(url: url, stableID: stableID)
     }
 
     private var currentManualGatewayStableID: String? {
@@ -1483,13 +1528,22 @@ extension OnboardingWizardView {
     }
 
     private func gatewayProblemPrimaryActionTitle(_ problem: GatewayConnectionProblem) -> String? {
-        GatewayProblemPrimaryAction.title(
+        if problem.kind == .proxyLoginRequired || problem.kind == .proxyAccessRejected {
+            return String(localized: "Edit proxy login")
+        }
+        return GatewayProblemPrimaryAction.title(
             for: problem,
             retryTitle: "Retry connection",
             resetTitle: "Scan QR again")
     }
 
     private func handleGatewayProblemPrimaryAction(_ problem: GatewayConnectionProblem) async {
+        if problem.kind == .proxyLoginRequired || problem.kind == .proxyAccessRejected {
+            self.showGatewayProblemDetails = false
+            self.proxyLoginTarget = self.stagedGatewaySetupLink.flatMap(GatewayProxyLoginDestination.init(link:))
+                ?? self.manualProxyLoginDestination
+            return
+        }
         if problem.suggestsOnboardingReset {
             await GatewayOnboardingReset.reset(appModel: self.appModel, instanceId: self.instanceId)
             self.gatewayAuthFields = .init()
@@ -1509,7 +1563,7 @@ extension OnboardingWizardView {
             _ = await self.gatewayController.trustRotatedGatewayCertificate(from: problem)
             return
         }
-        if GatewayProblemPrimaryAction.handleProtocolMismatchIfNeeded(problem) {
+        if GatewayProblemPrimaryAction.handleProtocolMismatchIfNeeded(problem, toasts: self.appModel.toasts) {
             return
         }
         guard problem.retryable else { return }

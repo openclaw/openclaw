@@ -3,13 +3,22 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import type { ScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
+import { createMessageToolAsync } from "../../agents/tools/message-tool-execution.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  admitScheduledOccurrence,
+  resolveCronJobToolPolicyContext,
+} from "../../cron/execution-context-admission.js";
+import { prepareCronRunAdmission } from "../../cron/run-admission.js";
+import { loadCronStore, saveCronStore } from "../../cron/store.js";
+import type { CronStoredJob } from "../../cron/types.js";
+import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
@@ -24,6 +33,7 @@ import {
   resolveMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../message-action-turn-capability.js";
+import { resolveAgentRuntimeMessageActionAuthorization } from "./message-action-context.js";
 import {
   createAgentRuntimeGatewayClientForTests,
   createDeferredJsonResponse,
@@ -79,7 +89,7 @@ function accountPolicy(
   };
 }
 
-async function createFixture(state: OpenClawTestState) {
+async function createFixture(state: OpenClawTestState, origin: "global" | "bundled") {
   let cfg: OpenClawConfig = {
     agents: { defaults: { workspace: state.workspaceDir } },
     channels: {
@@ -87,6 +97,7 @@ async function createFixture(state: OpenClawTestState) {
         enabled: true,
         defaultAccount: "creator",
         accounts: {
+          default: { enabled: false },
           creator: { token: "synthetic-creator-provider-fixture" },
           other: { token: "synthetic-other-provider-fixture" },
         },
@@ -100,8 +111,8 @@ async function createFixture(state: OpenClawTestState) {
   const owner = createTestPluginRegistry();
   const record = createPluginRecord({
     id: "discord",
-    origin: "global",
-    trustedOfficialInstall: true,
+    origin,
+    trustedOfficialInstall: origin === "global",
   });
   owner.registry.plugins.push(record);
   owner.createApi(record, { config: cfg, registrationMode: "full" }).registerChannel({
@@ -133,11 +144,13 @@ async function createFixture(state: OpenClawTestState) {
   const permission = new AbortController();
   const tokens: string[] = [];
   const identity = { agentId: "main", runId: operationalRunInstance.runId, sessionKey, sessionId };
-  const createClient = (policy: ScheduledToolPolicyContext): GatewayClient => {
-    const token = mintMessageActionTurnCapability({
-      ...identity,
-      scheduled: { policy, assertCurrent: () => permission.signal.throwIfAborted() },
-    });
+  const clientFor = (
+    grant: Pick<
+      Parameters<typeof mintMessageActionTurnCapability>[0],
+      "scheduled" | "channelReadSource"
+    >,
+  ): GatewayClient => {
+    const token = mintMessageActionTurnCapability({ ...identity, ...grant });
     tokens.push(token);
     const messageActionContext = expectDefined(
       resolveMessageActionTurnCapability({ ...identity, token }),
@@ -152,6 +165,8 @@ async function createFixture(state: OpenClawTestState) {
       messageActionContext: { ...messageActionContext, turnCapability: token },
     });
   };
+  const createClient = (policy: ScheduledToolPolicyContext) =>
+    clientFor({ scheduled: { policy, assertCurrent: () => permission.signal.throwIfAborted() } });
   const client = createClient(accountPolicy());
   const context = {
     getRuntimeConfig: () => cfg,
@@ -202,6 +217,151 @@ async function createFixture(state: OpenClawTestState) {
     },
     unexpectedRequests,
     createClient,
+    readCurrentRoom: (requester: GatewayClient) =>
+      runMessageAction({
+        cfg,
+        action: "read",
+        params: {},
+        conversationReadOrigin: "delegated",
+        messageActionAuthorization: resolveAgentRuntimeMessageActionAuthorization(requester),
+      }),
+    voiceClient: (conversationId = "speaking-room") =>
+      clientFor({
+        channelReadSource: {
+          requesterAccountId: "creator",
+          requesterSenderId: "speaker",
+          toolContext: { currentChannelProvider: "discord", currentChannelId: conversationId },
+        },
+      }),
+    async withWatch(kind: "local" | "control-ui", run: (client: GatewayClient) => Promise<void>) {
+      const parent = "agent:main:dashboard:control-ui";
+      const tools = ["message"];
+      const old = kind === "local";
+      // The production shape: a wildcard agent binding, a disabled literal default, and a named channel default.
+      // The other case has an explicit agent binding which must win over a different provider default.
+      cfg = {
+        ...cfg,
+        bindings: [
+          { agentId: "main", match: { channel: "discord", accountId: old ? "*" : "creator" } },
+        ],
+        channels: {
+          discord: { ...cfg.channels?.discord, defaultAccount: old ? "creator" : "other" },
+        },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const saved: CronStoredJob = {
+        id: "watch",
+        name: "read a channel",
+        agentId: "main",
+        sessionKey: parent,
+        owner: { agentId: "main", sessionKey: parent, accountId: "default" },
+        enabled: true,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        schedule: { kind: "every", everyMs: 28_800_000 },
+        sessionTarget: `session:${sessionKey}`,
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Read the configured channel", toolsAllow: tools },
+        // Reading must not take either account or authority from the announcement.
+        delivery: {
+          mode: "announce",
+          channel: "discord",
+          to: "channel:100000000000000008",
+          accountId: "other",
+        },
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: parent,
+          ownerAccountId: "default",
+        },
+        toolsAllowProvenance: {
+          version: 1,
+          source: "final-executable-surface",
+          callerOrigin: { kind },
+        },
+        state: {},
+      };
+      const path = state.statePath("cron", "watch.json");
+      await saveCronStore(path, { version: 1, jobs: [saved] });
+      const job = expectDefined((await loadCronStore(path)).jobs[0], "stored watch");
+      const policy = resolveCronJobToolPolicyContext(job, tools);
+      const discord = {
+        id: "discord",
+        reconcilesUnknownSend: false,
+        actions: discordPlugin.actions,
+      };
+      const tool = await createMessageToolAsync({
+        config: cfg,
+        agentId: "main",
+        agentSessionKey: sessionKey,
+        scheduledToolPolicy: policy,
+        preparedMessageToolCatalog: {
+          version: 1,
+          channels: [discord],
+          getChannel: (id) => (id === "discord" ? discord : undefined),
+        },
+      });
+      expect(tool.parameters).toHaveProperty(
+        "properties.action.enum",
+        expect.arrayContaining(["read"]),
+      );
+      const turn = { ...identity, runId: "saved-control-ui-watch" };
+      const occurrence = await admitScheduledOccurrence({
+        cfg,
+        agentId: "main",
+        job,
+        trigger: "cron",
+      });
+      try {
+        const admission = prepareCronRunAdmission({
+          ...turn,
+          cfg,
+          jobId: job.id,
+          toolsAllow: tools,
+          scheduledToolPolicy: policy,
+          scheduledExecution: await occurrence.mint({
+            ...turn,
+            cfg,
+            runSessionKey: sessionKey,
+            toolsAllow: tools,
+          }),
+          deliveryAttemptFence: {
+            beforeAttempt: async () => {},
+            assertCurrent: () => permission.signal.throwIfAborted(),
+          },
+        });
+        try {
+          const active = (await admission.preparedRunAdmission.admit("embedded"))
+            .operationalRunInstance;
+          const runAuthority = claimAgentRunDelegatedAuthority(active);
+          try {
+            const token = expectDefined(admission.messageActionTurnCapability, "admitted watch");
+            const messageContext = expectDefined(
+              resolveMessageActionTurnCapability({ ...turn, token }),
+              "watch capability",
+            );
+            await run(
+              createAgentRuntimeGatewayClientForTests({
+                kind: "agentRuntime",
+                agentId: "main",
+                sessionKey,
+                operationalRunInstance: active,
+                delegatedAuthority: { kind: "local", ...runAuthority },
+                messageActionContext: { ...messageContext, turnCapability: token },
+              }),
+            );
+          } finally {
+            releaseAgentRunDelegatedAuthority(runAuthority);
+          }
+        } finally {
+          admission.close();
+        }
+      } finally {
+        occurrence.release();
+      }
+    },
     localClient: () =>
       createClient({ ...accountPolicy(), ownerOrigin: { kind: "local" as const } }),
     revoke: () => permission.abort(new Error("scheduled message permission revoked")),
@@ -230,11 +390,12 @@ async function createFixture(state: OpenClawTestState) {
 
 async function withFixture(
   run: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
+  origin: "global" | "bundled" = "global",
 ) {
   await withOpenClawTestState(
     { prefix: "gateway-scheduled-reads-", env: { DISCORD_API_URL: undefined } },
     async (state) => {
-      const fixture = await createFixture(state);
+      const fixture = await createFixture(state, origin);
       try {
         await run(fixture);
         expect(fixture.unexpectedRequests).toEqual([]);
@@ -260,6 +421,29 @@ function expectDenied(response: Parameters<RespondFn>, reason: string) {
 }
 
 describe("Gateway scheduled message actions through an installed Discord plugin", () => {
+  it.each(["global", "bundled"] as const)(
+    "fetches each %s Discord voice read on its admitted account",
+    async (origin) =>
+      withFixture(async (fixture) => {
+        const client = fixture.voiceClient();
+        await fixture.setDefaultAccount("other");
+        const request = { client };
+        expectRead(await fixture.read(request), "fresh-1");
+        expectRead(await fixture.read(request), "fresh-2");
+        expect(fixture.httpRequests.at(-1)?.authorization).toBe(creatorAuthorization);
+        expect(
+          (await fixture.readCurrentRoom(fixture.voiceClient(channelId))).payload,
+        ).toMatchObject({
+          channelId,
+          messages: [{ content: "fresh-3" }],
+        });
+        expectDenied(
+          await fixture.read({ client, accountId: "other" }),
+          "Explicit account does not match the trusted current account.",
+        );
+      }, origin),
+  );
+
   it("fetches fresh same-key results and rejects a repeat after permission revocation", async () =>
     await withFixture(async (fixture) => {
       const client = fixture.localClient();
@@ -267,7 +451,10 @@ describe("Gateway scheduled message actions through an installed Discord plugin"
       expectRead(await fixture.read({ client }), "fresh-2");
       const requestsBeforeRevocation = fixture.httpRequests.length;
       fixture.revoke();
-      expectDenied(await fixture.read({ client }), "authority is no longer active");
+      expectDenied(
+        await fixture.read({ client }),
+        "The message turn has ended. Start a new turn to retry.",
+      );
       expect(fixture.httpRequests).toHaveLength(requestsBeforeRevocation);
     }));
 
@@ -293,17 +480,47 @@ describe("Gateway scheduled message actions through an installed Discord plugin"
             5000,
             "Revoked same-key read joined the pending provider response",
           ),
-          "authority is no longer active",
+          "The message turn has ended. Start a new turn to retry.",
         );
         expect(fixture.httpRequests).toHaveLength(requestsBeforeRevocation);
         deferred.release.resolve();
-        expectDenied(await first, "authority is no longer active");
+        expectDenied(await first, "The message turn has ended. Start a new turn to retry.");
         expect(fixture.providerRead).toHaveBeenCalledOnce();
       } finally {
         deferred.release.resolve();
         await Promise.allSettled([first, repeated]);
       }
     }));
+
+  it.each(["local", "control-ui"] as const)(
+    "reads through the scheduled agent's Discord bot for a %s watch",
+    async (origin) =>
+      await withFixture(async (fixture) => {
+        await fixture.withWatch(origin, async (client) => {
+          expectRead(await fixture.read({ client }), "fresh-1");
+          expectRead(await fixture.read({ client, accountId: "creator" }), "fresh-2");
+          expect(
+            fixture.httpRequests.every(
+              ({ authorization }) => authorization === creatorAuthorization,
+            ),
+          ).toBe(true);
+          const before = fixture.httpRequests.length;
+          expectDenied(
+            await fixture.read({ client, accountId: "other" }),
+            "another creator account",
+          );
+          expectDenied(
+            await fixture.invokeAction("pin", {
+              client,
+              accountId: "creator",
+              idempotencyKey: "read-only",
+            }),
+            "another creator account",
+          );
+          expect(fixture.httpRequests).toHaveLength(before);
+        });
+      }),
+  );
 
   it.each([
     ["read", "account"],

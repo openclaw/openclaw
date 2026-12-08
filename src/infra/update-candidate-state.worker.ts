@@ -102,7 +102,27 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
     // Metadata discovery must use the same installation as the inspected databases.
     input.env = { ...input.env, OPENCLAW_STATE_DIR: input.stateDir };
   }
-  // Runtime retention needs no database/config inspection graph.
+  if ("config" in input && "stateDir" in input) {
+    // Released drivers serialize config read without this candidate's normalization.
+    const { normalizeLegacyWorkboardDatabaseConfig } =
+      await import("../config/legacy-workboard-database.js");
+    input.config = normalizeLegacyWorkboardDatabaseConfig(input.config, {
+      ...process.env,
+      OPENCLAW_STATE_DIR: input.stateDir,
+    });
+  }
+  if (input.mode === "database-generations") {
+    const {
+      readUpdatePhysicalDatabaseGenerationPair,
+      readUnmarkedUpdatePhysicalDatabaseGenerations,
+    } = await import("./update-physical-database-generations.js");
+    if (input.generationFormat === undefined) {
+      return readUnmarkedUpdatePhysicalDatabaseGenerations(input);
+    }
+    const pair = await readUpdatePhysicalDatabaseGenerationPair(input.paths, input.pluginOwners);
+    return input.generationFormat === "paired" ? pair : pair.committed;
+  }
+  // Narrow inspection modes above do not need the schema/snapshot graph.
   const { createUpdateStateInspectionReporter } =
     await import("./update-candidate-state.diagnostics.js");
   const {
@@ -116,21 +136,6 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
       const { prepareUpdateDatabaseRestoreSourceInProcess } =
         await import("./update-database-restore-source.js");
       return prepareUpdateDatabaseRestoreSourceInProcess(input);
-    }
-    case "database-generations": {
-      const { readUpdatePhysicalDatabaseGenerationPair, isLegacyUpdateGenerationRequest } =
-        await import("./update-physical-database-generations.js");
-      const pair = await readUpdatePhysicalDatabaseGenerationPair(input.paths, input.pluginOwners);
-      if (input.generationFormat === "paired") {
-        return pair;
-      }
-      return input.generationFormat === undefined &&
-        (await isLegacyUpdateGenerationRequest({
-          ...process.env,
-          OPENCLAW_STATE_DIR: input.stateDir,
-        }))
-        ? pair.physical
-        : pair.committed;
     }
     case "inventory": {
       const { resolveDatabaseFamilyEngines } = await import("./database-engine/registry.js");
@@ -163,18 +168,35 @@ async function inspectCandidateState(input: UpdateStateInspectionInput): Promise
         includeClientCredentialStoreVersion: input.includeClientCredentialStoreVersion === true,
         onProgress: createUpdateStateInspectionReporter(!input.streamProgress),
       });
-    case "discover":
-      return discoverUpdateStateSchemaInspectionInProcess({
+    case "discover": {
+      const plan = await discoverUpdateStateSchemaInspectionInProcess({
         ...input,
+        // Released requests lack prepared paths and a policy; their source WAL index must stay intact.
+        preserveSourceArtifacts:
+          input.preserveSourceArtifacts ?? input.additionalPaths === undefined,
         onProgress: createUpdateStateInspectionReporter(),
       });
-    case "versions":
+      const { writeUpdateStateSchemaOwnership } =
+        await import("./update-candidate-state.shared.js");
+      await writeUpdateStateSchemaOwnership(input.stagingRoot, plan.files);
+      return plan;
+    }
+    case "versions": {
+      if (input.inspectionPlan) {
+        const { rehydrateUpdateStateSchemaOwnership } =
+          await import("./update-candidate-state.shared.js");
+        input.inspectionPlan = await rehydrateUpdateStateSchemaOwnership(
+          input,
+          input.inspectionPlan,
+        );
+      }
       return readUpdateStateSchemaVersionsInProcess({
         ...input,
         includeLocalStoreVersions: input.includeLocalStoreVersions === true,
         includeClientCredentialStoreVersion: input.includeClientCredentialStoreVersion === true,
         onProgress: createUpdateStateInspectionReporter(!input.inspectionPlan),
       });
+    }
     default:
       throw new Error("Unknown update state inspection mode");
   }

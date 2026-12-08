@@ -1,33 +1,25 @@
-import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
   setAgentRunAttemptTerminalFailure,
   type AgentRunAttemptFailureSource,
 } from "../../agent-run-terminal-outcome.js";
-import { SAFETY_MARGIN } from "../../compaction-planning.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import {
   buildAgentRunBlockedUserMessage,
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
-import {
-  isOpenClawSystemUpdateMessage,
-  resolvePendingRuntimeContextReplay,
-} from "../../internal-runtime-context.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
-import {
-  createCompactionRequestBudget,
-  type CompactionRequestBudget,
-} from "../../sessions/compaction/request-budget.js";
-import { createFixedRequestTokenEstimator } from "../../sessions/context-token-pressure.js";
+import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
+import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
+import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import {
   persistToolResultProjections,
   persistSessionSystemPrompt,
-  persistSessionToolSurface,
 } from "../session-prompt-state.js";
 import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
 import { createAbortableError, isOpenClawAbortableWrapper } from "./abortable.js";
@@ -36,31 +28,25 @@ import {
   prepareEmbeddedAttemptPromptAssembly,
   prepareEmbeddedAttemptPromptContext,
 } from "./attempt-prompt-build.js";
-import {
-  handleEmbeddedAttemptMidTurnPrecheck,
-  prepareEmbeddedAttemptPromptPreflight,
-} from "./attempt-prompt-preflight.js";
+import { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import {
   handleEmbeddedAttemptPromptError,
   submitEmbeddedAttemptPrompt,
 } from "./attempt-prompt-submit.js";
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
-import { removeTrailingMidTurnPrecheckAssistantError } from "./attempt-transcript-helpers.js";
-import {
-  createChatGPTV2CompactionBoundary,
-  isChatGPTV2CompactionEligible,
-} from "./chatgpt-v2-compaction.js";
-import type { MidTurnPrecheckRequest } from "./midturn-precheck.js";
+import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
+import { boundForkWorkingContext } from "./fork-working-context.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
+import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
+import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 
 type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0]["state"];
 
-export type EmbeddedAttemptPromptState = Pick<
-  PromptPreflightState,
-  "contextBudgetStatus" | "preflightRecovery"
-> & {
+export type EmbeddedAttemptPromptState = Pick<PromptPreflightState, "contextBudgetStatus"> & {
+  requestBoundaryCompacted?: true;
+  engineCompactionRequested?: true;
   finalPromptText?: string;
   yieldAborted: boolean;
 };
@@ -93,56 +79,39 @@ export async function runEmbeddedAttemptPromptPhase(
       setCurrentUserTimestampOverride,
     },
     cacheTrace,
-    contextGuards,
     preparedUserTurnMessage,
     sessionManager,
     sessionPromptState,
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext, inHistorySystemUpdates },
-    transport: {
-      effectiveAgentTransport,
-      effectiveExtraParams,
-      streamStrategy,
-      compactionReplayEnabled,
-    },
+    transcriptPolicy: { supportsTurnInstructionReferences },
+    transport: { effectiveAgentTransport, effectiveExtraParams, streamStrategy },
   } = sessionRuntime;
   const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
   const {
-    history: { contextEnginePromptAuthority, unwindowedContextEngineMessagesForPrecheck },
+    history: {
+      contextEnginePromptAuthority,
+      unwindowedContextEngineMessagesForPrecheck,
+      estimateFixedRequest,
+    },
     promptActiveSession,
     stream: { stopAcceptingSteerMessages },
   } = preparedStreamRuntime;
   const { withOwnedTranscriptWrite } = input.sessionLock;
   const withTranscriptWrite = <T>(write: () => Promise<T>) =>
     withOwnedTranscriptWrite(() => withSessionManagerAppend(sessionManager, write));
-  const estimateFixedRequest = createFixedRequestTokenEstimator();
   const { diagnosticTrace, runTrace } = input.diagnostics;
   const { systemPromptReport, runtimeInfo } = prepared.systemPrompt;
   let systemPromptText = sessionRuntimeState.systemPromptText;
   const toolSearchCompacted = prepared.toolCatalog.toolSearch.compacted;
   let skipPromptSubmission = false;
-  let providerBoundaryPrecheck: MidTurnPrecheckRequest | undefined;
-  const providerCompactionAtRequestBoundary = isChatGPTV2CompactionEligible({
-    config: attempt.config,
-    model: attempt.model,
-    extraParams: effectiveExtraParams,
-    compactionEnabled,
-    compactionReplayEnabled,
-    contextEngineOwnsCompaction: activeContextEngine?.info.ownsCompaction,
-    operation: attempt.operation,
-  });
-  const previousThresholdDeferral = activeSession[agentSessionDeferThresholdCompaction];
-  // Provider-owned thresholds defer client maintenance, never the hard window guard.
-  if (
-    providerCompactionAtRequestBoundary ||
-    (compactionReplayEnabled &&
-      (attempt.model.api === "anthropic-messages" ||
-        resolveOpenAIResponsesServerCompactionPlan(attempt.model, effectiveExtraParams).enabled))
-  ) {
-    activeSession[agentSessionDeferThresholdCompaction] = true;
-  }
+  let requestBoundaryCompacted = false;
+  let engineCompactionRequested = false;
+  const useRequestBoundary =
+    compactionEnabled &&
+    attempt.operation !== "settled-tool-finalization" &&
+    attempt.trigger !== "memory";
 
   const setFailure = (error: unknown, source: AgentRunAttemptFailureSource | null) => {
     input.state.terminal = setAgentRunAttemptTerminalFailure(
@@ -153,25 +122,7 @@ export async function runEmbeddedAttemptPromptPhase(
   const publishDispatchState = (state: PromptPreflightState) => {
     skipPromptSubmission = state.skipPromptSubmission;
     promptState.contextBudgetStatus = state.contextBudgetStatus;
-    promptState.preflightRecovery = state.preflightRecovery;
     setFailure(state.promptError, state.promptErrorSource);
-  };
-  const handleMidTurnPrecheckRequest = async (request: MidTurnPrecheckRequest) => {
-    const outcome = await handleEmbeddedAttemptMidTurnPrecheck({
-      attempt,
-      request,
-      sessionAgentId,
-      sessionManager,
-      toolResultPromptProjectionState,
-      prePromptMessageCount: sessionRuntimeState.prePromptMessageCount,
-      replaceSessionMessages: (messages) => {
-        activeSession.agent.state.messages = messages;
-      },
-    });
-    promptState.preflightRecovery = outcome.preflightRecovery;
-    if (outcome.promptError) {
-      setFailure(outcome.promptError, "precheck");
-    }
   };
 
   const promptStartedAt = Date.now();
@@ -197,6 +148,8 @@ export async function runEmbeddedAttemptPromptPhase(
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,
       runAbortSignal: input.runAbortController.signal,
+      getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
+      workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
@@ -221,17 +174,17 @@ export async function runEmbeddedAttemptPromptPhase(
     transcriptLeafId = promptAssembly.transcriptLeafId;
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
+      supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       attempt,
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
+      mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
       capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
       messages: activeSession.messages,
       prompt: promptAssembly,
       replaceSessionMessages: (messages) => {
         activeSession.agent.state.messages = messages;
       },
-      appendOnlyRuntimeContext,
-      inHistorySystemUpdates,
       ...(boundaryTimezone ? { boundaryTimezone } : {}),
       includeBoundaryTimestamp,
       isRawModelRun,
@@ -340,7 +293,6 @@ export async function runEmbeddedAttemptPromptPhase(
     const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
     let state: PromptPreflightState = {
       contextBudgetStatus: promptState.contextBudgetStatus,
-      preflightRecovery: promptState.preflightRecovery,
       promptError: terminal.promptError,
       promptErrorSource: terminal.promptErrorSource,
       skipPromptSubmission: observeEmbeddedAttemptPrompt({
@@ -377,6 +329,7 @@ export async function runEmbeddedAttemptPromptPhase(
           tools: activeSession.agent.state.tools,
         });
     let compactionRequestBudget: CompactionRequestBudget | undefined;
+    let forkHistoryBounded = false;
     if (!state.skipPromptSubmission) {
       const userTurnRecorder = attempt.userTurnTranscriptRecorder;
       const pendingUserIdempotencyKey =
@@ -397,32 +350,40 @@ export async function runEmbeddedAttemptPromptPhase(
         tools: activeSession.agent.state.tools,
         pendingPrompt: promptContext.llmBoundaryPromptForPrecheck,
         pendingImageCount: imageResult.images.length,
-        // The SDK replaces the queued reservation at submission. Transient
-        // installation remains separate because that carrier never enters its queue.
-        ...(appendOnlyRuntimeContext ||
-        (promptContext.runtimeContextMessageForCurrentTurn &&
-          isOpenClawSystemUpdateMessage(promptContext.runtimeContextMessageForCurrentTurn))
-          ? {
-              pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
-                messages: activeSession.messages,
-                pendingContextMessages,
-                persistedUserIdempotencyKey: pendingUserIdempotencyKey,
-              }).pendingContextMessages,
-            }
-          : { pendingContextMessages }),
+        pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
+          messages: activeSession.messages,
+          pendingContextMessages,
+          persistedUserIdempotencyKey: pendingUserIdempotencyKey,
+        }).pendingContextMessages,
         pendingAdditivePrompt: promptContext.isDispatchedCanonicalFallback
           ? undefined
           : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
         pendingUserIdempotencyKey,
       });
       attempt.onCompactionRequestBudget?.(compactionRequestBudget);
+      if (preparedStreamRuntime.history.explicitChatFork) {
+        const history = boundForkWorkingContext(
+          activeSession.messages,
+          compactionRequestBudget,
+          Math.min(
+            attempt.model.maxTokens,
+            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
+          ),
+          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
+        );
+        if (history !== activeSession.messages) {
+          forkHistoryBounded = true;
+          activeSession.agent.state.messages = history;
+          sessionRuntimeState.prePromptMessageCount = history.length;
+          promptContext.hookMessagesForCurrentPrompt = promptContext.projectHistoryForCurrentPrompt(
+            [...history, ...pendingContextMessages],
+          );
+        }
+      }
     }
 
     state = await prepareEmbeddedAttemptPromptPreflight({
-      appendOnlyRuntimeContext,
-      compactionReplayEnabled,
-      providerCompactionAtRequestBoundary,
-      contextEnginePromptAuthority,
+      contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
       includeBoundaryTimestamp,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(unwindowedContextEngineMessagesForPrecheck
@@ -432,7 +393,6 @@ export async function runEmbeddedAttemptPromptPhase(
       contextTokenBudget: promptContext.contextTokenBudget,
       hookMessagesForCurrentPrompt: promptContext.hookMessagesForCurrentPrompt,
       promptForPrecheck: promptContext.llmBoundaryPromptForPrecheck,
-      pendingInputTokens: compactionRequestBudget?.pendingTokens,
       fixedTokenPressure,
       reserveTokens,
       sessionMessageCount: activeSession.messages.length,
@@ -455,14 +415,25 @@ export async function runEmbeddedAttemptPromptPhase(
         registration: preparedStreamRuntime.stream.registration,
         activeSession,
         contextTokenBudget: promptContext.contextTokenBudget,
-        compactionRequestBudget,
-        ...(providerCompactionAtRequestBoundary
+        ...(useRequestBoundary
           ? {
-              compactBeforeRequest: createChatGPTV2CompactionBoundary({
+              compactBeforeRequest: createRequestBoundaryCompaction({
                 session: activeSession,
-                config: attempt.config,
+                engineRequest: activeContextEngine?.info.ownsCompaction
+                  ? {
+                      owner: activeContextEngine,
+                      compactionRequested: sessionRuntime.contextGuards.engineRequestedCompaction,
+                      onRequested: () => {
+                        requestBoundaryCompacted = true;
+                        engineCompactionRequested = true;
+                      },
+                    }
+                  : undefined,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
+                maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
+                runId: attempt.runId,
+                isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(attempt.sessionKey
@@ -505,8 +476,8 @@ export async function runEmbeddedAttemptPromptPhase(
                   promptAssembly.assertHostActive?.();
                 },
                 withTranscriptWrite,
-                onFallback: (request) => {
-                  providerBoundaryPrecheck = request;
+                onCompacted: () => {
+                  requestBoundaryCompacted = true;
                 },
               }),
             }
@@ -537,8 +508,10 @@ export async function runEmbeddedAttemptPromptPhase(
         persistToolResultProjections: async () => {
           if (
             !isRawModelRun &&
-            (inHistorySystemUpdates ||
+            (sessionRuntime.prepareSystemPromptUpdate ||
               sessionPromptState.pendingToolSurface ||
+              sessionPromptState.usageRanking?.snapshot !==
+                sessionPromptState.persistedUsageRanking ||
               toolResultPromptProjectionState.frozen.size > 0)
           ) {
             await withTranscriptWrite(async () => {
@@ -547,11 +520,9 @@ export async function runEmbeddedAttemptPromptPhase(
                 toolResultPromptProjectionState,
                 (customType, data) => sessionManager.appendCustomEntryAsync(customType, data),
               );
-              const appendEntry = (customType: string, data: unknown) =>
-                sessionManager.appendCustomEntryAsync(customType, data);
-              await (sessionRuntime.prepareSystemPromptUpdate
-                ? persistSessionSystemPrompt(sessionPromptState, appendEntry)
-                : persistSessionToolSurface(sessionPromptState, appendEntry));
+              await persistSessionSystemPrompt(sessionPromptState, (customType, data) =>
+                sessionManager.appendCustomEntryAsync(customType, data),
+              );
             });
           }
         },
@@ -566,7 +537,6 @@ export async function runEmbeddedAttemptPromptPhase(
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
         transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
-        appendOnlyRuntimeContext,
         promptActiveSession,
         toolResultPromptProjectionState,
         trajectoryRecorder,
@@ -578,7 +548,7 @@ export async function runEmbeddedAttemptPromptPhase(
       activeSession,
       attempt,
       error,
-      handleMidTurnPrecheckRequest,
+      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
@@ -603,21 +573,20 @@ export async function runEmbeddedAttemptPromptPhase(
       setFailure(promptErrorOutcome.promptFailure.error, promptErrorOutcome.promptFailure.source);
     }
   } finally {
-    activeSession[agentSessionDeferThresholdCompaction] = previousThresholdDeferral;
     stopAcceptingSteerMessages();
   }
 
-  const pendingMidTurnPrecheckRequest =
-    providerBoundaryPrecheck ?? contextGuards.takePendingMidTurnPrecheckRequest();
-  if (pendingMidTurnPrecheckRequest) {
-    await withTranscriptWrite(async () => {
-      await removeTrailingMidTurnPrecheckAssistantError({ activeSession, sessionManager });
-      const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
-      if (!promptState.preflightRecovery && terminal.promptErrorSource !== "precheck") {
-        setFailure(null, null);
-        await handleMidTurnPrecheckRequest(pendingMidTurnPrecheckRequest);
-      }
-    });
+  // The boundary committed a compaction and stopped the loop; recovery continues the
+  // turn from the compacted transcript.
+  if (requestBoundaryCompacted) {
+    await withTranscriptWrite(() =>
+      removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),
+    );
+    promptState.requestBoundaryCompacted = true;
+    if (engineCompactionRequested) {
+      promptState.engineCompactionRequested = true;
+    }
+    setFailure(new RequestBoundaryCompactedSignal(), "precheck");
   }
 
   return { promptStartedAt, transcriptLeafId };

@@ -13,6 +13,7 @@ import {
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { CURRENT_SESSION_VERSION } from "../config/sessions/version.js";
+import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -198,12 +199,18 @@ describe("GitHub publication transcript reporting", () => {
       };
       const entry = { sessionId: session.sessionId, updatedAt: Date.now() };
       await upsertSessionEntryCore({ ...session, env: state.env }, entry);
-      const result = { ...publishedResult, requestId: "private-result" };
+      const result = {
+        ...publishedResult,
+        requestId: "private-result",
+        publisher: { source: "agent-override" as const, accountId: 7, login: "agent-bot" },
+      };
       const loadRuntime = vi.fn(async () => {
         throw new Error("Private reports must not select native storage");
       });
       const markReportedAsync = vi.fn().mockResolvedValue(undefined);
       const sql = observeHostDataSql();
+      const live = vi.fn();
+      const unsubscribe = onInternalSessionTranscriptUpdate(live);
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           await reportGitHubPublicationTranscript(
@@ -219,11 +226,24 @@ describe("GitHub publication transcript reporting", () => {
         });
         const reports = reportMessages(events, result.requestId);
         expect(reports).toHaveLength(1);
+        expect(reports[0]).toMatchObject({
+          message: { openclawGitHubPublicationStatus: "published" },
+        });
         expect(JSON.stringify(reports[0])).toContain(publishedResult.url);
+        // The account source reads the same as Settings → Profile → GitHub accounts.
+        expect(JSON.stringify(reports[0])).toContain("Using @agent-bot (Own account).");
         expect(markReportedAsync).toHaveBeenCalledTimes(2);
+        expect(live).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            sessionId: session.sessionId,
+            messageId: expect.any(String),
+            message: expect.objectContaining({ responseId: "github-publication:private-result" }),
+          }),
+        );
         expect(loadRuntime).not.toHaveBeenCalled();
         expect(sql.queries).toEqual([]);
       } finally {
+        unsubscribe();
         sql.restore();
         memorySessionActorOwners.closeDatabase(location);
       }
@@ -385,6 +405,8 @@ describe("GitHub publication transcript reporting", () => {
         const events = await loadTranscriptEvents(identity);
         const messages = reportMessages(events, result.requestId, true);
         expect(messages).toHaveLength(1);
+        // A deferred report may be the only result after the agent has replied.
+        expect(messages[0]).not.toMatchObject({ message: { phase: "commentary" } });
         expect(JSON.stringify(messages[0])).toContain(visibleText);
         expect(markReportedAsync).toHaveBeenCalledWith(result.requestId);
       });

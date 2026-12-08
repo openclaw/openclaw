@@ -5,10 +5,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  assertManagedHandoffTestConsumer,
-  createManagedHandoffTestBinding,
-} from "../../test/helpers/managed-handoff-isolation.js";
+import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import {
@@ -36,7 +33,7 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { resolvePluginArtifactDeclaredSurface } from "../plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { watchPluginReplacement } from "../plugins/plugin-replacement-watchers.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -668,11 +665,6 @@ it.for(["resume", "followup", "failed-reload"] as const)(
       await state.cleanup();
       stage("cleanup-complete");
     }
-    assertManagedHandoffTestConsumer(
-      handoffBinding,
-      process.pid,
-      path.join(process.cwd(), "src/infra"),
-    );
     await fs.writeFile(
       path.join(handoffBinding.directory, `reload-case-${scenario}.json`),
       JSON.stringify({

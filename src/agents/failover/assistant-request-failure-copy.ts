@@ -2,8 +2,10 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
@@ -11,10 +13,13 @@ import {
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
+import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
 import {
+  isModelLoadMemoryErrorMessage,
   isServerErrorMessage,
   isSessionTranscriptValidationErrorMessage,
   isUnsupportedReasoningEffortParameterError,
@@ -26,7 +31,7 @@ import type { FailoverReason } from "./signal.js";
 export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
 export const PROVIDER_SCHEMA_REJECTION_USER_TEXT =
-  "The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the Control UI.";
+  "The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the OpenClaw app.";
 const PROVIDER_OUTPUT_TOKEN_LIMIT_RE =
   /^['"]?max_(?:tokens|output_tokens|completion_tokens|new_tokens)['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
 const PROVIDER_CACHE_CONTROL_LIMIT_RE =
@@ -42,7 +47,7 @@ type AssistantRequestFailureCopyFacts = {
 };
 
 export const ERROR_DETAILS_HINT =
-  "For details, open Settings → Logs in the Control UI or run `openclaw logs --follow` in your terminal.";
+  "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
 
 const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
   "storage-worker-memory":
@@ -68,8 +73,6 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
 };
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
-  child_completion_delivery_failed:
-    "The child result couldn't be delivered to this conversation. Your conversation is preserved. Check the child sessions for saved work, then retry or resend your request.",
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",
   node_runner_update_required:
     "The device worker requires an update before it can host sessions. Run `openclaw update`, reconnect it, then run `openclaw node restart` on a headless node before trying again.",
@@ -77,14 +80,21 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
 
+export const CONTEXT_OVERFLOW_REPLY_CAUSE =
+  "Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.";
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
 const API_KEY_EXPIRED_USER_TEXT =
   "This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key.";
+const MODEL_MEMORY_FAILURE_COPY =
+  "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
+export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
+const ITEM_CONFLICT_USER_TEXT =
+  "⚠️ The AI service could not recover saved conversation state (item_conflict). Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.";
 
 const ASSISTANT_REQUEST_FAILURE_COPY = {
-  auth: "Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.",
+  auth: "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
   auth_permanent:
-    "The AI service isn't accepting your login. Sign in again under Models in the Control UI or run `openclaw configure`.",
+    "The AI service isn't accepting your login. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
   format: PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   rate_limit: "The AI service needs a short break. Please try again in a few minutes.",
   overloaded: "The AI service is busy. Please try again in a moment, or choose another model.",
@@ -97,14 +107,108 @@ const ASSISTANT_REQUEST_FAILURE_COPY = {
   tls_certificate: `Couldn't connect securely to the AI service. ${ERROR_DETAILS_HINT}`,
   context_overflow: CONTEXT_OVERFLOW_ERROR_MESSAGE,
   model_not_found:
-    "This model was not found. Choose another model in the Control UI or run `openclaw configure`.",
+    "This model was not found. Choose another model in the OpenClaw app or run `openclaw configure`.",
   session_expired:
-    "Your AI session expired. Start a new conversation with /new. If it happens again, sign in under Models in the Control UI.",
+    "Your AI session expired. Start a new conversation with /new. If it happens again, sign in under Models in the OpenClaw app.",
   empty_response: "The AI service returned an empty reply. Please try again.",
   no_error_details: "",
   unclassified: "",
   unknown: "",
 } satisfies Record<FailoverReason, string>;
+
+/** A shared room has no private recovery action, even when the Gateway owner starts the turn. */
+export function renderSharedProviderFailureCopy(params: {
+  reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
+  owner: boolean;
+  retryAt?: string;
+  checkWork?: boolean;
+}): string | undefined {
+  const { owner, reason, retryAt, checkWork } = params;
+  const retry = checkWork
+    ? undefined
+    : retryAt
+      ? `Try again after ${retryAt}.`
+      : "Try again later.";
+  const models = "The Gateway owner can check the connection under Models in the OpenClaw app.";
+  const switchModel =
+    "The Gateway owner can choose another model under Models in the OpenClaw app.";
+  let cause: string;
+  let action: string | undefined;
+  switch (reason) {
+    case "missing_auth":
+      cause = "This assistant can’t reply because its AI service connection isn’t set up.";
+      action = owner ? models : undefined;
+      break;
+    case "expired_key":
+      cause = "The key this assistant uses for the AI service has expired.";
+      action = owner
+        ? "The Gateway owner can replace the expired key for this connection."
+        : undefined;
+      break;
+    case "login_refresh":
+      cause = "This assistant couldn’t renew its sign-in to the AI service.";
+      action = owner ? models : undefined;
+      break;
+    case "auth":
+    case "auth_permanent":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner ? models : undefined;
+      break;
+    case "billing":
+      cause = "The AI service reported a billing problem with the account this assistant uses.";
+      action = owner
+        ? "The Gateway owner can check that account’s billing with the AI service."
+        : undefined;
+      break;
+    case "rate_limit":
+    case "overloaded":
+      cause =
+        reason === "rate_limit"
+          ? "The AI service is rate limiting this assistant."
+          : "This assistant’s AI service is busy.";
+      action = reason === "overloaded" && owner && checkWork ? switchModel : retry;
+      break;
+    case "session_expired":
+      cause = "The previous AI conversation is no longer available.";
+      action = owner
+        ? "The Gateway owner can start a new conversation with /new and check Models in the OpenClaw app if this happens again."
+        : "Someone with permission to reset this chat can start a new conversation with /new.";
+      break;
+    case "context_overflow":
+      cause = CONTEXT_OVERFLOW_REPLY_CAUSE;
+      break;
+    case "timeout":
+      if (!checkWork) {
+        return undefined;
+      }
+      cause = "The request to this assistant’s AI service timed out.";
+      break;
+    case "server_error":
+      cause = "This assistant’s AI service couldn’t complete the request.";
+      action = owner ? switchModel : retry;
+      break;
+    case "route_unavailable":
+      cause = "The AI service can’t serve the model this assistant uses right now.";
+      action = owner ? switchModel : undefined;
+      break;
+    case "model_not_found":
+      cause = "The AI service couldn’t find the model this assistant uses.";
+      action = owner ? switchModel : undefined;
+      break;
+    case "tls_certificate":
+      cause = "This assistant couldn’t connect securely to the AI service.";
+      action = owner
+        ? "The Gateway owner can check the certificate for that connection."
+        : undefined;
+      break;
+    default:
+      return undefined;
+  }
+  const status = checkWork
+    ? ` Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`
+    : "";
+  return `⚠️ ${cause}${status}${action ? ` ${action}` : ""}`;
+}
 
 /** Plain storage copy for length-limited surfaces such as session rows. */
 export function renderStorageFailureSummary(
@@ -123,8 +227,14 @@ export function renderAssistantRequestFailureCopy(
   if (facts.code === API_KEY_EXPIRED_ERROR_CODE) {
     return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
   }
+  if (facts.code === "item_conflict") {
+    return ITEM_CONFLICT_USER_TEXT;
+  }
   if (facts.code === "incomplete_tool_call") {
     return "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
+  }
+  if (facts.code === DEGENERATE_OUTPUT_ERROR_CODE) {
+    return "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.";
   }
   const reason =
     facts.reason === "timeout" && typeof facts.status === "number" && facts.status >= 500
@@ -184,7 +294,7 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     return `${model} is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`;
   }
   if (PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
-    return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the Control UI.";
+    return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
   if (isUnsupportedReasoningEffortParameterError(candidate)) {
     return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
@@ -215,17 +325,25 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
     const bounded = detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
-    return `LLM request rejected: ${escapeMarkdownText(bounded)}`;
+    return formatProviderRejectionMarkdown(bounded);
   }
-  return "The reply length is set too high for this model. Lower its reply limit in the Control UI settings, or choose another model.";
+  return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }
 
 /** Share bounded request-limit facts between live failures and persisted chat history. */
 export function renderAssistantFormatFailureCopy(
-  message: { errorMessage?: unknown; errorBody?: unknown; errorType?: unknown },
+  message: {
+    errorMessage?: unknown;
+    errorBody?: unknown;
+    errorType?: unknown;
+    errorCode?: unknown;
+  },
   reason?: FailoverReason | null,
   options?: FailureCopyOptions,
 ): string | undefined {
+  if (message.errorCode === "item_conflict" || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
+    return ITEM_CONFLICT_USER_TEXT;
+  }
   for (const [isBody, raw] of [
     [true, message.errorBody],
     [false, message.errorMessage],
@@ -234,6 +352,14 @@ export function renderAssistantFormatFailureCopy(
       continue;
     }
     const info = parseApiErrorInfo(raw);
+    if (
+      info?.code === "item_conflict" ||
+      /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
+        info?.message ?? raw.trim(),
+      )
+    ) {
+      return ITEM_CONFLICT_USER_TEXT;
+    }
     if (isBody && !info?.message) {
       continue;
     }
@@ -259,11 +385,23 @@ export function renderAssistantFormatFailureCopy(
 }
 
 /** Render loading facts without trusting provider diagnostics or recovery instructions. */
-export function renderModelLoadFailureCopy(message: {
-  model?: unknown;
-  errorCode?: unknown;
-  errorBody?: unknown;
-}): string | undefined {
+export function renderModelLoadFailureCopy(
+  message: {
+    model?: unknown;
+    errorCode?: unknown;
+    errorBody?: unknown;
+    errorMessage?: unknown;
+  },
+  reason?: FailoverReason | null,
+): string | undefined {
+  if (
+    reason === "route_unavailable" &&
+    extractFailoverSignalDetails(message.errorMessage, message.errorBody)?.some(
+      isModelLoadMemoryErrorMessage,
+    )
+  ) {
+    return MODEL_MEMORY_FAILURE_NOTICE;
+  }
   if (
     message.errorCode !== "model_load_failed" ||
     typeof message.errorBody !== "string" ||
@@ -292,10 +430,26 @@ export function renderRecordedAssistantFailureCopy(
     errorBody?: unknown;
     errorCode?: unknown;
     errorType?: unknown;
+    observedFailure?: { code?: unknown; reason?: unknown };
   },
   options?: FailureCopyOptions,
 ): string | undefined {
-  const modelLoadCopy = renderModelLoadFailureCopy(message);
+  const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
+  const info = parseApiErrorInfo(raw);
+  const code = typeof message.errorCode === "string" ? message.errorCode : info?.code;
+  const status = extractErrorHttpStatus(raw)?.code;
+  const classification = classifyFailoverSignalCore({
+    message: raw,
+    code,
+    errorType: typeof message.errorType === "string" ? message.errorType : info?.type,
+    status,
+    details: extractFailoverSignalDetails(message.errorBody),
+  });
+  const storageFailure = classifyGatewayStorageFailure(message);
+  const modelLoadCopy = renderModelLoadFailureCopy(
+    message,
+    !storageFailure && classification?.kind === "reason" ? classification.reason : undefined,
+  );
   if (modelLoadCopy) {
     return modelLoadCopy;
   }
@@ -305,10 +459,11 @@ export function renderRecordedAssistantFailureCopy(
   if (approvalMessage) {
     return `⚠️ ${approvalMessage}`;
   }
-  const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
   // Terminal lifecycle errors can already contain our safe copy without the original failure facts.
   for (const copy of [
+    MODEL_REQUEST_POLICY_DENIED_TEXT,
     API_KEY_EXPIRED_USER_TEXT,
+    MODEL_MEMORY_FAILURE_COPY,
     ...Object.values(ASSISTANT_REQUEST_FAILURE_COPY),
   ]) {
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {
@@ -324,16 +479,7 @@ export function renderRecordedAssistantFailureCopy(
   ) {
     return "The worker could not preserve the model's continuation data. Stop or reclaim the worker, then retry on the Gateway. Earlier actions may have completed; verify their results before continuing.";
   }
-  const info = parseApiErrorInfo(raw);
-  const code = typeof message.errorCode === "string" ? message.errorCode : info?.code;
-  const status = extractErrorHttpStatus(raw)?.code;
-  const classification = classifyFailoverSignalCore({
-    message: raw,
-    code,
-    errorType: typeof message.errorType === "string" ? message.errorType : info?.type,
-    status,
-    details: extractFailoverSignalDetails(message.errorBody),
-  });
+
   if (
     classification?.kind === "context_overflow" ||
     [message.errorCode, message.errorType, raw].some(
@@ -352,8 +498,19 @@ export function renderRecordedAssistantFailureCopy(
   if (formatCopy) {
     return formatCopy;
   }
+  const observed = message.observedFailure;
+  const observedCopy = observed
+    ? renderAssistantRequestFailureCopy({
+        storageFailure,
+        code: typeof observed.code === "string" ? observed.code : undefined,
+        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
+      })
+    : undefined;
+  if (observedCopy) {
+    return observedCopy;
+  }
   const classifiedCopy = renderAssistantRequestFailureCopy({
-    storageFailure: classifyGatewayStorageFailure(message),
+    storageFailure,
     code,
     status,
     // The legacy timeout retry bucket also includes explicit server failures.

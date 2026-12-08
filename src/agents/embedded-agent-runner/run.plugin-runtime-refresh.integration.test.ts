@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
@@ -21,10 +22,10 @@ import {
   createFreshRunIntegrationState,
   loadSharedRunIntegrationHarness,
 } from "./run.shared-integration-harness.test-support.js";
+import type { CompactionAccountingFact } from "./run/internal-params.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 let state: OpenClawTestState;
-let InitialAdmissionError: typeof import("../prepared-model-runtime.errors.js").PreparedModelRuntimeInitialRunAdmissionError;
 let OwnerNotPublishedError: typeof import("../prepared-model-runtime.errors.js").PreparedModelRuntimeOwnerNotPublishedError;
 let runAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
 let registerHarness: typeof import("../harness/registry.js").registerAgentHarness;
@@ -124,10 +125,8 @@ function settledWrite(): EmbeddedRunAttemptResult["messagesSnapshot"] {
 
 beforeAll(async () => {
   runAgent = await loadSharedRunIntegrationHarness();
-  ({
-    PreparedModelRuntimeInitialRunAdmissionError: InitialAdmissionError,
-    PreparedModelRuntimeOwnerNotPublishedError: OwnerNotPublishedError,
-  } = await import("../prepared-model-runtime.errors.js"));
+  ({ PreparedModelRuntimeOwnerNotPublishedError: OwnerNotPublishedError } =
+    await import("../prepared-model-runtime.errors.js"));
   ({ registerAgentHarness: registerHarness } = await import("../harness/registry.js"));
 });
 
@@ -142,7 +141,7 @@ afterEach(async () => {
 });
 
 it.each([false, true])(
-  "wraps only initial admission refusals (committed: %s)",
+  "rethrows a runtime admission refusal unchanged (committed: %s)",
   async (committed) => {
     const refusal = new OwnerNotPublishedError("Model runtime replacement is in progress", {
       admissionBlocked: true,
@@ -155,18 +154,53 @@ it.each([false, true])(
     }
     acquire.mockRejectedValueOnce(refusal);
     const onAttemptStart = vi.fn();
-    const pending = run({ onAttemptStart });
-    if (committed) {
-      await expect(pending).rejects.toBe(refusal);
-    } else {
-      const error = await pending.catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(InitialAdmissionError);
-      expect(error).toMatchObject({ admissionBlocked: true, cause: refusal });
-    }
+    await expect(run({ onAttemptStart })).rejects.toBe(refusal);
     expect(acquire).toHaveBeenCalledTimes(committed ? 2 : 1);
     expectCalls(committed ? 1 : 0, onAttemptStart, attempt);
   },
 );
+
+it("publishes the persisted writer before initial model admission can fail", async () => {
+  const { loadSessionEntry, replaceSessionEntry } =
+    await import("../../config/sessions/session-accessor.js");
+  const target = {
+    agentId: "main",
+    sessionId: "initial-model-refusal",
+    sessionKey: "agent:main:initial-model-refusal",
+    storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+  };
+  await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+  const params = {
+    ...fixtureRunParams(),
+    sessionId: target.sessionId,
+    sessionKey: target.sessionKey,
+    sessionTarget: target,
+  };
+  const observe = vi.fn<(fact: CompactionAccountingFact | undefined) => void>();
+  const refusal = new OwnerNotPublishedError("Model runtime replacement is in progress", {
+    admissionBlocked: true,
+  });
+  acquire.mockImplementationOnce(async () => {
+    const entry = loadSessionEntry({
+      ...target,
+      readConsistency: "latest",
+    });
+    expect(entry?.activeWriterRunId).toBe(params.runId);
+    expect(observe).toHaveBeenCalledExactlyOnceWith({
+      kind: "durable",
+      count: 0,
+      target: {
+        ...target,
+        lifecycleRevision: entry?.lifecycleRevision,
+        activeWriterRunId: params.runId,
+      },
+    });
+    throw refusal;
+  });
+  await expect(run({ ...params, onCompactionAccounting: observe })).rejects.toBe(refusal);
+  expect(acquire).toHaveBeenCalledOnce();
+  expect(attempt).not.toHaveBeenCalled();
+});
 
 it("retains settled native work from an overloaded attempt through a later plugin refresh", async () => {
   useOpenAIPlatformAuthFixture();
@@ -305,8 +339,11 @@ it("preserves same-route text delivery dedupe across refresh", async () => {
 it("reacquires generations while preserving run authority, committed work, and one terminal", async () => {
   const { getPluginRuntimeGatewayRequestScope, withPluginRuntimeGatewayRequestScope } =
     await import("../../plugins/runtime/gateway-request-scope.js");
-  const { getPluginRuntimeGenerationRegistry, withPluginRuntimeGenerationScope } =
+  const { withPluginRuntimeGenerationScope } =
     await import("../../plugins/runtime/generation-scope.js");
+  // Load alongside the scope after the integration harness resets its module graph.
+  const { getPluginRuntimeGenerationRegistry } =
+    await import("../../plugins/runtime/generation-state.js");
   const {
     getPreparedModelRuntimeBorrowedSnapshot,
     getPreparedModelRuntimePluginGeneration,
@@ -717,4 +754,87 @@ it.each([
   });
   expect(result.meta.error).toBeUndefined();
   expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes the prepared model runtime generation and continues a settled mid-turn failure", async () => {
+  const firstLease = await acquireRuntime();
+  const secondLease = await acquireRuntime();
+  const disposeFirst = vi.spyOn(firstLease, Symbol.asyncDispose);
+  acquire.mockClear();
+  acquire.mockResolvedValueOnce(firstLease).mockResolvedValueOnce(secondLease);
+
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  const firstMessages = [
+    userMessage("finish the migration"),
+    ...settledWrite(),
+    supersededAssistant,
+  ];
+  attempt.mockImplementationOnce(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: firstMessages,
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  attempt.mockImplementationOnce(async (params) => {
+    expect(disposeFirst).toHaveBeenCalledTimes(1);
+    expect(params.suppressNextUserMessagePersistence).toBe(true);
+    expect(params.prompt).toContain("Continue the current task from the transcript");
+    return makeAttemptResult({
+      assistantTexts: ["Migration finished after runtime reload."],
+      lastAssistant: assistant("Migration finished after runtime reload."),
+    });
+  });
+  buildPayloads.mockImplementation(textPayloads);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(result.meta.error).toBeUndefined();
+  expect(result.payloads).toEqual([{ text: "Migration finished after runtime reload." }]);
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(acquire).toHaveBeenCalledTimes(2);
+  expect(acquire.mock.calls[1]?.[1]).toMatchObject({ waitForReplacementPublication: true });
+});
+
+it("bounds prepared model runtime supersession refreshes", async () => {
+  const leases = [await acquireRuntime(), await acquireRuntime(), await acquireRuntime()];
+  acquire.mockClear();
+  for (const lease of leases) {
+    acquire.mockResolvedValueOnce(lease);
+  }
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  attempt.mockImplementation(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: [
+        userMessage("finish the migration"),
+        ...settledWrite(),
+        supersededAssistant,
+      ],
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  buildPayloads.mockReturnValue([{ text: "OpenClaw couldn't finish this reply.", isError: true }]);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(attempt).toHaveBeenCalledTimes(3);
+  expect(acquire).toHaveBeenCalledTimes(3);
+  expect(result.meta.stopReason).toBe("error");
 });

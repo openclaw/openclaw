@@ -1,4 +1,3 @@
-import type { Result } from "@openclaw/normalization-core/result";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
@@ -13,6 +12,7 @@ import {
   lookupConfigSchemaPath,
   openConfigFile,
   type ConfigWriteCoordinator,
+  type ConfigWriteCoordinatorContext,
   type ConfigMethod,
 } from "./config-gateway-operations.ts";
 import { canEnsureConfigRead } from "./config-gateway-read.ts";
@@ -23,6 +23,7 @@ import {
   type createInitialConfigState,
   currentConfigConnectionEpoch,
   type RuntimeConfigGateway,
+  type ConfigReadResult,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 import { createConfigWriteCoordinator } from "./config-write-coordinator.ts";
@@ -66,7 +67,7 @@ export function createRuntimeConfigEditor(
         });
   const listeners = new Set<(state: RuntimeConfigState) => void>();
   const loads = new Map<"config" | "schema", Promise<unknown>>();
-  let schemaRead: Promise<Result<void, string>> | null = null;
+  let schemaRead: Promise<ConfigReadResult> | null = null;
   let schemaDemand: RuntimeConfigState["client"] | "admitted" = null;
   let disposed = false;
 
@@ -138,22 +139,13 @@ export function createRuntimeConfigEditor(
     refresh: (isCurrent) =>
       loadConfigOnce(() => loadConfig(state, { background: true, draftWrites: writes }, isCurrent)),
   });
-  const refreshConnectionState = (
-    beforeApplySnapshot?: () => void,
-    preservePendingChanges = false,
+  const refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"] = (
+    options,
   ) => {
     const epoch = currentConfigConnectionEpoch(state);
     const pendingSchema = loads.get("schema");
     const previousSchema = schemaRead;
-    const config = run(
-      () =>
-        loadConfig(state, {
-          beforeApplySnapshot,
-          preservePendingChanges,
-          draftWrites: writes,
-        }),
-      "config",
-    );
+    const config = run(() => loadConfig(state, { ...options, draftWrites: writes }), "config");
     if ((state.configSchemaVersion !== null || pendingSchema) && canLoadConfigSchema()) {
       // Refresh schema after this config replacement unless an independent read supersedes it.
       void config.then(async () => {

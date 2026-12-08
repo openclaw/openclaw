@@ -52,7 +52,8 @@ vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: getChannelPlugin,
 }));
 
-vi.mock("../agents/lazy-exec-tool.js", () => ({
+vi.mock("../agents/lazy-exec-tool.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/lazy-exec-tool.js")>()),
   createLazyExecTool: createExec,
   resolveExecToolConfig: vi.fn(() => ({})),
 }));
@@ -193,6 +194,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       "mobile_ui",
       "openclaw",
       "intent",
+      "session_project",
       "sessions",
     ];
     expect([args.pluginToolDenylist, args.inheritedToolDenylist]).toEqual([denied, denied]);
@@ -233,7 +235,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
             content: [
               {
                 type: "text",
-                text: "sessions needs the owner's authority, and this turn was not started by the owner. Do not retry sessions.",
+                text: "I did not run sessions. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry sessions.",
               },
             ],
           });
@@ -343,6 +345,88 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     const presentation = createExec.mock.calls[0]?.[1];
     expect(presentation?.description).toContain("node-only");
     expect(presentation?.parameters).toHaveProperty("properties.host.enum", ["node"]);
+  });
+
+  it.each([
+    ["anthropic", "deny"],
+    ["anthropic/selected-model", "deny"],
+    ["anthropic/another-model", "full"],
+    ["another-provider", "full"],
+  ] as const)("applies the %s model ceiling to node exec", async (selector, security) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: {
+          exec: { mode: "full" },
+          byProvider: { [selector]: { exec: { mode: "deny" } } },
+        },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ host: "node", security, ask: "off" });
+  });
+
+  it("caps full overrides with both global and runtime-policy-agent ceilings", async () => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: { byProvider: { anthropic: { exec: { mode: "auto" } } } },
+        agents: {
+          entries: {
+            main: { tools: { byProvider: { anthropic: { exec: { mode: "full" } } } } },
+            worker: { tools: { byProvider: { anthropic: { exec: { mode: "deny" } } } } },
+          },
+        },
+      },
+      runtimePolicySessionKey: "agent:worker:direct:test",
+      runtimePolicyAgentId: "worker",
+      execSession: { permissionMode: "full" },
+      execOverrides: { mode: "full" },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({
+      host: "node",
+      agentId: "worker",
+      mode: "deny",
+      security: "deny",
+      ask: "off",
+    });
+  });
+
+  it.each([
+    ["full", "ask", "ask", "allowlist", "on-miss"],
+    ["full", "auto", "auto", "allowlist", "on-miss"],
+    ["full", "allowlist", "allowlist", "allowlist", "off"],
+    ["full", "full", "full", "full", "off"],
+    ["ask", "auto", "ask", "allowlist", "on-miss"],
+    ["auto", "ask", "ask", "allowlist", "on-miss"],
+    ["allowlist", "auto", "allowlist", "allowlist", "off"],
+  ] as const)("preserves node exec %s under %s", async (base, ceiling, mode, security, ask) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: { exec: { mode: base }, byProvider: { anthropic: { exec: { mode: ceiling } } } },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ mode, security, ask });
+  });
+
+  it.each([
+    ["always", "auto", "allowlist"],
+    ["on-miss", "full", "full"],
+  ] as const)("retains exact node exec ask=%s under %s", async (ask, ceiling, security) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: {
+          exec: { security: "full", ask },
+          byProvider: { anthropic: { exec: { mode: ceiling } } },
+        },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ mode: undefined, security, ask });
   });
 
   it.each<ToolOverrides>([
@@ -466,6 +550,27 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       expect(readCreateToolsArgs().pluginToolDenylist).toContain("exec");
     }
   });
+
+  it.each([
+    { nodeExecAllowed: true, available: false },
+    { nodeExecAllowed: undefined, available: true },
+  ])(
+    "applies wildcard sender policy to a senderless capped grant: nodeExecAllowed=$nodeExecAllowed",
+    async ({ nodeExecAllowed, available }) => {
+      // A capped CLI grant drops node exec; its run's sender policy must still apply.
+      const result = await resolveTools({
+        cfg: { tools: { toolsBySender: { "*": { deny: ["sessions_spawn"] } } } },
+        sessionKey: "agent:main:voice:15550001234",
+        senderIsOwner: true,
+        messageProvider: "voice",
+        toolsAllow: ["read", "sessions_spawn"],
+        nodeExecAllowed,
+      });
+
+      expect(toolNames(result).includes("sessions_spawn")).toBe(available);
+      expect(toolNames(result)).toContain("read");
+    },
+  );
 
   it("does not inherit node-only exec as a generic child or cron capability", async () => {
     const result = await resolveNodeExecTools({

@@ -9,25 +9,38 @@
 // --plain-result exercises object consumers instead of retained serialized selection.
 // --list-shape runtime-search exercises cold runtime-label rejection; --acp-rows gives one
 // third of rows persisted ACP ownership. --source-ref pins runtime owners to a Git revision.
+// Use --source-ref working-tree for identical loader instrumentation on an uncommitted candidate.
 // --archived-sessions fixes the archive population; --row-updates-per-list publishes metadata
 // writes per logical second, with --row-update-population and --row-update-field selecting them.
+// --search-discovery measures the real sessions_search inventory sweep, excluding transcript FTS.
+// --search-fts seeds one searchable message per row and uses real transcript FTS.
+// --search-query searchwalkcommon|searchwalkrare|会 compares dense/sparse word and CJK matches;
+// --search-concurrency 4 measures a burst through the same embedded Gateway owner.
+// --active-runs 30 holds synthetic runs active; discovery also reports warm page preparation
+// at offsets 0/3600/7200/12800 after the measured sweep (outside CPU/allocation samples).
+// Reports materializations per sweep and post-GC heap outside the measured interval;
+// archive walks stay cold because their working set exceeds the bounded page cache.
+// Use --list-shape all --sessions 3500 --archived-sessions 3000 --updates-per-list 0.
+// --list-shape people --row-updates-per-list 1 --row-update-field inputTokens measures
+// selection invalidation under display-only churn. --count-visits also counts owner projections.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, writeFileSync } from "node:fs";
 import type { HeapProfiler, Profiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
-import { registerHooks } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.js";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import type { SessionListDiagnostics } from "../../src/gateway/session-list-diagnostics.types.js";
 import type {
   GatewaySessionRow,
   SessionsListResult,
@@ -66,36 +79,56 @@ const { values } = parseArgs({
     "source-ref": { type: "string" },
     "identified-viewer": { type: "boolean", default: false },
     "plain-result": { type: "boolean", default: false },
+    "search-discovery": { type: "boolean", default: false },
+    "search-fts": { type: "boolean", default: false },
+    "search-query": { type: "string", default: "searchwalkcommon" },
+    "search-concurrency": { type: "string", default: "1" },
+    "active-runs": { type: "string", default: "0" },
+    "runtime-auth-snapshots": { type: "boolean", default: false },
+    "rpc-per-minute": { type: "string" },
+    "count-path-calls": { type: "boolean", default: false },
   },
 });
 assert(values["state-dir"], "--state-dir must name a new synthetic directory");
 assert(values.mode === "timing" || values.mode === "allocation" || values.mode === "verify");
 assert(!values["cpu-profile"] || values.mode === "timing", "Separate CPU and heap sampling");
 assert(global.gc, "Run with --expose-gc");
+assert(!values["count-path-calls"] || values.mode === "verify");
 assert(
   !values["count-visits"] || values.mode === "verify",
   "Work-count instrumentation is not a timing/allocation run",
 );
 // Pin only the runtime projection owners; fixture, transport, and measurement stay identical.
+const readSource = (file: string) =>
+  values["source-ref"] && values["source-ref"] !== "working-tree"
+    ? execFileSync("git", ["show", `${values["source-ref"]}:${file}`], { encoding: "utf8" })
+    : readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 if (values["source-ref"]) {
   const sources = new Map(
     [
       "src/agents/agent-runtime-metadata.ts",
+      "src/agents/auth-profiles/runtime-snapshot-selection.ts",
+      "src/agents/auth-profiles/runtime-snapshots.ts",
+      "src/agents/model-runtime-aliases.ts",
+      "src/gateway/session-runtime-resolution.ts",
       "src/gateway/session-utils-projection.ts",
       "src/gateway/session-utils-model.ts",
       "src/gateway/session-utils-row.ts",
       "src/gateway/worker-environments/placement-session-runtime.ts",
       "src/gateway/session-row-model-facts.ts",
       "src/gateway/session-row-projection-materialize.ts",
+      "src/gateway/session-row-projection-refresh.ts",
       "src/gateway/session-utils-list.ts",
       "src/gateway/session-row-selection.ts",
       "src/gateway/session-list-view-cache.ts",
       "src/gateway/session-sharing-read.ts",
       "src/gateway/session-row-presentation.ts",
-    ].map((file) => [
-      new URL(`../../${file}`, import.meta.url).href,
-      execFileSync("git", ["show", `${values["source-ref"]}:${file}`], { encoding: "utf8" }),
-    ]),
+      "src/gateway/session-row-projection-revisions.ts",
+      "src/gateway/session-row-projection.ts",
+      "src/gateway/session-row-projection-publication.ts",
+      "src/gateway/session-row-publication.ts",
+      "src/agents/tools/sessions-search-tool.ts",
+    ].map((file) => [new URL(`../../${file}`, import.meta.url).href, readSource(file)]),
   );
   registerHooks({
     load(url, context, nextLoad) {
@@ -111,8 +144,10 @@ const integer = (
     | "sessions"
     | "agents"
     | "iterations"
+    | "rpc-per-minute"
     | "warmup"
     | "updates-per-list"
+    | "active-runs"
     | "archived-sessions"
     | "row-updates-per-list",
   min = 1,
@@ -120,8 +155,10 @@ const integer = (
 const sessions = integer("sessions", values["list-shape"] ? 200 : 100);
 const agents = integer("agents", 4);
 const iterations = integer("iterations");
+const rpcInterval = values["rpc-per-minute"] ? 60_000 / integer("rpc-per-minute") : 0;
 const warmup = integer("warmup");
 const updatesPerList = integer("updates-per-list", 0);
+const activeRuns = integer("active-runs", 0);
 const archivedSessions =
   values["archived-sessions"] === undefined ? undefined : integer("archived-sessions", 0);
 const rowUpdatesPerList = integer("row-updates-per-list", 0);
@@ -130,18 +167,16 @@ assert(["active", "archived", "mixed"].includes(values["row-update-population"])
 assert(["updatedAt", "inputTokens", "mixed"].includes(values["row-update-field"]));
 const root = path.resolve(values["state-dir"]);
 const presentationSourceHash = createHash("sha256")
-  .update(
-    values["source-ref"]
-      ? execFileSync("git", [
-          "show",
-          `${values["source-ref"]}:src/gateway/session-row-presentation.ts`,
-        ])
-      : readFileSync(new URL("../../src/gateway/session-row-presentation.ts", import.meta.url)),
-  )
+  .update(readSource("src/gateway/session-row-presentation.ts"))
   .digest("hex");
 const filterSourceHash = createHash("sha256")
   .update(readFileSync(new URL("../../src/gateway/session-list-filters.ts", import.meta.url)))
   .digest("hex");
+const discoverySourceHash = values["search-discovery"]
+  ? createHash("sha256")
+      .update(readSource("src/agents/tools/sessions-search-tool.ts"))
+      .digest("hex")
+  : undefined;
 const anchor = Date.UTC(2026, 9, 25);
 const siblingSessions = values["list-shape"] ? Math.floor(sessions / (agents * 2)) : 0;
 if (values["reuse-fixture"]) {
@@ -239,6 +274,39 @@ if (values["search-workload"]) {
   main.identity = { name: "Synthetic Explorer" };
   main.model = "openai/gpt-4.1";
 }
+if (values["search-discovery"]) {
+  cfg.tools = { sessions: { visibility: "all" }, agentToAgent: { enabled: true } };
+}
+if (values["runtime-auth-snapshots"]) {
+  cfg.agents!.defaults!.model = { primary: "auth-snapshot/fixture" };
+  cfg.models = {
+    providers: {
+      "auth-snapshot": {
+        baseUrl: "https://example.invalid/v1",
+        models: [],
+        agentRuntime: { id: "auto" },
+      },
+    },
+  };
+  const { resolveAgentDir } = await import("../../src/agents/agent-scope-config.js");
+  const { prepareSharedAuthStoreOwnership } =
+    await import("../../src/agents/auth-profiles/path-resolve.async.js");
+  const { replaceRuntimeAuthProfileStoreSnapshotsAsync } =
+    await import("../../src/agents/auth-profiles/runtime-snapshots.js");
+  await prepareSharedAuthStoreOwnership();
+  await replaceRuntimeAuthProfileStoreSnapshotsAsync(
+    ["main", ...siblings].map((agentId) => ({
+      agentDir: resolveAgentDir(cfg, agentId),
+      store: {
+        version: 1,
+        profiles: {
+          "auth-snapshot:fixture": { type: "api_key", provider: "auth-snapshot", key: agentId },
+        },
+        order: { "auth-snapshot": ["auth-snapshot:fixture"] },
+      },
+    })),
+  );
+}
 config.setRuntimeConfigSnapshot(cfg);
 if (siblingSessions && !values["reuse-fixture"]) {
   const { writeSessionEntry } =
@@ -280,11 +348,44 @@ if (archivedSessions !== undefined && !values["reuse-fixture"]) {
   }
   assert.equal(index, sessions, "Archive fixture must include every seeded row");
 }
+if (values["search-fts"] && !values["reuse-fixture"]) {
+  assert(values["search-discovery"], "--search-fts requires --search-discovery");
+  const { readSessionEntryStore } =
+    await import("../../src/config/sessions/session-accessor.sqlite-entry-store.js");
+  const { appendTranscriptMessage } =
+    await import("../../src/config/sessions/session-accessor.sqlite-transcript-write.js");
+  for (const agentId of ["main", ...siblings]) {
+    const entries = agentDb.runOpenClawAgentWriteTransaction(
+      (database) => Object.entries(readSessionEntryStore(database)),
+      { agentId },
+    );
+    for (const [index, [sessionKey, entry]] of entries.entries()) {
+      await appendTranscriptMessage(
+        { agentId, sessionKey, sessionId: entry.sessionId },
+        {
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `searchwalkcommon synthetic transcript ${index % 1000 === 0 ? "searchwalkrare 明天下午开会讨论" : "ordinary"}`,
+              },
+            ],
+          },
+        },
+      );
+    }
+    console.error(`Seeded FTS for ${agentId}: ${entries.length} transcripts`);
+  }
+}
 plugins.setActivePluginRegistry(pluginRegistry.createEmptyPluginRegistry());
 const releaseForeground = foreground.retainSessionListForegroundWork();
 const inspector = new Session();
 let connected = false;
 let projection: Awaited<ReturnType<typeof projections.createSessionRowProjection>> | undefined;
+let stateOwner:
+  | ReturnType<typeof import("../../src/infra/gateway-state-owner.js").acquireGatewayStateOwner>
+  | undefined;
 const claims = new Map<string, string>();
 const active: SubagentRunRecord[] = [];
 const realNow = Date.now;
@@ -428,6 +529,7 @@ if (values["list-shape"] && values["list-shape"] !== "mixed") {
     all: { archived: "all" },
     sidebar: { source: "sidebar", rowMode: "sidebar", limit: 100, archived: false },
     full: { source: "sessions-page", limit: 100, archived: "all" },
+    people: { source: "sessions-page", includePeople: true, limit: 100, archived: "all" },
     search: { source: "sessions-page", search: "dashboard", limit: 100, archived: "all" },
     "runtime-search": { source: "sessions-page", search: "openclaw", limit: 100, archived: "all" },
     agent: { source: "sessions-page", agentId: "reviewer", limit: 100, archived: false },
@@ -455,6 +557,7 @@ function sampledBytes(profile: HeapProfiler.SamplingHeapProfile) {
   let prepared = 0;
   let roster = 0;
   let list = 0;
+  let sidebarShare = 0;
   let sort = 0;
   let comparator = 0;
   const visit = (
@@ -464,6 +567,7 @@ function sampledBytes(profile: HeapProfiler.SamplingHeapProfile) {
     inList = false,
     inSort = false,
     inComparator = false,
+    inSidebarShare = false,
   ) => {
     const preparedFrame = inPrepared || node.callFrame.functionName === "withPreparedExactRows";
     const rosterFrame = inRoster || node.callFrame.functionName === "withAgentRosterFactsBatch";
@@ -471,18 +575,29 @@ function sampledBytes(profile: HeapProfiler.SamplingHeapProfile) {
     const sortFrame = inSort || node.callFrame.functionName === "sortAndLimitSessionEntries";
     const comparatorFrame =
       inComparator || node.callFrame.functionName === "compareSessionEntryPairs";
+    const sidebarShareFrame =
+      inSidebarShare || node.callFrame.functionName === "shareSidebarSessionRows";
     total += node.selfSize;
     prepared += preparedFrame ? node.selfSize : 0;
     roster += rosterFrame ? node.selfSize : 0;
     list += listFrame ? node.selfSize : 0;
     sort += sortFrame ? node.selfSize : 0;
     comparator += comparatorFrame ? node.selfSize : 0;
+    sidebarShare += sidebarShareFrame ? node.selfSize : 0;
     for (const child of node.children) {
-      visit(child, preparedFrame, rosterFrame, listFrame, sortFrame, comparatorFrame);
+      visit(
+        child,
+        preparedFrame,
+        rosterFrame,
+        listFrame,
+        sortFrame,
+        comparatorFrame,
+        sidebarShareFrame,
+      );
     }
   };
   visit(profile.head);
-  return { total, prepared, roster, list, sort, comparator };
+  return { total, prepared, roster, list, sort, comparator, sidebarShare };
 }
 
 function sampledCpu(profile: Profiler.Profile) {
@@ -498,6 +613,7 @@ function sampledCpu(profile: Profiler.Profile) {
     "resolveGatewaySessionThinkingProjectionInternal",
     "resolveAvailableAgentHarnessPolicy",
     "projectGatewaySessionRunState",
+    "shareSidebarSessionRows",
   ]);
   const nodes = new Map(profile.nodes.map((node) => [node.id, node]));
   const parents = new Map(
@@ -535,6 +651,18 @@ function sampledCpu(profile: Profiler.Profile) {
 }
 
 try {
+  if (values["search-discovery"] || values["runtime-auth-snapshots"]) {
+    const { acquireGatewayStateOwner } = await import("../../src/infra/gateway-state-owner.js");
+    const { defaultPayload } = await import("../../src/infra/gateway-state-owner-record.js");
+    const { resolveOpenClawStateSqlitePath } =
+      await import("../../src/state/openclaw-state-db.paths.js");
+    const databasePath = resolveOpenClawStateSqlitePath();
+    // A serving Gateway holds custody; a standalone maintenance read takes a different path.
+    stateOwner = acquireGatewayStateOwner({
+      databasePath,
+      payload: { ...defaultPayload(databasePath), role: "gateway" },
+    });
+  }
   projection = await projections.createSessionRowProjection({ cfg, modelCatalog: [] });
   await projection.ensureMaterialized();
   if (values["acp-rows"]) {
@@ -592,7 +720,9 @@ try {
       JSON.stringify(rows.filter((row) => row.entry).map((row) => [row.key, row.entry])),
     );
   }
-  const children = rows.filter((row) => row.key.startsWith("agent:main:subagent:")).slice(0, 8);
+  const children = rows
+    .filter((row) => row.key.startsWith("agent:main:subagent:"))
+    .slice(0, Math.max(8, activeRuns));
   const collectorParent = fixture.summary.stressTargets?.[0]?.sessionKey;
   const parent = rows.find(
     (row) =>
@@ -692,13 +822,147 @@ try {
     publications.publishSubagentRunChanges([next.childSessionKey], [next.runId]);
     updates++;
   };
-  const read = (index: number) =>
+  assert(activeRuns <= active.length, "Fixture must contain enough children for --active-runs");
+  for (let index = 0; index < activeRuns; index++) {
+    update();
+  }
+  let discovery:
+    | { pages: number; rows: number; keys: number; digest: string; dashboardDigest?: string }
+    | undefined;
+  const readList = (opts: SessionsListParams) =>
     lists.listProjectedSessions({
       projection: projection!,
-      opts: cases[index % cases.length]!,
+      opts,
       client: viewer,
       acceptsSerializedJson: !values["plain-result"],
     });
+  const { createSessionsSearchTool } = values["search-discovery"]
+    ? await import("../../src/agents/tools/sessions-search-tool.js")
+    : { createSessionsSearchTool: undefined };
+  const embedded =
+    values["search-discovery"] || values["runtime-auth-snapshots"]
+      ? await import("../../src/agents/tools/embedded-gateway-stub.js")
+      : undefined;
+  const searchConcurrency = parseStrictIntegerOption({
+    raw: values["search-concurrency"],
+    label: "--search-concurrency",
+    fallback: 1,
+    min: 1,
+  });
+  const searchPhases: {
+    listMs: number;
+    searchMs: number;
+    chunks: number[];
+    pages: number;
+    candidates: number;
+    resultDigest: string;
+  }[] = [];
+  const workerPhases: Record<string, { count: number; queueMs: number; durationMs: number }> = {};
+  const { onWorkerRequestMetrics } = await import("../../src/infra/worker-request-diagnostics.js");
+  const stopWorkerMetrics = onWorkerRequestMetrics(
+    (kind, requestClass, phase, _depth, queueMs, durationMs) => {
+      const key = `${kind}:${requestClass}`;
+      const metric = (workerPhases[key] ??= { count: 0, queueMs: 0, durationMs: 0 });
+      if (phase === "completed") {
+        metric.count++;
+        metric.durationMs += durationMs ?? 0;
+      } else if (phase === "started") {
+        metric.queueMs += queueMs ?? 0;
+      }
+    },
+  );
+  const releaseEmbedded = embedded?.bindEmbeddedSessionRowProjection(Promise.resolve(projection!));
+  const authSnapshotGateway = values["runtime-auth-snapshots"]
+    ? embedded?.createEmbeddedCallGateway()
+    : undefined;
+  const readOne = async (index: number) => {
+    if (authSnapshotGateway) {
+      return authSnapshotGateway<SessionsListResult>({
+        method: "sessions.list",
+        params: cases[index % cases.length],
+      });
+    }
+    if (!createSessionsSearchTool || !embedded) {
+      return readList(cases[index % cases.length]!);
+    }
+    const gateway = embedded.createEmbeddedCallGateway();
+    let last: SessionsListResult | undefined;
+    let pages = 0;
+    let returned = 0;
+    let listMs = 0;
+    const chunks: number[] = [];
+    const keys: string[] = [];
+    const dashboards = values.mode === "verify" ? createHash("sha256") : undefined;
+    const tool = createSessionsSearchTool({
+      config: {
+        ...cfg,
+        tools: { sessions: { visibility: "all" }, agentToAgent: { enabled: true } },
+      },
+      agentId: "main",
+      agentSessionKey: "agent:main:main",
+      callGateway: async <T>(request: { method: string; params?: unknown }): Promise<T> => {
+        if (request.method === "sessions.list") {
+          const started = performance.now();
+          last = await gateway<SessionsListResult>(request);
+          listMs += performance.now() - started;
+          dashboards?.update(canonicalResult(last));
+          pages++;
+          returned += last.sessions.length;
+          return last as T;
+        }
+        if (request.method === "sessions.describe") {
+          return gateway<T>(request);
+        }
+        assert.equal(request.method, "sessions.search");
+        const params = request.params as { sessionKeys?: string[] };
+        keys.push(...(params.sessionKeys ?? []));
+        if (!values["search-fts"]) {
+          return { results: [] } as T;
+        }
+        const started = performance.now();
+        try {
+          return await gateway<T>(request);
+        } finally {
+          chunks.push(performance.now() - started);
+        }
+      },
+    });
+    const result = await tool.execute("synthetic-discovery", { query: values["search-query"] });
+    if (values["search-fts"]) {
+      searchPhases.push({
+        listMs,
+        searchMs: chunks.reduce((sum, ms) => sum + ms, 0),
+        chunks,
+        pages,
+        candidates: keys.length,
+        resultDigest: createHash("sha256").update(JSON.stringify(result)).digest("hex"),
+      });
+    }
+    discovery = {
+      pages,
+      rows: returned,
+      keys: keys.length,
+      digest: createHash("sha256").update(JSON.stringify(keys.toSorted())).digest("hex"),
+      dashboardDigest: dashboards?.digest("hex"),
+    };
+    return (
+      last ??
+      ({
+        ts: anchor,
+        path: "synthetic-search",
+        count: 0,
+        totalCount: 0,
+        defaults: { modelProvider: null, model: null, contextTokens: null },
+        sessions: [],
+      } satisfies SessionsListResult)
+    );
+  };
+  const read = async (index: number) => {
+    const results = await Promise.all(
+      Array.from({ length: searchConcurrency }, () => readOne(index)),
+    );
+    return results[0]!;
+  };
   const capture = async () => {
     const digest = createHash("sha256");
     for (let index = 0; index < cases.length; index++) {
@@ -742,7 +1006,11 @@ try {
   >();
   const responses = values.mode === "verify" ? createHash("sha256") : undefined;
   const run = async (count: number, measured: boolean) => {
+    const started = performance.now();
     for (let index = 0; index < count; index++) {
+      if (measured && rpcInterval) {
+        await delay(Math.max(0, started + (index + 1) * rpcInterval - performance.now()));
+      }
       clock += 1_000;
       let before = process.threadCpuUsage();
       for (let step = 0; step < updatesPerList; step++) {
@@ -882,7 +1150,16 @@ try {
   };
   await run(warmup, false);
   let partitionEntriesVisited = 0;
+  let ownerProjections = 0;
   if (values["count-visits"]) {
+    const identities = projection.state.rowContext.identityProjection;
+    if (identities) {
+      const owner = identities.owner.bind(identities);
+      identities.owner = (...args) => {
+        ownerProjections++;
+        return owner(...args);
+      };
+    }
     const prepared = lists.prepareSessionRowSelection(
       projection,
       { archived: "all" },
@@ -925,8 +1202,77 @@ try {
   const observer = new PerformanceObserver((list) => collections.push(...list.getEntries()));
   observer.observe({ entryTypes: ["gc"] });
   const beforeSelections = workMetrics.getSessionRowSelectionMetrics();
+  const materializedBefore = projection.materializedCount;
+  const measuredSearchStart = searchPhases.length;
+  const workersBefore = structuredClone(workerPhases);
+  const processBefore = process.cpuUsage();
   const before = process.threadCpuUsage();
-  await run(iterations, true);
+  const pathCalls: Record<string, number> = {};
+  const restore = new DisposableStack();
+  function countCalls<T>(owner: T, key: keyof T, name: string) {
+    const original = owner[key];
+    if (typeof original !== "function") {
+      throw new TypeError(name);
+    }
+    pathCalls[name] = 0;
+    owner[key] = new Proxy(original, {
+      apply(target, receiver, args) {
+        pathCalls[name] = (pathCalls[name] ?? 0) + 1;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    restore.defer(() => {
+      owner[key] = original;
+    });
+  }
+  try {
+    if (values["count-path-calls"]) {
+      restore.defer(syncBuiltinESMExports);
+      for (const key of ["join", "resolve", "dirname", "normalize", "basename"] as const) {
+        countCalls(path, key, `path.${key}`);
+      }
+      for (const key of [
+        "existsSync",
+        "statSync",
+        "lstatSync",
+        "realpathSync",
+        "readFileSync",
+        "accessSync",
+        "openSync",
+        "readdirSync",
+      ] as const) {
+        countCalls(fs, key, `fs.${key}`);
+      }
+      for (const key of [
+        "stat",
+        "lstat",
+        "realpath",
+        "readFile",
+        "access",
+        "open",
+        "readdir",
+      ] as const) {
+        countCalls(fs.promises, key, `fs.promises.${key}`);
+      }
+      syncBuiltinESMExports();
+    }
+    await run(iterations, true);
+  } finally {
+    restore.dispose();
+  }
+  const processUsed = process.cpuUsage(processBefore);
+  const measuredSearchPhases = searchPhases.slice(measuredSearchStart);
+  const measuredWorkerPhases = Object.fromEntries(
+    Object.entries(workerPhases).map(([key, metric]) => [
+      key,
+      {
+        count: metric.count - (workersBefore[key]?.count ?? 0),
+        queueMs: metric.queueMs - (workersBefore[key]?.queueMs ?? 0),
+        durationMs: metric.durationMs - (workersBefore[key]?.durationMs ?? 0),
+      },
+    ]),
+  );
+  const measuredOwnerProjections = ownerProjections;
   const used = process.threadCpuUsage(before);
   const elapsedMs = performance.now() - started;
   await nextTurn();
@@ -941,6 +1287,9 @@ try {
       ? (await inspector.post("HeapProfiler.stopSampling")).profile
       : undefined;
   const cpu = values["cpu-profile"] ? (await inspector.post("Profiler.stop")).profile : undefined;
+  const materializedRows = projection.materializedCount - materializedBefore;
+  global.gc();
+  const retainedHeapBytes = process.memoryUsage().heapUsed;
   // Owner probes allocate full result arrays; keep them out of subsequent list samples.
   if (values["search-workload"]) {
     for (let index = sequence - iterations; index < sequence; index++) {
@@ -965,6 +1314,45 @@ try {
   }
   if (cpu) {
     writeFileSync(path.join(root, "cpu.cpuprofile"), JSON.stringify(cpu));
+  }
+  const discoveryPages = [];
+  if (values["search-discovery"]) {
+    for (const offset of [0, 3600, 7200, 12800]) {
+      const diagnostics: SessionListDiagnostics = {
+        startSyncCpu: () => undefined,
+        finishSyncCpu: () => {},
+        mark: () => {},
+        projection: {
+          prepareSyncMs: 0,
+          rowSyncMs: 0,
+          yieldWaitMs: 0,
+          yieldCount: 0,
+          selectedRowCount: 0,
+          dirtyRowCount: 0,
+          materializedRowCount: 0,
+          reusedRowCount: 0,
+        },
+      };
+      const pageStarted = performance.now();
+      await lists.listProjectedSessions({
+        projection,
+        opts: {
+          source: "sessions-search",
+          rowMode: "dashboard",
+          limit: 200,
+          offset,
+          archived: "all",
+          includeGlobal: true,
+          includeUnknown: false,
+        },
+        diagnostics,
+      });
+      discoveryPages.push({
+        offset,
+        wallMs: performance.now() - pageStarted,
+        ...diagnostics.projection,
+      });
+    }
   }
   const golden = {
     initial: initialGolden,
@@ -1007,13 +1395,24 @@ try {
   durations.sort((a, b) => a - b);
   const result = {
     mode: values.mode,
+    searchQuery: values["search-query"],
+    searchConcurrency,
+    searchPhases,
+    measuredSearchPhases,
+    measuredWorkerPhases,
+    processCpuMs: (processUsed.user + processUsed.system) / 1000,
+    workerPhases,
     presentationSourceHash,
     filterSourceHash,
+    discoverySourceHash,
     listShape: values["list-shape"],
     identifiedViewer: values["identified-viewer"],
     plainResult: values["plain-result"],
     gcCount: measuredGc.length,
     gcMs: measuredGc.reduce((sum, entry) => sum + entry.duration, 0),
+    materializedRows,
+    materializedRowsPerList: materializedRows / iterations,
+    retainedHeapBytes,
     allocationLeaves: Array.from(leafBytes)
       .toSorted((a, b) => b[1] - a[1])
       .slice(0, 30),
@@ -1036,6 +1435,7 @@ try {
       }),
     ),
     partitionEntriesVisited: values["count-visits"] ? partitionEntriesVisited : undefined,
+    ownerProjections: values["count-visits"] ? measuredOwnerProjections : undefined,
     partitions: {
       hits: lastPartitions.hits - firstPartitions.hits,
       misses: lastPartitions.misses - firstPartitions.misses,
@@ -1057,11 +1457,19 @@ try {
     },
     agents: Object.keys(cfg.agents?.entries ?? {}).length,
     iterations,
+    pathCallsPerList:
+      values["count-path-calls"] &&
+      Object.fromEntries(
+        Object.entries(pathCalls).map(([name, count]) => [name, count / iterations]),
+      ),
     warmup,
     updatesPerList,
     runningCandidateSelections,
     runningCandidateSelectionsPerList: runningCandidateSelections / iterations,
     returnedRows,
+    discovery,
+    discoveryPages,
+    activeRuns,
     elapsedMs,
     threadCpuMs: (used.user + used.system) / 1000,
     listCpuMsPerCall: listCpuMicros / 1000 / iterations,
@@ -1076,9 +1484,12 @@ try {
     golden,
     cases,
     host: { node: process.version, load: loadavg() },
-    scope:
-      "Owner-level lists with registry churn; sort-workload uses an identified synthetic operator, limit 200, owner-first, involvement, and recency queries. No transport/model claim. Reconciliation is an explicit incomplete-postimage scenario. Heap family samples overlap and exclude native backing stores.",
+    scope: values["search-discovery"]
+      ? `sessions_search discovery through the embedded Gateway projection owner; transcript FTS ${values["search-fts"] ? "included" : "excluded"}. Main-thread CPU and sampled JS allocation per sweep; no transport/model claim.`
+      : "Owner-level lists with registry churn; sort-workload uses an identified synthetic operator, limit 200, owner-first, involvement, and recency queries. No transport/model claim. Reconciliation is an explicit incomplete-postimage scenario. Heap family samples overlap and exclude native backing stores.",
   };
+  stopWorkerMetrics();
+  releaseEmbedded?.();
   writeFileSync(path.join(root, "result.json"), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
 } finally {
@@ -1095,6 +1506,10 @@ try {
     memory.subagentRuns.delete(entry.runId);
   }
   config.clearRuntimeConfigSnapshot();
-  await agentDb.closeOpenClawAgentDatabasesAsync();
-  await stateDb.closeOpenClawStateDatabaseAsync();
+  try {
+    await agentDb.closeOpenClawAgentDatabasesAsync();
+    await stateDb.closeOpenClawStateDatabaseAsync();
+  } finally {
+    stateOwner?.release();
+  }
 }

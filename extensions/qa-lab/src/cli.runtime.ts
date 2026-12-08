@@ -26,7 +26,11 @@ import {
   type QaGatewayChildCommand,
 } from "./gateway-child-command.js";
 import type { QaCliBackendAuthMode } from "./gateway-child.js";
-import { renderJsonlReplayMarkdownReport, runJsonlReplay } from "./jsonl-replay.js";
+import {
+  JSONL_REPLAY_NOT_RUN,
+  inspectJsonlReplayFixtures,
+  renderJsonlReplayMarkdownReport,
+} from "./jsonl-replay.js";
 import { startQaLabServer } from "./lab-server.js";
 import { runQaManualLane } from "./manual-lane.runtime.js";
 import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
@@ -77,6 +81,7 @@ import {
 import { isQaSelfCheckSuccessful } from "./self-check.js";
 import { runQaSuiteWithInfraRetry } from "./suite-infra-retry.js";
 import { runQaFlowSuiteFromRuntime, runQaSuite } from "./suite-launch.runtime.js";
+import { resolveQaEfficiencyBenchmarkModels } from "./suite-model-selection.js";
 import {
   resolveQaSuiteScenarioChannel,
   resolveQaSuiteScenarioChannels,
@@ -142,6 +147,7 @@ export type QaSuiteCommandOptions = QaScenarioRunCommandOptions & {
   preflight?: boolean;
   runtimePair?: string;
   runtimePairLane?: string[];
+  tokenEfficiency?: boolean;
   sutAccountId?: string;
   credentialFile?: string;
   credentialSource?: string;
@@ -724,7 +730,12 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   const repoRoot = path.resolve(opts.repoRoot ?? process.cwd());
   const transportId = normalizeQaTransportId(opts.transportId);
   const runner = (opts.runner ?? "host").trim().toLowerCase();
-  const runtimePair = parseQaRuntimePair(opts.runtimePair);
+  if (opts.tokenEfficiency && opts.preflight) {
+    throw new Error("--token-efficiency requires a suite run, not a bootstrap preflight.");
+  }
+  const runtimePair = parseQaRuntimePair(
+    opts.runtimePair?.trim() || (opts.tokenEfficiency ? "openclaw,codex" : undefined),
+  );
   const providerMode = normalizeQaProviderMode(opts.providerMode);
   const claudeCliAuthMode = parseQaCliBackendAuthMode(opts.cliAuthMode);
   const primaryModel = opts.primaryModel?.trim() || undefined;
@@ -831,6 +842,17 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   if (runner === "multipass" && liveChannelId) {
     throw new Error("--channel-driver live with --channel requires --runner host.");
   }
+  const benchmarkModels = opts.tokenEfficiency
+    ? await resolveQaEfficiencyBenchmarkModels({
+        providerMode: opts.providerMode === undefined ? undefined : providerMode,
+        primaryModel,
+        alternateModel,
+        scenarioIds,
+        scenarios: opts.scenarioDefinitions ?? readQaScenarioPack().scenarios,
+      })
+    : undefined;
+  const suiteProviderMode =
+    benchmarkModels?.providerMode ?? (opts.providerMode !== undefined ? providerMode : undefined);
   if (runner === "multipass") {
     rejectNonFlowScenarioIds({ option: "--runner multipass", scenarioIds });
     const thinkingDefault = parseQaThinkingLevel("--thinking", opts.thinking);
@@ -838,9 +860,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
       repoRoot,
       outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
       transportId,
-      ...(opts.providerMode !== undefined ? { providerMode } : {}),
-      primaryModel,
-      alternateModel,
+      ...(suiteProviderMode !== undefined ? { providerMode: suiteProviderMode } : {}),
+      primaryModel: benchmarkModels?.primaryModel ?? primaryModel,
+      alternateModel: benchmarkModels?.alternateModel ?? alternateModel,
       fastMode: opts.fastMode,
       ...(thinkingDefault ? { thinkingDefault } : {}),
       allowFailures: true,
@@ -850,6 +872,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         ? { concurrency: parseQaPositiveIntegerOption("--concurrency", opts.concurrency) }
         : {}),
       ...(runtimePair ? { runtimePair } : {}),
+      tokenEfficiency: opts.tokenEfficiency,
       ...(channelDriver && channelId ? { channelDriver, channelId } : {}),
       ...(opts.enabledPluginIds !== undefined ? { enabledPluginIds: opts.enabledPluginIds } : {}),
       image: opts.image,
@@ -932,9 +955,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         }
       : {}),
     ...(channelId ? { channelId } : {}),
-    ...(opts.providerMode !== undefined ? { providerMode } : {}),
-    primaryModel,
-    alternateModel,
+    ...(suiteProviderMode !== undefined ? { providerMode: suiteProviderMode } : {}),
+    primaryModel: benchmarkModels?.primaryModel ?? primaryModel,
+    alternateModel: benchmarkModels?.alternateModel ?? alternateModel,
     fastMode: opts.fastMode,
     failFast: opts.failFast,
     ...(thinkingDefault ? { thinkingDefault } : {}),
@@ -957,6 +980,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
         ? { concurrency: parseQaPositiveIntegerOption("--concurrency", opts.concurrency) }
         : {}),
     ...(runtimePair ? { runtimePair } : {}),
+    ...(opts.tokenEfficiency ? { runtimeSelection: "configured" } : {}),
     ...(sutOpenClawCommand ? { sutOpenClawCommand } : {}),
   });
   const result = runtimeResult.result;
@@ -1034,18 +1058,18 @@ export async function runQaJsonlReplayCommand(opts: {
   const transcriptDir = path.resolve(repoRoot, opts.transcripts ?? "qa/scenarios/jsonl-replay");
   const outputDir = resolveQaCommandOutputDir(repoRoot, opts.outputDir, "jsonl-replay");
   await fs.mkdir(outputDir, { recursive: true });
-  const result = await runJsonlReplay(transcriptDir);
+  const result = await inspectJsonlReplayFixtures(transcriptDir);
   await writeQaCliReport(
     outputDir,
     "qa-jsonl-replay",
     renderJsonlReplayMarkdownReport({
       generatedAt: new Date().toISOString(),
-      providerMode,
-      runtimePair: [runtimePair[0], runtimePair[1]],
       transcripts: result.transcripts,
     }),
     result,
   );
+  process.stderr.write(`${JSONL_REPLAY_NOT_RUN}\n`);
+  process.exitCode = 1;
 }
 
 export async function runQaCharacterEvalCommand(opts: {
@@ -1293,5 +1317,3 @@ export async function runQaDockerUpCommand(opts: Parameters<typeof runQaDockerUp
   process.stdout.write(`Gateway UI: ${result.gatewayUrl}\n`);
   process.stdout.write(`Stop: ${result.stopCommand}\n`);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

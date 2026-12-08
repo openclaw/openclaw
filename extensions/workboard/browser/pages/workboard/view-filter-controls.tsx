@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
@@ -170,16 +170,18 @@ export function StatusTabs(props: StatusFilterProps) {
 }
 export function MobileStatusPicker(
   props: StatusFilterProps & {
-    cards: readonly WorkboardCard[];
+    readCards: () => readonly WorkboardCard[] | null;
   },
 ) {
   const state = () => {
     void props.revision;
     return props.state;
   };
+  const [open, setOpen] = createSignal(false);
+  const visibleCards = createMemo(() => (open() ? props.readCards() : null));
   const counts = createMemo(() => {
     const result = new Map<WorkboardStatus, number>();
-    for (const card of props.cards) {
+    for (const card of visibleCards() ?? []) {
       result.set(card.status, (result.get(card.status) ?? 0) + 1);
     }
     return result;
@@ -212,6 +214,7 @@ export function MobileStatusPicker(
       </button>
       <div
         class="workboard-status-popover"
+        onBeforeToggle={(event) => setOpen(event.newState === "open")}
         id={popoverId}
         popover="auto"
         role="dialog"
@@ -247,9 +250,13 @@ export function MobileStatusPicker(
               <span>
                 {status() === undefined ? t("workboard.allWork") : presentation().label(status()!)}
               </span>
-              <span class="workboard-mobile-status__count">
-                {status() === undefined ? props.cards.length : (counts().get(status()!) ?? 0)}
-              </span>
+              <Show when={visibleCards()}>
+                {(cards) => (
+                  <span class="workboard-mobile-status__count">
+                    {status() === undefined ? cards().length : (counts().get(status()!) ?? 0)}
+                  </span>
+                )}
+              </Show>
               <span class="workboard-status-option__check" aria-hidden="true">
                 {icons.check}
               </span>
@@ -375,7 +382,7 @@ export function MultiFilter<Value extends string>(props: {
   options: readonly {
     value: Value;
     label: string;
-    count: number;
+    count?: number;
     title?: string;
     icon?: () => JSX.Element;
   }[];
@@ -424,19 +431,21 @@ export function MultiFilter<Value extends string>(props: {
                 {option().icon ? <i aria-hidden="true">{option().icon?.()}</i> : null}
                 {option().label}
               </span>
-              <span
-                class="workboard-filter-option__count"
-                aria-label={t(
-                  option().count === 1
-                    ? "workboard.viewPresetCountOne"
-                    : "workboard.viewPresetCount",
-                  {
-                    count: String(option().count),
-                  },
-                )}
-              >
-                {option().count}
-              </span>
+              <Show when={option().count !== undefined}>
+                <span
+                  class="workboard-filter-option__count"
+                  aria-label={t(
+                    option().count === 1
+                      ? "workboard.viewPresetCountOne"
+                      : "workboard.viewPresetCount",
+                    {
+                      count: String(option().count),
+                    },
+                  )}
+                >
+                  {option().count}
+                </span>
+              </Show>
             </label>
           )}
         </For>

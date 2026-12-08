@@ -10,16 +10,11 @@ import {
   type OomWrapOptions,
 } from "./linux-oom-score-spawn.js";
 
-export {
-  resolveOomScoreWrappedCommand,
-  spawnOomScoreAdjusted,
-  spawnWithInheritedOomScore,
-  type OomWrapOptions,
-} from "./linux-oom-score-spawn.js";
+export { spawnOomScoreAdjusted, type OomWrapOptions } from "./linux-oom-score-spawn.js";
 
 /**
  * Linux children inherit the Gateway's OOM score, leaving the larger Gateway
- * vulnerable under memory pressure (#70404). Raise children to 1000 through a
+ * vulnerable under memory pressure. Raise children to 1000 through a
  * shell that execs the command, or after native spawn when argv0 must be retained.
  * Raising a same-user child's score needs no CAP_SYS_RESOURCE.
  * OPENCLAW_CHILD_OOM_SCORE_ADJ=0 (also false/no/off) opts out per child or process.

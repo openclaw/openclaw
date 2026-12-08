@@ -1,11 +1,18 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem, NormalizedMessage } from "../../lib/chat/chat-types.ts";
-import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import {
+  readChatThreadMessageIdentity,
+  userTurnRunId,
+} from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
@@ -17,6 +24,8 @@ import {
 } from "./system-notice-kinds.ts";
 
 registerChatSessionEnglish();
+registerChatSystemNoticeEnglish();
+registerChatToolLabelsEnglish();
 
 type SubmittedModel = { provider: string; model: string };
 
@@ -96,13 +105,80 @@ export function projectChatSystemNotice(
   normalized?: NormalizedMessage | null,
   pending?: {
     status: PendingInputStatus;
+    canResend?: boolean;
     key: string;
     timestamp: number;
-    cancelledByUser?: true;
+    endCause?: ChatPendingInputsPage["items"][number]["endCause"];
     retired?: NonNullable<Extract<ChatItem, { kind: "notice" }>["retiredPendingInput"]>;
   },
+  showToolCalls = true,
 ): ChatItem[] {
   const raw = asRecord(item.message);
+  if (
+    raw?.role === "assistant" &&
+    raw.provider === "openclaw" &&
+    typeof raw.responseId === "string" &&
+    raw.responseId.startsWith("github-publication:")
+  ) {
+    const status = raw.openclawGitHubPublicationStatus;
+    const text = extractTextCached(item.message)?.trim() ?? "";
+    // Older persisted receipts have the Gateway's response ID but no status field.
+    if (
+      !text ||
+      status === "published" ||
+      status === "requested" ||
+      status === "publishing" ||
+      (status === undefined && text.startsWith("Published "))
+    ) {
+      return [];
+    }
+    return [
+      {
+        kind: "notice",
+        key: item.key,
+        icon: "gitPullRequest",
+        text,
+        timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+      },
+    ];
+  }
+  if (raw?.role === "custom" && raw.customType === "subagent-delivery-failed") {
+    const title = t("chat.toolCards.subagentResultDeliveryFailed");
+    const error = extractTextCached(item.message) ?? "";
+    // The work log owns these reports; hiding tools must not hide a retained result.
+    return showToolCalls
+      ? [
+          {
+            ...item,
+            message: {
+              ...raw,
+              content: [],
+              activity: [
+                {
+                  itemId: item.key,
+                  kind: "subagent-delivery",
+                  phase: "end",
+                  status: "failed",
+                  title,
+                  error,
+                },
+              ],
+            },
+          },
+        ]
+      : [
+          {
+            kind: "notice",
+            key: item.key,
+            text: error,
+            label: title,
+            icon: "bot",
+            collapsedBody: true,
+            systemEvent: "info",
+            timestamp: normalized?.timestamp ?? 0,
+          },
+        ];
+  }
   if (raw?.role === "custom" && raw.customType === "session-model-change") {
     const details = asRecord(raw.details);
     if (typeof details?.from === "string" && typeof details.to === "string") {
@@ -119,16 +195,44 @@ export function projectChatSystemNotice(
       ];
     }
   }
+  if (raw?.role === "custom" && raw.customType === "openclaw.project-move") {
+    const project = asRecord(raw.details)?.projectName;
+    if (typeof project === "string") {
+      return [
+        {
+          kind: "notice",
+          key: item.key,
+          timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+          icon: "folder",
+          label: t("chat.systemNotice.movedToProject", { project }),
+          sentenceCase: true,
+          text: "",
+        },
+      ];
+    }
+  }
   const provenance = asRecord(raw?.provenance);
   const agentUpdate = provenance?.kind === "inter_session";
-  const pendingText =
-    pending?.status === "cancelled" && pending.cancelledByUser
-      ? undefined
-      : pending && agentUpdate && pending.status === "cancelled"
-        ? t(`chat.pendingInputs.agentUpdate.${pending.status}`)
-        : pending && pending.status !== "queued"
-          ? t(`chat.pendingInputs.${pending.status}`)
-          : undefined;
+  let pendingText: string | undefined;
+  if (pending?.status === "cancelled") {
+    const { endCause, canResend } = pending;
+    if (
+      endCause &&
+      Object.hasOwn(registerChatSystemNoticeEnglish.catalog.chat.pendingInputs.reason, endCause)
+    ) {
+      pendingText = t(`chat.pendingInputs.${canResend ? "endCause" : "reason"}.${endCause}`);
+    } else if (endCause !== "user-stop") {
+      pendingText = t(
+        agentUpdate
+          ? "chat.pendingInputs.agentUpdate.cancelled"
+          : canResend
+            ? "chat.pendingInputs.cancelled"
+            : "common.cancelled",
+      );
+    }
+  } else if (pending && pending.status !== "queued") {
+    pendingText = t(`chat.pendingInputs.${pending.status}`);
+  }
   const pendingItems: ChatItem[] =
     pending && pendingText
       ? [
@@ -180,6 +284,23 @@ export function projectChatSystemNotice(
       ...pendingItems,
     ];
   }
+  const pluginNotice = readPluginNoticeView(raw);
+  if (pluginNotice) {
+    const identity = readChatThreadMessageIdentity(item.message);
+    const text = extractTextCached(item.message);
+    if (identity?.id && !identity.isImported && text?.trim()) {
+      return [
+        {
+          kind: "notice",
+          key: item.key,
+          text,
+          timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+          pluginNotice: { ...pluginNotice, messageId: identity.id },
+        },
+        ...pendingItems,
+      ];
+    }
+  }
   if (provenance?.kind !== "internal_system") {
     return [item, ...pendingItems];
   }
@@ -190,6 +311,19 @@ export function projectChatSystemNotice(
   const sourceTool = typeof provenance.sourceTool === "string" ? provenance.sourceTool : undefined;
   if (sourceTool === "restart") {
     return [];
+  }
+  if (sourceTool === "cli_harness_context") {
+    // Keep the surrounding activity separate without showing model-only context.
+    return [
+      {
+        kind: "notice",
+        key: item.key,
+        timestamp: message.timestamp,
+        text: "",
+        activityBoundary: true,
+      },
+      ...pendingItems,
+    ];
   }
   const noticeKind = resolveSystemNoticeKind(sourceTool);
   const pluginSteering = sourceTool?.startsWith("plugin:")
@@ -209,7 +343,11 @@ export function projectChatSystemNotice(
     return pendingItems;
   }
   const summary = projectSystemNoticeSummary({
-    label: noticeKind ? t(noticeKind.labelKey, { plugin: pluginName ?? "" }) : t("common.system"),
+    label: !noticeKind
+      ? t("common.system")
+      : noticeKind.labelKey
+        ? t(noticeKind.labelKey)
+        : (pluginName ?? ""),
     text,
     detailed: Boolean(noticeKind?.collapsedBody),
     statusOnly: Boolean(summaryKey),
@@ -218,7 +356,7 @@ export function projectChatSystemNotice(
     {
       kind: "notice",
       key: item.key,
-      icon: "cpu",
+      icon: noticeKind?.icon ?? "cpu",
       ...(pending ? {} : { systemEvent: "info" as const }),
       label: summary.label,
       ...(noticeKind?.startsTurn === false ? {} : { startsTurn: true }),

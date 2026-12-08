@@ -1,0 +1,430 @@
+import OpenClawKit
+import XCTest
+@testable import OpenClaw
+@testable import OpenClawChatUI
+
+@MainActor
+final class ChatHistoryProjectionTests: XCTestCase {
+    func testWorkReplyClassificationPreservesVisibleText() {
+        let cases: [([OpenClawChatMessageContent], Bool)] = [
+            ([.init(type: "text", text: " Answer ")], true),
+            ([.init(type: "text", text: " \t\u{00A0}"), .init(type: "thinking", thinking: "Private")], false),
+            ([.init(type: "text", text: "<think>Private</think>")], false),
+            ([.init(type: "text", text: "<think>Private</think><final>Answer</final>")], true),
+            ([.init(type: "text", text: "<think>Private"), .init(type: "text", text: "Still hidden</think>")], false),
+            ([.init(type: "text", text: "<think>Private</think>"), .init(type: "text", text: "Answer")], true),
+            ([.init(type: "text", text: "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nPrivate")], false),
+        ]
+        for (content, expected) in cases {
+            let message = OpenClawChatMessage(role: "assistant", content: content, timestamp: nil)
+            XCTAssertEqual(message.hasWorkReplyContent, expected)
+            XCTAssertEqual(message.hasWorkReplyContent, ChatMessageVisibleText.hasVisibleText(in: message))
+        }
+
+        let failed = OpenClawChatMessage(
+            role: "assistant",
+            content: [],
+            timestamp: nil,
+            stopReason: "error",
+            errorMessage: "Synthetic failure")
+        XCTAssertTrue(failed.hasWorkReplyContent)
+        XCTAssertEqual(ChatMessageVisibleText.visibleText(in: failed), "Synthetic failure")
+    }
+
+    private typealias Projection = ChatTranscriptPresentation
+    private lazy var history = Projection.History()
+
+    private func model() -> OpenClawChatViewModel {
+        OpenClawChatViewModel(sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+    }
+
+    private func inputs(
+        _ model: OpenClawChatViewModel,
+        options: OpenClawChatDisplayOptions = .assistantTrace,
+        search: Bool = false,
+        collapse: Bool = true) -> Projection.Inputs
+    {
+        let visibleTail = model.liveAssistantTextShape.map {
+            AssistantTextParser.hasVisibleContent(in: $0, includeThinking: options.contains(.reasoning))
+        } ?? false
+        return Projection.Inputs(
+            model.transcriptMessages,
+            model: model,
+            displayOptions: options,
+            searchActive: search,
+            collapsesWork: collapse,
+            streamingTextRunID: visibleTail ? model.streamingAssistantRunID : nil)
+    }
+
+    /// Project from scratch and through the same reader. Inspection and footers can change even
+    /// when the same row IDs remain on screen.
+    private func checked(
+        _ inputs: Projection.Inputs, file: StaticString = #filePath, line: UInt = #line) -> Projection
+    {
+        let fresh = inputs.project()
+        let actual = self.history.project(inputs)
+        XCTAssertEqual(actual.rows, fresh.rows, file: file, line: line)
+        XCTAssertEqual(actual.inspectionRows, fresh.inspectionRows, file: file, line: line)
+        XCTAssertEqual(actual.metadata, fresh.metadata, file: file, line: line)
+        XCTAssertEqual(actual.repeats, fresh.repeats, file: file, line: line)
+        XCTAssertEqual(actual.narratedStretch?.run, fresh.narratedStretch?.run, file: file, line: line)
+        XCTAssertEqual(actual.narratedStretch?.messages, fresh.narratedStretch?.messages, file: file, line: line)
+        return actual
+    }
+
+    func testStreamingWordsStayInTailUntilToolSealsNarration() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let user = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Check the map")], timestamp: 1, transcriptRunID: "route")
+        model.replaceMessages([user])
+        model.handleTransportEvent(.chat(.init(
+            runId: "route", sessionKey: "main", state: "delta", message: nil, errorMessage: nil)))
+        func words(_ text: String, _ seq: Int) {
+            model.handleTransportEvent(.agent(.init(runId: "route", seq: seq, stream: "assistant", ts: seq, data: [
+                "itemId": .init("cli-assistant:route"), "text": .init(text),
+            ])))
+            model.flushPendingStreamingAssistantDisplay()
+        }
+        words("Opening", 2)
+        let first = self.inputs(model)
+        XCTAssertEqual(self.checked(first).rows.map(\.id), [user.id])
+        words("Opening the map", 3)
+        XCTAssertEqual(model.displayedStreamingAssistantText, "Opening the map")
+        let grown = self.inputs(model)
+        XCTAssertEqual(grown, first, "More words in the same tail are not new historical input")
+        XCTAssertEqual(self.checked(grown).inspectionRows.map(\.id), [user.id])
+
+        model.handleTransportEvent(.agent(.init(runId: "route", seq: 4, stream: "tool", ts: 4, data: [
+            "phase": .init("start"), "name": .init("read"), "toolCallId": .init("map"),
+        ])))
+        let sealed = self.checked(self.inputs(model))
+        let callID = try XCTUnwrap(model.toolActivities.first?.presentationID)
+        XCTAssertEqual(
+            sealed.inspectionRows.compactMap(\.workMessage).map { ChatMessageVisibleText.visibleText(in: $0) },
+            ["Check the map", "Opening the map", ""])
+        XCTAssertEqual(sealed.inspectionRows.last?.id, callID)
+        XCTAssertEqual(sealed.narratedStretch?.messages, [callID])
+        words("Opening the map\n\nThe route", 5)
+        let running = self.inputs(model)
+        XCTAssertEqual(model.displayedStreamingAssistantText, "The route")
+        XCTAssertFalse(self.checked(running).rows.contains { $0.id == callID })
+        model.handleTransportEvent(.agent(.init(runId: "route", seq: 6, stream: "tool", ts: 6, data: [
+            "phase": .init("result"), "name": .init("read"), "toolCallId": .init("map"), "result": .init("Found it"),
+        ])))
+        let completed = self.checked(self.inputs(model))
+        XCTAssertNil(completed.narratedStretch)
+        XCTAssertEqual(completed.rows.map(\.id), sealed.inspectionRows.map(\.id), "The completed call keeps its place")
+        model.handleTransportEvent(.chat(.init(
+            runId: "route",
+            sessionKey: "main",
+            state: "final",
+            message: .init(["role": "assistant", "content": "The route is ready."]),
+            errorMessage: nil)))
+        let settled = self.checked(self.inputs(model))
+        let answer = try XCTUnwrap(settled.rows.last?.workMessage)
+        XCTAssertEqual(ChatMessageVisibleText.visibleText(in: answer), "The route is ready.")
+        XCTAssertTrue(answer.hasWorkReplyContent)
+        XCTAssertEqual(answer.workRunID, "route")
+    }
+
+    func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "nested-tool-stretches", withExtension: "json"))
+        let wire = try JSONDecoder().decode([AnyCodable].self, from: Data(contentsOf: url))
+        let model = self.model()
+        defer { model.detachTransport() }
+        model.replaceMessages(await OpenClawChatViewModel.decodeMessages(wire))
+        model.adoptRun(runId: "sample-run", bufferedText: "Writing the summary.")
+        XCTAssertEqual(model.streamingAssistantRunID, "sample-run")
+        XCTAssertFalse(model.toolActivities.contains { !$0.isComplete })
+
+        let transcript = self.checked(self.inputs(model))
+        let groups = transcript.rows.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+            guard case let .completedWork(work) = row, work.isActivityRun else { return nil }
+            return work
+        }
+        let steps = groups.map { transcript.toolItems(in: $0.messages, live: model.toolActivities) }
+        XCTAssertEqual(steps.map { $0.map(\.id) }, [
+            ["batch-a", "command-a", "file-1", "file-2", "file-3", "file-4", "chat-1", "chat-2", "chat-3",
+             "search-1", "search-2", "search-3"],
+            ["batch-b", "batch-c", "command-b"],
+            ["batch-d", "lookup-1", "lookup-2", "command-c"],
+        ])
+        XCTAssertEqual(steps.flatMap { $0 }.filter(\.isError).map(\.id), ["batch-b"])
+        XCTAssertEqual(transcript.rows.map { row in
+            row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
+        }, [
+            "Check the sample files.", "[activity]", "The file checks are finished. I’ll check the index.",
+            "[activity]", "The index is ready. I’ll review the two records.", "[activity]",
+            "The records are ready. I’ll write the summary.",
+        ])
+    }
+
+    func testLiveRunTransitionsReusePreparedHistoryUntilMessagesChange() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let input = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Route?")], timestamp: 1)
+        var answer = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Take the river trail.")], timestamp: 2)
+        model.replaceMessages([input, answer])
+        let idle = self.checked(self.inputs(model))
+        XCTAssertNotNil(idle.metadata[answer.id])
+
+        model.adoptRun(runId: "next", bufferedText: "First words")
+        let active = self.checked(self.inputs(model))
+        XCTAssertNil(active.metadata[answer.id], "A live, unbound reply changes trailing footer rules")
+        model.adoptRun(runId: "next", bufferedText: "First words grow")
+        model.flushPendingStreamingAssistantDisplay()
+        let grown = self.checked(self.inputs(model))
+        model.clearPendingRun("next")
+        model.clearStreamingActivity()
+        let settled = self.checked(self.inputs(model))
+        XCTAssertEqual(settled.metadata, idle.metadata)
+
+        answer.content[0].text = "Take the hill trail."
+        model.replaceMessages([input, answer])
+        let edited = self.checked(self.inputs(model))
+        XCTAssertEqual(edited.inspectionRows.last?.workMessage?.rawText, "Take the hill trail.")
+
+        // The unfiltered inspection array is the prepared history itself. Keeping every result alive
+        // distinguishes reuse from rebuilding an equal array for each new presentation state.
+        idle.inspectionRows.withUnsafeBufferPointer { first in
+            for projection in [active, grown, settled] {
+                projection.inspectionRows.withUnsafeBufferPointer { next in
+                    XCTAssertEqual(first.baseAddress, next.baseAddress)
+                }
+            }
+            edited.inspectionRows.withUnsafeBufferPointer { next in
+                XCTAssertNotEqual(first.baseAddress, next.baseAddress)
+            }
+        }
+    }
+
+    func testTerminalPrefixMatchesFreshProjectionWithLateRunsAndSameIDEdits() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func message(_ role: String, _ text: String, _ run: String?, _ time: Double) -> OpenClawChatMessage {
+            .init(role: role, content: [.init(type: "text", text: text)], timestamp: time, transcriptRunID: run)
+        }
+        let input = message("user", "Earlier", "old", 1)
+        var prior = message("assistant", "Completed", "old", 2)
+        let user = message("user", "Current", "new", 3)
+        var rows = [input, prior, user]
+        model.replaceMessages(rows)
+        _ = self.checked(self.inputs(model))
+        model.adoptRun(runId: "new", bufferedText: "Opening")
+        _ = self.checked(self.inputs(model))
+        rows.append(message("assistant", "Finished", "new", 4))
+        model.replaceMessages(rows)
+        model.clearPendingRun("new")
+        model.clearStreamingActivity()
+        let complete = self.checked(self.inputs(model))
+        XCTAssertEqual(complete.rows.map(\.id), rows.map(\.id))
+        prior.content[0].text = "Corrected old answer"
+        rows[1] = prior
+        model.replaceMessages(rows)
+        _ = self.checked(self.inputs(model))
+        rows.append(message("assistant", "Arrived late", "old", 5))
+        model.replaceMessages(rows)
+        _ = self.checked(self.inputs(model))
+    }
+
+    func testTerminalCellProjectionMatchesFullGroupingIncludingLateRunsAndCorrections() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func row(_ role: String, run: String?, text: String) -> ChatTranscriptRow {
+            .message(.init(role: role, content: [.init(type: "text", text: text)], timestamp: 1, transcriptRunID: run))
+        }
+        func check(_ history: ChatAssistantListCell.History, _ rows: [ChatTranscriptRow], _ run: String?, live: Bool) {
+            let expected = ChatAssistantListCell.cells(ChatAssistantRunGroup.build(
+                rows, liveRunID: run, hasLiveContent: live, searchActive: false)[...])
+            let actual = history.project(rows: rows, model: model, liveRunID: run, hasLive: live, search: false)
+            XCTAssertEqual(actual.map(\.id), expected.map(\.id))
+            XCTAssertEqual(actual.map(\.group.id), expected.map(\.group.id))
+            XCTAssertEqual(actual.map(\.group.answerID), expected.map(\.group.answerID))
+            XCTAssertEqual(actual.map(\.joinsAbove), expected.map(\.joinsAbove))
+            XCTAssertEqual(actual.map(\.joinsBelow), expected.map(\.joinsBelow))
+            XCTAssertEqual(actual.map { $0.group.parts.map(\.id) }, expected.map { $0.group.parts.map(\.id) })
+            XCTAssertEqual(actual.compactMap { $0.part?.id }, expected.compactMap { $0.part?.id })
+            for (a, b) in zip(actual, expected) {
+                if case let .row(r)? = a.part, case let .row(s)? = b.part { XCTAssertEqual(r, s) }
+            }
+        }
+        let prefix = [row("user", run: "old", text: "Old"), row("assistant", run: "old", text: "Done")]
+        for owner in ["run", nil] as [String?] {
+            let before = prefix + [row("user", run: owner, text: "Current"), row("assistant", run: owner, text: "Step")]
+            let history = ChatAssistantListCell.History()
+            check(history, before, "run", live: true)
+            check(history, before + [row("assistant", run: "run", text: "Finished")], nil, live: false)
+            check(history, before, "run", live: true)
+            check(history, before + [row("assistant", run: "old", text: "Late")], nil, live: false)
+            check(history, before, "run", live: true)
+            var corrected = before
+            if case var .message(message) = corrected[1] {
+                message.content[0].text = "Updated"
+                corrected[1] = .message(message)
+            }
+            check(history, corrected, nil, live: false)
+        }
+    }
+
+    func testToolUpdatesReuseClosedReceiptsUntilHistoryChangesOutsideTheTurn() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        var messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Earlier task","timestamp":1},
+          {"role":"assistant","content":[{"type":"toolCall","id":"old-call","name":"read"}],"timestamp":2},
+          {"role":"toolResult","toolCallId":"old-call","content":"First receipt","timestamp":3},
+          {"role":"assistant","content":"Earlier answer","timestamp":4},
+          {"role":"user","content":"Current task","timestamp":5,"__openclaw":{"runId":"current"}}
+        ]
+        """#.utf8))
+        let oldCall = messages[1].id
+        func receipt(_ projection: Projection) throws -> [OpenClawChatMessageContent] {
+            try XCTUnwrap(projection.inspectionRows.first { $0.id == oldCall }?.workMessage).content
+        }
+        model.replaceMessages(messages)
+        model.adoptRun(runId: "current", bufferedText: "")
+        let before = try receipt(self.checked(self.inputs(model)))
+        XCTAssertEqual(before.last?.text, "First receipt")
+        model.handleTransportEvent(.agent(.init(runId: "current", seq: 1, stream: "tool", ts: 6, data: [
+            "phase": .init("start"), "name": .init("read"), "toolCallId": .init("active-call"),
+        ])))
+        let during = try receipt(self.checked(self.inputs(model)))
+        // Joining the old call and its result allocates a new content buffer. Compare two live
+        // buffers so equality alone cannot pass while every tool event repeats the join.
+        before.withUnsafeBufferPointer { a in
+            during.withUnsafeBufferPointer { b in XCTAssertEqual(a.baseAddress, b.baseAddress) }
+        }
+        messages[2].content[0].text = "Corrected receipt"
+        model.replaceMessages(messages)
+        XCTAssertEqual(try receipt(self.checked(self.inputs(model))).last?.text, "Corrected receipt")
+        messages.remove(at: 2)
+        model.replaceMessages(messages)
+        XCTAssertEqual(try receipt(self.checked(self.inputs(model))).count, 1)
+        let page = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Earlier page")], timestamp: 0)
+        messages.insert(page, at: 0)
+        model.replaceMessages(messages)
+        XCTAssertEqual(self.checked(self.inputs(model)).inspectionRows.first?.id, page.id)
+        let blocks: [OpenClawChatMessageContent] = [
+            .init(type: "text", text: "Starting"), .init(type: "toolCall", id: "active-call", name: "read"),
+            .init(type: "text", text: "Read it"),
+        ]
+        let split = OpenClawChatMessage(role: "assistant", content: blocks, timestamp: 7, transcriptRunID: "current")
+        messages.append(split)
+        model.replaceMessages(messages)
+        let parts = try XCTUnwrap(self.checked(self.inputs(model)).inspectionRows.last?.workMessage)
+            .workPresentationParts
+        XCTAssertEqual(parts.compactMap(\.presentationBlockIndex), [0, 1, 2])
+        model.handleTransportEvent(.chat(.init(
+            runId: "current",
+            sessionKey: "main",
+            state: "final",
+            message: .init(["role": "assistant", "content": "Task finished."]),
+            errorMessage: nil)))
+        XCTAssertEqual(self.checked(self.inputs(model)).rows.last?.workMessage?.rawText, "Task finished.")
+    }
+
+    func testDisplayFiltersSearchAndCollapsePreserveReceiptOrder() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        var messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Find a route","timestamp":1,"__openclaw":{"runId":"route"}},
+          {"role":"assistant","provider":"openai","model":"map-model","timestamp":2,"__openclaw":{"runId":"route"},
+           "content":[{"type":"thinking","thinking":"Compare trails"}]},
+          {"role":"assistant","provider":"openai","model":"map-model","timestamp":3,"__openclaw":{"runId":"route"},
+           "content":[{"type":"toolCall","id":"map","name":"read"}]},
+          {"role":"toolResult","toolCallId":"map","toolName":"read","content":"River trail","timestamp":4},
+          {"role":"assistant","provider":"openai","model":"map-model","timestamp":5,"__openclaw":{"runId":"route"},
+           "phase":"final_answer","content":"Take the river trail."}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        let ids = messages.map(\.id)
+        let folded = self.checked(self.inputs(model))
+        guard case let .completedWork(work)? = folded.rows.dropFirst().first else {
+            return XCTFail("Expected one disclosure between the input and answer")
+        }
+        XCTAssertEqual(folded.rows.map(\.id), [ids[0], work.id, ids[4]])
+        XCTAssertEqual(work.messages.map(\.id), [ids[1], ids[2]])
+        XCTAssertEqual(folded.toolItems(in: work.messages, live: []).map(\.resultText), ["River trail"])
+        XCTAssertEqual(folded.metadata[ids[4]]?.model, "map-model")
+        let groups = ChatAssistantRunGroup.build(
+            folded.rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
+        XCTAssertEqual(groups.map(\.id), [.row(ids[0]), .run("route", ids[0], 0)])
+        XCTAssertEqual(groups.last?.answerID, ids[4])
+        let filters: [(OpenClawChatDisplayOptions, [UUID])] = [
+            ([], [ids[0], ids[4]]), (.reasoning, [ids[0], ids[1], ids[4]]),
+            (.toolActivity, [ids[0], ids[2], ids[4]]), (.assistantTrace, [ids[0], ids[1], ids[2], ids[4]]),
+        ]
+        for (options, expected) in filters {
+            let flat = self.checked(self.inputs(model, options: options, collapse: false))
+            XCTAssertEqual(flat.rows.map(\.id), expected)
+        }
+        _ = self.checked(self.inputs(model)) // Search alone opens the same folded work.
+        let searching = self.checked(self.inputs(model, search: true))
+        XCTAssertEqual(searching.rows.map(\.id), [ids[0], ids[1], ids[2], ids[4]])
+        XCTAssertEqual(searching.rows.compactMap(\.workMessage).map(\.hasWorkReplyContent), [false, false, false, true])
+        messages[3].content[0].text = "Hill trail"
+        model.replaceMessages(messages)
+        let corrected = self.checked(self.inputs(model, search: true))
+        XCTAssertEqual(corrected.rows.map(\.id), searching.rows.map(\.id))
+        XCTAssertEqual(corrected.toolItems(for: "route", live: []).map(\.resultText), ["Hill trail"])
+    }
+
+    func testSameIDHistoryEditsAndCancellationReplaceMiddleRowAndFooter() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let input = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Route?")], timestamp: 1)
+        var answer = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Use trail A.")], timestamp: 2, model: "map-a")
+        let queued = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next?")], timestamp: 3)
+        model.replaceMessages([input, answer, queued])
+        let before = self.checked(self.inputs(model))
+        XCTAssertEqual(before.rows.map(\.id), [input.id, answer.id, queued.id])
+        answer.content[0].text = "Use trail B."
+        answer.model = "map-b"
+        model.replaceMessages([input, answer, queued])
+        let edited = self.checked(self.inputs(model))
+        let row = try XCTUnwrap(edited.rows.first { $0.id == answer.id }?.workMessage)
+        XCTAssertEqual(ChatMessageVisibleText.visibleText(in: row), "Use trail B.")
+        XCTAssertEqual(edited.metadata[answer.id]?.model, "map-b")
+        model.removeCanceledOutboxMessage(queued.id)
+        let deleted = self.checked(self.inputs(model))
+        XCTAssertEqual(deleted.rows.map(\.id), [input.id, answer.id])
+        XCTAssertNil(deleted.metadata[queued.id])
+    }
+
+    func testIdenticalHistoryIsScopedToModelSessionTargetAndSessionID() {
+        let a = self.model()
+        let b = self.model()
+        defer {
+            a.detachTransport()
+            b.detachTransport()
+        }
+        let message = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Saved route")], timestamp: 1)
+        a.replaceMessages([message])
+        b.replaceMessages([message])
+        let first = self.inputs(a)
+        let otherModel = self.inputs(b)
+        XCTAssertNotEqual(otherModel, first, "Both readers route to main and contain the same row")
+        b.sessionId = "second-transcript"
+        let otherID = self.inputs(b)
+        XCTAssertNotEqual(otherID, otherModel)
+        b.syncActiveAgentId("cartographer")
+        // Replay the same data and session ID under main's new agent, leaving only routing different.
+        b.replaceMessages([message])
+        b.sessionId = "second-transcript"
+        let otherTarget = self.inputs(b)
+        XCTAssertEqual(a.sessionKey, b.sessionKey)
+        XCTAssertNotEqual(a.currentSessionTarget, b.currentSessionTarget)
+        XCTAssertNotEqual(otherTarget, otherID)
+        for inputs in [first, otherModel, otherID, otherTarget, first] {
+            XCTAssertEqual(self.checked(inputs).rows.map(\.id), [message.id])
+        }
+    }
+}

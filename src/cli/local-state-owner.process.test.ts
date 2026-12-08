@@ -12,11 +12,8 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { git } from "../agents/worktrees/git-fixture.test-support.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
-import {
-  IDLE_GC_MS,
-  managedWorktrees,
-  ManagedWorktreeService,
-} from "../agents/worktrees/service.js";
+import { IDLE_GC_MS } from "../agents/worktrees/retention.js";
+import { managedWorktrees, ManagedWorktreeService } from "../agents/worktrees/service.js";
 import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
@@ -442,11 +439,14 @@ describe("same-root local mutation routing", () => {
       now: Date.now() - IDLE_GC_MS - 3_600_001,
       ownerKind: "workboard",
     });
-    await fs.rename(brokenRepo, `${brokenRepo}-away`);
+    // A missing root is deferred. Keep the root present so Git inventory fails.
+    const gitDir = path.join(brokenRepo, ".git");
+    const unavailableGitDir = path.join(brokenRepo, ".git-away");
+    await fs.rename(gitDir, unavailableGitDir);
     return {
       args: ["worktrees", "gc", "--json"],
       cleanup: async () => {
-        await fs.rename(`${brokenRepo}-away`, brokenRepo);
+        await fs.rename(unavailableGitDir, gitDir);
         await updateRegistryWorktree(env, broken.id, { lastActiveAt: Date.now() });
       },
       verify: async (mutated: boolean, payload?: Record<string, unknown>) => {
@@ -529,7 +529,6 @@ describe("same-root local mutation routing", () => {
   );
 
   it.each([
-    "mcp logout synthetic-server",
     "models auth logout synthetic:manual --yes",
     "sandbox recreate --all --force",
     "migrate apply synthetic-missing-provider --yes --no-backup --force --json",

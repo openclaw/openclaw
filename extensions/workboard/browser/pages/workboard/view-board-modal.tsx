@@ -1,18 +1,14 @@
 /** @jsxImportSource @solidjs/web */
 import {
   normalizeWorkboardSessionsBoardSpec,
-  WORKBOARD_EMPTY_COLUMN_MODES,
-  WORKBOARD_STATUSES,
-  type WorkboardCardsBoardColumns,
-  type WorkboardEmptyColumnMode,
   type WorkboardSessionsBoardSpec,
-  type WorkboardStatus,
 } from "@openclaw/workboard-contract";
 import {
   action,
   createMemo,
   createOptimistic,
   createSignal,
+  Show,
   Errored,
   For,
   Loading,
@@ -23,17 +19,30 @@ import { AppearancePicker, Dialog } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { WorkboardErrorToast, WorkboardToast } from "../../components/toast.tsx";
 import { WorkboardBoardGlyph } from "../../components/workboard-board-glyph.tsx";
+import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { formatStatusLabel } from "../../lib/workboard/board-presentation.ts";
+import { listen } from "../../lib/listener.ts";
 import type { WorkboardBoardMetadata, WorkboardBoardSummary } from "../../lib/workboard/types.ts";
+import { boardAutomationLabel } from "./view-automation.tsx";
+import {
+  CardsColumnsEditor,
+  columnsInput,
+  columnsSummary,
+  createColumnsDraft,
+  type CardsColumnsDraft,
+} from "./view-board-cards-columns.tsx";
+import { ColumnEditor } from "./view-board-column-editor.tsx";
+import type { BoardAutomationState } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
-
-/** Every status in display order; unchecked rows become the board's Other statuses. */
-type CardsColumnsDraft = {
-  rows: { status: WorkboardStatus; visible: boolean; label: string }[];
-  emptyColumnMode: WorkboardEmptyColumnMode | "";
-};
+import {
+  SessionsScopeEditor,
+  hasSessionsScopeFilters,
+  editedScopeFields,
+  sessionsScopeForSave,
+  type SessionsBoardScope,
+  type SessionsScopeChoice,
+} from "./view-sessions-scope.tsx";
 
 export type BoardDraft = {
   id: string;
@@ -42,7 +51,13 @@ export type BoardDraft = {
   color: string;
   kind: "cards" | "sessions";
   create?: boolean;
+  unlinkAutomation?: boolean;
   sessions?: WorkboardSessionsBoardSpec;
+  /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
+  scope?: SessionsBoardScope;
+  /** Opens the board's filters, which otherwise start collapsed under Advanced. */
+  openScope?: boolean;
+  /** A Cards board's column presentation; unused for Sessions boards. */
   columns: CardsColumnsDraft;
 };
 const originals = new WeakMap<
@@ -50,48 +65,41 @@ const originals = new WeakMap<
   Pick<BoardDraft, "name" | "icon" | "color" | "sessions"> & { columns: string }
 >();
 
-function createColumnsDraft(columns?: WorkboardCardsBoardColumns): CardsColumnsDraft {
-  const visible = columns?.visible ?? WORKBOARD_STATUSES;
-  return {
-    rows: [...visible, ...WORKBOARD_STATUSES.filter((status) => !visible.includes(status))].map(
-      (status) => ({
-        status,
-        visible: visible.includes(status),
-        label: columns?.labels?.[status] ?? "",
-      }),
-    ),
-    // "show" is the default, which the editor represents as no explicit choice.
-    emptyColumnMode: columns?.emptyColumnMode === "show" ? "" : (columns?.emptyColumnMode ?? ""),
-  };
+const SCOPE_OPTIONS = [
+  ["includeSubagents", "subagents"],
+  ["includeHome", "home"],
+  ["includeAutomation", "automation"],
+  ["includeArchived", "archived"],
+] as const;
+type ScopeOption = (typeof SCOPE_OPTIONS)[number][0];
+
+function scopeIncludes(scope: SessionsBoardScope | undefined, option: ScopeOption): boolean {
+  // Subagents stay on a board unless its scope opts out; the other sessions opt in.
+  return option === "includeSubagents"
+    ? scope?.includeSubagents !== false
+    : scope?.[option] === true;
 }
 
-/** The upsert value for a columns draft; null when it matches the default presentation. */
-function columnsInput(draft: CardsColumnsDraft): WorkboardCardsBoardColumns | null {
-  const visible = draft.rows.filter((row) => row.visible).map((row) => row.status);
-  const labels = Object.fromEntries(
-    draft.rows.flatMap((row) => (row.label.trim() ? [[row.status, row.label.trim()]] : [])),
+function sessionColumnsKey(spec: WorkboardSessionsBoardSpec): string {
+  // The fallback selection treats an omitted flag and an explicit false alike.
+  return JSON.stringify(
+    spec.columns.map((column) => ({ ...column, fallback: column.fallback ?? false })),
   );
-  const isDefault =
-    visible.length === WORKBOARD_STATUSES.length &&
-    visible.every((status, index) => status === WORKBOARD_STATUSES[index]) &&
-    Object.keys(labels).length === 0 &&
-    !draft.emptyColumnMode;
-  return isDefault
-    ? null
-    : {
-        visible,
-        ...(Object.keys(labels).length ? { labels } : {}),
-        ...(draft.emptyColumnMode ? { emptyColumnMode: draft.emptyColumnMode } : {}),
-      };
 }
 
-export function createBoardDraft(board: WorkboardBoardSummary): BoardDraft {
+export function createBoardDraft(board: WorkboardBoardSummary, openScope = false): BoardDraft {
   const fields = { name: board.name ?? board.id, icon: board.icon ?? "", color: board.color ?? "" };
   const draft: BoardDraft = {
     id: board.id,
     ...fields,
     kind: board.kind ?? "cards",
-    ...(board.sessions ? { sessions: structuredClone(board.sessions) } : {}),
+    ...(board.sessions
+      ? {
+          sessions: structuredClone(board.sessions),
+          scope: structuredClone(board.sessions.scope ?? {}),
+          ...(openScope ? { openScope } : {}),
+        }
+      : {}),
     columns: createColumnsDraft(board.columns),
   };
   originals.set(draft, {
@@ -110,6 +118,7 @@ export function createNewBoardDraft(): BoardDraft {
     color: "",
     kind: "cards",
     create: true,
+    scope: {},
     columns: createColumnsDraft(),
   };
   originals.set(draft, { name: "", icon: "", color: "", columns: JSON.stringify(null) });
@@ -119,14 +128,22 @@ export function createNewBoardDraft(): BoardDraft {
 export function BoardModal(props: {
   revision?: number;
   draft: BoardDraft;
+  automation?: BoardAutomationState;
   pageError?: string | null;
   toastOwner: object;
   client: GatewayBrowserClient | null;
+  /** Session choices for a Sessions board's picked-session filter. */
+  sessions: readonly SessionsScopeChoice[];
   readonly canWrite: boolean;
   onSaved: (board: WorkboardBoardMetadata) => void;
   onCancel: () => void;
   onChange: () => void;
 }) {
+  const phoneLayout = window.matchMedia(
+    "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
+  );
+  const [phone, setPhone] = createSignal(phoneLayout.matches);
+  onSettled(() => listen(phoneLayout, "change", () => setPhone(phoneLayout.matches)));
   const initialActiveElement = document.activeElement;
   const initialReturnFocusTarget =
     initialActiveElement instanceof HTMLElement && initialActiveElement !== document.body
@@ -148,10 +165,56 @@ export function BoardModal(props: {
   onSettled(() => () => {
     disposed = true;
   });
+  const [detail, setDetail] = createSignal<
+    "appearance" | "cardsColumns" | { columnId: string; invalid?: boolean }
+  >();
+  let origin: HTMLButtonElement | undefined;
+  let backButton: HTMLButtonElement | undefined;
+  let addButton: HTMLButtonElement | undefined;
+  const columns = () => draft().sessions?.columns ?? [];
+  const rows = () =>
+    columns().map(({ id, label, description, color }) => ({ id, label, description, color }));
+  const selected = () => {
+    const view = detail();
+    return view && typeof view !== "string"
+      ? columns().find((c) => c.id === view.columnId)
+      : undefined;
+  };
+  const openDetail = (
+    view: NonNullable<ReturnType<typeof detail>>,
+    trigger?: HTMLButtonElement,
+  ) => {
+    origin = trigger;
+    setDetail(view);
+    queueMicrotask(() => backButton?.focus());
+  };
+  const back = () => {
+    setDetail(undefined);
+    queueMicrotask(() => (origin?.isConnected ? origin : addButton)?.focus());
+  };
+  const showRequired = () => {
+    const view = detail();
+    return typeof view === "object" && Boolean(view.invalid);
+  };
+  const heading = () =>
+    t(
+      detail() === "appearance"
+        ? "workboard.boardAppearance"
+        : detail() === "cardsColumns"
+          ? "workboard.boardColumns.title"
+          : detail()
+            ? "workboard.sessionsBoard.editColumn"
+            : draft().create
+              ? "workboard.newBoard"
+              : "workboard.editBoard",
+    );
+  const fallbackValue = liveInputValue(() => columns().find((c) => c.fallback)?.id ?? "");
   const nameValue = liveInputValue(() => draft().name);
+  const isCardsBoard = () => draft().kind === "cards";
+  // A Cards board needs at least one shown column; everything else can go to Other statuses.
   const canSubmit = () =>
     Boolean(draft().name.trim()) &&
-    (draft().kind !== "cards" || draft().columns.rows.some((row) => row.visible));
+    (!isCardsBoard() || draft().columns.rows.some((row) => row.visible));
   const persist = async (initialDraft: BoardDraft, client: GatewayBrowserClient) => {
     busy = true;
     const isCurrent = () => !disposed && props.client === client;
@@ -160,11 +223,43 @@ export function BoardModal(props: {
         ? normalizeWorkboardSessionsBoardSpec(initialDraft.sessions)
         : undefined;
       const input: Record<string, unknown> = { id: initialDraft.id };
+      if (initialDraft.unlinkAutomation) {
+        input.automationJobId = null;
+      }
+      const scope =
+        initialDraft.kind === "sessions" && initialDraft.scope
+          ? sessionsScopeForSave(initialDraft.scope)
+          : undefined;
       if (initialDraft.create && initialDraft.kind === "sessions") {
         input.kind = "sessions";
+        if (hasSessionsScopeFilters(scope)) {
+          input.scope = scope;
+        }
       }
       const clearAppearance: string[] = [];
       const original = originals.get(initialDraft);
+      const opening = original?.sessions
+        ? normalizeWorkboardSessionsBoardSpec(original.sessions)
+        : undefined;
+      const changedColumns =
+        sessions && (!opening || sessionColumnsKey(sessions) !== sessionColumnsKey(opening))
+          ? sessions.columns
+          : undefined;
+      const scopeChanges =
+        !initialDraft.create && scope
+          ? {
+              ...editedScopeFields(opening?.scope, scope),
+              ...Object.fromEntries(
+                SCOPE_OPTIONS.map(([option]) => option)
+                  .filter(
+                    (option) =>
+                      scopeIncludes(scope, option) !== scopeIncludes(opening?.scope, option),
+                  )
+                  .map((option) => [option, scopeIncludes(scope, option)]),
+              ),
+            }
+          : {};
+      const hasScopeChanges = Object.keys(scopeChanges).length > 0;
       for (const field of ["name", "icon", "color"] as const) {
         const value = initialDraft[field].trim();
         if (value !== original?.[field]) {
@@ -178,9 +273,10 @@ export function BoardModal(props: {
       if (clearAppearance.length > 0) {
         input.clearAppearance = clearAppearance;
       }
-      const columns = columnsInput(initialDraft.columns);
-      if (initialDraft.kind === "cards" && JSON.stringify(columns) !== original?.columns) {
-        input.columns = columns;
+      // Only a changed presentation is sent, so saving other fields never writes columns.
+      const cardsColumns = columnsInput(initialDraft.columns);
+      if (initialDraft.kind === "cards" && JSON.stringify(cardsColumns) !== original?.columns) {
+        input.columns = cardsColumns;
       }
       const { board } = await client.request<{ board: WorkboardBoardMetadata }>(
         "workboard.boards.upsert",
@@ -189,17 +285,16 @@ export function BoardModal(props: {
       if (!isCurrent()) {
         return;
       }
-      if (
-        sessions &&
-        JSON.stringify(initialDraft.sessions?.columns) !==
-          JSON.stringify(original?.sessions?.columns)
-      ) {
+      if (changedColumns || hasScopeChanges) {
         if (!props.canWrite) {
           throw new Error(t("workboard.sessionsBoard.writeUnavailable"));
         }
         await client.request("workboard.sessionsBoard.update", {
           boardId: initialDraft.id,
-          patch: { columns: sessions.columns },
+          patch: {
+            ...(changedColumns ? { columns: changedColumns } : {}),
+            ...(hasScopeChanges ? { scopeChanges } : {}),
+          },
         });
       }
       if (isCurrent()) {
@@ -217,6 +312,11 @@ export function BoardModal(props: {
     if (!props.client || !props.canWrite || busy || !canSubmit()) {
       return;
     }
+    const invalid = columns().find((c) => !c.label.trim() || !c.description.trim());
+    if (invalid) {
+      openDetail({ columnId: invalid.id, invalid: true }, addButton);
+      return;
+    }
     const pending = persist(draft(), props.client);
     // A disconnected or disposed view must still consume its admitted write.
     void pending.catch(() => undefined);
@@ -230,11 +330,16 @@ export function BoardModal(props: {
   return (
     <Dialog
       {...{
-        label: t(draft().create ? "workboard.newBoard" : "workboard.editBoard"),
+        label: heading(),
+        className: phone() ? "workboard-board-modal oc-mobile-panel" : "workboard-board-modal",
         returnFocusTarget: initialReturnFocusTarget,
-        style: `--openclaw-modal-width: ${draft().sessions ? "640px" : draft().kind === "cards" ? "480px" : "420px"}; --openclaw-modal-backdrop-filter: blur(1px);`,
+        style: `--openclaw-modal-width: ${draft().sessions ? "640px" : detail() === "cardsColumns" ? "520px" : "420px"}; --openclaw-modal-backdrop-filter: blur(1px);`,
         onCancel: () => {
           if (busy) {
+            return false;
+          }
+          if (detail()) {
+            back();
             return false;
           }
           props.onCancel();
@@ -244,59 +349,85 @@ export function BoardModal(props: {
     >
       <>
         <form
-          class="workboard-draft workboard-board-draft"
+          class="workboard-draft workboard-board-draft oc-dialog"
           onSubmit={(event: SubmitEvent) => {
             event.preventDefault();
-            void save();
+            if (detail()) {
+              back();
+            } else {
+              void save();
+            }
           }}
         >
-          <div class="workboard-modal__header">
-            <h2>{t(draft().create ? "workboard.newBoard" : "workboard.editBoard")}</h2>
-            <button
-              class="btn btn--icon workboard-modal__close"
-              type="button"
-              aria-label={t("common.close")}
-              disabled={saving()}
-              onClick={() => props.onCancel()}
-            >
-              {icons.x}
-            </button>
-          </div>
-          {draft().create ? (
-            <fieldset class="workboard-board-kind" disabled={saving() || !props.canWrite}>
-              <legend>{t("workboard.boardKind")}</legend>
-              <For each={["cards", "sessions"] as const} keyed={(kind) => kind}>
-                {(kind) => (
-                  <label>
-                    <input
-                      type="radio"
-                      name="board-kind"
-                      value={kind()}
-                      checked={draft().kind === kind()}
-                      onChange={() => {
-                        draft().kind = kind();
-                        props.onChange();
-                      }}
-                    />
-                    {t(
-                      kind() === "cards" ? "workboard.cardsBoard" : "workboard.sessionsBoard.kind",
-                    )}
-                  </label>
+          <div class={phone() ? "oc-mobile-panel__header" : "workboard-modal__header"}>
+            {(detail() || phone()) && (
+              <button
+                type="button"
+                ref={(el) => {
+                  backButton = el;
+                }}
+                class={
+                  phone() ? "oc-mobile-panel__circle" : "btn btn--icon workboard-board-draft__back"
+                }
+                aria-label={t(detail() ? "common.back" : "common.close")}
+                disabled={saving()}
+                onClick={() => (detail() ? back() : props.onCancel())}
+              >
+                {detail() ? (
+                  <span class="workboard-board-draft__back-glyph" aria-hidden="true">
+                    {icons.chevronRight}
+                  </span>
+                ) : (
+                  icons.x
                 )}
-              </For>
-            </fieldset>
-          ) : undefined}
-          <div class="workboard-board-draft__identity">
-            <div class="workboard-board-draft__preview">
-              <WorkboardBoardGlyph board={draft()} />
-            </div>
+              </button>
+            )}
+            <h2 class={phone() ? "oc-mobile-panel__title" : undefined}>{heading()}</h2>
+            {(phone() ? Boolean(detail()) : !detail()) && (
+              <button
+                class={phone() ? "oc-mobile-panel__circle" : "btn btn--icon workboard-modal__close"}
+                type="button"
+                aria-label={t("common.close")}
+                disabled={saving()}
+                onClick={() => props.onCancel()}
+              >
+                {icons.x}
+              </button>
+            )}
+          </div>
+          <div class="oc-dialog__body workboard-board-draft__body" hidden={Boolean(detail())}>
+            {draft().create ? (
+              <fieldset class="workboard-board-kind" disabled={saving() || !props.canWrite}>
+                <legend>{t("workboard.boardKind")}</legend>
+                <For each={["cards", "sessions"] as const} keyed={(kind) => kind}>
+                  {(kind) => (
+                    <label>
+                      <input
+                        type="radio"
+                        name="board-kind"
+                        value={kind()}
+                        checked={draft().kind === kind()}
+                        onChange={() => {
+                          draft().kind = kind();
+                          props.onChange();
+                        }}
+                      />
+                      {t(
+                        kind() === "cards"
+                          ? "workboard.cardsBoard"
+                          : "workboard.sessionsBoard.kind",
+                      )}
+                    </label>
+                  )}
+                </For>
+              </fieldset>
+            ) : undefined}
             <label class="workboard-board-draft__name">
               <span>{t("workboard.boardName")}</span>
               <input
                 class="settings-input"
-                autofocus
+                autofocus={draft().create}
                 required
-                maxlength="120"
                 ref={nameValue}
                 disabled={saving() || !props.canWrite}
                 onInput={(event) => {
@@ -305,403 +436,324 @@ export function BoardModal(props: {
                 }}
               />
             </label>
-          </div>
-          <section
-            class="workboard-board-draft__appearance"
-            aria-label={t("workboard.boardAppearance")}
-          >
-            <AppearancePicker
-              {...{
-                icon: draft().icon || null,
-                color: draft().color || null,
-                clearable: true,
-                onChange: ({ icon, color }) => {
-                  draft().icon = icon ?? "";
-                  draft().color = color ?? "";
-                  props.onChange();
-                },
-              }}
-              disabled={saving() || !props.canWrite}
-            />
-          </section>
-          {draft().kind === "cards" ? (
-            <CardsColumnsEditor
-              draft={draft()}
-              disabled={saving() || !props.canWrite}
-              onChange={props.onChange}
-              revision={props.revision}
-            />
-          ) : undefined}
-          {draft().sessions ? (
-            <SessionsEditor
-              draft={draft()}
-              canWrite={props.canWrite}
-              saving={saving()}
-              onChange={props.onChange}
-              revision={props.revision}
-            />
-          ) : undefined}
-          {draft().sessions ? (
-            <Loading
-              on={completion()}
-              fallback={
-                props.pageError && (
-                  <div class="workboard-sessions__warning" role="alert">
-                    {props.pageError}
-                  </div>
-                )
-              }
-            >
-              <Errored
-                fallback={(error) => (
-                  <div class="workboard-sessions__warning" role="alert">
-                    {formatUiError(error())}
-                  </div>
-                )}
+            <div class={phone() ? "oc-mobile-panel__group" : "settings-group"}>
+              <button
+                type="button"
+                class={phone() ? "oc-mobile-panel__row" : "settings-row settings-row--nav"}
+                onClick={(e) => openDetail("appearance", e.currentTarget)}
               >
-                {completed()}
-                {props.pageError && (
-                  <div class="workboard-sessions__warning" role="alert">
-                    {props.pageError}
-                  </div>
-                )}
-              </Errored>
-            </Loading>
-          ) : undefined}
-          <openclaw-modal-actions class="workboard-modal__actions">
-            <button class="btn" type="button" disabled={saving()} onClick={() => props.onCancel()}>
-              {t("common.cancel")}
-            </button>
-            <button
-              class="btn primary"
-              type="submit"
-              disabled={saving() || !props.client || !props.canWrite || !canSubmit()}
-            >
-              {t(draft().create ? "common.create" : "common.save")}
-            </button>
-          </openclaw-modal-actions>
-        </form>
-        <Loading
-          on={completion()}
-          fallback={<WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />}
-        >
-          <Errored
-            fallback={(error) => (
-              <WorkboardToast
-                owner={draft()}
-                message={formatUiError(error())}
-                key={completion()}
-                tone="error"
-                outcomeSource
-              />
-            )}
-          >
-            {completed()}
-            <WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />
-          </Errored>
-        </Loading>
-      </>
-    </Dialog>
-  );
-}
-
-function SessionsEditor(props: {
-  draft: BoardDraft;
-  canWrite: boolean;
-  saving: boolean;
-  onChange: () => void;
-  revision?: number;
-}) {
-  const spec = () => {
-    void props.revision;
-    return props.draft.sessions!;
-  };
-  const disabled = () => {
-    void props.revision;
-    return props.saving || !props.canWrite;
-  };
-  return (
-    <fieldset class="workboard-sessions-editor" disabled={disabled()}>
-      <legend>{t("workboard.sessionsBoard.columns")}</legend>
-      <For each={[...spec().columns]} keyed={(column) => column.id}>
-        {(column, index) => {
-          const current = () => {
-            void props.revision;
-            return column();
-          };
-          const labelValue = liveInputValue(() => current().label);
-          const descriptionValue = liveInputValue(() => current().description);
-          const colorValue = liveInputValue(() => current().color ?? "");
-          return (
-            <div class="workboard-sessions-editor__column" data-column-id={current().id}>
-              <label>
-                <span>{t("workboard.sessionsBoard.columnLabel")}</span>
-                <input
-                  class="settings-input"
-                  required
-                  maxlength="60"
-                  aria-label={t("workboard.sessionsBoard.columnLabel")}
-                  ref={labelValue}
-                  onInput={(event) => {
-                    current().label = event.currentTarget.value;
-                    props.onChange();
-                  }}
-                />
-              </label>
-              <label>
-                <span>{t("workboard.boardColor")}</span>
-                <select
-                  class="settings-input"
-                  aria-label={t("workboard.boardColor")}
-                  ref={colorValue}
-                  onChange={(event) => {
-                    current().color = event.currentTarget.value || undefined;
-                    props.onChange();
-                  }}
+                <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                  {draft().icon || draft().color ? (
+                    <WorkboardBoardGlyph board={draft()} />
+                  ) : (
+                    icons.kanban
+                  )}
+                </span>
+                <span class="settings-row__title">{t("workboard.boardAppearance")}</span>
+                <span class="settings-row__chevron">{icons.chevronRight}</span>
+              </button>
+              {isCardsBoard() && (
+                <button
+                  type="button"
+                  class={phone() ? "oc-mobile-panel__row" : "settings-row settings-row--nav"}
+                  data-board-columns
+                  onClick={(e) => openDetail("cardsColumns", e.currentTarget)}
                 >
-                  <option value="">{t("workboard.sessionsBoard.defaultColor")}</option>
-                  <For
-                    each={["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"]}
-                    keyed={(color) => color}
-                  >
-                    {(color) => (
-                      <option value={color()}>
-                        {t(`workboard.sessionsBoard.color.${color()}`)}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </label>
-              <label class="workboard-sessions-editor__description">
-                <span>{t("workboard.sessionsBoard.description")}</span>
-                <textarea
-                  class="settings-input"
-                  required
-                  maxlength="400"
-                  rows="2"
-                  aria-label={t("workboard.sessionsBoard.description")}
-                  ref={descriptionValue}
-                  onInput={(event) => {
-                    current().description = event.currentTarget.value;
-                    props.onChange();
-                  }}
-                />
-              </label>
-              <label>
-                <input
-                  type="radio"
-                  name="sessions-fallback"
-                  checked={Boolean(current().fallback)}
-                  onChange={() => {
-                    for (const entry of spec().columns) {
-                      entry.fallback = entry.id === current().id;
-                    }
-                    props.onChange();
-                  }}
-                />
-                {t("workboard.sessionsBoard.fallback")}
-              </label>
-              <div class="workboard-sessions-editor__actions">
-                <For each={[-1, 1]} keyed={(offset) => offset}>
-                  {(offset) => (
+                  <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                    {icons.list}
+                  </span>
+                  <span class="settings-row__text">
+                    <span class="settings-row__title">{t("workboard.boardColumns.title")}</span>
+                    <span class="settings-row__desc">{columnsSummary(draft().columns)}</span>
+                  </span>
+                  <span class="settings-row__chevron">{icons.chevronRight}</span>
+                </button>
+              )}
+              <Show when={props.automation}>
+                {(automation) => (
+                  <div class={phone() ? "oc-mobile-panel__row" : "settings-row"}>
+                    <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                      {icons.clock}
+                    </span>
+                    <span class="settings-row__text">
+                      <span class="settings-row__title">{t("workboard.boardAutomation")}</span>
+                      <span class="settings-row__desc">
+                        {draft().unlinkAutomation
+                          ? t("workboard.noLinkedAutomation")
+                          : boardAutomationLabel(automation())}
+                      </span>
+                    </span>
                     <button
-                      class="btn"
                       type="button"
-                      disabled={
-                        disabled() ||
-                        index() + offset() < 0 ||
-                        index() + offset() >= spec().columns.length
-                      }
+                      class="btn"
+                      disabled={saving() || !props.canWrite}
                       onClick={() => {
-                        spec().columns.splice(index(), 1);
-                        spec().columns.splice(index() + offset(), 0, current());
+                        draft().unlinkAutomation = !draft().unlinkAutomation;
                         props.onChange();
                       }}
                     >
-                      {t(
-                        offset() < 0
-                          ? "workboard.sessionsBoard.moveUp"
-                          : "workboard.sessionsBoard.moveDown",
-                      )}
+                      {t(draft().unlinkAutomation ? "common.undo" : "workboard.unlinkAutomation")}
                     </button>
-                  )}
-                </For>
-                <button
-                  class="btn"
-                  type="button"
-                  disabled={disabled() || spec().columns.length <= 2}
-                  onClick={() => {
-                    spec().columns.splice(index(), 1);
-                    props.onChange();
-                  }}
-                >
-                  {t("workboard.sessionsBoard.removeColumn")}
-                </button>
-              </div>
+                  </div>
+                )}
+              </Show>
             </div>
-          );
-        }}
-      </For>
-      <button
-        class="btn"
-        type="button"
-        disabled={disabled() || spec().columns.length >= 12}
-        onClick={() => {
-          spec().columns.push({
-            id: `column-${crypto.randomUUID().slice(0, 8)}`,
-            label: t("workboard.sessionsBoard.newColumn"),
-            description: "",
-          });
-          props.onChange();
-        }}
-      >
-        {icons.plus}
-        {t("workboard.sessionsBoard.addColumn")}
-      </button>
-      <p class="workboard-sessions-editor__help">{t("workboard.sessionsBoard.rulesHelp")}</p>
-    </fieldset>
-  );
-}
-
-function CardsColumnsEditor(props: {
-  draft: BoardDraft;
-  disabled: boolean;
-  onChange: () => void;
-  revision?: number;
-}) {
-  const columns = () => {
-    void props.revision;
-    return props.draft.columns;
-  };
-  const emptyModeValue = liveInputValue(() => columns().emptyColumnMode);
-  // Only shown columns have an order to change, so a move skips unchecked rows.
-  const moveTarget = (index: number, offset: number) => {
-    const rows = columns().rows;
-    for (let target = index + offset; target >= 0 && target < rows.length; target += offset) {
-      if (rows[target]!.visible) {
-        return target;
-      }
-    }
-    return undefined;
-  };
-  const move = (index: number, offset: number) => {
-    const target = moveTarget(index, offset);
-    if (target === undefined) {
-      return;
-    }
-    const rows = columns().rows;
-    const [row] = rows.splice(index, 1);
-    rows.splice(target, 0, row!);
-    props.onChange();
-  };
-  return (
-    <fieldset class="workboard-columns-editor" disabled={props.disabled}>
-      <legend>{t("workboard.boardColumns.title")}</legend>
-      <p class="workboard-columns-editor__help">{t("workboard.boardColumns.help")}</p>
-      <ol class="workboard-columns-editor__rows">
-        <For each={[...columns().rows]} keyed={(row) => row.status}>
-          {(item, index) => {
-            // Checkbox and label edits mutate the row in place; revision re-reads it.
-            const row = () => {
-              void props.revision;
-              return item();
-            };
-            const status = () => formatStatusLabel(row().status);
-            const labelValue = liveInputValue(() => row().label);
-            return (
-              <li
-                class={[
-                  "workboard-columns-editor__row",
-                  { "workboard-columns-editor__row--hidden": !row().visible },
-                ]}
-                data-status={row().status}
+            {draft().sessions && (
+              <section
+                aria-label={t("workboard.sessionsBoard.columns")}
+                class="workboard-board-draft__section"
               >
-                <input
-                  type="checkbox"
-                  checked={row().visible}
-                  aria-label={t("workboard.boardColumns.show", { status: status() })}
-                  onChange={(event) => {
-                    row().visible = event.currentTarget.checked;
-                    props.onChange();
-                  }}
-                />
-                <span class="workboard-columns-editor__status">
-                  <span
-                    class={["workboard-status-dot", `workboard-status-dot--${row().status}`]}
-                    aria-hidden="true"
-                  />
-                  {status()}
-                </span>
-                <input
-                  class="settings-input"
-                  maxlength="40"
-                  placeholder={status()}
-                  aria-label={t("workboard.boardColumns.label", { status: status() })}
-                  ref={labelValue}
-                  onInput={(event) => {
-                    row().label = event.currentTarget.value;
-                    props.onChange();
-                  }}
-                />
-                <For each={[-1, 1]} keyed={(offset) => offset}>
-                  {(offset) => (
-                    <button
-                      class={[
-                        "btn btn--icon workboard-columns-editor__move",
-                        { "workboard-columns-editor__move--up": offset() < 0 },
-                      ]}
-                      type="button"
-                      aria-label={t(
-                        offset() < 0
-                          ? "workboard.boardColumns.moveUp"
-                          : "workboard.boardColumns.moveDown",
-                        { status: status() },
-                      )}
-                      disabled={
-                        props.disabled ||
-                        !row().visible ||
-                        moveTarget(index(), offset()) === undefined
+                <h3>{t("workboard.sessionsBoard.columns")}</h3>
+                <div class={phone() ? "oc-mobile-panel__group" : "settings-group"}>
+                  <For each={rows()} keyed={(c) => c.id}>
+                    {(column) => (
+                      <button
+                        data-column-id={column().id}
+                        type="button"
+                        class={phone() ? "oc-mobile-panel__row" : "settings-row settings-row--nav"}
+                        onClick={(e) => openDetail({ columnId: column().id }, e.currentTarget)}
+                      >
+                        <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                          <span
+                            class="workboard-board-draft__swatch"
+                            style={{
+                              "background-color":
+                                workboardHost().components.resolveAppearanceColor(column().color) ||
+                                "var(--muted)",
+                            }}
+                          />
+                        </span>
+                        <span class="settings-row__text">
+                          <span class="settings-row__title">
+                            {column().label || t("workboard.sessionsBoard.newColumn")}
+                          </span>
+                          <span class="settings-row__desc">{column().description}</span>
+                        </span>
+                        <span class="settings-row__chevron">{icons.chevronRight}</span>
+                      </button>
+                    )}
+                  </For>
+                  <button
+                    type="button"
+                    class={
+                      phone()
+                        ? "oc-mobile-panel__row"
+                        : "settings-row settings-row--nav workboard-board-draft__add"
+                    }
+                    ref={(el) => {
+                      addButton = el;
+                    }}
+                    disabled={saving() || !props.canWrite || columns().length >= 12}
+                    onClick={(e) => {
+                      const id = `column-${crypto.randomUUID().slice(0, 8)}`;
+                      columns().push({
+                        id,
+                        label: t("workboard.sessionsBoard.newColumn"),
+                        description: "",
+                      });
+                      props.onChange();
+                      openDetail({ columnId: id }, e.currentTarget);
+                    }}
+                  >
+                    <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                      {icons.plus}
+                    </span>
+                    <span class="settings-row__title">
+                      {t("workboard.sessionsBoard.addColumn")}
+                    </span>
+                  </button>
+                </div>
+                <label class="workboard-field">
+                  <span>{t("workboard.sessionsBoard.unmatched")}</span>
+                  <select
+                    class="settings-input"
+                    disabled={saving() || !props.canWrite}
+                    ref={fallbackValue}
+                    onChange={(e) => {
+                      for (const c of columns()) {
+                        c.fallback = c.id === e.currentTarget.value;
                       }
-                      onClick={() => move(index(), offset())}
-                    >
-                      {icons.chevronDown}
-                    </button>
+                      props.onChange();
+                    }}
+                  >
+                    <For each={rows()} keyed={(c) => c.id}>
+                      {(column) => (
+                        <option value={column().id}>
+                          {column().label || t("workboard.sessionsBoard.newColumn")}
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                  <small>{t("workboard.sessionsBoard.unmatchedHint")}</small>
+                </label>
+                <p class="workboard-sessions-editor__help">
+                  {t("workboard.sessionsBoard.rulesHelp")}
+                </p>
+              </section>
+            )}
+            {draft().sessions && draft().scope ? (
+              <fieldset
+                class="workboard-sessions-editor workboard-sessions-scope__options"
+                disabled={saving() || !props.canWrite}
+              >
+                <legend>{t("workboard.sessionsBoard.scope.legend")}</legend>
+                <For each={SCOPE_OPTIONS} keyed={([option]) => option}>
+                  {(entry) => (
+                    <label class="workboard-sessions-scope__option">
+                      <input
+                        type="checkbox"
+                        checked={scopeIncludes(draft().scope, entry()[0])}
+                        onChange={(event) => {
+                          draft().scope![entry()[0]] = event.currentTarget.checked;
+                          props.onChange();
+                        }}
+                      />
+                      {t(`workboard.sessionsBoard.scope.${entry()[1]}`)}
+                    </label>
                   )}
                 </For>
-              </li>
-            );
-          }}
-        </For>
-      </ol>
-      <div class="workboard-columns-editor__footer">
-        <label>
-          <span>{t("workboard.boardColumns.emptyColumns")}</span>
-          <select
-            class="settings-input"
-            ref={emptyModeValue}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              columns().emptyColumnMode =
-                WORKBOARD_EMPTY_COLUMN_MODES.find((mode) => mode === value) ?? "";
-              props.onChange();
-            }}
+              </fieldset>
+            ) : undefined}
+            {draft().kind === "sessions" && draft().scope ? (
+              <SessionsScopeEditor
+                scope={draft().scope!}
+                revision={props.revision}
+                open={draft().openScope}
+                disabled={saving() || !props.canWrite}
+                client={props.client}
+                sessions={props.sessions}
+                onChange={props.onChange}
+              />
+            ) : undefined}
+          </div>
+          <div class="oc-dialog__body workboard-board-draft__body" hidden={!detail()}>
+            <section
+              class="workboard-board-draft__appearance"
+              hidden={detail() !== "appearance"}
+              aria-label={t("workboard.boardAppearance")}
+            >
+              <AppearancePicker
+                {...{
+                  icon: draft().icon || null,
+                  color: draft().color || null,
+                  clearable: true,
+                  onChange: ({ icon, color }) => {
+                    draft().icon = icon ?? "";
+                    draft().color = color ?? "";
+                    props.onChange();
+                  },
+                }}
+                disabled={saving() || !props.canWrite}
+              />
+            </section>
+            {isCardsBoard() && (
+              <CardsColumnsEditor
+                columns={draft().columns}
+                hidden={detail() !== "cardsColumns"}
+                disabled={saving() || !props.canWrite}
+                revision={props.revision}
+                onChange={props.onChange}
+                onReset={() => {
+                  draft().columns = createColumnsDraft();
+                  props.onChange();
+                }}
+              />
+            )}
+            <Show when={selected()} keyed>
+              {(column) => (
+                <ColumnEditor
+                  column={column}
+                  showRequired={showRequired()}
+                  columns={columns()}
+                  revision={props.revision}
+                  disabled={saving() || !props.canWrite}
+                  onChange={props.onChange}
+                  onRemove={() => {
+                    columns().splice(columns().indexOf(column), 1);
+                    props.onChange();
+                    back();
+                  }}
+                />
+              )}
+            </Show>
+          </div>
+          <div class="workboard-board-draft__footer">
+            {draft().sessions ? (
+              <Loading
+                on={completion()}
+                fallback={
+                  props.pageError && (
+                    <div class="workboard-sessions__warning" role="alert">
+                      {props.pageError}
+                    </div>
+                  )
+                }
+              >
+                <Errored
+                  fallback={(error) => (
+                    <div class="workboard-sessions__warning" role="alert">
+                      {formatUiError(error())}
+                    </div>
+                  )}
+                >
+                  {completed()}
+                  {props.pageError && (
+                    <div class="workboard-sessions__warning" role="alert">
+                      {props.pageError}
+                    </div>
+                  )}
+                </Errored>
+              </Loading>
+            ) : undefined}
+            <openclaw-modal-actions
+              class={phone() ? "oc-mobile-panel__capsule" : "workboard-modal__actions"}
+              hidden={Boolean(detail())}
+            >
+              <button
+                class={phone() ? "oc-mobile-panel__action oc-mobile-panel__text-action" : "btn"}
+                type="button"
+                disabled={saving()}
+                onClick={() => props.onCancel()}
+              >
+                {t("common.cancel")}
+              </button>
+              {phone() && <span class="oc-mobile-panel__divider" aria-hidden="true" />}
+              <button
+                class={
+                  phone()
+                    ? "oc-mobile-panel__action oc-mobile-panel__text-action oc-mobile-panel__save"
+                    : "btn primary"
+                }
+                type="submit"
+                disabled={saving() || !props.client || !props.canWrite || !canSubmit()}
+              >
+                {t(draft().create ? "common.create" : "common.save")}
+              </button>
+            </openclaw-modal-actions>
+          </div>
+        </form>
+        {!draft().sessions ? (
+          <Loading
+            on={completion()}
+            fallback={<WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />}
           >
-            <option value="">{t("workboard.emptyColumnsShow")}</option>
-            <option value="collapse">{t("workboard.emptyColumnsCollapse")}</option>
-            <option value="hide">{t("workboard.emptyColumnsHide")}</option>
-          </select>
-        </label>
-        <button
-          class="btn"
-          type="button"
-          onClick={() => {
-            props.draft.columns = createColumnsDraft();
-            props.onChange();
-          }}
-        >
-          {t("workboard.boardColumns.reset")}
-        </button>
-      </div>
-    </fieldset>
+            <Errored
+              fallback={(error) => (
+                <WorkboardToast
+                  owner={draft()}
+                  message={formatUiError(error())}
+                  key={completion()}
+                  tone="error"
+                  outcomeSource
+                />
+              )}
+            >
+              {completed()}
+              <WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />
+            </Errored>
+          </Loading>
+        ) : undefined}
+      </>
+    </Dialog>
   );
 }

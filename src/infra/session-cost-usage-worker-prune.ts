@@ -4,6 +4,7 @@ import {
   SESSION_ARCHIVE_ZSTD_SUFFIX,
 } from "../config/sessions/archive-compression.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
+import { USAGE_CACHE_READ_BYTES } from "./session-cost-usage-expressions.js";
 import {
   decodeUsageCostPartition,
   type UsageCostPartition,
@@ -53,7 +54,9 @@ export function createUsageCostRollupPruner(send: (rows: PruneRows) => Promise<v
  * archive, that archive's current key; the caller prunes the earlier row only
  * after the current identity commits, so an undecodable archive keeps its usage.
  */
-export function createSupersededArchiveKeyResolver(files: readonly UsageCostTranscriptFile[]) {
+export function createSupersededArchiveKeyResolver(
+  files: readonly Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "filePath">[],
+) {
   const currentKeys = new Map(
     files.flatMap((file) =>
       file.kind === "jsonl" && file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
@@ -90,6 +93,9 @@ export async function loadUsageCostRollupEntry(
 ) {
   let priorPartitions: UsageCostPartition[] = [];
   let priorQuarterDates: ReadonlySet<string> = new Set();
+  if (envelope.body.bytes > USAGE_CACHE_READ_BYTES) {
+    return { entry: undefined, priorPartitions, priorQuarterDates };
+  }
   let body: RollupBody | undefined;
   if (envelope.projection) {
     const snapshot = await read.readPartitionedBody(row);
@@ -99,15 +105,16 @@ export async function loadUsageCostRollupEntry(
   } else {
     body = await read.readBody(row.key);
   }
-  let entry: UsageCostRollupEntry | undefined = body
-    ? decodeUsageCostRollup(row.valueJson, read.pricingFingerprint, body.blob)
-    : undefined;
+  const budget = { remainingBytes: USAGE_CACHE_READ_BYTES };
+  let entry =
+    (body && decodeUsageCostRollup(row.valueJson, read.pricingFingerprint, body.blob, budget)) ??
+    undefined;
   if (entry && envelope.projection) {
     if (priorPartitions.length !== envelope.projection.dates.length) {
       entry = undefined;
     } else {
       for (const partition of priorPartitions) {
-        const day = decodeUsageCostPartition(partition.valueJson, partition.blob);
+        const day = decodeUsageCostPartition(partition.valueJson, partition.blob, budget);
         if (!day) {
           entry = undefined;
           break;

@@ -49,6 +49,8 @@ export type InstallPluginResult =
       extensions: string[];
       setup?: PluginManifestSetup;
       artifactInspection?: PluginInstallArtifactInspection;
+      /** Only the native preparation operation returns this non-published outcome. */
+      outcome?: "prepared";
       npmResolution?: NpmSpecResolution;
     }
   | {
@@ -83,6 +85,8 @@ export type PluginInstallArtifactConsentHandler = (
 
 export type PluginInstallArtifactCallbacks = {
   onPluginArtifactInspect?: PluginInstallArtifactConsentHandler;
+  /** Accepts the inert staged copy before its dependencies are prepared. */
+  onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   beforePersistentApply?: () => void;
 };
@@ -104,6 +108,7 @@ export type PackageInstallCommonParams = InstallSafetyOverrides &
 
 export type InternalPackageInstallCommonParams = PackageInstallCommonParams & {
   onEffectiveMode?: (mode: "install" | "update") => void;
+  prepareOnly?: boolean;
 };
 
 /**

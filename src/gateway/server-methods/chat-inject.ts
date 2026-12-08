@@ -9,6 +9,8 @@ import {
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
+import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
@@ -33,7 +35,16 @@ import type { GatewayRequestContext } from "./types.js";
 export type GatewayAssistantInjection = {
   sessionKey: string;
   agentId?: string;
+  /** Internal producer's physical conversation; never accepted from chat.inject wire params. */
+  expectedTarget?: {
+    agentId: string;
+    storePath: string;
+    sessionId: string;
+    lifecycleRevision?: string;
+  };
   message: string;
+  /** Trusted in-process display content; never accepted from chat.inject wire params. */
+  content?: Array<Record<string, unknown>>;
   label?: string;
   idempotencyKey?: string;
   humanMentions?: readonly HumanMention[];
@@ -65,6 +76,7 @@ export async function injectGatewayAssistantMessage(
   const {
     agentId,
     storePath,
+    readSource,
     entry,
     canonicalKey: sessionKey,
   } = isIncognitoSessionKey(rawSessionKey)
@@ -91,6 +103,16 @@ export async function injectGatewayAssistantMessage(
         throw error;
       });
   const sessionId = entry?.sessionId;
+  const expected = params.expectedTarget;
+  if (
+    expected &&
+    (agentId !== expected.agentId ||
+      !captureSessionEntryView(expected, ["sessionId", "lifecycleRevision"]).matches(entry) ||
+      !sameSessionTranscriptStorePath(readSource?.path ?? storePath, expected.storePath))
+  ) {
+    retained?.release();
+    return err(errorShape(ErrorCodes.INVALID_REQUEST, "session changed"));
+  }
   if (!sessionId || !storePath) {
     retained?.release();
     return err(errorShape(ErrorCodes.INVALID_REQUEST, "session not found"));
@@ -102,6 +124,7 @@ export async function injectGatewayAssistantMessage(
       agentId,
       target: captureSessionTarget({
         storeScope: storePath,
+        physicalStorePath: readSource?.path,
         sessionKey,
         agentId,
         incarnation: sessionId,
@@ -131,6 +154,7 @@ export async function injectGatewayAssistantMessage(
         return await appendInjectedAssistantMessageToTranscript({
           sessionKey,
           message: params.message,
+          content: params.content,
           label: params.label,
           idempotencyKey: params.idempotencyKey,
           humanMentions: params.humanMentions,
@@ -156,7 +180,7 @@ export async function injectGatewayAssistantMessage(
     return err(
       errorShape(
         ErrorCodes.UNAVAILABLE,
-        `failed to write transcript: ${appended.error ?? "unknown error"}`,
+        `failed to write chat history: ${appended.error ?? "unknown error"}`,
       ),
     );
   }

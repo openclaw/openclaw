@@ -200,13 +200,16 @@ describe("chat page split layout host", () => {
         await settleChatPage(page);
         const pane = paneAt(page, 0);
 
-        expect(pane).toMatchObject({ onboarding, mergedChrome: !onboarding });
+        expect(pane).toMatchObject({ onboarding, viewport: { mergedChrome: !onboarding } });
 
         container.className = onboarding ? "shell" : "shell shell--onboarding";
         page.data = { ...page.data };
         await settleChatPage(page);
         expect(paneAt(page)).toBe(pane);
-        expect(pane).toMatchObject({ onboarding: !onboarding, mergedChrome: onboarding });
+        expect(pane).toMatchObject({
+          onboarding: !onboarding,
+          viewport: { mergedChrome: onboarding },
+        });
       } finally {
         view.unmount();
       }
@@ -233,31 +236,31 @@ describe("chat page split layout host", () => {
     viewportMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
     const pane = paneAt(page);
-    expect(pane).toMatchObject({ narrow: true, mergedChrome: true });
+    expect(pane.viewport).toMatchObject({ narrow: true, mergedChrome: true });
 
     viewportMedia.matches = false;
     navigationMedia.matches = false;
     viewportMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
-    expect(pane).toMatchObject({ narrow: false, mergedChrome: false });
+    expect(pane.viewport).toMatchObject({ narrow: false, mergedChrome: false });
 
     navigationMedia.matches = true;
     navigationMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
 
     expect(paneAt(page)).toBe(pane);
-    expect(pane).toMatchObject({ narrow: false, mergedChrome: true });
+    expect(pane.viewport).toMatchObject({ narrow: false, mergedChrome: true });
 
     navigationMedia.matches = false;
     navigationMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
-    expect(pane.mergedChrome).toBe(false);
+    expect(pane.viewport?.mergedChrome).toBe(false);
 
     viewportMedia.matches = true;
     navigationMedia.matches = true;
     viewportMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
-    expect(pane).toMatchObject({ narrow: true, mergedChrome: true });
+    expect(pane.viewport).toMatchObject({ narrow: true, mergedChrome: true });
     expect(paneAt(page)).toBe(pane);
 
     page.presented = false;
@@ -266,7 +269,7 @@ describe("chat page split layout host", () => {
     viewportMedia.dispatchEvent(new Event("change"));
     await settleChatPage(page);
     expect(paneAt(page)).toBe(pane);
-    expect(pane).toMatchObject({ narrow: false, mergedChrome: false });
+    expect(pane.viewport).toMatchObject({ narrow: false, mergedChrome: false });
   });
 
   it("updates a retained pane label on a live locale change", async () => {
@@ -288,7 +291,7 @@ describe("chat page split layout host", () => {
     async (scenario) => {
       const { page } = await mountPage();
       const original = paneAt(page, 0);
-      original.onOpenSplitView?.();
+      original.viewport?.onOpenSplitView?.();
       await settleChatPage(page);
       const added = paneAt(page, 1);
       const header = original.appendChild(document.createElement("div"));
@@ -338,7 +341,7 @@ describe("chat page split layout host", () => {
   it("ignores ordinary pane focus while Chat is retained behind another page", async () => {
     const { page, navigation } = await mountPage();
     const first = paneAt(page, 0);
-    first.onOpenSplitView?.();
+    first.viewport?.onOpenSplitView?.();
     await settleChatPage(page);
     const activePaneId = loadSettings().chatSplitLayout?.activePaneId;
     expect(activePaneId).not.toBe(first.paneId);
@@ -554,7 +557,7 @@ describe("chat page split layout host", () => {
         .querySelector(".chat-split-view__cell--active")
         ?.contains(itemAt(panes, 1, "rendered pane")),
     ).toBe(true);
-    expect(panes.every((pane) => pane.onOpenSplitView === undefined)).toBe(true);
+    expect(panes.every((pane) => pane.viewport?.onOpenSplitView === undefined)).toBe(true);
     expect(panes[0]?.chatMessagesBySession).toBe(panes[1]?.chatMessagesBySession);
 
     await resize(page, itemAt(dividers, 0, "split divider"), 0.7, ".chat-split-view__column");
@@ -697,9 +700,21 @@ describe("chat page split layout host", () => {
       frame = callback;
       return 1;
     });
+    dispatchSessionDrag(bound, "dragenter", 300);
     dispatchSessionDrag(bound, "dragover", 300);
     frame?.(0);
+    const overlay = () => page.querySelector(".chat-split-view__drop-indicator");
+    await vi.waitFor(() => expect(overlay()).not.toBeNull());
     const target = unbound;
+    // Safari 26.2 reports no relatedTarget when the drag crosses pane children.
+    dispatchSessionDrag(target, "dragenter", 100);
+    dispatchSessionDrag(bound, "dragleave", 100);
+    await settleChatPage(page);
+    expect(overlay()).not.toBeNull();
+    dispatchSessionDrag(target, "dragleave", 100);
+    await settleChatPage(page);
+    expect(overlay()).toBeNull();
+    dispatchSessionDrag(target, "dragenter", 100);
     dispatchSessionDrag(target, "dragover", 100);
     frame?.(0);
     dispatchSessionDrag(target, "drop", 100);
@@ -740,9 +755,11 @@ describe("chat page split layout host", () => {
       dispatchSessionDrag(header, "dragover", 200);
       frame?.(0);
       await settleChatPage(page);
-      const indicator = expectDefined(
-        page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
-        ".chat-split-view__drop-indicator--center",
+      const indicator = await vi.waitFor(() =>
+        expectDefined(
+          page.querySelector<HTMLElement>(".chat-split-view__drop-indicator--center"),
+          ".chat-split-view__drop-indicator--center",
+        ),
       );
       expect(indicator.style.left).toBe("0px");
       expect(indicator.style.top).toBe("0px");

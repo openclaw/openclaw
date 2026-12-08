@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { constants, DatabaseSync } from "node:sqlite";
+import { zstdCompressSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { compareValidSemver } from "../../infra/semver.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import type { SessionColdCleanupCursor } from "./session-accessor.sqlite-archive-types.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
+import { selectSessionColdBatch } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { mutateSessionColdTranscriptInWorker } from "./session-cold-storage-worker.js";
 import {
@@ -14,6 +24,8 @@ import {
   currentId,
   historicalId,
 } from "./session-cold-storage.test-support.js";
+import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import * as payloads from "./transcript-payload.js";
 
 vi.mock("./session-cold-storage-codec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-cold-storage-codec.js")>()),
@@ -59,6 +71,196 @@ function largestEventBytes(events: Fixture["original"]["events"]) {
       return Math.max(bytes, Buffer.byteLength(event.event_json));
     }, 0);
 }
+
+it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps a late leftover", () =>
+  withFixture(async (fixture) => {
+    const lastId = "discovery-09999";
+    const boundaryId = "discovery-00000";
+    const header = '{"type":"session","id":"synthetic","version":3}';
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      const window = db.prepare(
+        "INSERT INTO session_windows(session_id,session_key,created_at,updated_at) VALUES(?,?,1,1)",
+      );
+      const cold = db.prepare(
+        "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES(?,'generation',?,?,1,1,1,0,1,'file')",
+      );
+      const event = db.prepare(
+        "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,?,1)",
+      );
+      for (let index = 0; index < 10_000; index++) {
+        const id = `discovery-${String(index).padStart(5, "0")}`;
+        window.run(id, fixture.scope.sessionKey);
+        const hash = index.toString(16).padStart(64, "0");
+        cold.run(id, `${hash}.jsonl.zst`, hash);
+        // Headers intentionally remain inline after successful cleanup.
+        event.run(id, 0, header, Buffer.byteLength(header), null);
+      }
+      // Imported identity payloads can have missing byte metadata. Use their actual UTF-8 size.
+      const oversized = JSON.stringify({
+        type: "custom",
+        data: "🦞".repeat(payloads.MAX_COMPRESSED_EVENT_BYTES / 4),
+      });
+      event.run(lastId, 1, oversized, null, null);
+      const leftover = '{"type":"message","message":{"role":"user","content":"leftover"}}';
+      // The byte cap is inclusive, even when the recorded size is stale.
+      event.run(
+        boundaryId,
+        1,
+        leftover.padEnd(payloads.MAX_COMPRESSED_EVENT_BYTES),
+        payloads.MAX_COMPRESSED_EVENT_BYTES + 1,
+        null,
+      );
+      const navigation = payloads.prepareColdTranscriptPayload(db, leftover).navigation_json;
+      assert(navigation);
+      for (let seq = 1; seq < 65_537; seq++) {
+        // Sequence gaps must not consume the discovery budget.
+        event.run(lastId, seq * 2, null, 80, navigation);
+      }
+      db.prepare(
+        "INSERT INTO transcript_events(session_id,seq,event_zstd,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,?,1)",
+      ).run(
+        lastId,
+        65_537 * 2,
+        zstdCompressSync(leftover),
+        Buffer.byteLength(leftover),
+        navigation,
+      );
+    }, fixture.options);
+    const version = fixture.database().prepare("SELECT sqlite_version() AS version").get()!.version;
+    assert(typeof version === "string");
+    const streamsFilteredPages = (compareValidSemver(version, "3.47.0") ?? -1) >= 0;
+    const decode = vi.spyOn(payloads, "readTranscriptPayload");
+    const counts: { archives: number; events: number; textBytes: number; blobBytes: number }[] = [];
+    const snapshot = snapshots.runSqliteReadSnapshotSync;
+    vi.spyOn(snapshots, "runSqliteReadSnapshotSync").mockImplementation(
+      (database, run, options) => {
+        if (options?.operationLabel !== "cold transcript selection") {
+          return snapshot(database, run, options);
+        }
+        const work = trackSqliteStatementExecutions(
+          requireNativeSqliteDatabase(database),
+          ["archives", "events"],
+          (sql) =>
+            sql.includes('as "hasCleanup"')
+              ? "archives"
+              : sql.includes('from "transcript_events"') && sql.includes('"event_json"')
+                ? "events"
+                : null,
+        );
+        try {
+          return snapshot(database, run, options);
+        } finally {
+          counts.push({
+            ...work.rowCounts,
+            textBytes: work.textBytes.events,
+            blobBytes: work.blobBytes.events,
+          });
+          work.restore();
+        }
+      },
+    );
+    let cleanupCursor: SessionColdCleanupCursor | undefined;
+    let continuedAfterSeq: number | undefined;
+    const discovered: string[] = [];
+    let passes = 0;
+    do {
+      decode.mockClear();
+      const batch = selectSessionColdBatch({
+        databaseOptions: fixture.options,
+        admissionIdentities: [],
+        liveSessionKeys: [],
+        cooledSessionIds: [],
+        beforeMs: 0,
+        maxTranscripts: 128,
+        maxBytes: 4096,
+        cleanupCursor,
+      });
+      assert(batch.found);
+      expect(counts.at(-1)!.archives).toBeLessThanOrEqual(128);
+      // Each archive retains a header, with a cleanup candidate on the first and last pages.
+      const eventLimit = streamsFilteredPages ? counts.at(-1)!.archives + 1 : 65_536;
+      expect(counts.at(-1)!.events).toBeLessThanOrEqual(eventLimit);
+      expect(decode.mock.calls.length).toBeLessThanOrEqual(65_536);
+      discovered.push(...batch.value.cleanupSessionIds);
+      cleanupCursor = batch.value.cleanupCursor;
+      if (cleanupCursor?.sessionId === lastId && cleanupCursor.afterSeq !== undefined) {
+        continuedAfterSeq = cleanupCursor.afterSeq;
+      }
+      expect(++passes).toBeLessThan(100);
+    } while (cleanupCursor);
+    expect(continuedAfterSeq).toBeGreaterThan(65_536);
+    expect(continuedAfterSeq).toBeLessThan(65_537 * 2);
+    expect(discovered).toEqual([boundaryId, lastId]);
+    if (streamsFilteredPages) {
+      // Only the 10,000 retained headers and the legacy boundary event need their text.
+      expect(counts.reduce((bytes, pass) => bytes + pass.textBytes, 0)).toBeLessThanOrEqual(
+        10_000 * Buffer.byteLength(header) + payloads.MAX_COMPRESSED_EVENT_BYTES,
+      );
+      expect(counts.every((pass) => pass.blobBytes === 0)).toBe(true);
+    }
+    for (let afterSeq = -1; ;) {
+      const result = mutateSessionColdTranscriptInWorker(
+        {
+          kind: "cold-sweep",
+          databaseOptions: fixture.options,
+          sessionId: lastId,
+          afterSeq,
+          maxRows: 256,
+        },
+        undefined,
+        () => {},
+      ).sweep!;
+      if (result.rows === 0) {
+        break;
+      }
+      afterSeq = result.afterSeq!;
+    }
+    expect(
+      fixture
+        .database()
+        .prepare("SELECT event_zstd FROM transcript_events WHERE session_id = ? AND seq = ?")
+        .get(lastId, 65_537 * 2)!.event_zstd,
+    ).toBeNull();
+  }));
+
+it("bounds navigation cleanup while preserving every untouched event", () =>
+  withFixture(async (fixture) => {
+    await replaceTranscriptEvents(
+      fixture.scope,
+      Array.from({ length: 8 }, (_, index) => ({
+        type: "message",
+        id: `large-${index}`,
+        parentId: index ? `large-${index - 1}` : null,
+        message: { role: "user", content: "synthetic repeated payload ".repeat(100) },
+      })),
+    );
+    await waitForSessionTranscriptIndexReconcile(fixture.options);
+    const database = fixture.database();
+    const read = () =>
+      database
+        .prepare("SELECT * FROM transcript_events WHERE session_id = ? ORDER BY seq")
+        .all(historicalId);
+    const before = read();
+    expect(before).toHaveLength(8);
+    expect(before.every((row) => row.navigation_json !== null)).toBe(true);
+    const work = trackSqliteStatementExecutions(database, ["update"], (sql) =>
+      sql.startsWith('update "transcript_events"') ? "update" : null,
+    );
+    try {
+      runOpenClawAgentWriteTransaction(
+        (current) => retainSessionColdNavigationInTransaction(current, historicalId, -1, 3),
+        fixture.options,
+      );
+      expect(work.counts.update).toBe(1);
+      expect(read()).toEqual(
+        before.map((row, index) =>
+          index < 3 ? Object.assign({}, row, { event_json: null, event_zstd: null }) : row,
+        ),
+      );
+    } finally {
+      work.restore();
+    }
+  }));
 
 it("defers event size reads until preparation and rejects oversized bytes before snapshotting", () =>
   withFixture(async (fixture) => {

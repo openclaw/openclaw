@@ -43,6 +43,7 @@ export type WorkboardDependencyState = {
 };
 
 export type WorkboardDispatchSummary = {
+  firstFailure: string | null;
   started: number;
   failures: number;
   promoted: number;
@@ -63,7 +64,7 @@ export type WorkboardBulkDialog =
       observedCards: WorkboardCard[];
       priority: WorkboardPriority | "";
       agentId: string;
-      labels: string;
+      labels: string[];
       labelMode: "keep" | "add" | "replace" | "remove";
     };
 
@@ -74,6 +75,8 @@ export type WorkboardUiState = {
   mutationReadiness: "ready" | "canonical_reload_required" | "stale_edit_draft";
   error: string | null;
   cards: WorkboardCard[];
+  inlinePreviews: Map<WorkboardCard, WorkboardCard>;
+  pendingDrops: Map<string, Pick<WorkboardCard, "status" | "position">>;
   nextCursor: WorkboardCardCursor | null;
   boards: WorkboardBoardSummary[];
   statuses: readonly WorkboardStatus[];
@@ -105,7 +108,7 @@ export type WorkboardUiState = {
   draftNotes: string;
   draftStatus: WorkboardStatus;
   draftPriority: WorkboardPriority;
-  draftLabels: string;
+  draftLabels: string[];
   draftAgentId: string;
   draftSessionKey: string;
   draftTemplateId: WorkboardTemplateId | "";
@@ -114,6 +117,7 @@ export type WorkboardUiState = {
   detailTab: "overview" | "activity" | "session" | "details";
   detailCommentBody: string;
   detailCommentDrafts: Map<string, string>;
+  pendingArchives: Map<string, boolean>;
   busyCardIds: Set<string>;
   selectedCardIds: Set<string>;
   bulkDialog: WorkboardBulkDialog | null;

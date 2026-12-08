@@ -40,6 +40,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "../prepared-model-runtime-auth.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   refreshPreparedModelRuntimeSnapshots,
@@ -47,6 +48,7 @@ import {
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-runtime.test-support.js";
 import type { StreamFn } from "../runtime/index.js";
 import type { AgentSession } from "../sessions/agent-session.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { createEventBus } from "../sessions/event-bus.js";
 import { loadExtensionFromFactory } from "../sessions/extensions/loader.js";
 import type { ExtensionContext } from "../sessions/extensions/types.js";
@@ -96,7 +98,7 @@ function createFixture(mode: Mode, root: string) {
 }
 const active = vi.hoisted(() => ({ fixture: undefined as Fixture | undefined }));
 const providerId = "delegate-resource-provider";
-const summary = "The deployment checklist was reviewed. Compare the remaining rollout options.";
+const summary = "Review the deployment checklist and compare the remaining rollout options.";
 
 function fixture(): Fixture {
   return expectDefined(active.fixture, "active delegate fixture");
@@ -160,7 +162,8 @@ vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
       try {
         expect(current.registrations.length).toBe(1);
         if (current.mode === "raw") {
-          expect(lease.snapshot === standalone).toBe(true);
+          expect(lease.snapshot.catalogOwner).toBe(expectDefined(standalone, "raw").catalogOwner);
+          expect(getPreparedModelRuntimePolicyConfigReader(lease.snapshot)?.()).toBe(input.config);
         }
         if (current.mode === "before_compaction" || current.mode === "after_compaction") {
           expect(
@@ -291,7 +294,11 @@ vi.mock("./stream-resolution.js", async (importOriginal) => {
           )(pending);
         }
         const result = createAssistantMessageEventStream();
-        result.push({ type: "done", reason: "stop", message: assistant(model, summary) });
+        result.push({
+          type: "done",
+          reason: "stop",
+          message: assistant(model, checkpointText({ Goal: summary })),
+        });
         result.end();
         return result;
       };
@@ -441,10 +448,10 @@ describe("delegate compaction resource retirement", () => {
     await state.cleanup();
   });
 
-  it.for(modes)(
-    "keeps actual work owned through %s",
+  it.for(modes.map((mode) => ({ mode })))(
+    "keeps actual work owned through $mode",
     { timeout: 30_000 },
-    async (mode, { signal }) => {
+    async ({ mode }, { signal }) => {
       const listeners = readGlobalSingleton(
         Symbol.for("openclaw.internalSessionTranscriptListeners"),
       );
@@ -478,7 +485,6 @@ describe("delegate compaction resource retirement", () => {
           contextWindow: 128_000,
           modelEndpoint: true,
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
             postIndexSync: "off",
             timeoutSeconds: 180,
@@ -519,7 +525,9 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
     connection.disposals++;
     database.close();
   } });
-  api.registerProvider({ id: ${JSON.stringify(providerId)}, label: "Fixture provider", auth: [] });
+  api.registerProvider({
+    id: ${JSON.stringify(providerId)}, label: "Fixture provider", auth: [],
+  });
   ${
     mode === "before_compaction" || mode === "after_compaction"
       ? `api.on(${JSON.stringify(mode)}, async () => {
@@ -781,6 +789,11 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
               expect(recordCompaction.mock.calls.length).toBe(
                 committed && mode !== "reload-queued" ? 1 : 0,
               );
+              expect(
+                SessionManager.open(target, state.workspaceDir)
+                  .getBranch()
+                  .filter((entry) => entry.type === "compaction"),
+              ).toHaveLength(committed ? 1 : 0);
               if (mode !== "raw") {
                 const reopened = new DatabaseSync(source.file);
                 try {

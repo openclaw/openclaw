@@ -11,6 +11,7 @@ import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { sleepWithAbort } from "@openclaw/retry";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../format-error.ts";
+import { isGatewaySessionTargetChangedError } from "../gateway-errors.ts";
 import { isBoardSnapshot } from "../protocol-validators.generated/board.js";
 import {
   normalizeSessionKeyForUiComparison,
@@ -460,10 +461,12 @@ export class GatewayBoardProvider implements BoardProvider {
         }
         if (
           error instanceof GatewayProtocolRequestError &&
+          !isGatewaySessionTargetChangedError(error, "board.get") &&
           (error.gatewayCode === "FORBIDDEN" ||
-            (error.gatewayCode === "UNAVAILABLE" && !error.retryable))
+            (!error.retryable &&
+              (error.gatewayCode === "UNAVAILABLE" || error.gatewayCode === "INVALID_REQUEST")))
         ) {
-          if (!this.snapshotRevalidated || error.gatewayCode === "FORBIDDEN") {
+          if (!this.snapshotRevalidated || error.gatewayCode !== "UNAVAILABLE") {
             this.snapshotLoaded = false;
             this.snapshotSignal.set(emptyBoardSnapshot(this.sessionKey));
           }
@@ -588,6 +591,9 @@ export class GatewayBoardProvider implements BoardProvider {
             ...(previous.sandboxPort !== undefined ? { sandboxPort: previous.sandboxPort } : {}),
             ...(previous.sandboxOrigin !== undefined
               ? { sandboxOrigin: previous.sandboxOrigin }
+              : {}),
+            ...(previous.sandboxShellHtml !== undefined
+              ? { sandboxShellHtml: previous.sandboxShellHtml }
               : {}),
           };
           copyBoardWidgetTicketReceipt(preserved, previous, receivedAtMs);

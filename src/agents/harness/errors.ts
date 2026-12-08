@@ -1,3 +1,35 @@
+import { HARNESS_UPDATE_REQUIRED_CODE } from "../../shared/run-failure-notice.js";
+import { recordModelFallbackStop } from "../model-fallback-stop.js";
+
+export const MODEL_REQUEST_POLICY_DENIED_TEXT =
+  "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
+
+/** A native transport confirmed a deployment gate refusal, rather than a provider login failure. */
+export class AgentHarnessModelRequestPolicyError extends Error {
+  // The code is diagnostic; only this host-created Error owns the terminal decision.
+  readonly code = "model_request_policy_denied";
+  readonly status = 403;
+
+  constructor() {
+    super(MODEL_REQUEST_POLICY_DENIED_TEXT);
+    this.name = "AgentHarnessModelRequestPolicyError";
+    recordModelFallbackStop(this);
+  }
+}
+
+/**
+ * The selected harness runtime is too old to run the requested model. The message names
+ * the update; the code lets clients offer a new session on another harness.
+ */
+export class AgentHarnessRuntimeUpdateRequiredError extends Error {
+  readonly code = HARNESS_UPDATE_REQUIRED_CODE;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "AgentHarnessRuntimeUpdateRequiredError";
+  }
+}
+
 export class MissingAgentHarnessError extends Error {
   constructor(harnessId: string) {
     super(`Requested agent harness "${harnessId}" is not registered.`);
@@ -25,7 +57,6 @@ export class AgentHarnessSessionCleanupError extends Error {
   }
 }
 
-/** A model-independent harness preflight failed before an attempt could start. */
 export class AgentHarnessPreflightError extends Error {
   /** Stable machine-readable reason when the owner provides one. */
   readonly code?: string;
@@ -45,6 +76,19 @@ export class AgentHarnessPreflightError extends Error {
     this.scope = options?.scope;
     this.userMessage = options?.userMessage;
     this.desktopMessage = options?.desktopMessage;
+  }
+}
+
+export class AgentHarnessToolPolicyError extends AgentHarnessPreflightError {
+  readonly runtimeLabel?: string;
+
+  constructor(message: string, runtimeLabel?: string) {
+    super(message, {
+      userMessage: runtimeLabel
+        ? `${runtimeLabel} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`
+        : undefined,
+    });
+    this.runtimeLabel = runtimeLabel;
   }
 }
 

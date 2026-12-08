@@ -383,6 +383,7 @@ it
       for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]) {
         vi.stubEnv(key, env[key]);
       }
+      vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", path.join(rootDir, "mirror-tmp"));
       hostPolicyServer = await startHostPolicyServer(gatewayName);
       for (const directory of [
         workspaceDir,
@@ -419,6 +420,8 @@ it
         await fs.mkdir(protectedPath, { recursive: true });
         await fs.writeFile(path.join(protectedPath, "host-only.txt"), "private\n", "utf8");
       }
+      await fs.mkdir(path.join(mirrorWorkspaceDir, "nested-repo/.git"), { recursive: true });
+      await writeFile(mirrorWorkspaceDir, "nested-repo/.git/host-only.txt", "private\n");
       const hostLinkTarget = path.join(rootDir, "host-link-target.txt");
       await fs.writeFile(hostLinkTarget, "host-only-link-target\n");
       const hostLinks = [
@@ -520,11 +523,33 @@ it
 
       const mirrorExecResult = await exec(
         mirrorBackend,
-        "pwd && cat mirror-seed.txt && test ! -e .git && test ! -e hooks && test ! -e git-hooks",
+        "pwd && cat mirror-seed.txt && test ! -e .git && test ! -e hooks && test ! -e git-hooks && test ! -e nested-repo/.git",
         { timeoutMs: 2 * 60_000 },
       );
       expect(mirrorExecResult.stdout).toContain("/sandbox/project");
       expect(mirrorExecResult.stdout).toContain("mirror-from-local");
+      await exec(
+        mirrorBackend,
+        "mkdir -p nested-repo/.git fresh-repo/.git spaced && printf sandbox > nested-repo/.git/config && printf sandbox > fresh-repo/.git/config && printf ordinary > 'spaced/ .git '",
+      );
+      await expectFile(mirrorWorkspaceDir, "nested-repo/.git/host-only.txt", "private\n");
+      await expectFile(mirrorWorkspaceDir, "spaced/ .git ", "ordinary");
+      await expect(
+        fs.lstat(path.join(mirrorWorkspaceDir, "nested-repo/.git/config")),
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(
+        fs.lstat(path.join(mirrorWorkspaceDir, "fresh-repo/.git")),
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await exec(mirrorBackend, "rm -rf nested-repo");
+      await expectFile(mirrorWorkspaceDir, "nested-repo/.git/host-only.txt", "private\n");
+      await expect(
+        exec(mirrorBackend, "rm -rf nested-repo && printf collision > nested-repo"),
+      ).rejects.toThrow(/download the sandbox file directly/u);
+      await expectFile(mirrorWorkspaceDir, "nested-repo/.git/host-only.txt", "private\n");
       expect((await fs.lstat(mirrorFifoPath)).isFIFO()).toBe(true);
       expect((await fs.lstat(mirrorSocketPath)).isSocket()).toBe(true);
       if (stressMode === "mirror") {
@@ -544,10 +569,13 @@ it
         }
       };
       await expectHostLinks();
-      await exec(
+      const conflict = await exec(
         mirrorBackend,
         "test ! -e host-link && test ! -L host-link && test ! -e links/nested/link && test ! -L links/nested/link && rm -rf links/removed links/conflict && printf remote-file > links/conflict && printf remote-write > links/hardlinked.txt && ln -s /etc/passwd links/remote-link",
-      );
+      ).catch((error: unknown) => error);
+      expect.assert(conflict instanceof Error);
+      expect(conflict.message).toContain('OpenShell mirror conflict at "links/conflict"');
+      const saved = /sandbox version was saved at (.+)\.$/u.exec(conflict.message)?.[1];
       await expectHostLinks();
       await expect(fs.readFile(hostLinkTarget, "utf8")).resolves.toBe("host-only-link-target\n");
       await expectFile(mirrorWorkspaceDir, "links/hardlinked.txt", "remote-write");
@@ -559,6 +587,15 @@ it
       for (const protectedDirectory of [".git", "hooks", "git-hooks"]) {
         await expectFile(mirrorWorkspaceDir, `${protectedDirectory}/host-only.txt`, "private\n");
       }
+
+      await writeFile(mirrorWorkspaceDir, "config.json", "host config");
+      await expect(
+        exec(mirrorBackend, "ln -sf mirror-seed.txt config.json && test -L config.json"),
+      ).rejects.toThrow('OpenShell mirror conflict at "config.json"');
+      await expectFile(mirrorWorkspaceDir, "config.json", "host config");
+      await expect(
+        fs.readFile(expectDefined(saved, "sandbox recovery path"), "utf8"),
+      ).resolves.toBe("remote-file");
 
       const mirrorBridge = createBridge(mirrorBackend, mirrorWorkspaceDir);
       await mirrorBridge.writeFile({

@@ -45,13 +45,17 @@ openclaw-home-session > openclaw-chat-pane {
   flex: 1;
 }
 
+openclaw-assistant-panel-content[destination="home"] .chat-context-attachment {
+  display: none;
+}
+
 .assistant-panel-context {
   display: flex;
   align-items: flex-start;
   gap: 4px;
   padding: 0 12px 8px;
   color: var(--muted);
-  font-size: var(--control-ui-text-sm);
+  font-size: 12px;
 }
 
 .assistant-panel-context details {

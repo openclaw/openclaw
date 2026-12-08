@@ -31,6 +31,11 @@ import { publishHooksTokenEnvKey } from "./hooks.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import { isLoopbackHost } from "./net.js";
 import { createNodeReapprovalCoordinator } from "./node-reapproval-coordinator.js";
+import { openclawIdAttentionIntent } from "./notification-intent.js";
+import {
+  resolveOpenClawIdOwnerAccount,
+  resolveOpenClawIdOwnerProfile,
+} from "./openclaw-id/owner-account.js";
 import { createOpenClawIdService } from "./openclaw-id/service.js";
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
@@ -187,6 +192,17 @@ export async function prepareGatewayKernelState(params: {
     workerEnvironmentStartup && workerPlacementModule
       ? workerPlacementModule.createGatewayGitHubPublicationRuntime({
           placements: workerEnvironmentStartup.placementStore,
+          prepareRepositoryIntegration: async (
+            identity,
+            input,
+          ): ReturnType<
+            import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration
+          > => {
+            if (!workerPlacement) {
+              throw new Error("Repository publication worker is unavailable");
+            }
+            return await workerPlacement.prepareRepositoryPublication(identity, input);
+          },
           ...(workerEnvironmentService ? { environments: workerEnvironmentService } : {}),
           getCommittedRuntimeConfig,
           warn: (message) => log.warn(message),
@@ -201,6 +217,7 @@ export async function prepareGatewayKernelState(params: {
           workerPlacementModule.createGatewayWorkerPlacementRuntime({
             scheduler,
             placements: workerEnvironmentStartup.placementStore,
+            hasDesktopSession: desktopSessionRegistry.hasSession,
             initialPlacements: await workerEnvironmentStartup.placementStore.listAsync(),
             getCommittedRuntimeConfig,
             environments: workerEnvironmentService,
@@ -477,7 +494,10 @@ export async function prepareGatewayKernelState(params: {
     getStartupPendingReason: () => startupState.pendingReason,
     getGatewayDraining: () => lifecycle.closePreludeStarted || isGatewayDraining(),
   };
-  const getStartup = createStartupChecker(startupCheckerDeps, listAgentDatabaseAdmissionRefusals);
+  const getStartup = createStartupChecker(
+    { ...startupCheckerDeps, gatewayBootId: bootId },
+    listAgentDatabaseAdmissionRefusals,
+  );
   const getReadiness = createReadinessChecker({
     channelManager,
     ...startupCheckerDeps,
@@ -513,10 +533,26 @@ export async function prepareGatewayKernelState(params: {
   // Inert until the Labs switch is on; the switch is reconciled after ready. Saved
   // device-token bindings are read now, before any listener admits a connection.
   const openclawIdService = createOpenClawIdService({
+    memberRolePresets: bootstrap.memberRolePresets,
     getConfig: () => getRuntimeConfig().gateway?.openclawId,
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,
     log: log.child("openclaw-id"),
+    onOwnerAttention: (item, isCurrent) => {
+      const ownerAccountId = resolveOpenClawIdOwnerAccount();
+      void resolveOpenClawIdOwnerProfile().then(
+        (owner) =>
+          connectionState.deliverNotification(
+            openclawIdAttentionIntent({
+              item,
+              ownerProfileId: owner?.profileId,
+              isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
+              isCurrent,
+            }),
+          ),
+        (error: unknown) => log.warn(`openclaw-id: owner alert skipped: ${String(error)}`),
+      );
+    },
   });
   void openclawIdService.loadTokenBindings();
   const presencePublisher = createPresencePublisher({
@@ -554,6 +590,18 @@ export async function prepareGatewayKernelState(params: {
     getPluginRouteRegistry: () => pluginRuntime.registry,
     isRequestRuntimeReady: () => startupState.dispatchReady,
     isStartupPluginRuntimeReady: () => startupState.sidecarsReady,
+    // Safe mode holds an account until breaker recovery, or until a manual channels.start
+    // brings it to ready (its routes are registered by then).
+    isChannelAutostartSuppressed: () =>
+      channelManager.getAutostartSuppression() !== null &&
+      Object.values(channelManager.getRuntimeSnapshot().channelAccounts).some((accounts) =>
+        Object.values(accounts ?? {}).some(
+          (account) =>
+            account.enabled !== false &&
+            account.configured !== false &&
+            account.lifecycle !== "ready",
+        ),
+      ),
     getGatewayRequestContext: resolvePluginGatewayContext,
     deps,
     log,

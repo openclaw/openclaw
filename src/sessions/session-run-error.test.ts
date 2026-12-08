@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
+import {
+  SKILL_READ_CHANGED_MESSAGE,
+  SKILL_READ_UNAVAILABLE_MESSAGE,
+} from "../skills/skill-read-error.js";
 import { resolveSessionRunError } from "./session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "./session-run-error.js";
 
@@ -27,8 +31,11 @@ it.each([
     "No answer was returned. Ask again if you still need one.",
     "No answer was returned. Ask again if you still need one. Note: some tool actions may have already been executed — please verify before retrying.",
   ].map((notice) => [notice, notice, notice] as const),
+  ...[SKILL_READ_CHANGED_MESSAGE, SKILL_READ_UNAVAILABLE_MESSAGE].map(
+    (notice) => [`⚠️ ${notice}`, `⚠️ ${notice}`, `⚠️ ${notice}`] as const,
+  ),
   ...storageFailures.map(([error, , summary]) => {
-    const content = `⚠️ ${summary} For details, open Settings → Logs in the Control UI or run \`openclaw logs --follow\` in your terminal.`;
+    const content = `⚠️ ${summary} For details, open Settings → Logs in the OpenClaw app or run \`openclaw logs --follow\` in your terminal.`;
     return [error, expect.any(String), content] as const;
   }),
   [
@@ -53,6 +60,13 @@ it.each([
         excludeFromContext: true,
         details: { runId: "failed-run", error: diagnostic },
       });
+      // A missing answer shows its own sentence as the card title; real failures keep the
+      // generic "Couldn't finish this reply" title.
+      expect(report.selectReport(undefined)).toMatchObject({
+        details: content.startsWith("No answer was returned.")
+          ? { summaryAsTitle: true }
+          : expect.not.objectContaining({ summaryAsTitle: true }),
+      });
       return { ok: true, value: undefined };
     });
 
@@ -68,6 +82,115 @@ it.each([
     });
   },
 );
+
+it.each([
+  [
+    "degenerate_output",
+    undefined,
+    "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.",
+  ],
+  [
+    "incomplete_tool_call",
+    undefined,
+    "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
+  ],
+  ["unrecognized_provider_code", undefined, "Your request couldn't be completed."],
+  ["ECONNREFUSED not a structured code", undefined, "Your request couldn't be completed."],
+  [{ code: "degenerate_output" }, undefined, "Your request couldn't be completed."],
+  [
+    "degenerate_output",
+    "Host-authored recovery instructions.",
+    "Host-authored recovery instructions.",
+  ],
+])("renders only approved copy from a provider code (%j)", async (code, notice, content) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    expect(report.selectReport(undefined)).toMatchObject({
+      content,
+      details: { cause: { provider: "fixture" } },
+    });
+    expect(report.selectReport(undefined)?.details).not.toHaveProperty("cause.code");
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:provider-code",
+      sessionId: "provider-code",
+    },
+    runId: "failed-run",
+    error: "Opaque upstream diagnostic /fixture/private",
+    errorObservation: { provider: "fixture", providerErrorCode: code },
+    notice,
+  });
+});
+
+it.each([
+  [
+    "billing",
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
+  ],
+  ["constructor", "Your request couldn't be completed."],
+])(
+  "renders a recognized provider reason without an error code (%s)",
+  async (failoverReason, content) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({ content });
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:provider-reason",
+        sessionId: "provider-reason",
+      },
+      runId: "failed-run",
+      error: "Opaque upstream diagnostic /fixture/private",
+      errorObservation: { provider: "fixture", failoverReason },
+    });
+  },
+);
+
+it("keeps the update-required code and its instructions in the failure notice", async () => {
+  expect.hasAssertions();
+  const message =
+    'gpt-6.2-sol needs a newer Codex than 0.164.0. Update your global Codex with "npm i -g @openai/codex", then restart the Gateway. Or choose another model.';
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const appended = report.selectReport(undefined);
+    expect(appended?.content).toContain("npm i -g @openai/codex");
+    // Control UI offers "Start a new session" only for this recorded code.
+    expect(appended?.details).toMatchObject({
+      cause: { provider: "openai", code: "harness_update_required" },
+    });
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "cx",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:cx:update-required",
+      sessionId: "update-required",
+    },
+    runId: "failed-run",
+    error: message,
+    errorObservation: { provider: "openai", providerErrorCode: "harness_update_required" },
+  });
+});
 
 it.each([
   ...storageFailures.map(([, legacyError, summary]) => [legacyError, summary] as const),
