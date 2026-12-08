@@ -307,6 +307,7 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
   const hints = createMemo(() => props.uiHints);
   const selectedSection = createMemo(() => props.activeSection);
   const selectedSubsection = createMemo(() => props.activeSubsection);
+  const alphabeticalSections = createMemo(() => props.alphabeticalSections === true);
   const query = createMemo(() => props.searchQuery);
   const searchCriteria = createMemo(() => {
     const text = query();
@@ -321,7 +322,7 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
     const uiHints = hints();
     const activeSection = selectedSection();
     const activeSubsection = selectedSubsection();
-    const collator = props.alphabeticalSections
+    const collator = alphabeticalSections()
       ? new Intl.Collator(getLocale(), { sensitivity: "accent" })
       : undefined;
     const entries = Object.entries(schema.properties)
