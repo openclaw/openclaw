@@ -43,15 +43,18 @@ banner still offers **Set up a model**.
 Click a session-menu submenu, such as **Assign to…**, to open it immediately.
 Hovering still uses a short delay so moving across the menu does not open every submenu.
 
-When the visible conversation does not fill the chat pane, including when the
-latest history page is empty or tool activity is hidden, earlier history loads
-automatically after the layout settles. Filling stops once the prefetch margin
-is filled, after three automatic pages per open, when history ends, or when a
-request fails. A first page that already fills the viewport does not start this
-automatic loading. Scroll upward or select **Show earlier** to load more or retry.
-Hidden panes, background tabs, and programmatic or maintenance scrolling do not
-trigger automatic loading. An incomplete history page does not show the new-chat welcome
-screen.
+After the layout settles, a short chat can load one older page automatically.
+This can happen when the opening page has no visible messages or restored
+messages don't fill the pane. A scrollable pane or a compact first page with visible
+messages waits for you to scroll up or select **Show earlier**. Hidden panes and
+background tabs don't fill automatically. An incomplete history page doesn't
+show the new-chat welcome screen.
+
+Scroll up or select **Show earlier** to load more. One action can take up to
+three paging steps to get past hidden or overlapping messages. If the browser
+saved only part of the history and needs to check where it ends, that check
+uses one step without adding a message. Repeat the action if older history
+remains. Programmatic scrolling doesn't count as reader input.
 
 Hidden history rows do not end pagination while older source rows remain. The
 Gateway continues from the consumed source boundary, including hidden rows, and
@@ -438,15 +441,22 @@ Artifact images also receive bounded previews over the authenticated WebSocket
 when the Gateway is on another origin or its HTTP media route is unavailable.
 A failed preview never silently falls back to downloading original bytes.
 
-Tap an image to open the zoomable viewer. The existing preview stays visible
-while a sharper, screen-sized rendition loads. If that request fails, **Retry**
-loads it again without replacing the preview or opening another tab. Swiping to
-a gallery image loads that selection, not the rest of the gallery in advance.
+Tap an image to open the zoomable viewer. For images with bounded previews,
+the preview stays visible while the viewer loads a screen-sized rendition for
+the selected image. It doesn't load the rest of the gallery in advance.
+Reopening can reuse a cached rendition. A managed image can also reuse an
+already-cached original, without fetching it just to open the viewer.
+
+If the sharper rendition for the open image fails to load, select **Retry** to
+try sharpening that preview again. If moving to another gallery image fails,
+the viewer keeps the current image visible. Select the same direction again
+to retry.
 Hover over a managed image, or focus it with the keyboard, to reveal **Copy image**
 and **Download image** inside its lower-right corner. Devices without hover keep
 these controls visible. Selecting the image itself still opens the viewer.
-**Download image** fetches the original only when selected. A failed preview can
-still have an accessible original, so its action menu retains copy and download.
+Use **Download image** to save the original file, not the rendition. A failed
+preview can still have an accessible original, so its action menu retains copy
+and download.
 For an SVG attachment, the viewer saves the original SVG bytes and filename.
 The download remains a file; it does not open the SVG as an active document.
 When the Gateway confirms that the source is unavailable, the card omits these
@@ -1083,8 +1093,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - `chat.history` responses are size-bounded for UI safety. When transcript entries are too large, Gateway may truncate long text fields, omit heavy metadata blocks, and replace oversized messages with a placeholder (`[chat.history omitted: message too large]`).
     - Long tool output uses 2,000-character text previews in history. Complete structured results keep their existing display limit so source cards and embedded views remain available. Choose **Show full output** to load the captured result on demand; copying or downloading from that view uses the full result. User and assistant text keep their separate display limits.
     - When a visible assistant message was truncated in `chat.history`, the Control UI automatically fetches the full display-normalized transcript entry through `chat.message.get` by `sessionKey`, active `agentId` when needed, and transcript `messageId`. The preview remains visible while the entry loads; recovered text replaces it inline.
-    - Image previews reserve their space while loading. New uploaded images retain their pixel dimensions in saved messages. Previews without dimensions use a temporary 3:2 placeholder, then adopt the decoded image’s aspect ratio without letterboxing; uploaded dimensions also update an already-visible preview. Single images retain that ratio when returning from Settings or reloading the conversation. Open an image to view its full size.
-    - Assistant/generated images are persisted as managed media references. New clients resolve their stable artifact ids through authenticated `artifacts.download` and receive short-lived, exact-resource media URLs, so reloads do not depend on raw base64 payloads or reusable credentials in image URLs. The chat uses bounded thumbnails for still images. When an opaque photo exceeds the preview byte limit, the Gateway tries stronger compression before reducing its dimensions. GIF attachments load their original bytes inline so they animate without opening the image viewer. Opening uses a screen-sized rendition; Download and Copy explicitly request the full image. These actions share the browser's bounded in-memory image cache, avoiding repeated downloads while a rendition remains cached.
+    - Image previews reserve their space while loading. New uploaded images retain their pixel dimensions in saved messages. Previews without dimensions use a temporary 3:2 placeholder, then adopt the decoded image’s aspect ratio without letterboxing; uploaded dimensions also update an already-visible preview. Single images retain that ratio when returning from Settings or reloading the conversation. Open an image to enlarge it.
+    - Assistant/generated images are persisted as managed media references. New clients resolve their stable artifact ids through authenticated `artifacts.download` and receive short-lived, exact-resource media URLs, so reloads do not depend on raw base64 payloads or reusable credentials in image URLs. The chat uses bounded thumbnails for still images. When an opaque photo exceeds the preview byte limit, the Gateway tries stronger compression before reducing its dimensions. GIF attachments load their original bytes inline so they animate without opening the image viewer. See [Image viewing](#image-viewing) for how display renditions and original-file actions differ.
     - The Gateway prepares `chat.history` for display, stripping inline directive tags (for example `[[reply_to_*]]` and `[[audio_as_voice]]`), plain-text tool-call XML payloads (`<tool_call>`, `<function_call>`, `<tool_calls>`, `<function_calls>`, and truncated blocks), and leaked ASCII/full-width model control tokens. Stored assistant history honors explicit visibility, phase, and delivery facts first. Otherwise, an answer consisting solely of `NO_REPLY` is hidden regardless of casing, including inside `<final>` tags with or without preceding inline reasoning. User text is never classified as silence. Heartbeat acknowledgments retain their separate display rules. The Control UI renders prepared history and live output without parsing silence tokens.
     - When a native tool call follows an unphased text group containing only an unfinished tool marker (such as `<` or `<tool_`), live chat and history hide that group. A marker fragment without a following native call remains a terminal literal. Prose and inline or fenced examples keep their existing rendering. Stored message text and tool arguments do not change.
     - During an active send and the final history refresh, the chat view keeps local optimistic user/assistant messages visible if `chat.history` briefly returns an older snapshot; the saved transcript replaces those local messages once the Gateway history catches up. Pending sends in shared sessions remain a single bubble while incremental history catches up, even when another participant's reply arrives first. Saved commentary also replaces its matching live item when incremental history arrives after completion, cancellation, or failure, keeping the progress text in its original place.
@@ -1739,14 +1749,11 @@ stable. Navigation and keyboard focus still reveal the selected marker.
 
 The chat transcript uses a centered readable frame aligned with the composer. Assistant and tool output stay left-aligned while your own messages stay right-aligned inside that frame. In multi-user sessions (for example a group chat relayed from a channel plugin), messages from other attributed participants render left-aligned with the author's avatar, name, and a stable per-identity color, so only the signed-in viewer's messages read as "mine". A reply can carry one "Replying to" line with the author's avatar and name, and no message excerpt. Assistant replies show it when they answer an older message, or when the conversation is shared: two or more people appear in the session participants or anywhere in the transcript, including messages hidden by search or not yet loaded. A reply in a one-to-one conversation that answers the prompt of its own turn shows no line. The line appears only once its origin and author are known, from a loaded message, a fetched original, or a reply snapshot that names its sender; until then, or when the author stays unknown, it is omitted rather than guessed. A reply to the current message resolves only through the run that prompt started, so legacy, mirrored, or ambiguous replies without that link show no line. When the original is confirmed deleted or inaccessible, the line shows "Original message unavailable" without an avatar or link, after the sender's name when the snapshot names it. A line whose row is reserved while the original is fetched never changes height: it fills in place, and a lookup that cannot reach the Gateway keeps the row reserved until a new connection retries. One exception is a shared conversation where the fetched original has no sender metadata and no reply snapshot names its sender: the author stays unknown, so the line ends hidden and its reserved row is released when the answer arrives. On desktop, the agent avatar stays at the top of attributed reply groups, with a short curved connector running from behind it to that line. On narrow screens, agent and participant avatars beside messages stay hidden to preserve content width; a small reply arrow introduces the line instead of the connector, while the author's avatar remains visible. Your own replies keep the line inside the bubble. Select the author to scroll to and briefly highlight the original. System entries such as local slash-command output render as centered notice rows without an avatar. A graceful restart appears as the ordinary resume input and resulting turn. It adds no restart-recovery banner or interrupted-input notice. Ordinary failed sends and cancelled delivery keep their explanations.
 
-Images and video previews in your own messages appear above any accompanying text, without a surrounding bubble background. Select **Play** on a video attachment to watch it in chat, or download the original from the attachment card. Compatible QuickTime recordings play from a streaming MP4 copy without re-encoding. Chat shows a preparation status only when the Gateway still needs time to make the video playable. If a preview cannot load, the attachment card remains available. Hovering media leaves that layout unchanged, and the text keeps its normal bubble color, including any per-identity tint. Assistant videos retain their inline player. Expand a video to sweep through assistant videos in the same turn with the previous/next buttons or Left/Right arrow keys. On touch screens, swipe the video picture or surrounding space left/right; the bottom native control strip remains available for seeking. When the video player itself has keyboard focus, its native playback shortcuts take precedence. Navigation stops the previous clip, and closing the viewer stops playback and returns focus to the original control. Videos from another turn or session are not included.
+Images and video previews in your own messages appear above any accompanying text, without a surrounding bubble background. Select **Play** on a video attachment to watch it in chat, or download the original from the attachment card. Compatible QuickTime recordings play from a streaming MP4 copy without re-encoding. Chat shows a preparation status only when the Gateway still needs time to make the video playable. If a preview cannot load, the attachment card remains available. Hovering media leaves that layout unchanged, and the text keeps its normal bubble color, including any per-identity tint. Assistant videos retain their inline player. Expand a video to sweep through assistant videos in the same turn with the previous/next buttons or Left/Right arrow keys. On touch screens, swipe the video picture or surrounding space left/right; the bottom native control strip remains available for seeking. When the video player itself has keyboard focus, its native playback shortcuts take precedence. Navigation stops the previous clip, and closing the viewer stops playback and returns focus to the original control. Videos from another turn or session are not included. Once the selected video is ready, **Open in new tab** opens its playable version; use the attachment card to download the original file.
 
 Images use a plain, lightly tinted shimmer while their availability or preview is loading. An image that needs explicit permission keeps a compact **Allow image** card until you choose to allow it; unavailable images retain their status and retry controls.
 
-Managed image previews retain enough detail for high-density displays. Open an image tile
-to inspect it immediately in the image viewer; the cached preview stays visible
-while the original loads and is replaced as soon as the original is ready.
-Reopening an image reuses the cached original. If loading fails, the preview remains visible.
+Open an image tile to inspect it in the [image viewer](#image-viewing).
 When the message contains
 multiple images, use **Previous image** / **Next image**, the left and right arrow
 keys, or a horizontal swipe to move through that message's images. Navigation
