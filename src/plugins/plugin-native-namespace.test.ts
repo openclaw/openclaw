@@ -69,6 +69,34 @@ it.each([
   },
 );
 
+it.each(["nested", "enclosing"] as const)(
+  "captures native companions when the output directory is %s",
+  (placement) => {
+    const root = dirs.make("plugin-native-output-");
+    const sourceDirectory = path.join(root, "source");
+    const outputRoot = placement === "nested" ? path.join(sourceDirectory, "output") : root;
+    const capturedRoot = path.join(outputRoot, "native");
+    fs.mkdirSync(sourceDirectory, { recursive: true });
+    fs.mkdirSync(capturedRoot, { recursive: true });
+    fs.writeFileSync(path.join(sourceDirectory, "addon.node"), originalBytes);
+
+    const { fact } = capturePluginNativeNamespace({
+      sourceDirectory,
+      boundary: sourceDirectory,
+      capturedRoot,
+      outputRoot,
+      managed: false,
+      copyOnly: true,
+    });
+    finishPluginNativeNamespace(fact);
+
+    const content = path.join(capturedRoot, "content");
+    expect(fs.readdirSync(content)).toEqual(["addon.node"]);
+    expect(fs.readFileSync(path.join(content, "addon.node"))).toEqual(originalBytes);
+    expect(pluginNativeNamespaceIsCurrent(fact, sourceDirectory, outputRoot)).toBe(true);
+  },
+);
+
 function namespaceFixture(phase: "fresh-copy" | "dormant-finish" | "recapture") {
   const root = dirs.make("plugin-native-namespace-");
   const sourceDirectory = path.join(root, "source");
