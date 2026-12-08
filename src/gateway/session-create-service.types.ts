@@ -252,6 +252,9 @@ export type CreateGatewaySessionParams = {
   authorizedPluginId?: string;
   /** Arms local checkout attribution in the authoritative create/reset commit. */
   armSessionDiffBaselineCapture?: boolean;
+  beforeCreateCommit?: (
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+  ) => Promise<void>;
   afterCreate?: (created: CreatedGatewaySession) => Promise<void>;
   /** Non-throwing notification of the exact newly committed row, before initial-turn work. */
   onCreatedSessionCommitted?: (created: CreatedGatewaySession) => void;

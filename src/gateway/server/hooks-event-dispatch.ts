@@ -88,8 +88,9 @@ export function createHookWakeDispatcher(
     agentId: string,
     isHooksConfigCurrent?: () => boolean,
   ) => {
+    const cfg = getRuntimeConfig();
     const target = resolveHookEventTarget({
-      cfg: getRuntimeConfig(),
+      cfg,
       resolvedAgentId: agentId,
       sessionKey: value.sessionKey,
     });
@@ -102,24 +103,36 @@ export function createHookWakeDispatcher(
         throw changedConfig;
       }
     };
+    const captureTarget = async () => {
+      const captured = await captureSessionEventTargetForHost(
+        target.agentId,
+        target.eventSessionKey,
+        {
+          assertCaptureCurrent: assertAcceptanceCurrent,
+        },
+      );
+      assertAcceptanceCurrent();
+      return captured;
+    };
     let expectedTarget: SessionEventTarget;
     try {
       assertAcceptanceCurrent();
-      expectedTarget = await captureSessionEventTargetForHost(
-        target.agentId,
-        target.eventSessionKey,
-        { assertCaptureCurrent: assertAcceptanceCurrent },
-      );
-      assertAcceptanceCurrent();
       if (value.mode === "next-heartbeat") {
+        const main =
+          !value.sessionKey ||
+          target.eventSessionKey ===
+            resolveHookEventTarget({ cfg, resolvedAgentId: agentId }).eventSessionKey;
         return await deferHookEvent(deferHookWake, {
           text: value.text,
           agentId: target.agentId,
-          expectedTarget,
+          ...(main
+            ? { deferredSessionKey: target.eventSessionKey }
+            : { expectedTarget: await captureTarget() }),
           createIfMissing: true,
           commitGuard: assertAcceptanceCurrent,
         });
       }
+      expectedTarget = await captureTarget();
     } catch (error) {
       if (error === changedConfig) {
         return null;

@@ -224,7 +224,10 @@ export type CronServiceDeps = {
   deferSessionEvent?: (
     text: string,
     job: CronJob,
-    expectedTarget: SessionEventTarget | undefined,
+    expectedTarget:
+      | SessionEventTarget
+      | ((agentId: string, sessionKey: string) => Promise<SessionEventTarget>)
+      | undefined,
     assertCurrent: () => void,
     notBeforeRunAtMs: number,
     coalescing?: {
@@ -232,7 +235,7 @@ export type CronServiceDeps = {
       assertCurrent: () => void;
       onOutcome: (outcome: "queued" | "coalesced") => void;
     },
-    createIfMissing?: true,
+    firstSession?: { receivers: readonly CronJob[] },
   ) => void | Promise<void>;
   /**
    * Requeues this job's saved notices that are due, retaining their records until a run starts

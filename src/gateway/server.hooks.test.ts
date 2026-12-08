@@ -232,8 +232,9 @@ test("handles auth, wake, and agent flows", async ({ signal }) => {
   await withHooksServer(async (post, reject) => {
     await post("wake", { text: "Ping" }, { status: 401, token: null });
 
-    await post("wake", { text: "Ping", mode: "next-heartbeat" });
-    expect(peekSystemEvents(resolveMainKey()).join("\n")).toContain("Ping");
+    const wake = () => post("wake", { text: "Ping", mode: "next-heartbeat" });
+    await Promise.all([wake(), wake()]);
+    expect(peekSystemEvents(resolveMainKey())).toEqual(["Ping"]);
     expect(
       loadSessionEntryReadOnly({ agentId: "main", sessionKey: resolveMainKey() })?.sessionId,
     ).toBeTruthy();

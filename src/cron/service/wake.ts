@@ -124,6 +124,7 @@ export async function enqueueCronNotification(
 export async function wake(
   state: CronServiceState,
   opts: Parameters<CronServiceContract["wake"]>[0] & {
+    deferredSessionKey?: string;
     coalescing?: { onOutcome: (outcome: "queued" | "coalesced") => void };
   },
 ): ReturnType<CronServiceContract["wake"]> {
@@ -179,7 +180,7 @@ export async function wake(
       : ({ ok: true } as const);
   }
   const capturedAgentId = normalizeOptionalAgentId(opts.expectedTarget?.agentId);
-  const capturedSessionKey = opts.expectedTarget?.sessionKey?.trim() || undefined;
+  const capturedSessionKey = opts.expectedTarget?.sessionKey?.trim() || opts.deferredSessionKey;
   const requestedTarget = { agentId, sessionKey: capturedSessionKey };
   if (capturedAgentId && agentId && normalizeOptionalAgentId(agentId) !== capturedAgentId) {
     return {
@@ -336,15 +337,13 @@ export async function wake(
   const pending = state.deps.deferSessionEvent(
     text,
     job,
-    opts.captureWakeTarget
-      ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
-      : opts.expectedTarget,
+    opts.captureWakeTarget ?? opts.expectedTarget,
     assertCurrent,
     runAtMs,
     opts.coalescing
       ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
       : undefined,
-    createIfMissing,
+    createIfMissing ? { receivers: state.store?.jobs ?? [] } : undefined,
   );
   return pending ? pending.then(() => ({ ok: true }) as const) : ({ ok: true } as const);
 }

@@ -95,7 +95,7 @@ async function createCronNoticeSession(
   lease: Pick<ChatLease, "assertCurrent" | "bindCreation">,
   assertCurrent: () => void,
   requester: AdmittedRunOperatorAuthority | "system",
-  afterCreate?: CreateGatewaySessionParams["afterCreate"],
+  beforeCreateCommit?: CreateGatewaySessionParams["beforeCreateCommit"],
 ) {
   const { createGatewaySession } = await import("./session-create-service.js");
   let assertCreationCurrent = lease.assertCurrent;
@@ -109,7 +109,7 @@ async function createCronNoticeSession(
       ? { operatorRoleActor: { kind: "system" as const } }
       : { operatorAuthority: Promise.resolve({ authority: requester }) }),
     creation: { via: "cron" },
-    ...(afterCreate ? { atomicInitialization: true, afterCreate } : {}),
+    beforeCreateCommit,
     commitGuard: () => {
       assertCurrent();
       assertCreationCurrent();
@@ -274,6 +274,7 @@ export function createGatewayCronTargetResolver(
     for (const other of receivers) {
       if (
         other.id !== job.id &&
+        isJobEnabled(other) &&
         (!other.agentId || normalizeAgentId(other.agentId) === target.agentId) &&
         matches(other, await inbox(jobKey(other.id)).entries())
       ) {
@@ -335,21 +336,17 @@ export function createGatewayCronTargetResolver(
     // Settlement joins retirement and retries a failed write before the run finishes.
     void retire(key).catch(() => {});
   };
-  const restoreAndEnqueueNotices = async (
+  const restoreAndEnqueueNotices = (
     job: CronStoredJob,
     incoming?: {
-      notice: Omit<Notice, "conversation">;
-      expectedTarget?: SessionEventTarget;
+      text: string;
+      notBeforeRunAtMs: number;
+      expectedTarget: Parameters<Defer>[2];
       assertCurrent: () => void;
       coalescing: Parameters<Defer>[5];
-      createIfMissing?: true;
-      liveAuthority?: AdmittedRunOperatorAuthority;
+      firstSession?: Parameters<Defer>[6];
     },
   ) => {
-    const receivers =
-      incoming?.createIfMissing && !incoming.expectedTarget?.sessionId
-        ? ((await resolveGatewayContext?.()?.cron.list()) ?? [])
-        : [];
     const key = jobKey(job.id);
     return turns.enqueue(key, async () => {
       const store = inbox(key);
@@ -372,8 +369,13 @@ export function createGatewayCronTargetResolver(
           "A scheduled notice cannot be saved for an incognito conversation. Use mode now.",
         );
       }
+      incoming?.assertCurrent();
+      const requestedTarget =
+        typeof incoming?.expectedTarget === "function"
+          ? await incoming.expectedTarget(agentId, sessionKey)
+          : incoming?.expectedTarget;
       const target =
-        incoming?.expectedTarget ??
+        requestedTarget ??
         (await captureSessionEventTargetForHost(agentId, sessionKey, {
           env,
           assertCaptureCurrent: incoming?.assertCurrent,
@@ -381,7 +383,7 @@ export function createGatewayCronTargetResolver(
       if (target.agentId !== agentId || target.sessionKey !== sessionKey) {
         throw new Error("Deferred automation target does not match its scheduled receiver");
       }
-      const createIfMissing = incoming?.createIfMissing;
+      const createIfMissing = incoming?.firstSession ? true : undefined;
       if (incoming && !target.sessionId && !createIfMissing) {
         throw new Error("Deferred session event origin no longer exists");
       }
@@ -657,62 +659,75 @@ export function createGatewayCronTargetResolver(
           prepared.assertCurrent();
           incoming.assertCurrent();
           const id = uuidv7();
-          const notice = { ...incoming.notice, conversation };
+          const scheduledRequester =
+            requestedTarget && readSessionEventTargetScheduledRequesterRef(requestedTarget);
+          const authority =
+            requestedTarget && readSessionEventTargetOperatorAuthority(requestedTarget);
+          const source = captureQueuedOperatorRecoverySource(authority);
+          const notice: Notice = {
+            text: incoming.text,
+            notBeforeRunAtMs: incoming.notBeforeRunAtMs,
+            ...(incoming.coalescing && { revision: incoming.coalescing.revision }),
+            custody: scheduledRequester
+              ? { kind: "requester", requester: scheduledRequester }
+              : source
+                ? { kind: "manual", source }
+                : { kind: "scheduled" },
+            conversation,
+          };
           const outcome = queue(id, notice);
           if (outcome === "queued") {
-            let savedDuringCreation = false;
+            let noticeSaved = false;
             try {
               let creator: AdmittedRunOperatorAuthority | "system" | undefined;
               if (
                 !target.sessionId &&
-                createIfMissing &&
+                incoming.firstSession &&
                 resolveCronTarget({ agentId }).sessionKey === sessionKey
               ) {
                 const pendingFirstRun = await hasUnboundScheduledNotice(
                   job,
                   target,
                   saved,
-                  receivers,
+                  incoming.firstSession.receivers,
                 );
                 if (pendingFirstRun && notice.custody?.kind === "manual") {
                   throw new Error(
-                    "An earlier notice is waiting for the first scheduled run. Submit this event after that reminder runs.",
+                    "An earlier notice is waiting for its reminder. Retry after it runs. If the reminder cannot run, change its schedule or disable it to discard that notice.",
                   );
                 }
                 if (!pendingFirstRun) {
-                  creator =
-                    notice.custody?.kind === "scheduled"
-                      ? "system"
-                      : readSessionEventTargetOperatorAuthority(target);
+                  creator = notice.custody?.kind === "scheduled" ? "system" : authority;
                   if (!creator) {
                     throw new Error("Deferred session event origin no longer exists");
                   }
                 }
               }
-              if (incoming.liveAuthority) {
+              if (source?.kind === "unavailable" && authority) {
                 const live = liveRequesters.get(key) ?? new Map();
                 live.set(id, {
-                  authority: incoming.liveAuthority,
-                  release: incoming.liveAuthority.retain?.() ?? (() => {}),
+                  authority,
+                  release: authority.retain?.() ?? (() => {}),
                 });
                 liveRequesters.set(key, live);
               }
-              const saveNotice = () =>
-                store.register(id, notice, { assertCurrent: incoming.assertCurrent });
+              const saveNotice = async () => {
+                await store.register(id, notice, { assertCurrent: incoming.assertCurrent });
+                noticeSaved = true;
+              };
               if (creator) {
                 await createCronNoticeSession(
                   target,
                   prepared,
                   incoming.assertCurrent,
                   creator,
-                  async ({ entry }) => {
+                  async (entry) => {
                     notice.conversation = noticeConversation(job, target, entry);
                     if (incoming.coalescing) {
                       withdrawAutomationSystemEvents("durableKey", id);
                       queue(id, notice, entry.sessionId);
                     }
                     await saveNotice();
-                    savedDuringCreation = true;
                   },
                 );
               } else {
@@ -720,9 +735,8 @@ export function createGatewayCronTargetResolver(
               }
             } catch (error) {
               withdrawAutomationSystemEvents("durableKey", id);
-              releaseRequesters(key, [id]);
-              if (savedDuringCreation) {
-                await store.delete(id);
+              if (!noticeSaved) {
+                releaseRequesters(key, [id]);
               }
               throw error;
             }
@@ -753,28 +767,15 @@ export function createGatewayCronTargetResolver(
     assertCurrent,
     notBeforeRunAtMs,
     coalescing,
-    createIfMissing,
+    firstSession,
   ) => {
-    const scheduledRequester =
-      expectedTarget && readSessionEventTargetScheduledRequesterRef(expectedTarget);
-    const authority = expectedTarget && readSessionEventTargetOperatorAuthority(expectedTarget);
-    const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
-      notice: {
-        text,
-        notBeforeRunAtMs,
-        ...(coalescing && { revision: coalescing.revision }),
-        custody: scheduledRequester
-          ? { kind: "requester", requester: scheduledRequester }
-          : source
-            ? { kind: "manual", source }
-            : { kind: "scheduled" },
-      },
-      liveAuthority: source?.kind === "unavailable" ? authority : undefined,
+      text,
+      notBeforeRunAtMs,
       expectedTarget,
       assertCurrent,
       coalescing,
-      createIfMissing,
+      firstSession,
     });
   };
 
