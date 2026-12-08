@@ -113,13 +113,20 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
     await import("../agents/tools/cron-tool.js");
   const available = tools.filter(isAgentToolExecutionAvailable);
   const nativeMcpServerNames = new Set(options.nativeMcpServerNames);
-  // A server gets aliases only when every one of its tools has a predictable Codex name, so a
-  // selector such as `mcp__<server>__*` covers all of that server's tools or matches nothing.
-  for (const tool of available) {
-    const mcp = getPluginToolMeta(tool)?.mcp;
-    if (mcp?.operation === "tool" && !resolveCodexNativeMcpToolName(tool, nativeMcpServerNames)) {
-      nativeMcpServerNames.delete(mcp.serverName);
-    }
+  // Native MCP tools get aliases only when Codex keeps every native MCP tool name verbatim, so
+  // a selector such as `mcp__<server>__*` or `mcp__*` covers every tool it names or matches
+  // nothing; it can never save a silent subset.
+  if (
+    available.some((tool) => {
+      const mcp = getPluginToolMeta(tool)?.mcp;
+      return (
+        mcp?.operation === "tool" &&
+        nativeMcpServerNames.has(mcp.serverName) &&
+        !resolveCodexNativeMcpToolName(tool, nativeMcpServerNames)
+      );
+    })
+  ) {
+    nativeMcpServerNames.clear();
   }
   return capture(
     target,

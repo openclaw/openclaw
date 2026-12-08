@@ -100,57 +100,83 @@ describe("codex MCP projection", () => {
     expect(names).toEqual(["apply_patch", "process", "read", "exec"]);
   });
 
-  it("records the Codex spelling only for native MCP servers whose tool names it keeps verbatim", async () => {
+  const mcpTool = (name: string, serverName: string, toolName: string) => {
+    const tool = {
+      name,
+      label: name,
+      description: `${toolName} from ${serverName}`,
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [], details: {} }),
+    } satisfies AnyAgentTool;
+    setPluginToolMeta(tool, {
+      pluginId: "bundle-mcp",
+      optional: false,
+      mcp: { serverName, safeServerName: serverName, toolName, operation: "tool" },
+    });
+    return tool;
+  };
+  const captureMcp = async (mcpTools: AnyAgentTool[], nativeMcpServerNames: string[]) => {
     const tools: Array<string | { name: string; pluginId?: string; aliasName?: string }> = [];
     const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
-    const mcpTool = (name: string, serverName: string, toolName: string) => {
-      const tool = {
-        name,
-        label: name,
-        description: `${toolName} from ${serverName}`,
-        parameters: Type.Object({}),
-        execute: async () => ({ content: [], details: {} }),
-      } satisfies AnyAgentTool;
-      setPluginToolMeta(tool, {
-        pluginId: "bundle-mcp",
-        optional: false,
-        mcp: { serverName, safeServerName: serverName, toolName, operation: "tool" },
-      });
-      return tool;
-    };
+    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, captureRef, mcpTools, {
+      nativeToolSurfaceEnabled: true,
+      nativeMcpServerNames,
+    });
+    return tools;
+  };
 
-    await projection.captureFinalCodexCronCreatorToolAllowlist(
-      tools,
-      captureRef,
-      [
-        mcpTool("crm__orders_query", "crm", "orders_query"),
-        mcpTool("wispr-flow__search", "wispr-flow", "search"),
-        mcpTool("dynamic__lookup", "dynamic", "lookup"),
-        // Codex rewrites `orders-query`, so neither billing tool gets an alias: a
-        // `mcp__billing__*` selector must not silently cover only `status`.
-        mcpTool("billing__status", "billing", "status"),
-        mcpTool("billing__orders-query", "billing", "orders-query"),
-      ],
-      {
-        nativeToolSurfaceEnabled: true,
-        nativeMcpServerNames: ["crm", "wispr-flow", "billing"],
-      },
-    );
-
-    expect(tools).toEqual([
-      {
-        name: "crm__orders_query",
-        pluginId: "bundle-mcp",
-        aliasName: "mcp__crm__orders_query",
-      },
-      { name: "wispr-flow__search", pluginId: "bundle-mcp" },
+  it("records the Codex spelling for native MCP tools when Codex keeps every native name verbatim", async () => {
+    expect(
+      await captureMcp(
+        [
+          mcpTool("crm__orders_query", "crm", "orders_query"),
+          mcpTool("billing__status", "billing", "status"),
+          mcpTool("dynamic__lookup", "dynamic", "lookup"),
+        ],
+        ["crm", "billing"],
+      ),
+    ).toEqual([
+      { name: "crm__orders_query", pluginId: "bundle-mcp", aliasName: "mcp__crm__orders_query" },
+      { name: "billing__status", pluginId: "bundle-mcp", aliasName: "mcp__billing__status" },
+      // Not projected as native Codex MCP, so Codex never shows it as `mcp__dynamic__lookup`.
       { name: "dynamic__lookup", pluginId: "bundle-mcp" },
-      { name: "billing__status", pluginId: "bundle-mcp" },
-      { name: "billing__orders-query", pluginId: "bundle-mcp" },
       { name: "read" },
       { name: "exec", aliasName: "exec_command", execOrigin: "native" },
     ]);
   });
+
+  it.each([
+    [
+      "a rewritten server name",
+      mcpTool("wispr-flow__search", "wispr-flow", "search"),
+      "wispr-flow",
+    ],
+    [
+      "a rewritten tool name",
+      mcpTool("billing__orders-query", "billing", "orders-query"),
+      "billing",
+    ],
+  ])(
+    "records no native MCP alias when one native tool has %s, so no glob can save a subset",
+    async (_case, unmapped, server) => {
+      expect(
+        await captureMcp(
+          [
+            mcpTool("crm__orders_query", "crm", "orders_query"),
+            mcpTool("billing__status", "billing", "status"),
+            unmapped,
+          ],
+          ["crm", "billing", server],
+        ),
+      ).toEqual([
+        { name: "crm__orders_query", pluginId: "bundle-mcp" },
+        { name: "billing__status", pluginId: "bundle-mcp" },
+        { name: unmapped.name, pluginId: "bundle-mcp" },
+        { name: "read" },
+        { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+      ]);
+    },
+  );
 
   it("does not invent native authority when Codex code mode is disabled", async () => {
     const tools: Array<string | { name: string; pluginId?: string }> = [];

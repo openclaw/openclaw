@@ -8,7 +8,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import type { CronJob } from "../../cron/types.js";
 import { captureFinalCodexCronCreatorToolAllowlist } from "../../plugin-sdk/codex-mcp-projection.js";
-import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AnyAgentTool } from "./common.js";
 import { createCronTool } from "./cron-tool.js";
 import type { CronToolOptions } from "./cron-tool.types.js";
@@ -38,8 +38,10 @@ function mcpTool(serverName: string, toolName: string): AnyAgentTool {
   return tool;
 }
 
-/** The automations tool as a Codex creator turn builds it: native code mode plus one native MCP server. */
-async function codexAutomationsTool() {
+/** The automations tool as a Codex creator turn builds it: native code mode plus native MCP servers. */
+async function codexAutomationsTool(
+  mcpTools = [mcpTool("crm", "orders_query"), mcpTool("crm", "orders_summary")],
+) {
   const creatorToolAllowlist: NonNullable<CronToolOptions["creatorToolAllowlist"]> = [];
   const creatorToolAllowlistCaptureRef: NonNullable<
     CronToolOptions["creatorToolAllowlistCaptureRef"]
@@ -47,8 +49,13 @@ async function codexAutomationsTool() {
   await captureFinalCodexCronCreatorToolAllowlist(
     creatorToolAllowlist,
     creatorToolAllowlistCaptureRef,
-    [mcpTool("crm", "orders_query"), mcpTool("crm", "orders_summary")],
-    { nativeToolSurfaceEnabled: true, nativeMcpServerNames: ["crm"] },
+    mcpTools,
+    {
+      nativeToolSurfaceEnabled: true,
+      nativeMcpServerNames: mcpTools.flatMap(
+        (tool) => getPluginToolMeta(tool)?.mcp?.serverName ?? [],
+      ),
+    },
   );
   return createCronTool({
     creatorToolAllowlist,
@@ -58,7 +65,7 @@ async function codexAutomationsTool() {
   });
 }
 
-it("saves Codex-presented tool names under canonical names through a real Gateway, and refuses unmapped ones without saving", async () => {
+it("saves Codex-presented tool names under canonical names through a real Gateway, and refuses unmapped names or incomplete globs without saving", async () => {
   const instance = await createOpenClawTestInstance({
     name: "cron-codex-presented-names",
     env: { OPENCLAW_SKIP_CRON: undefined },
@@ -115,6 +122,19 @@ it("saves Codex-presented tool names under canonical names through a real Gatewa
           }),
         ).rejects.toThrow(`"${selector}" cannot be carried from this creator turn`);
       }
+      // Codex rewrites `wispr-flow` and `orders-query`, so `mcp__*` must not save crm alone.
+      const mixed = await codexAutomationsTool([
+        mcpTool("crm", "orders_query"),
+        mcpTool("wispr-flow", "search"),
+        mcpTool("billing", "orders-query"),
+      ]);
+      await expect(
+        mixed.execute("cross-server-glob", {
+          action: "add",
+          ...gateway,
+          job: job("refused mcp__*", ["mcp__*"]),
+        }),
+      ).rejects.toThrow('"mcp__*" cannot be carried from this creator turn');
       expect(await list()).toHaveLength(before);
     },
     () => instance.cleanup(),

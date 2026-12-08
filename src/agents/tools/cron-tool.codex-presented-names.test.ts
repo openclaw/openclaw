@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { captureFinalCodexCronCreatorToolAllowlist } from "../../plugin-sdk/codex-mcp-projection.js";
-import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AnyAgentTool } from "./common.js";
 import {
   callGatewayMock,
@@ -13,25 +13,27 @@ import type { CronToolOptions } from "./cron-tool.types.js";
 
 installCronToolTestFixture();
 
-/** A Codex creator turn: native shell plus one configured MCP tool on a natively projected server. */
-async function codexCreator(): Promise<Parameters<typeof executeCron>[1]> {
-  const ordersQuery = {
-    name: "crm__orders_query",
-    label: "crm__orders_query",
-    description: "orders_query from crm",
+function mcpTool(serverName: string, toolName: string): AnyAgentTool {
+  const name = `${serverName}__${toolName}`;
+  const tool = {
+    name,
+    label: name,
+    description: `${toolName} from ${serverName}`,
     parameters: Type.Object({}),
     execute: async () => ({ content: [], details: {} }),
   } satisfies AnyAgentTool;
-  setPluginToolMeta(ordersQuery, {
+  setPluginToolMeta(tool, {
     pluginId: "bundle-mcp",
     optional: false,
-    mcp: {
-      serverName: "crm",
-      safeServerName: "crm",
-      toolName: "orders_query",
-      operation: "tool",
-    },
+    mcp: { serverName, safeServerName: serverName, toolName, operation: "tool" },
   });
+  return tool;
+}
+
+/** A Codex creator turn: native shell plus configured MCP tools on natively projected servers. */
+async function codexCreator(
+  mcpTools: AnyAgentTool[] = [mcpTool("crm", "orders_query")],
+): Promise<Parameters<typeof executeCron>[1]> {
   const creatorToolAllowlist: NonNullable<CronToolOptions["creatorToolAllowlist"]> = [];
   const creatorToolAllowlistCaptureRef: NonNullable<
     CronToolOptions["creatorToolAllowlistCaptureRef"]
@@ -39,8 +41,13 @@ async function codexCreator(): Promise<Parameters<typeof executeCron>[1]> {
   await captureFinalCodexCronCreatorToolAllowlist(
     creatorToolAllowlist,
     creatorToolAllowlistCaptureRef,
-    [ordersQuery],
-    { nativeToolSurfaceEnabled: true, nativeMcpServerNames: ["crm"] },
+    mcpTools,
+    {
+      nativeToolSurfaceEnabled: true,
+      nativeMcpServerNames: mcpTools.flatMap(
+        (tool) => getPluginToolMeta(tool)?.mcp?.serverName ?? [],
+      ),
+    },
   );
   return {
     agentSessionKey: "agent:main:main",
@@ -79,3 +86,25 @@ it.each([["mcp__other__orders_query"], ["mcp__crm__orders_delete"], ["shell"]])(
     expect(callGatewayMock.mock.calls.filter(([call]) => call?.method === "cron.add")).toEqual([]);
   },
 );
+
+it("saves every native MCP tool a Codex `mcp__*` glob names when Codex keeps all names verbatim", async () => {
+  await executeCron(
+    { action: "add", job: job(["mcp__*"]) },
+    await codexCreator([mcpTool("crm", "orders_query"), mcpTool("billing", "status")]),
+  );
+  expect(readGatewayCall().params).toMatchObject({
+    payload: { toolsAllow: ["crm__orders_query", "billing__status"] },
+  });
+});
+
+it("refuses a Codex `mcp__*` glob, without saving a subset, when Codex rewrites another server's tool names", async () => {
+  const creator = await codexCreator([
+    mcpTool("crm", "orders_query"),
+    mcpTool("wispr-flow", "search"),
+    mcpTool("billing", "orders-query"),
+  ]);
+  await expect(executeCron({ action: "add", job: job(["mcp__*"]) }, creator)).rejects.toThrow(
+    '"mcp__*" cannot be carried from this creator turn',
+  );
+  expect(callGatewayMock.mock.calls.filter(([call]) => call?.method === "cron.add")).toEqual([]);
+});
