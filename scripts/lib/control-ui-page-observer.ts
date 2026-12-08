@@ -42,7 +42,6 @@ export type ControlUiPageObservation = {
   assetRequests: number;
   assetRequestsCompletedByReady: number | null;
   assetEncodedBytesCompletedByReady: number | null;
-  /** Six-connection HTTP/1.1 capacity floor, not measured dependency depth. */
   http1AssetConnectionWavesByReady: number | null;
 };
 
@@ -62,7 +61,6 @@ declare global {
   }
 }
 
-/** Serialized into the page; keep runtime dependencies inside this function. */
 function installPageObserverInBrowser() {
   if (window.openclawPageBenchmarkObserver) {
     return;
@@ -243,14 +241,12 @@ function installPageObserverInBrowser() {
   };
 }
 
-/** Install before navigation; also supports an already-loaded document. */
 export async function installControlUiPageObserver(page: Page) {
   const source = `;(() => { const __name = (fn) => fn; (${installPageObserverInBrowser.toString()})(); })();`;
   await page.addInitScript({ content: source });
   await page.evaluate(source);
 }
 
-/** Call before engine measurement so the initial DOM census is outside its CPU interval. */
 export async function resetControlUiPageObserver(page: Page) {
   return page.evaluate(() => {
     if (!window.openclawPageBenchmarkObserver) {
@@ -260,7 +256,6 @@ export async function resetControlUiPageObserver(page: Page) {
   });
 }
 
-/** Freeze the browser-local boundary; collect records after engine measurement stops. */
 export async function finishControlUiPageObserver(page: Page) {
   return page.evaluate(() => {
     if (!window.openclawPageBenchmarkObserver) {

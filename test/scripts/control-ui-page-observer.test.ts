@@ -9,7 +9,6 @@ import {
   resetControlUiPageObserver,
 } from "../../scripts/lib/control-ui-page-observer.ts";
 
-// SAFETY: Run the exact serialized observer and its callbacks in this DOM realm.
 const page = {
   addInitScript: async () => {},
   evaluate: async (expression: string | ((value?: unknown) => unknown), value?: unknown) =>
@@ -55,6 +54,7 @@ it("excludes measurement setup from action long tasks without moving the initial
   TaskObserver.current.pending.push(task(120, 327), task(220, 73), task(401, 90));
   clock.mockReturnValue(400);
   await finishControlUiPageObserver(page);
+  clock.mockReturnValue(500);
 
   expect(await readControlUiPageObserver(page, 200)).toMatchObject({
     startedAt: 200,
@@ -99,7 +99,6 @@ it("counts only interval assets completed by route readiness and retains the lat
   ]);
   await installControlUiPageObserver(page);
   await resetControlUiPageObserver(page);
-  // A navigation task begins before its own browser-local asset timestamp.
   TaskObserver.current.pending.push(task(150, 100));
   clock.mockReturnValue(400);
   await finishControlUiPageObserver(page);
