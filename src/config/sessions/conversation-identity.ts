@@ -3,8 +3,6 @@ import {
   normalizeOptionalString as normalizeText,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
-import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
-import type { ChannelMessagingAdapter } from "../../channels/plugins/types.core.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import {
   buildConversationRef,
@@ -16,6 +14,7 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
 import type { SessionEntry } from "./types.js";
 
 export type ConversationKind = ChatType;
@@ -95,14 +94,14 @@ export function buildConversationIdentity(params: {
   if (!channel || !rawPeerId) {
     return null;
   }
-  let peerId = normalizeConversationPeerId(channel, rawPeerId);
-  if (!peerId) {
+  const routedPeerId = normalizeConversationPeerId(channel, rawPeerId);
+  if (!routedPeerId) {
     return null;
   }
   // A normalized peer id identifies a conversation but is not necessarily a
   // routable transport address. Exact-address tools require authoritative egress facts.
-  const deliveryTarget = normalizeText(params.deliveryTarget);
-  if (!deliveryTarget) {
+  const routedTarget = normalizeText(params.deliveryTarget);
+  if (!routedTarget) {
     return null;
   }
   const accountId = normalizeOptionalAccountId(params.accountId) ?? "default";
@@ -118,26 +117,16 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
-  if (
-    channel === "telegram" &&
-    params.kind === "group" &&
-    threadId === "1" &&
-    !parentConversationRef &&
-    /^telegram:-\d+$/u.test(deliveryTarget) &&
-    deliveryTarget !== `telegram:${peerId}`
-  ) {
-    // General is delivered to the chat. Keep the observed topic peer for routing,
-    // but hash the same address as Doctor once the channel codec confirms the pair.
-    const codec: Pick<ChannelMessagingAdapter, "resolveSessionConversation"> | undefined =
-      loadOptionalBundledChannelPublicArtifact({
-        channelId: channel,
-        artifactBasename: "session-key-api.js",
-      });
-    const topic = codec?.resolveSessionConversation?.({ kind: params.kind, rawId: peerId });
-    if (topic?.threadId === threadId && deliveryTarget === `telegram:${topic.id}`) {
-      peerId = topic.id;
-    }
-  }
+  const general = canonicalTelegramGeneralTopicAddress({
+    channel,
+    kind: params.kind,
+    peerId: routedPeerId,
+    deliveryTarget: routedTarget,
+    threadId,
+    parentConversationRef,
+  });
+  const peerId = general?.peerId ?? routedPeerId;
+  const deliveryTarget = general?.deliveryTarget ?? routedTarget;
   const nativeChannelId = normalizeText(params.nativeChannelId);
   const nativeDirectUserId = normalizeText(params.nativeDirectUserId);
   const label = normalizeText(params.label);
