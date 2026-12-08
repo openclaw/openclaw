@@ -40,6 +40,7 @@ import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
+import { OPENCLAW_AGENT_SCHEMA_V27_SQL } from "./openclaw-agent-schema-v25.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -925,6 +926,48 @@ describe("canonical in-place migration", () => {
     },
   );
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "names the agent database and a recovery step when its version migration cannot write",
+  async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-agent-dro-"));
+    dirs.push(stateDir);
+    const env = {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    };
+    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
+    const statePath = path.join(stateDir, "state", "openclaw.sqlite");
+    const agentPath = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+    for (const file of [statePath, agentPath]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+    }
+    {
+      using state = new DatabaseSync(statePath);
+      state.exec(getOpenClawStatePredecessorSchema(41));
+      state.exec(`PRAGMA user_version = 41;
+        INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+          VALUES ('primary', 'global', 41, 1, 1);`);
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(OPENCLAW_AGENT_SCHEMA_V27_SQL);
+      agent.exec(`PRAGMA user_version = 27;
+        INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
+          VALUES ('primary', 'agent', 27, 'main', 1, 1);`);
+    }
+    fs.chmodSync(agentPath, 0o444);
+    const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    locks.push(lock);
+    const result = await lock!.run(() =>
+      upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
+    );
+    fs.chmodSync(agentPath, 0o600);
+    expect(result.status).toBe("refused");
+    const reason = result.status === "refused" ? result.reason : "";
+    expect(reason).toContain(agentPath);
+    expect(reason).toContain("ERR_SQLITE_ERROR");
+    expect(reason).toContain("openclaw doctor --fix");
+  },
+);
 
 describe("upgradeStateDirectory version zero", () => {
   it("leaves a fresh empty catalog to the normal bootstrap", async () => {

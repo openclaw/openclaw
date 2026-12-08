@@ -40,6 +40,11 @@ import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import {
+  formatSchemaMigrationFailure,
+  SCHEMA_RECOVERY,
+} from "../infra/schema-migration-diagnostics.js";
+import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
 import {
   autoMigrateLegacyState,
@@ -102,6 +107,17 @@ export function measureStateUpgradeStep<T, Args extends unknown[]>(
   ...args: Args
 ): Promise<T> {
   return measureGatewayBootstrapStep(`cli.bootstrap.state-upgrade.${name}`, () => run(...args));
+}
+
+function describeAgentDatabaseMigrationFailure(pathname: string, error: unknown): Error {
+  const bareDriverFailure =
+    sqliteErrorCode(error) === "ERR_SQLITE_ERROR" && !formatErrorMessage(error).includes(pathname);
+  if (!bareDriverFailure) {
+    return error instanceof Error ? error : new Error(formatErrorMessage(error));
+  }
+  return new Error(
+    `${formatSchemaMigrationFailure("Failed migrating agent database schema", pathname, error)} ${SCHEMA_RECOVERY}`,
+  );
 }
 
 /** The caller retains exclusive state ownership through migration and native close. */
@@ -468,30 +484,34 @@ export async function upgradeStateDirectory(params: {
                   async (lease) => {
                     for (const target of agents) {
                       lease.assertOwned();
-                      using database = openNodeSqliteDatabase(target.path);
-                      if (target.engine === "postgres") {
-                        const engine = openAgentEngineStore(
-                          database,
-                          target.agentId!,
-                          target.path,
-                          true,
-                        );
-                        if (engine !== database) {
-                          engine.close();
+                      try {
+                        using database = openNodeSqliteDatabase(target.path);
+                        if (target.engine === "postgres") {
+                          const engine = openAgentEngineStore(
+                            database,
+                            target.agentId!,
+                            target.path,
+                            true,
+                          );
+                          if (engine !== database) {
+                            engine.close();
+                          }
+                        } else {
+                          runSqliteIntegrityOperationSync(
+                            ensureOpenClawAgentDatabaseSchemaSteps(database, {
+                              agentId: target.agentId!,
+                              path: target.path,
+                              env,
+                              register: true,
+                              versionMigrationOnly: true,
+                              onMigrationWarning: (warning) => log.warn(warning),
+                            }),
+                          );
                         }
-                      } else {
-                        runSqliteIntegrityOperationSync(
-                          ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                            agentId: target.agentId!,
-                            path: target.path,
-                            env,
-                            register: true,
-                            versionMigrationOnly: true,
-                            onMigrationWarning: (warning) => log.warn(warning),
-                          }),
-                        );
+                        log.info(`Migrated ${target.path} in place from schema ${target.version}.`);
+                      } catch (error) {
+                        throw describeAgentDatabaseMigrationFailure(target.path, error);
                       }
-                      log.info(`Migrated ${target.path} in place from schema ${target.version}.`);
                     }
                   },
                 );
