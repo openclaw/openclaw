@@ -5,9 +5,10 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isMissingPathError } from "./errno.js";
 import { resolveIdentityPathViaExistingAncestor } from "./path-existence.js";
+import { sqliteDatabaseAdmissionState } from "./sqlite-database-admission-context.js";
+import { hasSqliteDatabaseSchemaAdmission } from "./sqlite-database-admission-record.js";
 import {
   canShareSqliteDatabaseAdmissions,
-  getSqliteDatabaseAdmissionIdentityForPath,
   hasSqliteDatabaseSchemaAdmissionForIdentity,
   prepareSqliteDatabaseAdmissionAsync,
 } from "./sqlite-database-admission.js";
@@ -29,8 +30,9 @@ const current = new AsyncContext<AdmissionTurnScope>(
 );
 
 function hasPublishedSchema(location: string): boolean {
-  const identity = getSqliteDatabaseAdmissionIdentityForPath(location);
-  return identity !== undefined && hasSqliteDatabaseSchemaAdmissionForIdentity(identity);
+  return hasSqliteDatabaseSchemaAdmission(
+    sqliteDatabaseAdmissionState.registry.forLocation(location),
+  );
 }
 
 function reserveAdmissionTurn(keys: ReadonlySet<string>) {

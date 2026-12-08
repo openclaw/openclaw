@@ -14,6 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getEnvironmentData } from "node:worker_threads";
+import workers from "node:worker_threads";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -23,6 +24,7 @@ const { values } = parseArgs({
     mode: { type: "string", default: "timing" },
     iterations: { type: "string", default: "1000" },
     agents: { type: "string", default: "1" },
+    "worker-facts": { type: "boolean" },
     "heap-profile": { type: "string" },
     "cpu-profile": { type: "string" },
   },
@@ -77,6 +79,10 @@ const { patchSessionEntryTarget } = await load(
 const { readSessionEntryInWorker } = await load(
   "src/config/sessions/session-entry-read-writable.ts",
 );
+const { openSqliteWorkerStore, runSqliteWorkerStoreOperation } = await load(
+  "src/infra/sqlite-worker-store.ts",
+);
+const { peekSqliteDatabaseAdmissionForPath } = await load("src/infra/sqlite-database-admission.ts");
 const env = { OPENCLAW_STATE_DIR: root };
 const sessionsPerAgent = 5000;
 const requestSource = {
@@ -95,11 +101,36 @@ const retained = [];
 const targets = [];
 const paths = new Set();
 let syncCalls = 0;
+let pathResolves = 0;
+let factStore;
+let statePath;
+let stateSchemaVersion;
+const benchmarkFact = { name: "benchmark.worker-fact" };
 const stat = fs.statSync;
+const resolvePath = path.resolve;
+const setEnvironmentData = workers.setEnvironmentData;
 let sequence = 0;
 const cycle = async () => {
-  const target = targets[sequence % targets.length];
+  const target = targets[(factStore ? Math.floor(sequence / 3) : sequence) % targets.length];
   const label = `patch-${++sequence}`;
+  if (factStore && sequence % 3 !== 0) {
+    const changed = sequence % 3 === 1;
+    const result = await runSqliteWorkerStoreOperation(
+      factStore,
+      (scope) => scope.execute({ type: changed ? "publish" : "repeat", input: label }),
+      undefined,
+      () => {},
+      () => ({
+        nativeLocations: [statePath],
+        admission: createSqliteWorkerOperationAdmission(() => {}),
+      }),
+    );
+    assert.equal(result, stateSchemaVersion);
+    if (changed) {
+      assert.equal(peekSqliteDatabaseAdmissionForPath(statePath, benchmarkFact), label);
+    }
+    return;
+  }
   const result = await patchSessionEntryTarget(target, () => ({ label }), {
     skipMaintenance: true,
   });
@@ -124,19 +155,41 @@ async function countAdmissionWork() {
   const counts = {
     residentRecords: registry.records.size,
     installs: 0,
+    installChanges: 0,
+    installPublishes: 0,
     incomingSnapshots: 0,
     outgoingSnapshots: 0,
     publications: 0,
     publishedSnapshots: 0,
     recordsCreated: 0,
+    descriptorRetains: 0,
+    retainedLiveRecords: 0,
     descriptorCustodiesCreated: 0,
+    environmentWrites: 0,
+    replacedFactMaps: 0,
+    replacedReferenceMaps: 0,
+    replacedScopeVectors: 0,
     recordScans: 0,
     descriptorScans: 0,
     scopeVisits: 0,
   };
   let publishing = false;
-  const { publish, install, capture } = registry;
+  let installing = false;
+  const { publish, install, capture, retainDescriptor } = registry;
+  workers.setEnvironmentData = (key, value) => {
+    counts.environmentWrites += Number(key === SQLITE_DATABASE_ADMISSIONS_KEY);
+    setEnvironmentData(key, value);
+  };
+  syncBuiltinESMExports();
+  registry.retainDescriptor = function (...args) {
+    counts.descriptorRetains++;
+    const createdBefore = counts.recordsCreated;
+    const record = retainDescriptor.apply(this, args);
+    counts.retainedLiveRecords += Number(counts.recordsCreated === createdBefore);
+    return record;
+  };
   registry.publish = function (...args) {
+    counts.installPublishes += Number(installing);
     const before = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
     publishing = true;
     try {
@@ -147,13 +200,26 @@ async function countAdmissionWork() {
     const after = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY);
     if (after !== before) {
       counts.publications++;
-      counts.publishedSnapshots += after.filter((record) => !before?.includes(record)).length;
+      for (const record of after) {
+        const previous = before?.find((row) => row.identity === record.identity);
+        counts.publishedSnapshots += Number(record !== previous);
+        counts.replacedFactMaps += Number(record.facts !== previous?.facts);
+        counts.replacedReferenceMaps += Number(record.references !== previous?.references);
+        counts.replacedScopeVectors += Number(record.writeScopes !== previous?.writeScopes);
+      }
     }
   };
   registry.install = function (incoming) {
     counts.installs++;
     counts.incomingSnapshots += incoming.length;
-    return install.call(this, incoming);
+    installing = true;
+    try {
+      const changed = install.call(this, incoming);
+      counts.installChanges += Number(changed);
+      return changed;
+    } finally {
+      installing = false;
+    }
   };
   registry.capture = function (...args) {
     const snapshots = capture.apply(this, args);
@@ -170,6 +236,7 @@ async function countAdmissionWork() {
   };
   records.set = function (key, record) {
     counts.recordsCreated += Number(this.get(key) !== record);
+    watchScopes(record.writeScopes);
     return setRecord.call(this, key, record);
   };
   const { [Symbol.iterator]: descriptorEntries, set: setDescriptor } = descriptors;
@@ -183,8 +250,10 @@ async function countAdmissionWork() {
     counts.descriptorCustodiesCreated += Number(this.get(key) !== descriptor);
     return setDescriptor.call(this, key, descriptor);
   };
-  const scopes = [...recordValues.call(records)].map(({ writeScopes }) => writeScopes);
-  for (const scope of scopes) {
+  const scopes = new Set();
+  function watchScopes(scope) {
+    if (scopes.has(scope)) return;
+    scopes.add(scope);
     const { get, forEach } = scope;
     scope.get = function (key) {
       counts.scopeVisits += Number(publishing);
@@ -197,6 +266,9 @@ async function countAdmissionWork() {
       });
     };
   }
+  for (const { writeScopes } of recordValues.call(records)) {
+    watchScopes(writeScopes);
+  }
   return {
     read() {
       return {
@@ -206,7 +278,7 @@ async function countAdmissionWork() {
       };
     },
     stop() {
-      Object.assign(registry, { publish, install, capture });
+      Object.assign(registry, { publish, install, capture, retainDescriptor });
       Object.assign(records, { values: recordValues, set: setRecord });
       Object.assign(descriptors, { [Symbol.iterator]: descriptorEntries, set: setDescriptor });
       for (const scope of scopes) {
@@ -219,8 +291,13 @@ async function countAdmissionWork() {
 
 const inspector = new Session();
 let counter;
+let firstUse;
 try {
-  openOpenClawStateDatabase({ env });
+  const state = openOpenClawStateDatabase({ env });
+  statePath = state.path;
+  if (values["worker-facts"]) {
+    stateSchemaVersion = state.db.prepare("PRAGMA user_version").get().user_version;
+  }
   for (let agent = 0; agent < agents; agent++) {
     const agentId = `synthetic-${agent}`;
     const options = { agentId, env };
@@ -236,6 +313,18 @@ try {
     }, options);
   }
   await closeOpenClawAgentDatabasesAsync();
+  if (values.mode === "count") {
+    counter = await countAdmissionWork();
+  }
+  if (values["worker-facts"]) {
+    factStore = await openSqliteWorkerStore({
+      moduleUrl: new URL("./session-entry-patch-admission-worker.mjs", import.meta.url),
+      databasePath: statePath,
+      existingOnly: true,
+      input: checkout,
+    });
+    assert(factStore);
+  }
   for (const [index, storePath] of [...paths].entries()) {
     const agentId = `synthetic-${index}`;
     const options = { agentId, env };
@@ -250,16 +339,26 @@ try {
     );
     assert(targets[index]?.readSource);
   }
+  if (counter) {
+    firstUse = counter.read();
+    counter.stop();
+  }
   for (let i = 0; i < 50 * agents; i++) {
     await cycle();
   }
   if (values.mode === "count") {
     counter = await countAdmissionWork();
     fs.statSync = function (...args) {
-      if (paths.has(String(args[0]))) {
+      if (paths.has(args[0]) || args[0] === statePath) {
         syncCalls++;
       }
       return Reflect.apply(stat, this, args);
+    };
+    path.resolve = function (...args) {
+      if (paths.has(args[0]) || args[0] === statePath) {
+        pathResolves++;
+      }
+      return Reflect.apply(resolvePath, this, args);
     };
     syncBuiltinESMExports();
   }
@@ -275,6 +374,7 @@ try {
   const cpu = process.cpuUsage();
   const thread = process.threadCpuUsage();
   const started = performance.now();
+  const warmedOperations = sequence;
   const durations = [];
   for (let i = 0; i < iterations; i++) {
     const at = performance.now();
@@ -286,6 +386,8 @@ try {
   const processCpu = process.cpuUsage(cpu);
   let bytes;
   let admissionBytes;
+  let publishBytes;
+  let publishSelfBytes;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     bytes = sumSampledHeapBytes(profile.head) / iterations;
@@ -294,6 +396,20 @@ try {
         ? sumSampledHeapBytes(node)
         : node.children.reduce((total, child) => total + sumAdmission(child), 0);
     admissionBytes = sumAdmission(profile.head) / iterations;
+    publishBytes = 0;
+    publishSelfBytes = 0;
+    const sumPublication = (node) => {
+      if (
+        node.callFrame.functionName === "publish" &&
+        node.callFrame.url.endsWith("/sqlite-database-admission-record.ts")
+      ) {
+        publishBytes += sumSampledHeapBytes(node) / iterations;
+        publishSelfBytes += node.selfSize / iterations;
+      } else {
+        node.children.forEach(sumPublication);
+      }
+    };
+    sumPublication(profile.head);
     if (values["heap-profile"]) {
       fs.writeFileSync(values["heap-profile"], JSON.stringify(profile));
     }
@@ -302,6 +418,12 @@ try {
     fs.writeFileSync(values["cpu-profile"], JSON.stringify(profile));
   }
   durations.sort((a, b) => a - b);
+  const admissionWork = counter?.read();
+  if (factStore && admissionWork) {
+    assert.equal(admissionWork.workerReplies, iterations);
+    const patches = Math.floor(sequence / 3) - Math.floor(warmedOperations / 3);
+    assert.equal(admissionWork.admissionRequests, iterations - patches);
+  }
   console.log(
     JSON.stringify({
       mode: values.mode,
@@ -309,8 +431,10 @@ try {
       iterations,
       agents,
       sessions: sessionsPerAgent * agents,
-      admissionWork: counter?.read(),
+      admissionWork,
+      firstUse,
       syncCalls: values.mode === "count" ? syncCalls : undefined,
+      pathResolves: values.mode === "count" ? pathResolves : undefined,
       elapsedMs: values.mode === "count" ? undefined : elapsedMs / iterations,
       wallP50Ms: values.mode === "timing" ? durations[Math.floor(iterations * 0.5)] : undefined,
       wallP95Ms: values.mode === "timing" ? durations[Math.floor(iterations * 0.95)] : undefined,
@@ -320,6 +444,8 @@ try {
         values.mode === "count" ? undefined : (processCpu.user + processCpu.system) / iterations,
       bytes,
       admissionBytes,
+      publishBytes,
+      publishSelfBytes,
       loadBefore,
       load: loadavg(),
     }),
@@ -328,7 +454,10 @@ try {
   inspector.disconnect();
   counter?.stop();
   fs.statSync = stat;
+  path.resolve = resolvePath;
+  workers.setEnvironmentData = setEnvironmentData;
   syncBuiltinESMExports();
+  await factStore?.close();
   for (const execution of retained) {
     await execution.release();
   }
