@@ -34,7 +34,7 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, { methodResponses });
       await page.goto(suite.server.baseUrl + "debug");
-      const opener = page.getByRole("button", { name: "Open overlay" });
+      const opener = page.getByRole("button", { name: /^Open overlay/u });
       const panel = page.getByRole("complementary", { name: "System busyness" });
       for (const key of ["Enter", "Escape"]) {
         await opener.press("Enter");
