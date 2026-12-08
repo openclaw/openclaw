@@ -1,5 +1,21 @@
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
 import type { SessionEventRowsResetCause } from "../infra/diagnostic-rpc-types.js";
+import type { SessionRowDeltaFields } from "./session-row-delta-fields.js";
+
+export const SESSION_EVENT_MAX_VECTOR_BYTES = 2 * 1024 * 1024;
+export type SessionEventRowBaseline = {
+  version: number;
+  bytes: number;
+  fields?: SessionRowDeltaFields;
+};
+
+export function leastRecentlyUsedForAdmission(
+  rows: ReadonlyMap<string, SessionEventRowBaseline>,
+  version: number,
+): [string, SessionEventRowBaseline] | undefined {
+  const oldest = rows.entries().next().value;
+  return oldest && (!oldest[1].fields || oldest[1].version < version) ? oldest : undefined;
+}
 
 let entries = 0;
 let bytes = 0;
