@@ -297,6 +297,7 @@ async function updateLoadedJob(params: {
       streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,
       operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
+      sourceConversation: opts?.sourceConversation,
       inferenceBinding: opts?.inferenceBinding,
       scheduledToolPolicy: opts?.scheduledToolPolicy,
       toolsAllowProvenance: opts?.toolsAllowProvenance,

@@ -359,17 +359,18 @@ export async function captureCronCreatorSession(
         callerScope.agentId,
       )
     : legacyActor;
-  const directControlUi =
-    caller.client?.internal?.authenticatedControlUi === true &&
-    !caller.client.internal.syntheticClient &&
-    !caller.client.internal.agentRuntimeIdentity &&
-    !caller.client.internal.agentToolCaller &&
-    Boolean(caller.client.connId) &&
+  const directGatewayRequester =
+    !caller.client?.internal?.syntheticClient &&
+    !caller.client?.internal?.agentRuntimeIdentity &&
+    !caller.client?.internal?.agentToolCaller &&
+    Boolean(caller.client?.connId) &&
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
+  const directControlUi =
+    directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
   const independent =
     !caller.retainExecutionSource &&
     Boolean(
-      directControlUi ||
+      directGatewayRequester ||
       caller.captureIndependentOperatorSource ||
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||

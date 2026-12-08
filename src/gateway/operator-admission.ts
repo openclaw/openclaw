@@ -746,13 +746,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   }
 }
 
-/**
- * A source-less scheduled job's requester grant (configured owner, linked admin, or the profile
- * as a session person); the run takes only this grant. A non-admin profile under named roles also
- * returns its role ceiling. Undefined when a channel requester, or a profile without named roles,
- * is refused. Under named roles a profile refusal throws, so it fails that one occurrence with its
- * text instead of leaving the run uncapped; the next occurrence checks again.
- */
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
@@ -760,7 +753,6 @@ export async function admitScheduledRequesterGrant(
     | { kind: "channel"; requester: CronAuthenticatedChannelRequester }
     | { kind: "profile"; profileId: string },
 ): Promise<{ grant: TurnGrant; ceiling?: ScheduledRequesterCeiling } | undefined> {
-  // The human-owner preflight already refused a removed profile or an unready catalog.
   let enforced = false;
   try {
     if (requester.kind === "channel") {
@@ -775,11 +767,7 @@ export async function admitScheduledRequesterGrant(
     const subject = operatorRoleSubject(
       captureResidentUserProfileAccess(profileId).readCurrentFacts(),
     );
-    // Accepted edge: without named roles, a profile requester has always been the owner.
     enforced = isOperatorRoleEnforcedFor(config, subject);
-    if (!enforced) {
-      return { grant: decideTurnGrant(["operator.admin"]) };
-    }
     const facts = { kind: "person", snapshot: { profileId }, agentId } as const;
     const admitted = decideOperatorAdmission(
       facts,
@@ -788,14 +776,19 @@ export async function admitScheduledRequesterGrant(
     admitted.release();
     const { grant, scopes } = admitted.authority;
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
-    // A non-owner person with no role has no scopes and is refused above, so no policy means owner.
     if (!policy || grant.owner) {
       return { grant };
     }
     const role = { sessions: policy.sessions, agents: "*" as const, scopes: policy.scopes };
     return { grant, ceiling: { profileId, scopes, role } };
   } catch (error) {
-    if (enforced) {
+    if (requester.kind === "profile") {
+      if (!enforced && error instanceof OperatorRefusalError && error.refusal === "role-denies") {
+        throw new OperatorRefusalError("automation-requester-source-required", {
+          action: "run this automation",
+          cause: error,
+        });
+      }
       throw error;
     }
     return undefined;

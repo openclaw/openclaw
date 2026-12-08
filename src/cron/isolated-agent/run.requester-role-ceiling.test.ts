@@ -507,7 +507,6 @@ it.each(["main", "isolated"] as const)(
 it.each([
   { name: "configured owner", creator: "owner", roles: true },
   { name: "admin profile", creator: "admin", roles: true },
-  { name: "member without named roles", creator: "member", roles: false },
   { name: "no creator identity", creator: "none", roles: true },
   // Admission gives this requester no grant, as before: the run keeps its system calls.
   { name: "channel requester refused by admission", creator: "channel", roles: true },
@@ -517,6 +516,17 @@ it.each([
   expect(row).toMatchObject({ status: "ok", enabled: true });
   expect(row.observed).toMatchObject(UNCAPPED_ROW);
 });
+
+it.each(["main", "isolated"] as const)(
+  "preserves a source-less member's %s job for authenticated reauthorization",
+  async (target) => {
+    const row = await (await prepareJob(target, "member", false))();
+    expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
+    expect(row.lastError).toContain(
+      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
+    );
+  },
+);
 
 it("a demoted creator's next occurrence takes the new role", async () => {
   const run = await prepareJob("main", "admin");

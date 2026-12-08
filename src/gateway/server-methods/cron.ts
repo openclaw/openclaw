@@ -341,9 +341,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         adoptPersonalOwner,
-        // A verified personal edit seals the policy it will save. Other callers still need
-        // the ownership checks below before the store may apply their requested policy.
-        toolOptions: personalEdit ? toolOptions : undefined,
+        toolOptions,
       });
       if (
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
@@ -469,11 +467,10 @@ export const cronHandlers: GatewayRequestHandlers = {
           ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
             resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||
-            // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-            // The capture owner still validates the live direct-device authority.
             (!sealed &&
-              patch.enabled === true &&
-              client?.internal?.authenticatedControlUi === true) ||
+              (patch.enabled === true ||
+                resolveCronOperatorExecutionRevision(currentJob) !==
+                  operatorSourceExecutionRevision)) ||
             (sourceBound &&
               (requiresStreamExec ||
                 patch.enabled === true ||
@@ -525,6 +522,13 @@ export const cronHandlers: GatewayRequestHandlers = {
             context,
           });
         }
+        if (
+          (operatorCapture.operatorSource || creatorScope) &&
+          operatorCapture.sourceConversation
+        ) {
+          nextJob.sourceConversation = operatorCapture.sourceConversation;
+          operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
+        }
       }
       assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
         { client, context, signal },
@@ -566,6 +570,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
+      ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
+        ? { sourceConversation: operatorCapture.sourceConversation }
+        : {}),
       // Only a source captured by this request reauthorizes a transferred job.
       ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
       ...toolOptions,
