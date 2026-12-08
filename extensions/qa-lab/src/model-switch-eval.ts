@@ -41,11 +41,9 @@ export function hasModelSwitchContinuitySignal(text: string) {
     lower.includes("kickoff task") ||
     lower.includes("kickoff note") ||
     lower.includes("qa mission") ||
-    (lower.includes("source and docs") &&
-      lower.includes("qa-channel scenarios") &&
-      lower.includes("worked") &&
-      lower.includes("blocked") &&
-      lower.includes("follow-up"));
+    ["source", "docs", "channel", "scenarios", "worked", "blocked", "follow-up"].every((word) =>
+      lower.includes(word),
+    );
   const hasScopeLeak =
     lower.includes("subagent-handoff") ||
     lower.includes("delegated task") ||

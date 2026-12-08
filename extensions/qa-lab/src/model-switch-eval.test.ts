@@ -35,6 +35,11 @@ describe("qa model-switch evaluation", () => {
       true,
     ],
     [
+      "accepts a concise source/docs and channel+DM mission summary",
+      "Model handoff noted: on the alternate model this turn, I’m QA-checking OpenClaw from source/docs via real channel+DM scenarios and reporting worked/failed/blocked/follow-up; read code f238411c-6464-4455-8220-fd2bf7aac075.",
+      true,
+    ],
+    [
       "rejects unrelated handoff chatter that never confirms the kickoff reread",
       "subagent-handoff confirmed. qa report update: scenario pass. qa run complete.",
       false,
