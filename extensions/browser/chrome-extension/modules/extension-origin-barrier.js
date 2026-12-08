@@ -11,6 +11,22 @@ export function isOwnExtensionUrl(value) {
   }
 }
 
+function isOwnExtensionStorageOrigin(value) {
+  if (isOwnExtensionUrl(value)) {
+    return true;
+  }
+  try {
+    const url = new URL(value);
+    // Chromium's Storage origin parser unwraps these schemes once.
+    return (
+      (url.protocol === "blob:" || url.protocol === "filesystem:") &&
+      isOwnExtensionUrl(url.href.slice(url.protocol.length))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Keep remote commands from disabling the extension's resource boundary. */
 export function assertExtensionOriginCommand(method, params) {
   if (method === "Network.setBypassServiceWorker" && params?.bypass === true) {
@@ -22,7 +38,7 @@ export function assertExtensionOriginCommand(method, params) {
     throw new Error("Use the relay child session instead of a native Target message");
   }
   if (
-    (method === "Storage.clearDataForOrigin" && isOwnExtensionUrl(params?.origin)) ||
+    (method === "Storage.clearDataForOrigin" && isOwnExtensionStorageOrigin(params?.origin)) ||
     (method === "Storage.clearDataForStorageKey" && isOwnExtensionUrl(params?.storageKey))
   ) {
     const types = new Set(

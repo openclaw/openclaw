@@ -196,8 +196,9 @@ async function syncTabsToRelay() {
   const accessibleIds = new Set(accessible.map((tab) => tab.id));
   for (const [tabId, generation] of generations) {
     if (!accessibleIds.has(tabId) && attachments.get(tabId) === generation) {
-      void detachDebugger(tabId).catch((error) =>
-        console.warn("Debugger access cleanup failed", error),
+      void detachDebugger(tabId).catch(
+        /** @param {unknown} error */
+        (error) => console.warn("Debugger access cleanup failed", error),
       );
     }
   }

@@ -7,20 +7,20 @@ type Attachment = {
   closed?: boolean;
 };
 type DebuggerSession = {
-  isCurrent(): boolean;
+  isCurrent(this: void): boolean;
   attach: CreatedTabOperation["attachDebugger"];
-  capture(tabId: number): () => void;
+  capture(this: void, tabId: number): () => void;
   requireTab: TabAccessPolicy["requireTab"];
-  detach(tabId: number): Promise<void>;
-  retire(): Promise<void>;
+  detach(this: void, tabId: number): Promise<void>;
+  retire(this: void): Promise<void>;
 };
 export type RelayDebugger = {
   attachments: Map<number, Attachment>;
-  detachForExtensionNavigation(): Promise<void>;
-  nativeDetached(tabId: number): void;
-  detach(tabId: number): Promise<void>;
-  createOwner(connectionIsCurrent: () => boolean): DebuggerSession;
-  detachAll(inherited?: boolean): Promise<void>;
+  detachForExtensionNavigation(this: void): Promise<void>;
+  nativeDetached(this: void, tabId: number): void;
+  detach(this: void, tabId: number): Promise<void>;
+  createOwner(this: void, connectionIsCurrent: () => boolean): DebuggerSession;
+  detachAll(this: void, inherited?: boolean): Promise<void>;
 };
 export function createRelayDebugger(params: {
   policy: Pick<TabAccessPolicy, "capture" | "epochIsCurrent" | "retireTabDocument" | "requireTab">;

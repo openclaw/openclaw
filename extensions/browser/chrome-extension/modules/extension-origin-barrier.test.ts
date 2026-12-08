@@ -234,6 +234,14 @@ describe("extension-origin resource boundary", () => {
       ["Target.sendMessageToTarget", { message: "{}" }],
       ["Storage.clearDataForOrigin", { origin: extension, storageTypes: "service_workers" }],
       [
+        "Storage.clearDataForOrigin",
+        { origin: `blob:${extension}not-an-existing-blob`, storageTypes: "service_workers" },
+      ],
+      [
+        "Storage.clearDataForOrigin",
+        { origin: `filesystem:${extension}temporary/probe`, storageTypes: "all" },
+      ],
+      [
         "Storage.clearDataForStorageKey",
         { storageKey: extension + "^0https://example.com", storageTypes: "all" },
       ],
@@ -256,6 +264,17 @@ describe("extension-origin resource boundary", () => {
       method: "Storage.clearDataForOrigin",
       params: { origin: "https://example.com", storageTypes: "service_workers" },
     });
-    expect(send.mock.calls.slice(-2).map(([frame]) => frame.type)).toEqual(["result", "result"]);
+    await handler({
+      type: "cdp",
+      seq: 4,
+      tabId: 7,
+      method: "Storage.clearDataForOrigin",
+      params: { origin: "blob:https://example.com/probe", storageTypes: "service_workers" },
+    });
+    expect(send.mock.calls.slice(-3).map(([frame]) => frame.type)).toEqual([
+      "result",
+      "result",
+      "result",
+    ]);
   });
 });
