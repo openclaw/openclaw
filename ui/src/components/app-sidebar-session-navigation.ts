@@ -175,7 +175,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly navigationMemo = new SidebarProjectionMemo<SidebarSessionNavigationState>();
   private readonly rowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
   private readonly selectedRowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
-  private rowSelection = { eligible: new Set<string>(), held: new Set<string>(), reusable: false };
+  private rowSelection = { eligible: new Set<string>(), reusable: false };
   private referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
   private readonly catalogsMemo = new SidebarProjectionMemo<SidebarSessionCatalog[]>();
   private readonly catalogRowsMemo = new SidebarProjectionMemo<
@@ -674,7 +674,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       this.rowSelection.reusable &&
       this.rowSelection.eligible.has(navigationState.activeRowKey ?? "") &&
       (!this.sessionData.activeSessionLineageRoot ||
-        this.rowSelection.held.has(this.sessionData.activeSessionLineageRoot.key) ||
+        this.rowSelection.eligible.has(this.sessionData.activeSessionLineageRoot.key) ||
         areUiSessionKeysEquivalent(
           this.sessionData.activeSessionLineageRoot.key,
           this.selectedAgentMainSessionKey(
@@ -746,7 +746,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         }
         this.rowSelection = {
           eligible,
-          held: new Set(source.keys()),
           reusable:
             this.sessionsStatusFilter === "active" &&
             eligible.has(navigationState.activeRowKey ?? ""),
