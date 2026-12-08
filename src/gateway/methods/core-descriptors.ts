@@ -556,13 +556,6 @@ export const CORE_GATEWAY_METHOD_SPECS = [
     SIDECAR_CONTROL_PLANE_WRITE,
   ],
   ["users.github.disconnect", "users", "operator.read", "2026.8", SIDECAR_CONTROL_PLANE_WRITE],
-  [
-    "users.github.publishingPreference",
-    "users",
-    "operator.read",
-    "2026.12",
-    SIDECAR_CONTROL_PLANE_WRITE,
-  ],
   ["sessions.github.options", "sessions-github", "operator.read", "2026.8"],
   ["sessions.github.status", "sessions-github", "operator.read", "2026.8", { startup: true }],
   [
