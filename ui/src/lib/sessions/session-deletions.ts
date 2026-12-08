@@ -77,6 +77,7 @@ export function createSessionDeletions(host: DeletionHost) {
   // Canonical generation and request order outlive an individual mutation,
   // including rollback. Retired IDs share this owner with the active claim.
   const deletions = new Map<string, DeletionOwner>();
+  let deletionCount = 0;
   const prepareIdentity = () => {
     const snapshot = host.snapshot();
     const selectedAgentId = resolveUiSelectedGlobalAgentId(snapshot);
@@ -163,6 +164,7 @@ export function createSessionDeletions(host: DeletionHost) {
       owner.revision = host.requestRevision();
     }
     owner.records.add(deletion);
+    deletionCount += 1;
     return deletion;
   };
   const rollback = (deletion: Deletion) => {
@@ -174,6 +176,7 @@ export function createSessionDeletions(host: DeletionHost) {
     deletion.phase = "rollback";
     host.redecorateLists();
     deletion.owner.records.delete(deletion);
+    deletionCount -= 1;
     if (deletion.owner.active === deletion) {
       deletion.owner.active = undefined;
     }
@@ -312,7 +315,7 @@ export function createSessionDeletions(host: DeletionHost) {
     acceptsGeneration: (key: string, sessionId?: string, agentId?: string | null) =>
       acceptsGeneration(deletions.get(identity(key, agentId)), sessionId),
     deletionState: (key: string, agentId?: string | null, sessionId?: string) =>
-      deletions.size === 0
+      deletionCount === 0
         ? undefined
         : stateOf(find(deletions.get(identity(key, agentId)), sessionId), sessionId),
     deleteMany: removeMany,
@@ -458,7 +461,9 @@ export function createSessionDeletions(host: DeletionHost) {
             if (retainDeferred) {
               rollback(record);
             }
-            owner.records.delete(record);
+            if (owner.records.delete(record)) {
+              deletionCount -= 1;
+            }
           }
         }
         if (owner.active && !owner.records.has(owner.active)) {
@@ -469,7 +474,10 @@ export function createSessionDeletions(host: DeletionHost) {
         }
       }
     },
-    clear: () => deletions.clear(),
+    clear: () => {
+      deletions.clear();
+      deletionCount = 0;
+    },
   };
   return api;
 }

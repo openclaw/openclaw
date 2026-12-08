@@ -12,6 +12,7 @@ import * as exec from "../process/exec.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
+import * as gatewayEntrypoint from "./gateway-entrypoint.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
@@ -24,6 +25,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import * as runtimePaths from "./runtime-paths.js";
 import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
@@ -279,6 +281,58 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       }
     },
   );
+
+  it("preserves the saved Gateway definition and refuses a customized launcher", async () => {
+    mockPlutil();
+    const { env, label, args, plistPath, wrapper, envFile } = fixture("bun-repin", {});
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const stable = path.join(env.HOME, "openclaw");
+    await fs.symlink(root, stable, "dir");
+    const old = path.join(stable, "openclaw.mjs");
+    const tail = ["gateway", "--port", "28789", "--bind", "loopback"];
+    const heap = "--max-old-space-size=4096";
+    await stageLaunchAgent({
+      ...args,
+      programArguments: ["/usr/bin/node", heap, old, ...tail],
+      environment: {
+        ...env,
+        OPENCLAW_SERVICE_MARKER: "openclaw",
+        NODE_OPTIONS: "--max-old-space-size=3072",
+      },
+    });
+    const source = await fs.readFile(plistPath, "utf8");
+    await fs.writeFile(
+      plistPath,
+      source.replace(
+        /<key>RunAtLoad<\/key>\s*<true\/>/u,
+        "<key>StartInterval</key><integer>600</integer>",
+      ),
+    );
+    const before = await fs.readFile(envFile);
+    const entry = path.join(root, "dist", "index.js");
+    vi.spyOn(gatewayEntrypoint, "resolveGatewayInstallEntrypoint").mockResolvedValue(entry);
+    vi.spyOn(runtimePaths, "resolvePinnedDaemonRuntimePath").mockResolvedValue("/opt/bun");
+    await seedCompletedRuntimePinMigration(env);
+    const refresh = () => serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: "/opt/bun" });
+    await refresh();
+    expect((await readLaunchAgentProgramArguments(env))?.programArguments).toEqual([
+      "/opt/bun",
+      "--no-install",
+      heap,
+      entry,
+      ...tail,
+    ]);
+    expect(await fs.readFile(envFile)).toEqual(before);
+    await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+    const saved = await fs.readFile(plistPath);
+    const job = await decodeLaunchdPlistMetadata(saved);
+    expect(job?.StartInterval).toBe(600);
+    expect(job?.RunAtLoad).toBeUndefined();
+    await fs.appendFile(wrapper, "# local setup\n");
+    expect(await refresh()).toBe(false);
+    expect(await fs.readFile(plistPath)).toEqual(saved);
+    expect(native.launchctl).not.toHaveBeenCalled();
+  });
 
   const actions = [
     ["started", false],

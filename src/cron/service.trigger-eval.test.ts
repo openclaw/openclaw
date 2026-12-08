@@ -552,6 +552,25 @@ describe("cron trigger evaluation", () => {
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
 
+  it.each([
+    { once: false, recover: false },
+    { once: true, recover: false },
+    { once: false, recover: true },
+    { once: true, recover: true },
+  ])(
+    "keeps the completed cursor without disarming after once=$once during a run (recover=$recover)",
+    async ({ once, recover }) => {
+      const pending = await pendingWatcher({ trigger: { script: "fire", once: !once } });
+      await pending.h.cron.update(pending.jobId, { trigger: { script: "fire", once } });
+      await finishWatcherRun({ ...pending, recover });
+      expect(await readStoredJob(pending.h.storePath, pending.jobId)).toMatchObject({
+        enabled: true,
+        trigger: { script: "fire", once },
+        state: { triggerState: { owner: "completed evaluation" }, triggerEvalCount: 1 },
+      });
+    },
+  );
+
   it("keeps a once watcher and its cursor until required delivery succeeds", async () => {
     const sendCronWebhook = vi
       .fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>()

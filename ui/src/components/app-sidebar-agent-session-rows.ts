@@ -328,8 +328,10 @@ function prepareReferenceScope(
     ...Object.values(host.sessionData.childSessionRowsByParent),
   ]) {
     for (const row of rows) {
-      if (row.snoozedUntil !== undefined && row.snoozedUntil > now) {
-        until = Math.min(until, row.snoozedUntil);
+      for (const deadline of [row.snoozedUntil, row.agentStatus?.expiresAt]) {
+        if (deadline !== undefined && deadline > now) {
+          until = Math.min(until, deadline);
+        }
       }
     }
   }
@@ -345,6 +347,29 @@ function prepareReferenceScope(
 }
 
 export type SidebarReferenceMemo = SidebarProjectionMemo<ReturnType<typeof prepareReferenceScope>>;
+
+export function sidebarReferenceScope(
+  host: ReferenceHost,
+  agentId: string,
+  result: SessionsListResult | null | undefined,
+  referenceMemo?: SidebarReferenceMemo,
+  involvingMe = false,
+  involvedChildren?: readonly GatewaySessionRow[],
+  mainSessionKeys: ReadonlySet<string> = new Set([host.selectedAgentMainSessionKey(agentId)]),
+) {
+  const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
+  const children = involvedChildren?.length ? involvedChildren : undefined;
+  const prepare = () =>
+    prepareReferenceScope(host, agentId, roster, involvingMe, mainSessionKeys, children);
+  return referenceMemo
+    ? referenceMemo.read(
+        () => [agentId, roster, involvingMe, children, ...mainSessionKeys],
+        prepare,
+        undefined,
+        (cached) => Date.now() < cached.until,
+      )
+    : prepare();
+}
 
 /** Explicit references use the same tree and lifecycle visibility as Home. */
 export function projectSidebarSessionReference({
@@ -372,18 +397,15 @@ export function projectSidebarSessionReference({
   referenceMemo?: SidebarReferenceMemo;
   ownerId?: string | null;
 }) {
-  const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
-  const children = involvedChildren?.length ? involvedChildren : undefined;
-  const prepare = () =>
-    prepareReferenceScope(host, agentId, roster, involvingMe, mainSessionKeys, children);
-  const scope = referenceMemo
-    ? referenceMemo.read(
-        () => [agentId, roster, involvingMe, children, ...mainSessionKeys],
-        prepare,
-        undefined,
-        (cached) => Date.now() < cached.until,
-      )
-    : prepare();
+  const scope = sidebarReferenceScope(
+    host,
+    agentId,
+    result,
+    referenceMemo,
+    involvingMe,
+    involvedChildren,
+    mainSessionKeys,
+  );
   const { visibility, involvedKeys } = scope;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
   const own = navigationState.toSidebarSession(scopedRow);
