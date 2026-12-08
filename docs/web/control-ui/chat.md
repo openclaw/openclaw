@@ -1255,8 +1255,9 @@ an explanation in chat.
 For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. Only an
 official plugin whose title names the app is offered: **Gmail for OpenClaw**
 qualifies, but a mention of Gmail in another plugin's description does not.
-If no such title is found in the search results, the chat says so and shows no
-card. That outcome appears alongside any message the agent sent with the search.
+If no such title is found in the search results, the chat says so, shows no
+card, and suggests searching by capability or naming the exact plugin package.
+That outcome appears alongside any message the agent sent with the search.
 
 Only `kind: "app"` selects title matching. A plugin search for a capability
 such as **email automation** still includes matches from descriptions, even if

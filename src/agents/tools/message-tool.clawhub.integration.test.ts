@@ -125,7 +125,8 @@ it("shows no card for a description-only hit, even when the registry names a con
     ],
   });
   const report = "Deployment complete.\nAll requested checks passed.";
-  const outcome = "No official plugin with “Gmail” in its title was returned.";
+  const outcome =
+    "No official plugin with “Gmail” in its title was returned. Search by capability instead, or name the exact plugin package.";
   const delivered = `${report}\n\nYour inbox.\n\n${outcome}`;
   const { recommendations, reply, result } = await search(
     { query: "install Gmail", kind: "app" },

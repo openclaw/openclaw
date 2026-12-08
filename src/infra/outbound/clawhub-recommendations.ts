@@ -139,7 +139,7 @@ export async function resolveClawHubRecommendations(params: {
         catalog.items.length >= APP_TITLE_SEARCH_LIMIT
           ? ` in the first ${APP_TITLE_SEARCH_LIMIT} results`
           : "";
-      appReplyText = `No official plugin with “${appName}” in its title was returned${searched}.`;
+      appReplyText = `No official plugin with “${appName}” in its title was returned${searched}. Search by capability instead, or name the exact plugin package.`;
     }
   }
   if (
