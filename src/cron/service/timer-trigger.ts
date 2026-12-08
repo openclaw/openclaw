@@ -62,9 +62,9 @@ export function applyTriggerRunResult(
     errorClassification?: CronRunErrorClassification;
     interruptedByRestart?: boolean;
   },
-  opts?: { scheduleOwnership?: "current" | "stale"; triggerOwnership?: "current" | "stale" },
+  opts: { ownsOnceDisarm: boolean; triggerOwnership: "current" | "stale" },
 ): void {
-  if (!result.triggerEval || opts?.triggerOwnership === "stale") {
+  if (!result.triggerEval || opts.triggerOwnership === "stale") {
     return;
   }
   // Ordinary failed payloads re-detect the event from the old state. This native
@@ -77,13 +77,13 @@ export function applyTriggerRunResult(
     !result.interruptedByRestart &&
     sessionPrAutoFixTarget(job) !== undefined;
   const once = job.trigger?.once === true;
-  const succeeded = once ? result.completionStatus === "succeeded" : result.status === "ok";
+  const succeeded = result.completionStatus === "succeeded";
   const persistedEval =
     succeeded || failedAutoFixAttempt
       ? result.triggerEval
       : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (opts?.scheduleOwnership !== "stale" && result.triggerEval.fired && once && succeeded) {
+  if (opts.ownsOnceDisarm && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }

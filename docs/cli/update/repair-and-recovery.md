@@ -16,6 +16,9 @@ After a failed interactive update or repair, OpenClaw finishes cleanup and offer
 **Diagnose update failure**, **Report update failure**, or **Exit**. Reporting
 previews the sanitized issue body and requires separate confirmation.
 
+If a Git update reports `fetch-failed` with `outputLimitExceeded: true` at
+`git-update-history`, see the [affected releases and one-time Git recovery procedure](/install/updating/update-methods#git-update-fails-at-git-update-history).
+
 Unexpected exceptions retain the known update mode, resolved target, failed step,
 and any recorded recovery outcome. Reports include a bounded, redacted error code
 or name and first message line through the same diagnostics as failed commands;
@@ -1242,9 +1245,17 @@ no records, or every record is already in SQLite. Doctor preserves the raw file
 and checkpoint, records the skip, and continues later repairs and update
 finalization. If any record is still unimported, Doctor preserves the archive and
 refuses recovery. Restore the named sanitized companion from a verified backup,
-then rerun `openclaw doctor --fix` against the same state directory. A truncated
-or modified companion still requires reconciliation; Doctor does not recreate
-missing historical bytes from checkpoint hashes.
+then rerun `openclaw doctor --fix` against the same state directory.
+
+If the sanitized companion is shorter than its completed checkpoint and every
+verified raw record is already in SQLite, Doctor warns and continues. This also
+covers an interrupted merge whose rows were committed before archive hardening.
+It leaves both files and the checkpoint unchanged. This does not restore the
+missing history. If any raw record is still unimported, Doctor preserves the
+archive and refuses recovery. Restore the named sanitized companion from a
+verified backup, then rerun `openclaw doctor --fix` against the same state
+directory. A companion whose checkpointed bytes changed still requires
+reconciliation.
 
 Preserve the reported source, its sanitized companion (for example,
 `logs/config-audit.jsonl.migrated` beside `logs/config-audit.jsonl.migrated.raw`),
@@ -1298,8 +1309,6 @@ a historical index may reference an original in another manifest. Independently
 eligible update and Doctor captures can still be retired.
 There is no age-only expiration of update captures or migration originals, no
 total-size cap, and no byte-budget-driven deletion.
-
-<a id="what-automatic-cleanup-deletes" />
 
 ### What automatic cleanup deletes
 

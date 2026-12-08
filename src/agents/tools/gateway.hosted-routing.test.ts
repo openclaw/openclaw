@@ -850,4 +850,18 @@ describe("Gateway tool identity and hosted routing", () => {
     );
     expect(hostedRequest().client?.connect.scopes).toEqual(["operator.read"]);
   });
+
+  it("never sends a direct operator tool call over the configured credential", async () => {
+    const relay = () =>
+      withOperatorToolGatewayAuthority({ scopes: ["operator.write"] }, () =>
+        callGatewayTool(
+          "node.invoke",
+          {},
+          { nodeId: "workstation", command: "browser.proxy" },
+          { scopes: ["operator.admin"] },
+        ),
+      );
+    await expect(relay()).rejects.toThrow("The Gateway that admitted this tool call");
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+  });
 });

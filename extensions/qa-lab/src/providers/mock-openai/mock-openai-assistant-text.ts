@@ -130,6 +130,9 @@ export function buildImageInspectionReply(
     if (/roundtrip image inspection check/i.test(request.text)) {
       return "Protocol note: the generated attachment shows the same QA lighthouse scene from the previous step.";
     }
+    if (/image orientation check/i.test(request.text)) {
+      return "red, blue";
+    }
     if (/image understanding check/i.test(request.text)) {
       return "Protocol note: the attached image is split horizontally, with red on top and blue on the bottom.";
     }
@@ -280,8 +283,15 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       ? "QA-STRANDED-85714"
       : buildStrandedFinalRecoveryText();
   }
-  if (/tool continuity check/i.test(prompt) && toolOutput) {
-    return `Protocol note: model switch handoff confirmed on ${model || "the requested model"}. QA mission from QA_KICKOFF_TASK.md still applies: understand this OpenClaw repo from source + docs before acting.`;
+  if (
+    toolOutput &&
+    (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
+  ) {
+    const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
+    const handoff = /tool continuity check/i.test(prompt)
+      ? "Protocol note: model switch handoff confirmed. "
+      : "";
+    return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${code ?? ""}`.trim();
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");

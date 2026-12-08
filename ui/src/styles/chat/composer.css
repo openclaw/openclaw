@@ -118,6 +118,10 @@
   white-space: normal;
 }
 
+.agent-chat__composer-status-dismiss {
+  margin-inline-start: auto;
+}
+
 .agent-chat__composer-status-icon {
   display: grid;
   flex: 0 0 var(--chat-composer-footer-icon-size, 16px);
@@ -223,7 +227,6 @@
     420px,
     var(--chat-composer-popover-max-height, calc(100dvh - 116px))
   );
-  width: 330px;
   min-width: min(330px, calc(100vw - 24px));
   max-width: min(330px, calc(100vw - 24px));
   padding: 6px;
@@ -247,6 +250,12 @@
   max-height: 100%;
 }
 
+/* Full-width rows need their keyboard outline inside the scrollport's clip. */
+.agent-chat__capability-menu-scroll,
+.chat-plugin-menu-scroll {
+  --control-ui-focus-ring-offset: -0.1875rem;
+}
+
 .agent-chat__capability-menu-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -254,6 +263,7 @@
 
 /* Plugin lists shrink to their rows when drilling in, but still scroll at the panel limit. */
 .chat-plugin-menu-scroll {
+  flex-grow: 0;
   overflow: auto;
 }
 
@@ -949,17 +959,13 @@
   padding-top: 8px;
 }
 
-/* Capability and preference entries are ordinary rows: the shared row inset,
+/* Capability entries are ordinary rows: the shared row inset,
    no frame of their own; dividers between sections come from the menu. */
-.chat-talk-input-picker__capability,
-.chat-talk-input-picker__preference {
+.chat-talk-input-picker__capability {
   display: flex;
   align-items: center;
   justify-content: space-between;
   line-height: 1.35;
-}
-
-.chat-talk-input-picker__capability {
   gap: var(--space-3);
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
@@ -1011,12 +1017,6 @@
   cursor: var(--cursor-action);
 }
 
-.chat-talk-input-picker__preference {
-  gap: var(--space-4);
-  color: var(--text);
-}
-
-.chat-talk-input-picker__preference > .oc-menu-item__check,
 .chat-talk-input-picker__item > .oc-menu-item__check {
   display: none;
 }
@@ -1450,6 +1450,39 @@
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
+
+  > .chat-selection-annotations__chip.chat-attachment-thumb {
+    --chat-attachment-radius: calc(var(--radius-md) * var(--openclaw-corner-radius-scale));
+
+    height: 30px;
+    max-width: min(216px, 100%);
+
+    .chat-attachment-file {
+      gap: 6px;
+      padding: 6px 2px 6px 8px;
+    }
+
+    .chat-attachment-preview-icon {
+      display: grid;
+      place-items: center;
+      flex: 0 0 16px;
+      width: 16px;
+      height: 16px;
+      color: var(--muted);
+    }
+
+    .chat-attachment-remove {
+      --oc-icon-button-size: 24px;
+      position: relative;
+      inset: auto;
+      margin-inline-end: 3px;
+      opacity: 1;
+    }
+
+    .chat-attachment-remove::before {
+      content: none;
+    }
+  }
 
   .chat-comment-preview {
     .chat-selection-annotations__chip.chat-attachment-thumb {
@@ -2879,6 +2912,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__reasoning-track {
   background: color-mix(in srgb, var(--text) 8%, var(--card));
   overflow: hidden;
+}
+
+.chat-controls__reasoning-track:dir(rtl) {
+  transform: scaleX(-1);
 }
 
 .chat-controls__reasoning-fill {

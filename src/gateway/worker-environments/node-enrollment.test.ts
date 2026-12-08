@@ -26,6 +26,7 @@ import {
   handleArtifactTransferHttpRequest,
 } from "./artifact-transfer-http.js";
 import { useNodeBootstrapArtifactFixtures } from "./node-bootstrap-artifact.test-support.js";
+import * as installLocks from "./node-bootstrap-install-lock.js";
 import { createWorkerNodeEnrollmentManager } from "./node-enrollment.js";
 import { createWorkerEnvironmentStore, type WorkerEnvironmentStore } from "./store.js";
 import { createWorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
@@ -290,6 +291,51 @@ describe("worker node enrollment", () => {
     await provider.close();
   });
 
+  it("overlaps a slow runtime lock with allocation and boot before granting installation", async () => {
+    const record = await createProvisioning();
+    const { provider } = await bootstrapArtifacts.fixture();
+    const entered = createDeferredCore();
+    const produceLock = vi
+      .spyOn(installLocks, "prepareNodeBootstrapInstallLock")
+      .mockImplementation(async () => {
+        entered.resolve();
+        await new Promise((resolve) => {
+          setTimeout(resolve, 96_600);
+        });
+        return bundle();
+      });
+    const manager = createManager({
+      prepareArtifact: async (_record, signal) => await provider.prepare(signal),
+    });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const startedAt = Date.now();
+    let allocationReadyMs: number | undefined;
+    let installReadyMs: number | undefined;
+    const pending = manager.prepare(record).then(async () => {
+      allocationReadyMs = Date.now() - startedAt;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 88_000);
+      });
+      const runtime = await manager.prepareRuntime(record, bundle());
+      installReadyMs = Date.now() - startedAt;
+      return runtime;
+    });
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(200_000);
+      const runtime = await pending;
+      expect(runtime.nodeBootstrap.installLock?.sha256).toBe(bundle().tarballSha256);
+      expect(produceLock).toHaveBeenCalledTimes(1);
+      expect({ allocationReadyMs, installReadyMs }).toEqual({
+        allocationReadyMs: 0,
+        installReadyMs: 96_600,
+      });
+    } finally {
+      vi.useRealTimers();
+      await provider.close();
+    }
+  });
+
   it.each(["caller", "shutdown"] as const)(
     "cancels requested-state preflight on %s while its shared producer drains",
     async (reason) => {
@@ -355,7 +401,7 @@ describe("worker node enrollment", () => {
   it("transfers the prepared project lock under the runtime's revocable authority", async () => {
     const record = await createProvisioning();
     const manager = createManager({
-      prepareArtifact: async () => ({ ...artifact(), installLock: bundle() }),
+      prepareArtifact: async () => ({ ...artifact(), installLock: Promise.resolve(bundle()) }),
     });
     const runtime = await manager.prepareRuntime(record, bundle());
     const lock = runtime.nodeBootstrap.installLock!;

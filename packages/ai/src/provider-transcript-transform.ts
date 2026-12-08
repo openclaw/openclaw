@@ -1,3 +1,4 @@
+import type { AiTransportHost } from "./host.js";
 import type {
   Api,
   AssistantHistoryMessage,
@@ -19,6 +20,9 @@ export function transformProviderMessages<TApi extends Api>(
     model: CanonicalModel<TApi>,
     source: AssistantHistoryMessage,
   ) => string,
+  toolResultOrder?: "adjacent" | "recorded",
+  toolArgumentReplay?: "normalized" | "raw",
+  immutable?: AiTransportHost["immutableData"],
 ): Message[] {
   const target: CanonicalModel<TApi> = {
     ...model,
@@ -61,5 +65,8 @@ export function transformProviderMessages<TApi extends Api>(
     }),
     target,
     normalizeToolCallId,
+    toolResultOrder,
+    toolArgumentReplay,
+    immutable,
   );
 }

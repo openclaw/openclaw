@@ -1,7 +1,8 @@
+import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import type { OpenClawLeasedExecServer } from "./sandbox-exec-server/types.js";
 
 export const sandboxExecServerRegistry = {
-  servers: new Map<string, Promise<OpenClawLeasedExecServer>>(),
+  servers: new Map<string | SandboxContext, Promise<OpenClawLeasedExecServer>>(),
   async close(server: OpenClawLeasedExecServer): Promise<void> {
     if (server.closed) {
       return;
@@ -16,9 +17,10 @@ export const sandboxExecServerRegistry = {
       }
       server.node.leases.clear();
     } else {
-      for (const { unsubscribe } of server.processAuthorities?.values() ?? []) {
+      for (const { unsubscribe } of server.clients.values()) {
         unsubscribe();
       }
+      server.clients.clear();
       server.processAuthorities?.clear();
     }
     for (const client of server.server.clients) {

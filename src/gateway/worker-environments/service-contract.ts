@@ -46,6 +46,7 @@ import type {
   WorkerEnvironmentSessionReservationHandler,
 } from "./session-attachment.js";
 import type { WorkerEnvironmentState } from "./state.js";
+import type { UnreadableWorkerEnvironment } from "./store.types.js";
 import type {
   WorkerTunnelHandle,
   WorkerTunnelRequest,
@@ -162,6 +163,10 @@ export type WorkerEnvironmentServiceContract = {
     close: () => Promise<void>;
   }>;
   list(): WorkerEnvironmentServiceRecord[];
+  listForDisplay(): {
+    environments: WorkerEnvironmentServiceRecord[];
+    unreadable: UnreadableWorkerEnvironment[];
+  };
   readPreparedPoolSummary(): { maxTotal: number; reservedEnvironmentIds: string[] };
   readReadyWorkerTarget(profileId: string): number;
   get(environmentId: string): WorkerEnvironmentServiceRecord | undefined;
@@ -231,6 +236,7 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
   requiredProfile?: string;
   /** Current dispatch caller's setup authority; never inherited by a new caller. */
   runSetupScript?: boolean;
+  reusePreparedSetup?: true;
   /** Current request only; never persisted or sent over RPC. */
   readNativeCredential?: GitHubCredentialReader;
   devicePlacement?: DevicePlacementRequirement;

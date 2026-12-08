@@ -14,6 +14,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { applySessionExecutionSettings } from "../../gateway/session-execution-settings.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -27,6 +28,7 @@ import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js
 import { startOperatorMcpOAuthLink } from "../mcp-oauth-link.js";
 import * as modelScope from "../prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
+import { resolveStoredSessionPermissionPolicy } from "../tool-fs-policy.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import { DEFAULT_ASK_USER_TIMEOUT_SECONDS } from "./ask-user-tool-normalization.js";
 import * as callerScope from "./gateway-caller-context.js";
@@ -348,12 +350,18 @@ it.each<[string, Options, boolean]>([
     true,
   ],
   [
-    "explicit Off in Full Access",
+    "explicit Full Access supplies session consent over configured prompting",
     {
+      sessionId: "selected-session",
+      sessionPermissionPolicy: {
+        mode: "full",
+        root: "/workspace",
+        fullAccessConsentSessionId: "selected-session",
+      },
       execSession: { permissionMode: "full" },
       config: { tools: { openclaw: { autoApproveChanges: false } } },
     },
-    false,
+    true,
   ],
   [
     "agent Off overrides global grant",
@@ -381,6 +389,14 @@ it.each<[string, Options, boolean]>([
   [
     "turn-tightened full",
     { execSession: { permissionMode: "full" }, execOverrides: { ask: "always" } },
+    false,
+  ],
+  [
+    "participant-projected full is not explicit consent",
+    {
+      sessionPermissionPolicy: { root: "/workspace", mode: "full", sourceMode: undefined },
+      config: { tools: { openclaw: { autoApproveChanges: false } } },
+    },
     false,
   ],
   ["filesystem-restricted", { fsPolicy: { workspaceOnly: true } }, false],
@@ -583,4 +599,50 @@ it("retains admitted live policy across config replacement and rechecks revocati
   } finally {
     clearRuntimeConfigSnapshot();
   }
+});
+
+// Mandatory: the bypass must consume a deliberate selection for this exact incarnation.
+it.each([
+  { selected: true, runSessionId: "selected-session", consent: true },
+  { selected: false, runSessionId: "selected-session", consent: false },
+  { selected: true, runSessionId: "replacement-session", consent: false },
+])(
+  "binds selection consent to its incarnation: %j",
+  async ({ selected, runSessionId, consent }) => {
+    const entry = { sessionId: "selected-session", updatedAt: 1 };
+    applySessionExecutionSettings(
+      entry,
+      { key: "agent:main:main", permissionMode: "full" },
+      selected,
+    );
+    callGateway.mockImplementation(async () => {
+      expect(callerScope.getGatewayToolCallerIdentity()?.sessionFullAccessConsent).toBe(consent);
+      expect(callerScope.getGatewayToolCallerIdentity()?.fullPermission).toBe(consent);
+      return { reply: "Done." };
+    });
+    await delegate({
+      sessionId: runSessionId,
+      sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(entry, "/workspace"),
+      config: { tools: { openclaw: { autoApproveChanges: false } } },
+    }).execute("selection-proof", { message: "Change logging.", sessionFullAccessConsent: true });
+  },
+);
+
+it("does not revive session consent through a standing grant after turn tightening", async () => {
+  callGateway.mockImplementation(async () => {
+    expect(callerScope.getGatewayToolCallerIdentity()?.fullPermission).toBe(true);
+    expect(callerScope.getGatewayToolCallerIdentity()?.sessionFullAccessConsent).toBe(false);
+    return { reply: "Exact consent remains required." };
+  });
+  await delegate({
+    sessionId: "selected-session",
+    sessionPermissionPolicy: {
+      mode: "full",
+      root: "/workspace",
+      fullAccessConsentSessionId: "selected-session",
+    },
+    execSession: { permissionMode: "full" },
+    execOverrides: { ask: "always" },
+    config: { tools: { openclaw: { autoApproveChanges: true } } },
+  }).execute("tightened-consent", { message: "Install the requested plugin." });
 });

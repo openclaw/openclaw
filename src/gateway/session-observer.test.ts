@@ -322,6 +322,36 @@ it("retries unparseable model JSON and enforces the accepted digest's string cap
   expectBroadcast(harness, { headline: "h".repeat(120), assessment: "a".repeat(320) }, 0);
 });
 
+it("publishes plan progress only from the run's own plan", async () => {
+  const completeModel = vi.fn(async () =>
+    modelMessage({
+      headline: "Working",
+      health: "on-track",
+      planProgress: { completed: 1, total: 1 },
+    }),
+  );
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expect(lastDigest(harness)).not.toHaveProperty("planProgress");
+  expect(harness.persistDigest.mock.calls.at(-1)?.[0]?.digest).not.toHaveProperty("planProgress");
+
+  await emitEvent(harness, "plan", {
+    steps: [
+      { step: "Read logs", status: "completed" },
+      { step: "Fix config", status: "in_progress" },
+      { step: "Verify", status: "pending" },
+    ],
+  });
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const nextRequest = JSON.parse(String(harness.completeModel.mock.calls[1]?.[0]?.prompt));
+  expect(nextRequest.previousDigest).not.toHaveProperty("planProgress");
+  expect(nextRequest.planProgress).toEqual({ completed: 1, total: 3 });
+  expect(lastDigest(harness)?.planProgress).toEqual({ completed: 1, total: 3 });
+});
+
 it("demotes the least recently active model while retaining preamble state", async () => {
   const harness = createHarness();
   for (let index = 0; index < 7; index += 1) {

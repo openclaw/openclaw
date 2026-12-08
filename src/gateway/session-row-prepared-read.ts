@@ -8,6 +8,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PreparedRepositoryWorkspace } from "../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import type { createSessionRowChildActivity } from "./session-row-child-activity.js";
 import type { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import * as records from "./session-row-projection-record.js";
@@ -38,6 +39,7 @@ export function projectPreparedSessionRunState(
   source: SessionRunSource,
   now: number,
   rowContext: Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"],
+  visibleDescendantActivity?: boolean,
 ) {
   let prepared = preparedRunStates.get(source);
   if (!prepared) {
@@ -58,12 +60,14 @@ export function projectPreparedSessionRunState(
     now,
     rowContext,
     projectRunProgress: prepared.progress,
+    visibleDescendantActivity,
     cache: prepared.cache,
   });
 }
 
 export function toProjectedSessionSharingTarget(
   record: records.SelectionRow,
+  membership?: ReadonlySet<string>,
 ): SessionSharingTarget {
   return {
     agentId: record.agentId,
@@ -72,14 +76,13 @@ export function toProjectedSessionSharingTarget(
     storeKey: record.key,
     storeKeys: [record.key],
     storePath: record.storeTarget.storePath,
+    ...(membership && { membership }),
   };
 }
 
 export type SessionRowSelectionPreparationOptions = {
   metadataOnly?: boolean;
   includeCatalog?: boolean;
-  requireCurrentCatalog?: boolean;
-  catalogSignal?: AbortSignal;
 };
 
 export type SessionRowPreparationOptions = {
@@ -88,6 +91,8 @@ export type SessionRowPreparationOptions = {
   metadataOnly?: boolean;
   /** Queries select canonical durable roster keys; private exact reads use the default path. */
   selection?: boolean | SessionRowSelectionPreparationOptions;
+  /** The caller authorizes from committed sharing facts read at request start. */
+  committedAccess?: boolean;
 };
 
 /** Synchronous selection reenters through the existing exact worker preparation owner. */
@@ -106,6 +111,9 @@ export class SessionRowCatalogPending extends Error {
 }
 
 export type SessionRowReadView = {
+  readLinkedSubagentWork: ReturnType<
+    typeof createSessionRowChildActivity
+  >["readLinkedSubagentWork"];
   readChildVisibility: ReturnType<typeof createSessionRowChildVisibility>["read"];
   readChildActivity(
     record: records.MaterializedRow,
@@ -154,9 +162,10 @@ export function prepareSessionRowSharing(
     cfg: state.policyConfig,
     client: client ?? null,
     memberAccess: (value, id) => projection.memberAccess(value.storePath, value.storeKey, id),
-    isMember: ({ agentId, storePath, storeKey }, identityId) =>
-      projection.describe({ agentId, storePath, key: storeKey })?.membership.has(identityId) ??
-      false,
+    isMember: ({ agentId, storePath, storeKey, membership }, identityId) =>
+      (membership ?? projection.describe({ agentId, storePath, key: storeKey })?.membership)?.has(
+        identityId,
+      ) ?? false,
   });
   return { state, sharing };
 }
@@ -254,6 +263,10 @@ export function readPreparedSessionRows<T>(
       assertActive();
       return owner.readChildVisibility(...args);
     },
+    readLinkedSubagentWork(...args) {
+      assertActive();
+      return owner.readLinkedSubagentWork(...args);
+    },
     readChildActivity(...args) {
       assertActive();
       return owner.readChildActivity(...args);
@@ -281,7 +294,10 @@ export function readPreparedSessionRows<T>(
     hasMembership(storePath, sessionKey, identityId, agentId) {
       assertActive();
       return isIncognitoSessionKey(sessionKey)
-        ? (read.readMembership({ agentId, storePath, key: sessionKey })?.has(identityId) ?? false)
+        ? readSessionMemberProfile(
+            identityId,
+            read.readMembership({ agentId, storePath, key: sessionKey }),
+          ).present
         : owner.hasMembership(storePath, sessionKey, identityId, agentId);
     },
     readMembership(query) {

@@ -315,6 +315,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       isConnected: () => this.connected,
       pendingScrollFrame: null,
       onReaderScroll: () => {
+        // An applied offset supersedes end intent the composer recorded while it was pending.
+        this.#endAnchor.cancelComposerResize();
+        this.#endAnchor.recordViewport(this.scrollElement);
         if (this.initialRange.pending) {
           this.initialRange.finish();
           this.invalidate();
@@ -610,6 +613,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
 
   get hasMessageRows(): boolean {
     return this.#acceptedRows?.some((row) => row.kind === "item") ?? false;
+  }
+
+  get observedScrollTop(): number | null {
+    return this.offsetState.readNativeOffset?.() ?? null;
   }
 
   get isPositionSettled(): boolean {

@@ -39,7 +39,7 @@ function canApproveSessionCommunication(params: {
     return false;
   }
   try {
-    client.internal?.operatorAccessAuthority?.assertCurrent();
+    // Access loss is pushed as `invalidated` above; an approval already in flight may finish.
     if (authorizeCurrentOperatorRoleScopes(client, params.context.getRuntimeConfig())) {
       return false;
     }

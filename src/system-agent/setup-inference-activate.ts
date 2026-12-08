@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import {
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
@@ -284,6 +287,12 @@ async function activateCandidate(
   }
   const cfg = snapshot.runtimeConfig ?? snapshot.config;
   const routeAgentId = resolveAmbientOwnerAgentId(cfg, params.agentId);
+  // Use the same baseline as the commit guard, even if setup started after a config change.
+  if (params.requireUnconfiguredPrimary && resolveNativeModelPrimary(cfg, routeAgentId)) {
+    throw new SetupInferenceOwnerDriftError(
+      "The agent already has a default model. Open Models to choose a different one.",
+    );
+  }
   const ctx: StageContext = {
     params,
     snapshot,
@@ -410,6 +419,8 @@ async function verifyAndActivateCandidate(
       routeDeps,
       sourceConfig,
     );
+  const projectRoute = (config: OpenClawConfig, sourceConfig: OpenClawConfig) =>
+    project(candidateRouteConfig(config), candidateRouteConfig(sourceConfig));
   const resolveRoute = (config: OpenClawConfig, currentSnapshot = snapshot) =>
     resolveSystemAgentConfiguredRouteFromConfig(
       candidateRouteConfig(config),
@@ -431,10 +442,7 @@ async function verifyAndActivateCandidate(
     });
   }
   const baselineRoute = await project(cfg, source);
-  const verifiedRoute = await project(
-    candidateRouteConfig(candidate),
-    candidateRouteConfig(sourceCandidate),
-  );
+  const verifiedRoute = await projectRoute(candidate, sourceCandidate);
   const withGeneration = <T>(run: () => T): T =>
     generation ? withPluginRuntimeGenerationScope(generation, run) : run();
   const artifacts = withGeneration(() =>
@@ -598,6 +606,11 @@ async function verifyAndActivateCandidate(
     if (!staged.authProfileId || !savedCredential?.setup) {
       return undefined;
     }
+    // Commit moves pending installs into the plugin index; access-only sides use the verification model.
+    const committedRoute = await projectRoute(
+      candidate,
+      stripPendingPluginInstallRecords(sourceCandidate),
+    );
     const profileId = staged.authProfileId;
     return await activatePreparedSetupCredential(
       ctx,
@@ -607,7 +620,7 @@ async function verifyAndActivateCandidate(
       async () => {
         const latest = await readSnapshot();
         const current = latest.runtimeConfig ?? latest.config;
-        if (!isDeepStrictEqual(await project(current, latest.sourceConfig), verifiedRoute)) {
+        if (!isDeepStrictEqual(await projectRoute(current, latest.sourceConfig), committedRoute)) {
           throw new SetupInferenceOwnerDriftError(
             "The connection changed before credential activation. Test the saved sign-in again.",
           );

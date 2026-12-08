@@ -55,9 +55,9 @@ vLLM serves open-source (and some custom) models through an **OpenAI-compatible*
     ```
 
   </Step>
-  <Step title="Verify the model is available">
+  <Step title="Check available models">
     ```bash
-    openclaw models list --provider vllm
+    openclaw models list --refresh --provider vllm
     ```
   </Step>
 </Steps>
@@ -80,7 +80,7 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 When `VLLM_API_KEY` is set (or an auth profile exists) and `models.providers.vllm` is **not** defined, OpenClaw queries `GET http://127.0.0.1:8000/v1/models` and converts the returned IDs into model entries.
 
-Discovery recognizes DeepSeek V4 and Nemotron 3 Nano, Super, and Ultra reasoning models, including served-name aliases such as `yk_deepseek_v4` and `yk_nemotron-3-super`. An explicitly configured `reasoning: false` still disables reasoning capability.
+Setup and discovery recognize DeepSeek V4 and Nemotron 3 Nano, Super, and Ultra aliases like `yk_deepseek_v4` and `yk_nemotron-3-super`. A saved `reasoning: false` disables thinking; set it to `true` in `models.providers.vllm.models` to enable it.
 
 <Note>
 If you set `models.providers.vllm` explicitly, OpenClaw uses only your declared models. Add `"vllm/*": {}` to `agents.defaults.models` to make OpenClaw also query that configured provider's `/models` endpoint and include all advertised vLLM models.
@@ -114,7 +114,7 @@ Configure explicitly when vLLM runs on a different host or port, you want to pin
         baseUrl: "http://127.0.0.1:8000/v1",
         apiKey: "${VLLM_API_KEY}",
         api: "openai-completions",
-        timeoutSeconds: 300, // Optional: extend request timeout for slow local models
+        timeoutSeconds: 600, // Optional: allow ten minutes for cold starts
         models: [
           {
             id: "your-model-id",
@@ -391,7 +391,7 @@ migration.
     openclaw config set agents.defaults.models '{"vllm/Qwen-Qwen2.5-Coder-32B-Instruct":{"params":{"extra_body":{"tool_choice":"required"}}}}' --strict-json --merge
     ```
 
-    This is an opt-in workaround: it forces every turn with tools to make a tool call, so use it only for a dedicated model entry where that is acceptable. Do not set it as a global default for all vLLM models, and do not pair it with a proxy that converts arbitrary assistant text into executable tool calls.
+    This override applies only to requests that send tools. This is an opt-in workaround: it forces every turn with tools to make a tool call, so use it only for a dedicated model entry where that is acceptable. Do not set it as a global default for all vLLM models, and do not pair it with a proxy that converts arbitrary assistant text into executable tool calls.
 
   </Accordion>
 
@@ -406,7 +406,7 @@ migration.
             baseUrl: "http://192.168.1.50:9000/v1",
             apiKey: "${VLLM_API_KEY}",
             api: "openai-completions",
-            timeoutSeconds: 300,
+            timeoutSeconds: 600,
             models: [
               {
                 id: "my-custom-model",
@@ -440,7 +440,7 @@ migration.
             baseUrl: "http://192.168.1.50:8000/v1",
             apiKey: "${VLLM_API_KEY}",
             api: "openai-completions",
-            timeoutSeconds: 300,
+            timeoutSeconds: 600,
             models: [{ id: "your-model-id", name: "Local vLLM Model" }],
           },
         },
@@ -448,7 +448,7 @@ migration.
     }
     ```
 
-    `timeoutSeconds` applies to vLLM model HTTP requests only: connection setup, response headers, body streaming, and the total guarded-fetch abort. It also raises the LLM idle/stream watchdog ceiling above the implicit ~120s default for this provider. Prefer this over increasing `agents.defaults.timeoutSeconds`, which controls each model attempt's execution budget. A lower agent or run-specific timeout still caps the attempt; each configured fallback gets a fresh budget.
+    Self-hosted vLLM defaults to 300s for the first event. Loopback, private LAN, tailnet and `.local` endpoints have no default chunk-gap limit; other self-hosted endpoints use 300s. `remote: true` selects hosted timing. `timeoutSeconds: 600` allows ten minutes for connect, first event and chunk gaps, not total duration. Lower agent or run timeouts still cap each attempt; each fallback gets a fresh budget.
 
   </Accordion>
 

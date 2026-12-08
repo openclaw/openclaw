@@ -67,9 +67,10 @@ export function createSqliteDatabaseDescriptorOwner(
     identity?: DatabasePathIdentity;
     expectedIdentity?: DatabaseFileIdentity;
     observedLocation?: SqliteDatabaseAdmissionLocation;
+    retainAcquisition?(completion: Promise<void>): void;
     create?: {
       authorize(canonicalPath: string): void | Promise<void>;
-      retain(completion: Promise<void>): void;
+      created?(identity: DatabasePathIdentity): void;
     };
   };
 
@@ -136,7 +137,7 @@ export function createSqliteDatabaseDescriptorOwner(
         params.assertCurrent();
         return observed;
       }
-      const custody = exists ? state.registry.descriptors.get(key) : undefined;
+      const custody = exists ? state.registry.getDescriptorCustody(key) : undefined;
       if (custody) {
         assertDatabaseFileIdentity(custody.file, observed);
         if (
@@ -154,11 +155,14 @@ export function createSqliteDatabaseDescriptorOwner(
       if (!custody && !privateStaging) {
         params.assertCurrent();
       }
-      const accepted = creator ? createDeferredCore() : undefined;
+      const accepted =
+        !custody && !privateStaging && params.retainAcquisition ? createDeferredCore() : undefined;
       if (accepted) {
-        creator?.retain(accepted.promise);
+        // Register before submission; cancellation must join reads as well as CREATE.
+        params.retainAcquisition?.(accepted.promise);
       }
       let acquired: number | undefined;
+      let retained = false;
       let rollbackDescriptor: number | undefined;
       try {
         const descriptor =
@@ -185,7 +189,7 @@ export function createSqliteDatabaseDescriptorOwner(
         } else if (!custody) {
           // Ordinary fd custody survives cancellation without publishing native admission.
           state.registry.retainDescriptorCustody(observed.canonicalPath, descriptor, opened);
-          accepted?.resolve();
+          retained = true;
         }
         const physical = exists ? observed : fileIdentity(opened, observed.canonicalPath);
         let refusal: SqliteCleanCloseSealRefusal | undefined;
@@ -220,26 +224,21 @@ export function createSqliteDatabaseDescriptorOwner(
           }
         }
         params.assertCurrent();
-        const current = state.registry.records.get(identity(opened));
-        const record =
-          !privateStaging && current && !isRetired(current)
-            ? current
-            : state.registry.retainDescriptor(physical.canonicalPath, descriptor, opened);
+        const record = state.registry.retainDescriptor(physical.canonicalPath, descriptor, opened);
         rollbackDescriptor = undefined;
         state.registry.observeLocation(filename, record.identity);
         if (exists) {
           seals.load(record, { seal, refusal, checkpointedSchemaVersion });
         } else {
           seals.markLoaded(record);
+          creator?.created?.(physical);
         }
         return physical;
       } catch (error) {
-        if (acquired === undefined) {
-          accepted?.resolve();
-          if (creator && hasErrnoCode(error, "EEXIST")) {
-            return prepare();
-          }
-        } else {
+        if (acquired === undefined && creator && hasErrnoCode(error, "EEXIST")) {
+          return prepare();
+        }
+        if (acquired !== undefined && !retained) {
           // An unverified returned fd may alias a live SQLite lock and must not close.
           accepted?.reject(error);
         }
@@ -258,6 +257,9 @@ export function createSqliteDatabaseDescriptorOwner(
           }
         }
         throw error;
+      } finally {
+        // Seal reads also use the fd. Release the join only after its last use.
+        accepted?.resolve();
       }
     };
     const prepared = state.descriptorPreparation.then(prepare);
@@ -271,38 +273,39 @@ export function createSqliteDatabaseDescriptorOwner(
   /** Consume already prepared physical custody without beginning another filesystem operation. */
   function retainPreparedSqliteDatabaseAdmissionLocation(
     location: string,
-    expectedIdentity?: DatabaseFileIdentity,
+    expectedIdentity?: DatabaseFileIdentity | "recorded",
     observedLocation?: SqliteDatabaseAdmissionLocation,
   ): boolean {
-    const bound = !observedLocation && state.registry.forLocation(location);
-    const boundCustody = bound && state.registry.descriptors.get(bound.identity);
+    const bound =
+      !observedLocation && expectedIdentity !== undefined
+        ? state.registry.forLocation(location)
+        : undefined;
+    const expected = expectedIdentity === "recorded" ? bound?.physicalIdentity : expectedIdentity;
+    const boundCustody = bound && state.registry.getDescriptorCustody(bound.identity);
     if (
       bound &&
-      expectedIdentity?.birthtime !== undefined &&
-      bound.physicalIdentity.key === expectedIdentity.key &&
-      bound.physicalIdentity.birthtime === expectedIdentity.birthtime &&
+      expected?.birthtime !== undefined &&
+      bound.physicalIdentity.key === expected.key &&
+      bound.physicalIdentity.birthtime === expected.birthtime &&
       boundCustody &&
       boundCustody.descriptor === bound.descriptor &&
       seals.isLoaded(boundCustody)
     ) {
       // Bound workers already checked this identity; unbound opens discover the current file.
-      seals.load(bound);
+      seals.markLoaded(bound);
       return true;
     }
-    const custody = observedLocation && state.registry.descriptors.get(observedLocation.identity);
+    const custody =
+      observedLocation && state.registry.getDescriptorCustody(observedLocation.identity);
     if (observedLocation && custody && seals.isLoaded(custody)) {
-      if (expectedIdentity) {
-        assertDatabaseFileIdentity(custody.file, expectedIdentity);
+      if (expected) {
+        assertDatabaseFileIdentity(custody.file, expected);
       }
-      const current = state.registry.records.get(observedLocation.identity);
-      const retained =
-        current && !isRetired(current)
-          ? current
-          : state.registry.retainDescriptor(
-              observedLocation.canonicalPath,
-              custody.descriptor,
-              custody.file,
-            );
+      const retained = state.registry.retainDescriptor(
+        observedLocation.canonicalPath,
+        custody.descriptor,
+        custody.file,
+      );
       // Native open already checked this identity; descriptor custody survives generation retirement.
       state.registry.observeLocation(location, retained.identity);
       seals.markLoaded(retained);
@@ -327,7 +330,7 @@ export function createSqliteDatabaseDescriptorOwner(
         exchange(
           location,
           undefined,
-          false,
+          undefined,
           physicalIdentity !== undefined && threadId !== 0
             ? { identity: physicalIdentity, canonicalPath: fs.realpathSync.native(location) }
             : undefined,
@@ -355,7 +358,7 @@ export function createSqliteDatabaseDescriptorOwner(
         return undefined;
       }
       const descriptor =
-        state.registry.descriptors.get(key)?.descriptor ?? fs.openSync(location, "r");
+        state.registry.getDescriptorCustody(key)?.descriptor ?? fs.openSync(location, "r");
       // Never close a source descriptor while another native connection may hold POSIX locks.
       const opened = fs.fstatSync(descriptor, { bigint: true });
       if (!opened.isFile() || identity(opened) !== key) {

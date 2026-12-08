@@ -2,7 +2,7 @@
 summary: "Knowledge keyword search, exact lookup, citations, index behavior, and structured date queries"
 read_when:
   - You want to know how knowledge_grep ranks results or why a search returned nothing
-  - You are querying Knowledge by date with the timeline or chronicle tools
+  - You are querying Knowledge by date with the timeline tool
   - You need to know which Knowledge SQLite state is rebuildable
 title: "Knowledge retrieval and dates"
 sidebarTitle: "Retrieval and dates"
@@ -65,6 +65,25 @@ Defaults cover all active saved records. Invalid and duplicate IDs, withdrawn
 records, and records whose structured dependencies, endpoints, or entities are
 unavailable are excluded in every mode. Authored prose without declared
 dependencies cannot be redacted automatically.
+
+### Supplied conversation files
+
+In the built-in agent runtime, an unfiltered chat search that finds no vault
+records can also return matching lines from text files you supplied. Attach a
+text file or list workspace paths in your message, for example
+`Conversation files: notes/monday.md, notes/tuesday.txt`. The owner’s private chat also
+recognizes an explicit conversation-file list in the workspace's root `AGENTS.md`.
+
+The agent uses the current chat's `read` tool. `fileMatches` gives the filename,
+one-based line number, and an excerpt for up to three matches. If you send
+multiple attachments, each upload match also gives its position in your message.
+Chat history records the reads and selected excerpts. A message that steers the
+current run can supply its own files. Vault counts still describe saved records.
+
+The scan reads up to 256 Ki characters in up to 64 file reads, including
+continuation pages. `fileSearchIncomplete` means some text could not be
+searched. A sandbox that reads whole files skips files too large for the
+remaining budget and continues with the other supplied files.
 
 ### Superseded wording
 
@@ -177,15 +196,14 @@ zone. The host resolves relative dates. Bounds are inclusive, and a date-only
 upper bound includes the whole UTC day. Date-only records match overlapping
 ranges without claiming an exact instant.
 
-| Tool                            | Use                                                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `knowledge_timeline`            | Dated records, optionally by entity, kind, `timeField`, range, order, eligibility, and `includeSources` |
-| `knowledge_chronicle_day`       | One day, or its Monday–Sunday week. Timestamps use the requested IANA time zone (UTC default)           |
-| `knowledge_chronicle_since`     | Occurrence-time range, oldest first. Not "recently imported"                                            |
-| `knowledge_chronicle_last_seen` | Latest dated context for an entity at or before `occurredOnOrBefore` (default now)                      |
+| Question                                        | `knowledge_timeline` input                                                                                                    |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| What records have a date?                       | Omit `mode`. Filter by `entity`, `kind`, `timeField`, range, order, or eligibility.                                           |
+| What happened on a day or in its week?          | Set `mode: "day"` and `date` (`YYYY-MM-DD`). Add `week: true` for Monday–Sunday. `timezone` takes an IANA name (default UTC). |
+| What happened since a date, oldest first?       | Pass `since`, optional `until`, `order: "asc"`, and `timeField: "occurred_at"`. This is occurrence time, not import time.     |
+| What is the latest dated context for an entity? | Set `mode: "last_seen"` and `entity`. `occurredOnOrBefore` sets an inclusive cutoff (default now).                            |
 
-- On `knowledge_timeline`, `knowledge_chronicle_day`, and
-  `knowledge_chronicle_since`, `kind` matches the exact `record.type`, such as
+- In a timeline or day query, `kind` matches the exact `record.type`, such as
   `decision`, `event`, or `meeting`. It is not the record-kind category used by
   `knowledge_grep` and `knowledge_lookup` (`page`, `claim`, or `relationship`).
   Omit `kind` to include all eligible dated types; `kind: "claim"` does not select

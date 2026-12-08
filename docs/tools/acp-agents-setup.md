@@ -25,35 +25,54 @@ Codex has two OpenClaw routes:
 
 Prefer the native route unless you explicitly need ACP/acpx behavior.
 
+## Set up a coding app
+
+You can use a coding app’s models in OpenClaw chat without adding a separate
+provider account in OpenClaw.
+
+1. On **the computer that runs OpenClaw**, install the command-line version of an
+   app listed in **Settings → Models → Installed agents**. Use the app’s guide:
+   [GitHub Copilot CLI](#github-copilot-cli-in-native-chat),
+   [Google Antigravity](#google-antigravity-in-native-chat), [Grok Build](#grok-build-in-native-chat),
+   [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [OpenCode](https://opencode.ai/docs/),
+   [Pi](https://github.com/earendil-works/pi) with its [ACP adapter](https://github.com/svkozak/pi-acp),
+   [Qoder CLI](#qoder-cli-in-native-chat), or [Qwen Code](https://github.com/QwenLM/qwen-code).
+2. Open the app as the OS user that runs OpenClaw and complete its sign-in or
+   model setup. Installing it on the device you use to view the dashboard does
+   not help if OpenClaw runs on a different computer.
+3. Return to **Installed agents** and select **Check again**. If the app is off,
+   enable it and review its [permissions](#permissions-for-native-chat-runtimes).
+   Once its models are available, choose one from the model picker in chat.
+
 ## acpx harness support (current)
 
 Built-in acpx harness aliases (from the pinned `acpx` dependency):
 
-| Alias         | Wraps                                                                                                   |
-| ------------- | ------------------------------------------------------------------------------------------------------- |
-| `antigravity` | [Google Antigravity](https://antigravity.google/docs/ide/extensions) ACP runtime (`agy_acp_server.par`) |
-| `claude`      | [Claude Code](https://claude.ai/code)                                                                   |
-| `codex`       | [Codex CLI](https://developers.openai.com/codex/cli)                                                    |
-| `copilot`     | [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/agents/copilot-cli/about-copilot-cli)  |
-| `cursor`      | [Cursor CLI](https://cursor.com/docs/cli/acp) (`cursor-agent acp`)                                      |
-| `droid`       | [Factory Droid](https://www.factory.ai)                                                                 |
-| `fast-agent`  | [fast-agent](https://fast-agent.ai)                                                                     |
-| `gemini`      | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                                               |
-| `grok-build`  | [Grok Build](https://docs.x.ai/build/overview) (`grok agent stdio`)                                     |
-| `iflow`       | [iFlow CLI](https://github.com/iflow-ai/iflow-cli)                                                      |
-| `kilocode`    | [Kilocode](https://kilocode.ai)                                                                         |
-| `kimi`        | [Kimi CLI](https://github.com/MoonshotAI/kimi-cli)                                                      |
-| `kiro`        | [Kiro CLI](https://kiro.dev)                                                                            |
-| `mcode`       | MiniMax Code (`mcode acp`; install and authenticate its CLI on the Gateway host)                        |
-| `mux`         | [Mux](https://mux.coder.com)                                                                            |
-| `opencode`    | [OpenCode](https://opencode.ai)                                                                         |
-| `openclaw`    | OpenClaw ACP bridge (native `openclaw acp`)                                                             |
-| `pi`          | [Pi Coding Agent](https://github.com/earendil-works/pi)                                                 |
-| `pool`        | Pool (`pool acp`)                                                                                       |
-| `qoder`       | [Qoder CLI](https://docs.qoder.com/cli/acp)                                                             |
-| `qwen`        | [Qwen Code](https://github.com/QwenLM/qwen-code)                                                        |
-| `trae`        | [Trae CLI](https://docs.trae.cn/cli)                                                                    |
-| `zeroclaw`    | ZeroClaw (`zeroclaw acp`)                                                                               |
+| Alias         | Wraps                                                                                                                      |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `antigravity` | [Google Antigravity CLI](https://antigravity.google/docs/cli/install/) (`agy acp`), else an installed `agy_acp_server.par` |
+| `claude`      | [Claude Code](https://claude.ai/code)                                                                                      |
+| `codex`       | [Codex CLI](https://developers.openai.com/codex/cli)                                                                       |
+| `copilot`     | [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/agents/copilot-cli/about-copilot-cli)                     |
+| `cursor`      | [Cursor CLI](https://cursor.com/docs/cli/acp) (`cursor-agent acp`)                                                         |
+| `droid`       | [Factory Droid](https://www.factory.ai)                                                                                    |
+| `fast-agent`  | [fast-agent](https://fast-agent.ai)                                                                                        |
+| `gemini`      | [Gemini CLI](https://github.com/google-gemini/gemini-cli)                                                                  |
+| `grok-build`  | [Grok Build](https://docs.x.ai/build/overview) (`grok agent stdio`)                                                        |
+| `iflow`       | [iFlow CLI](https://github.com/iflow-ai/iflow-cli)                                                                         |
+| `kilocode`    | [Kilocode](https://kilocode.ai)                                                                                            |
+| `kimi`        | [Kimi CLI](https://github.com/MoonshotAI/kimi-cli)                                                                         |
+| `kiro`        | [Kiro CLI](https://kiro.dev)                                                                                               |
+| `mcode`       | MiniMax Code (`mcode acp`; install and authenticate its CLI on the Gateway host)                                           |
+| `mux`         | [Mux](https://mux.coder.com)                                                                                               |
+| `opencode`    | [OpenCode](https://opencode.ai)                                                                                            |
+| `openclaw`    | OpenClaw ACP bridge (native `openclaw acp`)                                                                                |
+| `pi`          | [Pi Coding Agent](https://github.com/earendil-works/pi)                                                                    |
+| `pool`        | Pool (`pool acp`)                                                                                                          |
+| `qoder`       | [Qoder CLI](https://docs.qoder.com/cli/acp)                                                                                |
+| `qwen`        | [Qwen Code](https://github.com/QwenLM/qwen-code)                                                                           |
+| `trae`        | [Trae CLI](https://docs.trae.cn/cli)                                                                                       |
+| `zeroclaw`    | ZeroClaw (`zeroclaw acp`)                                                                                                  |
 
 `factory-droid` and `factorydroid` also resolve to the built-in `droid` adapter.
 
@@ -156,31 +175,32 @@ Qoder's subagents, scheduled tasks, and media tools.
 
 ## Google Antigravity in native chat
 
-Antigravity's ACP runtime is a separate download from the Antigravity app and
-the `agy` CLI. Download the archive for the Gateway host from the
-[ACP registry entry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json),
-keep `agy_acp_server.par` (`agy_acp_server.exe` on Windows) and its
-`localharness_external` helper together, and put that directory on `PATH` for
-the OS account that runs the Gateway. Set `ANTIGRAVITY_HARNESS_PATH` to the
-helper's absolute path.
+Install Google's [Antigravity CLI](https://antigravity.google/docs/cli/install/)
+(`agy`, version 1.5 or later) on the Gateway host and sign in to it as the OS
+account that runs the Gateway. The CLI serves ACP itself through `agy acp` and
+uses the CLI's own sign-in, so there is nothing else to download or configure.
+OpenClaw uses `agy acp` whenever `agy` is on that account's `PATH`. A CLI older
+than 1.5 has no `acp` command: the row then asks you to run `agy update`.
 
-Sign in once through the runtime's Google sign-in, then select that method in
-`~/.gemini/antigravity-acp/settings.json` (the directory follows `GEMINI_HOME`):
+If the CLI is installed but not signed in, **Models → Installed agents** shows
+**Sign-in required** and a **Sign in to Google Antigravity** button. The button
+opens Google's sign-in page and asks for the code or the address of the page you
+land on, so the browser can be on another computer. The CLI saves the sign-in
+itself, and the models load when the dialog finishes. You can also run the
+command the row shows, for example `agy acp --login`, in a terminal on the
+Gateway host, then choose **Check again**. Signing in needs an administrator
+connection.
 
-```json validate=false
-{ "auth": { "type": "oauth-personal" } }
-```
-
-Refresh the model catalog and choose an `acp-antigravity/<model-id>` entry.
-The runtime advertises the models of the signed-in account; OpenClaw uses each
-advertised ID unchanged and does not supply an OpenClaw API credential.
-Antigravity loads and resumes its own sessions, so a conversation continues
-after a Gateway restart.
+Choose an `acp-antigravity/<model-id>` entry. The CLI advertises the models of
+the signed-in account; OpenClaw uses each advertised ID unchanged and does not
+supply an OpenClaw API credential. OpenClaw stores no Antigravity credential:
+the CLI keeps its own sign-in. Antigravity loads and resumes its own sessions,
+so a conversation continues after a Gateway restart.
 
 Set `plugins.entries.acpx.config.nativeAgents.antigravity` to `false` to
 disable new native Antigravity turns and catalog discovery. Classic
 `/acp spawn antigravity` sessions and `acp.allowedAgents` keep their existing
-behavior. Installation detection does not prove sign-in.
+behavior; those sessions also launch `agy acp` when `agy` is on `PATH`. Installation detection does not prove sign-in.
 
 Antigravity asks some fixed-choice questions through ACP permission requests.
 acpx cancels those questions and reports that the answer needs an interactive
@@ -195,6 +215,25 @@ Installed native agents keep their own sign-in. During discovery, `/models` can
 report **Checking native agent** without requiring an OpenClaw API key. If
 availability is unconfirmed, check the native app on the Gateway host and run
 `/models` again.
+
+### Registry runtime fallback
+
+Without `agy` on the Gateway account's `PATH`, OpenClaw uses Antigravity's
+standalone ACP runtime from the
+[ACP registry entry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json).
+Keep `agy_acp_server.par` (`agy_acp_server.exe` on Windows) and its
+`localharness_external` helper in one directory on `PATH` for the OS account
+that runs the Gateway, or set `ANTIGRAVITY_HARNESS_PATH` to the helper's
+absolute path. This runtime has its own Google sign-in, separate from the CLI;
+after signing in through it, select that method in
+`~/.gemini/antigravity-acp/settings.json` (the directory follows `GEMINI_HOME`):
+
+```json validate=false
+{ "auth": { "type": "oauth-personal" } }
+```
+
+A command configured in `plugins.entries.acpx.config.agents.antigravity`
+replaces both launches.
 
 <a id="tool-profiles-for-native-chat-runtimes" />
 
@@ -494,8 +533,6 @@ openclaw config set plugins.entries.acpx.config.probeAgent claude
 
 With the default hybrid reload mode, this change automatically reloads the plugin.
 Run `/acp doctor` to check the updated backend.
-
-<a id="agent-process-environment" />
 
 ### Agent process environment
 

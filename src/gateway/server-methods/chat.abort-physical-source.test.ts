@@ -5,6 +5,9 @@ import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { preparePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
+import { bindPluginGatewayAccessPolicy } from "../../plugins/gateway-access-policy-registration.js";
+import type { PluginGatewayAccessPolicyV2 } from "../../plugins/gateway-access-policy.types.js";
+import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -119,6 +122,67 @@ it("stops an admitted channel source without an RPC projection", async () => {
   });
   expect(source.input.abortSignal.aborted).toBe(true);
   expect(other.input.abortSignal.aborted).toBe(false);
+});
+
+it("settles only the terminating policy's captured grant and closes its retained capability", async () => {
+  const { id: profileId } = ensureProfileForEmail("grant-member@example.test");
+  const context = createChatAbortContext({
+    trackExecution: async (run: () => Promise<unknown>) => run(),
+  });
+  const grants = [
+    { pluginId: "grant-owner", grantId: "A" },
+    { pluginId: "grant-owner", grantId: "B" },
+    { pluginId: "another-owner", grantId: "A" },
+  ];
+  const sources = await Promise.all(
+    grants.map(async (gatewayAccessGrant, index) => {
+      const key = `agent:main:grant:${index}`;
+      const sessionId = `grant-session-${index}`;
+      const source = createActiveRun(key, {
+        agentId: "main",
+        sessionId,
+        storePath: await writeSession(key, sessionId, "main"),
+      });
+      source.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
+        profileId,
+        scopes: [],
+        gatewayAccessGrant,
+      });
+      return source;
+    }),
+  );
+  await invokeChatAbortHandler({
+    context,
+    request: { sessionKey: "agent:main:grant:0" },
+    handler: async ({ context: owner }) => {
+      const instance = createOwnedTestInstance("grant-owner");
+      let lifetime!: Parameters<PluginGatewayAccessPolicyV2["bindLifetime"]>[0];
+      bindPluginGatewayAccessPolicy(
+        {
+          version: 2,
+          bindLifetime: (value) => {
+            lifetime = value;
+          },
+          authorize: () => undefined,
+        },
+        instance,
+        () => owner,
+      );
+      try {
+        await lifetime.terminateGrant("A");
+        expect(sources.map((source) => source.input.abortSignal.aborted)).toEqual([
+          true,
+          false,
+          false,
+        ]);
+        await instance.dispose();
+        expect(() => lifetime.terminateGrant("B")).toThrow("reloaded or disabled");
+        expect(sources[1]?.input.abortSignal.aborted).toBe(false);
+      } finally {
+        await instance.dispose();
+      }
+    },
+  });
 });
 
 it("routes retained worker cancellation only to the exact physical conversation", async () => {
@@ -245,7 +309,7 @@ it("routes retained worker cancellation only to the exact physical conversation"
   expect(release).toHaveBeenCalledTimes(2);
 });
 
-it("reports truthful ordinary access-loss Stop outcomes", async () => {
+it("reports truthful grant and ordinary access-loss Stop outcomes", async () => {
   const placement = {
     state: "active",
     executionMode: "worker-turn",
@@ -273,6 +337,22 @@ it("reports truthful ordinary access-loss Stop outcomes", async () => {
     }),
     request: { sessionKey: placement.sessionKey },
     handler: async ({ context }) => {
+      let lifetime!: Parameters<PluginGatewayAccessPolicyV2["bindLifetime"]>[0];
+      bindPluginGatewayAccessPolicy(
+        {
+          version: 2,
+          bindLifetime: (value) => {
+            lifetime = value;
+          },
+          authorize: () => undefined,
+        },
+        createOwnedTestInstance("grant-owner"),
+        () => context,
+      );
+      await expect(lifetime.terminateGrant("A")).resolves.toEqual({
+        status: "unconfirmed",
+        workerIds: [placement.environmentId],
+      });
       await expect(
         stopWorkStartedBy(context, {
           profileId: "ordinary-member",
@@ -280,13 +360,8 @@ it("reports truthful ordinary access-loss Stop outcomes", async () => {
         }),
       ).resolves.toEqual({ status: "unconfirmed", workerIds: [placement.environmentId] });
       observeProcesses.mockResolvedValueOnce(undefined);
-      await expect(
-        stopWorkStartedBy(context, {
-          profileId: "ordinary-member",
-          stopReason: "access-reduced",
-        }),
-      ).resolves.toEqual({ status: "stopped" });
+      await expect(lifetime.terminateGrant("A")).resolves.toEqual({ status: "stopped" });
     },
   });
-  expect(observeProcesses).toHaveBeenCalledTimes(2);
+  expect(observeProcesses).toHaveBeenCalledTimes(3);
 });

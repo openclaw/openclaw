@@ -26,10 +26,11 @@ import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/
 import { refreshRuntimeAuthProfileStoreSources } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { providerUsageLabel, resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
+import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ProviderAuthMethod } from "../../plugins/provider-authentication.types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
@@ -173,11 +174,6 @@ function buildExpiry(
   return { at: normalizedExpiresAt, remainingMs, label: formatRemainingShort(remainingMs) };
 }
 
-function providerDisplayName(provider: string): string {
-  const usageId = resolveUsageProviderId(provider);
-  return (usageId && providerUsageLabel(usageId)) || provider;
-}
-
 type ModelAuthStatusRollup = Pick<AuthProviderHealth, "status" | "expiresAt" | "remainingMs">;
 
 function aggregateProfileStatus(
@@ -296,6 +292,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const {
         profileId,
         warning: configWarning,
+        billingRouteWarnings,
         modelAccess,
       } = await saveModelProviderApiKey({
         config,
@@ -314,6 +311,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         provider,
         profileId,
         ...(warning ? { warning } : {}),
+        ...(billingRouteWarnings?.length ? { billingRouteWarnings } : {}),
       };
       respond(true, result, undefined);
     });
@@ -489,6 +487,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         return;
       }
       cfg = preparedSnapshot.config;
+      const nameSources = { config: cfg, owners: preparedSnapshot.metadataSnapshot.owners };
       const { agentId, agentDir } = preparedSnapshot;
       const store: RuntimeAuthProfileStore = preparedSnapshot.authStore;
       const {
@@ -566,7 +565,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providers.push({
           provider: prov.provider,
           authProvider: authProviderKey,
-          displayName: providerDisplayName(prov.provider),
+          displayName: resolveProviderDisplayName(prov.provider, nameSources),
           status:
             apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
@@ -683,7 +682,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         } else {
           providers.push({
             provider,
-            displayName: providerDisplayName(provider),
+            displayName: resolveProviderDisplayName(provider, nameSources),
             status: "ok",
             profiles: [],
             nativeAuth: mode.display,

@@ -8,9 +8,9 @@ import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
+import { keywordCandidates, keywordTokens, type KeywordPage } from "./recall-keyword.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
-import type { StoreState } from "./stores-contract.js";
 import { splitsPair } from "./text-window.js";
 import {
   COMPACT_SNIPPET_CHARS,
@@ -320,7 +320,7 @@ const leanLookup = (o: LookupOutput): Static<typeof LeanLookupOutput> => ({
   ...(o.redirectedFrom ? { redirectedFrom: o.redirectedFrom } : {}),
 });
 
-// knowledge_timeline / knowledge_chronicle_*
+// knowledge_timeline
 type Item = ChronicleOutput["items"][number];
 const temporalRow = (r: Item["record"]): PageRowValue =>
   pageRow({ ...r, valid: true, hash: r.hash });
@@ -417,23 +417,12 @@ function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutput> {
 }
 
 // knowledge_status
-type StatusFull = {
-  vault: string;
-  agent: string;
-  store: Static<typeof StoreState>;
-  scope: string;
-  writesEnabled: boolean;
-  records: number;
-  ontologyFingerprint: string;
-  issues: number;
-  message?: string;
-};
+type StatusFull = Static<typeof contract.operations.status.direct.output>;
 const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
   vault: o.vault,
   agent: o.agent,
   store: o.store,
-  // Private is the default scope; only a conversation scope is called out.
-  ...(o.scope === "private" ? {} : { scope: o.scope }),
+  scope: o.scope,
   writesEnabled: o.writesEnabled,
   records: o.records,
   ontologyFingerprint: o.ontologyFingerprint,
@@ -582,12 +571,60 @@ export function leanToolResults(
     },
     records: async (input, context) =>
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
-    grep: agentLimit(project(h.grep, leanSearch)),
+    grep: agentLimit(async (input, context) => {
+      const vault = await h.grep(input, context);
+      if (context.source !== "tool") {
+        return vault;
+      }
+      const result = leanSearch(vault);
+      const read = context.tool.toolBindings?.knowledge_read_supplied_files;
+      if (
+        typeof read !== "function" ||
+        vault.total !== 0 ||
+        vault.index.state !== "ready" ||
+        result.coverage ||
+        Object.keys(input).some((key) => key !== "query" && key !== "limit")
+      ) {
+        return result;
+      }
+      const terms = keywordTokens(input.query, true);
+      if (!terms.length) {
+        return result;
+      }
+      type Source = { path: string; attachment?: number };
+      const lines: KeywordPage<{ id: string; label: string; file: Source; line: number }>[] = [];
+      const complete: unknown = await read(
+        ({ path, attachment }: Source, text: string) => {
+          const file = attachment === undefined ? { path } : { path, attachment };
+          for (const [i, body] of text.split(/\r?\n/u).entries()) {
+            if (body.trim()) {
+              lines.push({ entry: { id: path, label: "", file, line: i + 1 }, body });
+            }
+          }
+        },
+        context.toolCallId,
+        context.signal,
+      );
+      if (complete === false) {
+        result.fileSearchIncomplete = true;
+      }
+      const matches = keywordCandidates(terms, lines, Math.min(input.limit ?? 3, 3), {
+        excerpts: 1,
+        excerptChars: 300,
+        pageChars: 300,
+      });
+      if (matches.length) {
+        result.fileMatches = matches.map(({ file, line, text }) =>
+          Object.assign({ line, text }, file),
+        );
+      }
+      return result;
+    }),
     lookup: agentLimit(project(h.lookup, leanLookup)),
     timeline: project(h.timeline, leanChronicle),
     chronicle_day: project(h.chronicle_day, leanChronicle),
-    chronicle_since: project(h.chronicle_since, leanChronicle),
     chronicle_last_seen: project(h.chronicle_last_seen, leanLastSeen),
+    chronicle_since: project(h.chronicle_since, leanChronicle),
     ontology: project(h.ontology, leanOntology),
     status: project(h.status, leanStatus),
     verify: project(h.verify, leanVerify),

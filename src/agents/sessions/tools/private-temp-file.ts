@@ -3,44 +3,92 @@
  *
  * Creates owner-only log files without reusing predictable names.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
+import { resolveStateDir } from "../../../config/state-dir.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 
-export type SpillOwner = { agentId: string; sessionKey: string };
+/** The chat whose full tool outputs a spill holds. */
+export type SpillOwner = { agentId: string; sessionId: string };
 
-// Process-local exact paths only: restart or cap eviction makes old notices unreadable.
-const ownSpillFiles = new Map<string, Set<string>>();
+const durableLogRoot = () => join(resolveStateDir(), "processes");
 
-async function recordOwnSpillFile(owner: SpillOwner, filePath: string): Promise<void> {
-  const resolved = await realpath(filePath);
-  const key = JSON.stringify([owner.agentId, owner.sessionKey]);
-  const files = ownSpillFiles.get(key) ?? new Set<string>();
-  files.delete(resolved);
-  files.add(resolved);
-  if (files.size > 64) {
-    files.delete(files.values().next().value!);
-  }
-  // Registration, not reads, refreshes owner recency.
-  ownSpillFiles.delete(key);
-  ownSpillFiles.set(key, files);
-  if (ownSpillFiles.size > 256) {
-    ownSpillFiles.delete(ownSpillFiles.keys().next().value!);
+/** One private directory per transcript, stable across restarts. Neither id is a path segment. */
+function resolveSpillDir(owner: SpillOwner, parent?: string): string {
+  const id = createHash("sha256")
+    .update(JSON.stringify([owner.agentId, owner.sessionId]))
+    .digest("hex")
+    .slice(0, 32);
+  // Each OS user gets its own parent, since a shared /tmp parent is not traversable by others.
+  const user = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+  return join(parent ?? join(tmpdir(), `openclaw-tool-output${user}`), id);
+}
+
+/** Throws unless `path` itself is a directory only this user owns and can open. */
+async function assertPrivateDir(path: string): Promise<void> {
+  const stat = await lstat(path);
+  if (
+    !stat.isDirectory() ||
+    // Windows stat bits do not describe access; there the per-user temp dir is private.
+    (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
+    (typeof process.getuid === "function" && stat.uid !== process.getuid())
+  ) {
+    throw new Error("Private output directory is not owner-only");
   }
 }
 
+/** Creates the chat's directory, checking the per-user parent before creating inside it. */
+async function ensurePrivateDir(dir: string): Promise<string> {
+  for (const path of [dirname(dir), dir]) {
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    await assertPrivateDir(path);
+  }
+  return dir;
+}
+
+/** Durable logs keep the process registry's lifetime, not the OS temp directory's. */
+export async function ensureDurableLogDir(owner?: SpillOwner): Promise<string> {
+  const root = durableLogRoot();
+  if (owner) {
+    return ensurePrivateDir(resolveSpillDir(owner, root));
+  }
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  return root;
+}
+
+/** Removes a deleted chat's full outputs. Only a private per-user parent is entered. */
+export async function removeSpillFiles(owner: SpillOwner): Promise<void> {
+  const dir = resolveSpillDir(owner);
+  try {
+    await assertPrivateDir(dirname(dir));
+  } catch {
+    return;
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** Admits only direct children of the transcript's private output directories. */
 export async function resolveOwnSpillFile(
   owner: SpillOwner,
   filePath: string,
 ): Promise<string | undefined> {
   try {
     const resolved = await realpath(filePath);
-    if (!ownSpillFiles.get(JSON.stringify([owner.agentId, owner.sessionKey]))?.has(resolved)) {
+    const dir = dirname(resolved);
+    const durable = basename(dirname(dir)) === "processes" && resolved.endsWith(".log");
+    const spillDir = resolveSpillDir(owner, durable ? durableLogRoot() : undefined);
+    if (basename(dir) !== basename(spillDir)) {
+      return undefined;
+    }
+    // Neither folder may be a link or another user's: realpath below must not redirect them.
+    await assertPrivateDir(dirname(spillDir));
+    await assertPrivateDir(spillDir);
+    if (dir !== (await realpath(spillDir))) {
       return undefined;
     }
     const stat = await lstat(resolved);
@@ -82,10 +130,11 @@ export async function writePrivateTempFile(
       assertCurrent: () => options.assertCurrent?.(),
     });
   }
-  const { capturePathRemovalGuard, removePathWithinRoot } =
+  const { capturePathRemovalGuardAsync, removePathWithinRoot } =
     await import("../../../infra/fs-safe-remove.js");
-  const filePath = createPrivateTempFilePath(prefix);
-  const assertRoot = capturePathRemovalGuard(tmpdir());
+  const dir = options?.owner ? await ensurePrivateDir(resolveSpillDir(options.owner)) : tmpdir();
+  const filePath = createPrivateTempFilePath(dir, prefix);
+  const assertRoot = await capturePathRemovalGuardAsync(dir);
   if (!assertRoot) {
     throw new Error("Private output directory is unavailable");
   }
@@ -97,7 +146,7 @@ export async function writePrivateTempFile(
       return;
     }
     await removePathWithinRoot({
-      rootDir: tmpdir(),
+      rootDir: dir,
       relativePath: basename(filePath),
       assertBeforeMutation: () => {
         assertRoot();
@@ -106,12 +155,9 @@ export async function writePrivateTempFile(
     });
   };
   try {
-    assertFile = capturePathRemovalGuard(filePath);
+    assertFile = await capturePathRemovalGuardAsync(filePath);
     if (!assertFile) {
       throw new Error("Private output disappeared during creation");
-    }
-    if (options?.owner) {
-      await recordOwnSpillFile(options.owner, filePath);
     }
     await file.writeFile(content);
     await file.close();
@@ -139,33 +185,26 @@ export type PrivateTempFileStream = {
 };
 
 /** Host-only: opens one owner-only temp file for ordered appends up to maxBytes. */
-export function openPrivateTempFileStream(
+export async function openPrivateTempFileStream(
   prefix: string,
   maxBytes: number,
   options?: { owner?: SpillOwner },
-): PrivateTempFileStream {
-  const path = createPrivateTempFilePath(prefix);
+): Promise<PrivateTempFileStream> {
+  let dir = tmpdir();
+  if (options?.owner) {
+    try {
+      dir = await ensurePrivateDir(resolveSpillDir(options.owner));
+    } catch {
+      // A running command keeps its output file; only reading it back through `read` is lost.
+    }
+  }
+  const path = createPrivateTempFilePath(dir, prefix);
   // An exclusive open never grants custody of an existing path.
   const stream = createWriteStream(path, { flags: "wx", mode: 0o600 });
-  const { promise: registered, resolve: resolveRegistered } = Promise.withResolvers<boolean>();
-  stream.once("open", () => {
-    if (!options?.owner) {
-      resolveRegistered(true);
-      return;
-    }
-    void recordOwnSpillFile(options.owner, path).then(
-      () => resolveRegistered(true),
-      () => resolveRegistered(false),
-    );
-  });
-  stream.once("error", () => resolveRegistered(false));
-  const done = Promise.all([
-    finished(stream).then(
-      () => true,
-      () => false,
-    ),
-    registered,
-  ]).then(([written, admitted]) => written && admitted);
+  const done = finished(stream).then(
+    () => true,
+    () => false,
+  );
   let bytes = 0;
   let limitReached = false;
   return {
@@ -200,7 +239,7 @@ export function openPrivateTempFileStream(
   };
 }
 
-function createPrivateTempFilePath(prefix: string): string {
+function createPrivateTempFilePath(dir: string, prefix: string): string {
   const id = randomBytes(8).toString("hex");
-  return join(tmpdir(), `${prefix}-${id}.log`);
+  return join(dir, `${prefix}-${id}.log`);
 }

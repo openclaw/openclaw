@@ -11,6 +11,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { useState } from "./plugin-state-fixtures.test-support.js";
 import type { PluginStateOperationInput } from "./plugin-state-operation-contract.js";
 import { PluginStateOperationInvalidatedError } from "./plugin-state-operation-error.js";
@@ -371,6 +372,40 @@ it("waits for an earlier write to the empty target even when it is not watched",
     await writing;
     expect((await reading).value).toMatchObject([[{ value: "delivery" }], [{ value: "original" }]]);
     expect(await first.lookup("key")).toBe("original");
+  }));
+
+it("denies authority reads only in namespaces a pending operation writes", async () =>
+  withDatabaseEngineSelection(await resolveDatabaseEngineSelection({}), async () => {
+    const { first, operation } = await pair("pending-scope");
+    const unrelated = open("pending-scope-unrelated");
+    await unrelated.register("key", "unrelated");
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    sqliteWorkerOwnerProbe.command(stateWorkerStore, async (command, commandOptions, scope) => {
+      if (command.type === "pluginState.executeOperation") {
+        entered.resolve();
+        await release.promise;
+      }
+      return scope.execute(command, commandOptions);
+    });
+    const authorityRead = async (store: typeof first) => {
+      const guard = await preparePluginStateRead(store, "key");
+      try {
+        return guard?.read();
+      } finally {
+        guard?.release();
+      }
+    };
+    const writing = move(operation, "moved");
+    await entered.promise;
+    try {
+      await expect(authorityRead(unrelated)).resolves.toBe("unrelated");
+      await expect(authorityRead(first)).rejects.toThrow("Plugin state authority is unavailable");
+    } finally {
+      release.resolve();
+    }
+    await writing;
+    expect(await authorityRead(first)).toBeUndefined();
   }));
 
 it("validates a new handler even when another operation confirmed an empty namespace", async () =>

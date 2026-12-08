@@ -35,6 +35,8 @@ For `models status`, `OPENCLAW_AGENT_DIR` overrides the inspected auth directory
 
 `set`, `set-image`, `scan`, `refresh`, `aliases`, and `fallbacks`/`image-fallbacks` `add`, `remove`, `clear`, and `list` operate on global defaults and reject `--agent`.
 
+Listing aliases, text fallbacks, or image fallbacks reads the local config without resolving model provider credentials. These commands still require valid config.
+
 `models set`, `models set-image`, `models aliases add`, `models fallbacks add`, and `models image-fallbacks add` require a known provider: an installed plugin declaration, a prepared runtime provider alias, or a `models.providers` entry. An unknown provider exits nonzero without changing config. If the plugin inventory is unavailable or the retained runtime generation has no providers loaded, the commands save with a warning because provider ownership cannot be verified.
 
 `models set` and `models set-image` also warn when a known provider's model is absent from the local catalog; newly released and self-hosted models may not be cataloged yet. Alias and fallback additions do not check catalog membership. Writing `agents.defaults.model` with [`openclaw config set`](/cli/config#values) is stricter than `models set`: it rejects a model reference it cannot resolve instead of warning. That check is text-model only; `config set` does not validate `agents.defaults.imageModel` at all, so it is not the stricter path for the `set-image` setting. `openclaw doctor --json` reports configured unknown providers; add `--severity-min info` to also see active models that the local catalog cannot confirm.
@@ -120,7 +122,13 @@ Options:
 | `--probe-max-tokens <n>`  | Optional output-token cap per check (best effort). Unset sends no cap, like chat.                             |
 | `--agent <id>`            | Configured agent id; overrides `OPENCLAW_AGENT_DIR`.                                                          |
 
-`--probe` needs exclusive ownership of the state directory. It refuses while a Gateway owns it; omit `--probe`, or stop the Gateway first.
+`--probe` needs exclusive ownership of the state directory. It refuses while a Gateway owns it. To check one saved Anthropic OAuth account without stopping the Gateway, name its profile:
+
+```bash
+openclaw gateway call models.probe --params '{"agentId":"main","provider":"anthropic","profileId":"anthropic:work"}'
+```
+
+This checks the configured model once, even before a temporary rate limit expires. A successful reply restores only that account and model. A failed check leaves the cooldown in place. Known shared limits, billing blocks, and disabled accounts are not retried early. A provider-wide check does not request early recovery.
 
 `--probe-timeout` requires a positive number; `--probe-concurrency` and `--probe-max-tokens` require positive integers. Omit `--probe-timeout` and `--probe-concurrency` to use their defaults (`8000` and `2`). Omit `--probe-max-tokens` to send no cap: reasoning models can spend a small cap on thinking and return no visible reply, which the check reports as `format`. Explicitly empty values are rejected.
 
@@ -194,6 +202,12 @@ refresh warning, even when another provider needs sign-in.
 `models status` reports the same rejected or unavailable discovery from the prepared
 Gateway catalog on stderr; Doctor's `core/doctor/model-references` check reports
 rejected discovery as a warning and unavailable discovery as info.
+
+An unavailable discovery outcome does not prove that the server is stopped.
+Gateway-backed diagnostics direct you to the selected Gateway's provider credentials
+and base URL; they do not infer an endpoint from the CLI machine's local configuration.
+Standalone local-catalog diagnostics can name the configured HTTP(S) endpoint, with
+URL credentials, query strings, and fragments removed.
 
 Discovery diagnostics go to stderr in every output mode. JSON output also includes
 `providerOutcomes` when the Gateway or local catalog publishes them: each entry

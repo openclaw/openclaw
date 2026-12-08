@@ -43,6 +43,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
+import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
@@ -56,6 +57,7 @@ vi.mock("./tools/gateway.js", () => ({
 }));
 
 let state: OpenClawTestState;
+let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
@@ -78,6 +80,7 @@ beforeEach(async ({ onTestFinished }) => {
     "default",
   );
   state = await createOpenClawTestState({ label: "node-exec-policy" });
+  printfRealPath = await fs.realpath("/usr/bin/printf");
   await state.writeConfig({});
   await captureRuntimeConfigAsyncReader()();
   saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
@@ -376,6 +379,23 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
+it("lets a human make a reviewer-ineligible bare command durable", async () => {
+  resolveDecision({ decision: "allow-always" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer();
+  const run = () =>
+    executeWithApproval({ command: "printf node-policy-proof", autoReview: true, autoReviewer });
+
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval?.unavailableDecisions).toBeUndefined();
+  rpc.mockClear();
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(autoReviewer).not.toHaveBeenCalled();
+  expect(invokeCount).toBe(2);
+});
+
 it("honors a retained policy-owner deny when another agent is permissive", async () => {
   saveExecApprovals({
     version: 1,
@@ -647,6 +667,87 @@ it("collects live conversation context only when the node exec tool reaches revi
   expect(audit.events[0]?.data.reviewId).toEqual(expect.any(String));
 });
 
+it.each([
+  ["selected", "selected", "full", "off", false, "automatic"],
+  ["inferred", undefined, "full", "off", false, "blocked"],
+  ["stale", "retired", "full", "off", false, "blocked"],
+  ["remote-ask", "selected", "full", "always", false, "blocked"],
+  ["remote-deny", "selected", "deny", "off", false, "denied"],
+  ["remote-strict", "selected", "full", "off", true, "remote-strict"],
+] as const)(
+  "keeps source Full consent separate from node authority: %s",
+  async (_name, receipt, security, ask, strictInlineEval, outcome) => {
+    savePolicy({ security, ask });
+    if (strictInlineEval) {
+      const config = { tools: { exec: { strictInlineEval: true } } };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+    }
+    const policy = projectAgentToolsExecPolicy({
+      options: {
+        sessionId: "selected",
+        sessionPermissionPolicy: {
+          mode: "full",
+          root: request.workdir,
+          fullAccessConsentSessionId: receipt,
+        },
+      },
+      execConfig: { host: "node" },
+      model: {},
+    });
+    const tool = createExecTool({
+      ...policy,
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      strictInlineEval: true,
+      notifyOnExit: false,
+    });
+    const execution = tool.execute("source-full-consent", {
+      command: `${quoteCliArg(process.execPath)} -e ${quoteCliArg("process.stdout.write('explicit-full-node')")}`,
+    });
+    const settled = execution.then(
+      (result) => ({ kind: "result" as const, result }),
+      (error: unknown) => ({ kind: "error" as const, error }),
+    );
+    try {
+      const first = await Promise.race([
+        decisionEntered.promise.then(() => ({ kind: "ask" as const })),
+        settled,
+      ]);
+      expect(first.kind).not.toBe("ask");
+      if (outcome === "automatic") {
+        expect(first).toMatchObject({
+          kind: "result",
+          result: { details: { status: "completed", aggregated: "explicit-full-node" } },
+        });
+        const invocations = rpc.mock.calls.filter(([method]) => method === "node.invoke");
+        expect(
+          invocations.find((call) => call[2].command === "system.run.prepare")?.[2].params,
+        ).not.toHaveProperty("strictInlineEval", true);
+        const dispatched = invocations.find((call) => call[2].command === "system.run")?.[2].params;
+        expect(dispatched).not.toHaveProperty("approved", true);
+        expect(dispatched).toBeDefined();
+        expect(dispatched?.approvalDecision).toBeUndefined();
+        expect(dispatched?.approvalSource).toBeUndefined();
+      } else {
+        expect(first).toMatchObject({
+          kind: "error",
+          error: expect.objectContaining({
+            message: expect.stringMatching(/security=deny|safely bind|strictInlineEval/),
+          }),
+        });
+      }
+      expect(calledRpc("exec.approval.request")).toBe(false);
+    } finally {
+      resolveDecision({ decision: "deny" });
+      await settled;
+    }
+  },
+);
+
 it("keeps ordinary node timeouts when background is requested", async () => {
   // host=node ignores background and runs synchronously, so it is not a service.
   const tool = createExecTool({
@@ -848,7 +949,7 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
 it("uses prepared node policy without administrator access", async () => {
   rawPolicyReadable = false;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf", argPattern: "^node-policy-proof$" }], {
+  saveRules([{ pattern: printfRealPath, argPattern: "^node-policy-proof$" }], {
     security: "allowlist",
     ask: "on-miss",
     askFallback: "deny",
@@ -870,7 +971,7 @@ it.each(["empty", "always", "deny"] as const)(
   async (mode) => {
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    saveRules(mode === "empty" ? [] : [{ pattern: "/usr/bin/printf" }], {
+    saveRules(mode === "empty" ? [] : [{ pattern: printfRealPath }], {
       security: mode === "deny" ? "deny" : "allowlist",
       ask: mode === "always" ? "always" : "on-miss",
     });
@@ -888,7 +989,7 @@ it.each(["hit", "argv-miss", "cwd-miss"] as const)(
     resolveDecision({ decision: "deny" });
     saveRules([
       {
-        pattern: "/usr/bin/printf",
+        pattern: printfRealPath,
         source: "allow-always",
         argPattern: buildCwdBoundHashedArgPattern(
           ["/usr/bin/printf", "node-policy-proof"],
@@ -933,7 +1034,7 @@ it.each(["exact-command", "patterns"] as const)(
               commandText,
               patterns: [
                 {
-                  pattern: "/usr/bin/printf",
+                  pattern: printfRealPath,
                   argPattern: buildCwdBoundHashedArgPattern(
                     ["/usr/bin/printf", "node-policy-proof"],
                     request.workdir,
@@ -960,7 +1061,7 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
   legacyPrepare = true;
   rawPolicyReadable = readable;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   const execution = execute({ security: "allowlist", ask: "on-miss" });
   if (readable) {
     expect((await execution).details.status).toBe("completed");
@@ -974,7 +1075,7 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {
   rawPolicyReadable = false;
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   afterPrepare = async () => {
     savePolicy({ security: "deny", ask: "off" });
   };

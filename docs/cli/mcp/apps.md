@@ -128,6 +128,8 @@ The grant lives only in the view's ten-minute in-memory lease. It ends when the 
 
 Current server and session policies still apply and are checked again before execution. Calls that the server's approval mode already permits do not prompt. Calls made before a view exists, such as opening an entrypoint, retain **Allow once** and **Deny**.
 
+Standalone App windows opened from a launch link are held to the same current server and session policies. A launch ticket has no signed-in requester to answer a prompt, so a call that needs approval is refused there and does not reach an approval surface; make it from the Control UI instead.
+
 ## Behavior and security boundaries
 
 - OpenClaw advertises the `io.modelcontextprotocol/ui` extension only when Apps are enabled.

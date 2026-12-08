@@ -641,9 +641,18 @@ export function measureAgentRuntimeIdentityTokenBytes(
 export async function mintAgentRuntimeIdentityToken(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<string> {
-  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-  const signature = signPayload(await requireSharedAgentRuntimeIdentitySecret(), payload);
-  return `${payload}.${signature}`;
+  return (await prepareAgentRuntimeIdentityTokenSigner())(params);
+}
+
+/** Prepare the signing credential early; validate and mint each bearer only when requested. */
+export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
+  (params: AgentRuntimeIdentityTokenParams) => string
+> {
+  const secret = await requireSharedAgentRuntimeIdentitySecret();
+  return (params) => {
+    const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
+    return `${payload}.${signPayload(secret, payload)}`;
+  };
 }
 
 /** Validate a presented agent runtime token and return the internal caller identity. */

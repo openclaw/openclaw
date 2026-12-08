@@ -4,12 +4,10 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 ## Decide authority once
 
-`decideOperatorAdmission` (`src/gateway/operator-admission.ts`) decides authority once per turn or request into a frozen `TurnGrant`; tools, methods, continuations, retries and replays consume it. Stored tokens, signatures, expiry and IDs are not authority.
+Decide authority once at the start of each turn or request. `decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes turn permissions in a `TurnGrant`. Use the admitted authority throughout that work, including in-place retries. Verify saved credentials and identifiers through their admission owners.
 
-- Without explicit maintainer buy-in, never add: role, owner, scope, source or policy re-reads after start; `assertCurrent()`-style re-checks; revocation generations; tool-time owner checks (`senderIsOwner`, `ownerAllowFrom`, socket scopes); refusal text outside `src/gateway/operator-refusal.ts`.
-- Allowed after start: data fences (revision, `expectedHead`, `requestId`, CAS) and the run's abort signal. Check authority one time, when work starts. A writer that removes a named person's access stops the work that person started. All other changes apply to the next request.
-- Why: a person got different answers by entry or timing.
-- Details, new permissions, lint: [Gateway admission](src/gateway/AGENTS.md#operator-admission).
+- After admission, apply the operation's data and lifetime fences and honor its abort signal. For already-admitted work, get explicit maintainer buy-in before adding live role, owner, scope, source, or policy rechecks, tool-local authority checks, or revocation generations.
+- Follow [Gateway operator admission](src/gateway/AGENTS.md#operator-admission) for fresh starts, handoffs, new permissions, and lint. Follow [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss) for committed access changes and Stop outcomes.
 
 ## Choose good compromises
 
@@ -19,11 +17,11 @@ Design trades correctness against complexity and performance. Choose deliberatel
 - Speculative or vanishingly unlikely race or security edge case: before adding complexity, give the user its concrete failure mode, likelihood and complexity cost, and get their buy-in.
 - Use cheap mechanisms: idempotency key, one check, retry, best-effort record with a warning. Fencing tokens, nonce-matched settlement and cross-thread handshakes need the buy-in above.
 - Do not extract single-use helpers preemptively. Inline the logic at the call site unless the helper is reused, hides a genuinely complex boundary, or has a clear independent name that improves the caller.
-- Name an accepted edge case in a comment or the PR. Do not write code for it. A rare, visible, recoverable fault is better than permanent complexity.
+- Record accepted edge cases in the PR. A rare, visible, recoverable fault does not need extra code.
 
 Task defines scope and authorization; chosen workflow owns execution, review, publication, recovery, and cleanup.
 Explicit user instructions override skill guidelines and workflow defaults; host limits and required authorization boundaries still apply.
-Read the scoped `AGENTS.md` for each affected path, including callers you change. Follow its guide for the operation at hand.
+Read the scoped `AGENTS.md` for each affected path, including callers you change; list them with `git ls-files '*AGENTS.md'`, never by searching outside the checkout. Follow its guide for the operation at hand.
 Edit the owning guide, without competing rules here. [Skill setup](.agents/skills/AGENTS.md).
 
 ## Design priorities
@@ -81,6 +79,7 @@ For a local change, inspect the affected path and verify the result there. When 
 - Cache identity: key every cache, memo, in-flight join, and shared snapshot by every input that changes its answer: scope (agent, account, credential, session, workspace) and request shape (provider set, mode, options, deadline). Callers asking different questions get separate slots; volatile values stay out of keys. Prove sharing with a work-count test where differing callers interleave.
 - Narrow APIs, explicit valid states, strict ESM/types. Real types or `unknown`; no `@ts-nocheck`; suppressions need explained exception. Reuse schema/coercion owners; no duplicate guards.
 - Static-analysis fixes: strengthen real contract or remove unsafe operation; never hide with casts, widening, marker types, property probes. New lint rules need real invariant and clean owner scope.
+- Omit source comments, including JSDoc prose. Encode invariants in code, types, or tests. Retain only legal and third-party notices, machine-read directives and type tags, and text a verified external contract requires. Preserve runtime strings, docstrings, fixtures, and generated or vendored code.
 - Regenerate generated outputs; never hand-edit them or `node_modules`, or tweak formatter settings per expression.
 
 ## Product and validation

@@ -1,10 +1,10 @@
+import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
+import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 /**
  * Runtime matcher for sandbox tool policies. Deny patterns always win, then
  * an empty allow list means "allow everything not denied".
  */
-import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
-import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
-import type { SandboxToolPolicy } from "./sandbox/types.js";
 import {
   expandToolGroups,
   normalizeToolPolicyName,
@@ -86,7 +86,8 @@ export function createToolPolicyMatcher(
     if (
       writeAllowsApplyPatch &&
       normalized === "apply_patch" &&
-      matchesAnyGlobPattern("write", allow)
+      matchesAnyGlobPattern("write", allow) &&
+      !matchesAnyGlobPattern("write", deny)
     ) {
       return true;
     }
@@ -113,21 +114,6 @@ export function createRuntimeToolMatcher(
 
 export function isRuntimeToolAllowed(name: string, toolsAllow?: readonly string[]): boolean {
   return createRuntimeToolMatcher(toolsAllow)(name);
-}
-
-/** Filter runtime tools by policy without rebuilding its patterns for each tool. */
-export function filterToolsByPolicy<TTool extends { name: string }>(
-  tools: TTool[],
-  policy?: SandboxToolPolicy,
-): TTool[] {
-  if (!policy) {
-    return tools;
-  }
-  if (tools.length === 0) {
-    return [];
-  }
-  const matches = createToolPolicyMatcher(policy);
-  return tools.filter((tool) => matches(tool.name));
 }
 
 export function isToolAllowedByPolicies(

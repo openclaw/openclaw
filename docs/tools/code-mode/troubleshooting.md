@@ -125,7 +125,12 @@ infrastructure failures, and output-contract violations remain errors. A bridge
 rejection is logged once at its host boundary, including when the guest catches
 it; an uncaught rejection does not add a second projected error record.
 The server record includes a bounded error category and failure kind, without
-message or tool content. Serialized worker errors are restored before
+message or tool content. When a catalog tool rejects input, the warning names
+its callable. Schema rejections also report why validation failed and the
+nearest declared field, or `<root>` for the whole input. Undeclared keys,
+argument values, and tool error messages stay out of the warning. A tool that
+rejects otherwise valid input may not identify a field.
+Serialized worker errors are restored before
 classification; `errorCategory: "object"` in older builds can represent an
 ordinary input or guest Error serialized across the worker boundary.
 It includes session, agent-run, Code Mode run, outer tool-call, bridge-request,
@@ -135,14 +140,10 @@ logs retain the raw diagnostic; log exports apply their normal redaction.
 Missing or ambiguous edit anchors are input errors. Correct the patch or edit
 after inspecting the current file. Code Mode never automatically retries failed
 guest code or nested tool calls; earlier actions in the cell may have completed.
-After three consecutive identical failed calls, the agent's always-on
-[tool-error guard](/tools/loop-detection#repeated-tool-errors) blocks that exact
-action and gives the model one opportunity to change its approach. Repeating the
-blocked action ends the turn with a recorded, visible diagnostic. When no plugin
-middleware matches the tool, Code Mode's changing telemetry counters do not reset
-this failure streak; changed error results, changed arguments, and successful
-calls do. Matching middleware can change the result in place; its final result is
-compared in full, including retained telemetry.
+The [tool repeat guard](/tools/loop-detection#how-it-works) compares consecutive
+tool names and arguments, not results. It blocks capped calls without blocking
+unrelated calls in the same batch, and ends the turn only if the whole batch is
+blocked. See the linked guide for thresholds, reset rules, and configuration.
 
 Node worker heap exhaustion reports `runtime_unavailable` with the configured
 heap allowance and guidance to paginate results or retain less guest data.

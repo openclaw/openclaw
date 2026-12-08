@@ -8,6 +8,18 @@ import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerPlacementDispatchRequest } from "./service-contract.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 
+/** A paired device runs a placed session's tools on that machine, outside any sandbox. */
+export function isPairedDeviceDestination(
+  cfg: Pick<OpenClawConfig, "cloudWorkers">,
+  target: { deviceId?: string; profileId?: string } | undefined,
+): boolean {
+  return (
+    target?.deviceId !== undefined ||
+    (target?.profileId !== undefined &&
+      cfg.cloudWorkers?.profiles?.[target.profileId]?.provider === DEVICE_WORKER_PROVIDER_ID)
+  );
+}
+
 const PROJECT_ORIGIN_TIMEOUT_MS = 4_000;
 
 class CloudWorkerProjectProfileError extends Error {

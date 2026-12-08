@@ -7,6 +7,7 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
+import { prepareTalkChimes } from "./talk/chimes-gesture.ts";
 import {
   createRealtimeTalkConversationState,
   continueRealtimeTalkConversation,
@@ -30,7 +31,7 @@ export type ChatRealtimeState = {
   /** Makes an accepted Talk consult run the chat's active run so Stop response can cancel it. */
   adoptTalkConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   resetRealtimeTalkConversation: () => void;
-  toggleRealtimeTalk: () => Promise<void>;
+  toggleRealtimeTalk: (playback?: GatewaySpeechPlayback) => Promise<void>;
   toggleRealtimeTalkCamera: () => Promise<void>;
   switchRealtimeTalkCamera: () => Promise<void>;
 };
@@ -108,7 +109,10 @@ export function adoptTalkConsultRun(
 
 export function stopChatRealtimeTalk(
   state: ChatRealtimeState,
-  options: RealtimeVoiceCloseOptions & { preserveConversation?: boolean } = {},
+  options: RealtimeVoiceCloseOptions & {
+    preserveConversation?: boolean;
+    userStopped?: boolean;
+  } = {},
 ) {
   const session = state.realtimeTalk.snapshot.realtimeTalkSession;
   const playback = state.realtimeTalk.snapshot.realtimeTalkPlayback;
@@ -135,7 +139,10 @@ export function stopChatRealtimeTalk(
       : createRealtimeTalkConversationState(),
   });
   playback?.stop();
-  void session?.stop({ disposition: options.disposition ?? "detach" });
+  void session?.stop(
+    { disposition: options.disposition ?? "detach" },
+    options.userStopped === true,
+  );
 }
 
 export function dismissRealtimeTalkError(state: ChatRealtimeState) {
@@ -173,6 +180,7 @@ function attachChatRealtimeActions(
   const startRealtimeTalk = async (
     useSystemDefault = false,
     voiceChange?: TalkVoiceChangeEvent,
+    preparedPlayback?: GatewaySpeechPlayback,
   ): Promise<RealtimeTalkSession | undefined> => {
     state.realtimeTalk.update({
       realtimeTalkUseSystemDefault: null,
@@ -195,7 +203,7 @@ function attachChatRealtimeActions(
     const voiceController = voiceChange
       ? state.realtimeTalk.snapshot.realtimeTalkVoiceController
       : null;
-    const playback = new GatewaySpeechPlayback();
+    const playback = preparedPlayback ?? new GatewaySpeechPlayback();
     const onSuperseded = () => {
       if (state.realtimeTalk.snapshot.realtimeTalkPlayback === playback) {
         stopChatRealtimeTalk(state);
@@ -235,6 +243,15 @@ function attachChatRealtimeActions(
       : 0;
     const videoDeviceId = talkSettings.realtimeTalkVideoDeviceId?.trim() || undefined;
     const autoEnableCamera = talkSettings.talkCameraAutoEnable === true;
+    const cues = {
+      wake: talkSettings.talkChimeStart === true,
+      bye: talkSettings.talkChimeEnd === true,
+      follow: talkSettings.talkChimeReply === true,
+    };
+    const talkChimes = cues.wake || cues.bye || cues.follow ? cues : undefined;
+    if (talkChimes && !voiceChange) {
+      prepareTalkChimes();
+    }
     state.realtimeTalk.update({
       // The prepared playback owns this attempt before the lazy voice controller exists.
       realtimeTalkPlayback: playback,
@@ -325,21 +342,22 @@ function attachChatRealtimeActions(
       split,
       playback,
       autoEnableCamera,
+      talkChimes,
       itemPrefix,
       orderOffset,
       startRealtimeTalk,
       stopRealtimeTalk: stopChatRealtimeTalk,
     });
   };
-  state.toggleRealtimeTalk = async () => {
+  state.toggleRealtimeTalk = async (playback) => {
     if (
       state.realtimeTalk.snapshot.realtimeTalkSession ||
       state.realtimeTalk.snapshot.realtimeTalkActive
     ) {
-      stopChatRealtimeTalk(state);
+      stopChatRealtimeTalk(state, { userStopped: true });
       return;
     }
-    await startRealtimeTalk();
+    await startRealtimeTalk(false, undefined, playback);
   };
   // A call cannot exist before startup loads the runtime. Keep camera dispatch
   // synchronous afterward so disabling it retires the saved intent immediately.

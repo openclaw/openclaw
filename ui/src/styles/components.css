@@ -439,12 +439,6 @@ openclaw-session-owner-chip .viewer-avatar__initials {
   text-decoration: underline;
 }
 
-.report-issue-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .card {
   border: 1px solid var(--border);
   background: var(--card);
@@ -774,8 +768,25 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
 }
 
 .app-toast-lane--top-right {
-  right: calc(20px + var(--safe-area-right));
-  width: min(360px, calc(100vw - 24px));
+  --app-toast-right: calc(20px + var(--safe-area-right));
+  --app-toast-width: min(360px, calc(100vw - 24px));
+  width: var(--app-toast-width);
+  right: var(--app-toast-right);
+
+  @supports (right: anchor(--openclaw-chat-details left, 0px)) {
+    /* Clear Details without moving over navigation. With no anchor, keep the right gutter. */
+    right: clamp(
+      var(--app-toast-right),
+      calc(anchor(--openclaw-chat-details left, 0px) + 8px),
+      calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
+    );
+  }
+}
+
+/* The host follows the open drawer. Keep arrivals away from its header. */
+.nav-drawer > openclaw-toast-host .app-toast-lane--top-right {
+  top: auto;
+  bottom: calc(var(--shell-safe-area-bottom) + 20px);
 }
 
 /* An action stays beside the text only while the title and description fit one line
@@ -942,10 +953,18 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     }
   }
 
+  /* Move the shared column without covering the drawer rail. */
+  .nav-drawer > openclaw-toast-host .app-toast-lanes {
+    top: auto;
+    bottom: calc(var(--shell-safe-area-bottom) + 20px);
+    left: calc(var(--safe-area-left) + var(--shell-nav-rail-width, 0px) + 8px);
+  }
+
   .app-toast-lane,
   openclaw-toast-host[data-toast-placement] .app-toast-lane {
     position: relative;
     top: auto;
+    bottom: auto;
     left: auto;
     right: auto;
     width: auto;
@@ -1300,6 +1319,21 @@ select.settings-select:not([multiple]) {
   resize: vertical;
   white-space: pre;
   line-height: 1.5;
+}
+
+.oc-date-fields input[type="date"] {
+  padding-inline-end: 10px;
+}
+
+.oc-date-fields input[type="date"]::-webkit-calendar-picker-indicator {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  background: var(--text-tertiary);
+  opacity: 1;
+  mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M8 2v4'/><path d='M16 2v4'/><rect width='18' height='18' x='3' y='4' rx='2'/><path d='M3 10h18'/></svg>")
+    center / contain no-repeat;
 }
 
 .field.checkbox {
@@ -2280,7 +2314,6 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .data-table {
-  --data-table-checkbox-col-width: 36px;
   /* Sticky cells and the scrolling row share one opaque card composition. */
   --data-table-row-bg: var(--card);
   --data-table-hover-bg: color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--card));
@@ -2346,14 +2379,6 @@ openclaw-tooltip:last-child > .refresh-button,
   box-shadow: var(--focus-ring);
 }
 
-.data-table-sort-button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  letter-spacing: inherit;
-  text-transform: inherit;
-}
-
 @media (forced-colors: active) {
   /* Forced colors suppresses shadows; outrank the lazy page outline resets. */
   button.channels-item__detail:focus-visible,
@@ -2365,53 +2390,11 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 }
 
-.data-table-sort-icon {
-  display: inline-flex;
-  vertical-align: middle;
-  margin-left: 4px;
-  opacity: 0.4;
-  transition: opacity var(--duration-fast) ease;
-}
-
-.data-table-sort-icon svg {
-  width: 14px;
-  height: 14px;
-  stroke-width: 1.5px;
-}
-
-.data-table th[data-sortable]:hover .data-table-sort-icon {
-  opacity: 0.7;
-}
-
-.data-table th[data-sort-dir="asc"] .data-table-sort-icon,
-.data-table th[data-sort-dir="desc"] .data-table-sort-icon {
-  opacity: 1;
-  color: var(--text);
-}
-
-.data-table th[data-sort-dir="desc"] .data-table-sort-icon svg {
-  transform: rotate(180deg);
-}
-
 .data-table td {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   color: var(--text);
   vertical-align: middle;
-}
-
-.data-table-empty-cell {
-  padding: 46px 16px !important;
-  color: var(--muted);
-  text-align: center;
-}
-
-.data-table-empty-state {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 
 .data-table tbody tr {
@@ -2426,53 +2409,6 @@ openclaw-tooltip:last-child > .refresh-button,
 
 .data-table tbody:last-child tr:last-child td {
   border-bottom: none;
-}
-
-.data-table .data-table-checkbox-col {
-  width: var(--data-table-checkbox-col-width);
-  min-width: var(--data-table-checkbox-col-width);
-  max-width: var(--data-table-checkbox-col-width);
-  padding-left: 12px !important;
-  padding-right: 4px !important;
-  text-align: center;
-  vertical-align: middle;
-  position: sticky;
-  left: 0;
-  z-index: 2;
-}
-
-.data-table th.data-table-checkbox-col,
-.data-table th.data-table-key-col {
-  z-index: 4;
-  background: var(--bg-elevated);
-}
-
-td.data-table-checkbox-col,
-td.data-table-key-col {
-  background: var(--data-table-row-bg);
-}
-
-.data-table .data-table-key-col {
-  position: sticky;
-  left: var(--data-table-checkbox-col-width);
-  z-index: 2;
-  min-width: 180px;
-}
-
-td.data-table-key-col {
-  box-shadow: 2px 0 4px rgba(0, 0, 0, 0.08);
-}
-
-.data-table-bulk-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--accent-subtle);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
 }
 
 .data-table-pagination {
@@ -2513,13 +2449,6 @@ td.data-table-key-col {
 .data-table-pagination__controls button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-
-/* The dense footer keeps the select level with its 30px buttons. */
-select.data-table-pagination__size {
-  --settings-control-height: 30px;
-
-  width: auto;
 }
 
 .exec-approval-card {
@@ -2732,6 +2661,7 @@ select.data-table-pagination__size {
   flex: 0 1 auto;
 }
 
+.text-ellipsis,
 .agent-select__label,
 .agent-select__option-label {
   min-width: 0;
@@ -3003,9 +2933,7 @@ select.data-table-pagination__size {
   line-height: 1;
 }
 
-/* A phone has no keys to teach; the switch takes the whole dock. */
 @media (max-width: 560px) {
-  /* 4px on every side of the taller tabs keeps them even in the shorter dock. */
   .cmd-palette__dock {
     padding-inline: 4px;
   }
@@ -3014,13 +2942,7 @@ select.data-table-pagination__size {
     display: none;
   }
 
-  .cmd-palette__mode-tabs {
-    display: flex;
-    flex: 1;
-  }
-
   .cmd-palette__mode {
-    flex: 1;
     height: 40px;
     border-radius: calc(12px * var(--openclaw-corner-radius-scale));
   }
@@ -3259,7 +3181,6 @@ select.data-table-pagination__size {
   border-radius: 4px;
 }
 
-.data-table-bulk-bar .btn svg,
 .agent-select__option-check svg {
   width: 14px;
   height: 14px;
@@ -3804,6 +3725,12 @@ select.data-table-pagination__size {
 
 .provider-brand-icon[data-provider-icon="gemini"] {
   color: var(--brand-google);
+}
+
+/* Full-color mark: render as an image, not the currentColor mask of monochrome icons. */
+.provider-brand-icon[data-provider-icon="llmman"] {
+  background: var(--provider-icon-url) center / contain no-repeat;
+  mask: none;
 }
 
 .provider-brand-icon[data-provider-icon="llamacpp"],

@@ -10,7 +10,9 @@ struct StaleGatewayServiceReplacement {
     /// Every handoff failure, so startup reports it instead of credential recovery steps.
     struct Failure: LocalizedError {
         let message: String
-        var errorDescription: String? { self.message }
+        var errorDescription: String? {
+            self.message
+        }
     }
 
     let publish: () async throws -> Void
@@ -22,7 +24,7 @@ struct StaleGatewayServiceReplacement {
     func run() async throws {
         do {
             try await self.publish()
-            try await self.settle(await self.restart())
+            try await self.settle(self.restart())
         } catch let error as Failure {
             throw error
         } catch is CancellationError {
@@ -54,14 +56,18 @@ struct StaleGatewayServiceReplacement {
             launchAgentWriteDisabled: launchAgentWriteDisabled)
     }
 
-    static func detect(bundle: Bundle = .main, profile: AppProfile = .current) async -> Self? {
+    static func detect(
+        previous: GatewayLaunchAgentManager.InstalledServiceCLI?,
+        bundle: Bundle = .main,
+        profile: AppProfile = .current) async -> Self?
+    {
         let app = AppStateStore.shared
         let hostsLocalGateway = app.hostsLocalGatewayWithRemotePrimary
         let runtimes = profile.stateDirectoryURL().appendingPathComponent("runtime", isDirectory: true)
         guard let buildID = bundle.infoDictionary?["OpenClawRuntimeBuildID"] as? String,
-              let previous = GatewayLaunchAgentManager.installedServiceCLI()
+              let previous
         else { return nil }
-        let appManaged = CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: previous.prefix + ["gateway"])
+        let appManaged = previous.usesAppManagedCLI
         guard Self.admits(
             connectionMode: app.connectionMode,
             hostsLocalGateway: hostsLocalGateway,
@@ -124,9 +130,7 @@ struct StaleGatewayServiceReplacement {
     {
         let started = Date()
         struct Trial: Decodable {
-            struct Outcome: Decodable { let reason: String? }
             let phase: String
-            let outcome: Outcome?
         }
         while Date() < deadline {
             try Task.checkCancellation()
@@ -135,8 +139,8 @@ struct StaleGatewayServiceReplacement {
             switch trial?.phase {
             case "committed": return
             case "rolled-back":
-                throw Failure(message: "The updated Gateway did not start (\(trial?.outcome?.reason ?? "unknown")). " +
-                    "The previous Gateway is running again with its data. Quit and reopen OpenClaw to retry.")
+                throw Failure(message: String(localized:
+                    "The updated Gateway couldn’t start, so OpenClaw switched back to the previous version. Quit and reopen OpenClaw to try again."))
             case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
                 throw Failure(message: restartError ?? "")
             default: try await Task.sleep(for: poll)

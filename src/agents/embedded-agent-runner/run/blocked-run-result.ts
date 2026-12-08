@@ -1,5 +1,7 @@
 import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
+import { visibleMessagingToolEvidence } from "../../embedded-agent-messaging-evidence.js";
+import { hasCommittedMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
@@ -9,7 +11,13 @@ export function buildEmbeddedRunBlockedResult(input: {
   errorMessage: string;
   durationMs: number;
   agentMeta: EmbeddedAgentMeta;
-  attempt?: Pick<EmbeddedRunAttemptResult, "systemPromptReport" | "agentTerminal" | "terminal">;
+  attempt?: Pick<EmbeddedRunAttemptResult, "systemPromptReport" | "agentTerminal" | "terminal"> &
+    Partial<
+      Pick<
+        EmbeddedRunAttemptResult,
+        "messagingToolSentTargets" | "messagingToolSentTexts" | "messagingToolSentMediaUrls"
+      >
+    >;
   replayInvalid: boolean;
   finalPromptText?: string;
 }): EmbeddedAgentRunResult {
@@ -19,10 +27,19 @@ export function buildEmbeddedRunBlockedResult(input: {
     !input.replayInvalid
       ? input.attempt.agentTerminal
       : undefined;
+  const delivery = {
+    ...visibleMessagingToolEvidence(
+      input.attempt?.messagingToolSentTargets ?? [],
+      input.attempt?.messagingToolSentTexts ?? [],
+    ),
+    messagingToolSentMediaUrls: input.attempt?.messagingToolSentMediaUrls,
+  };
   return {
     payloads: [
       withAgentTerminalPayloadSnapshot({ text: input.text, isError: true }, agentTerminal),
     ],
+    ...delivery,
+    didSendViaMessagingTool: hasCommittedMessagingToolDeliveryEvidence(delivery),
     meta: {
       durationMs: input.durationMs,
       agentMeta: input.agentMeta,
