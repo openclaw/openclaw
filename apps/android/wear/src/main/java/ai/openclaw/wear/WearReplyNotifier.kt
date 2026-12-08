@@ -39,7 +39,7 @@ internal class WearReplyNotifier(
         NotificationManagerCompat.from(context).cancel(pending.tag, NOTIFICATION_ID)
         if (event.state == "error") {
           // The new tag gives a confirmed failure a fresh retry ID.
-          showReplyFailure(sessionKey, runId, inbound.sourceNodeId, event.gatewayRoute, pending.text)
+          showReplyFailure(sessionKey, runId, inbound.sourceNodeId, event.gatewayRoute, pending.text, errorCode = null)
         }
       }
     }
@@ -75,23 +75,22 @@ internal class WearReplyNotifier(
     phoneNodeId: String,
     gatewayRoute: String?,
     reply: String,
+    errorCode: String?,
   ) {
     notify(notificationTag) {
+      if (errorCode == "phone_changed") {
+        return@notify replyNotification(
+          context.getString(R.string.notification_phone_changed_title),
+          context.getString(R.string.notification_phone_changed_text),
+        ).build()
+      }
+      val detail = if (errorCode == "gateway_changed") R.string.notification_reply_gateway_offline else R.string.notification_reply_failed_text
       replyNotification(
         context.getString(R.string.notification_reply_failed_title),
-        context.getString(R.string.notification_reply_failed_text),
+        context.getString(detail),
       ).addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply))
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute))
         .build()
-    }
-  }
-
-  fun showPreferredPhoneChanged(notificationTag: String) {
-    notify(notificationTag) {
-      replyNotification(
-        context.getString(R.string.notification_phone_changed_title),
-        context.getString(R.string.notification_phone_changed_text),
-      ).build()
     }
   }
 
@@ -241,15 +240,19 @@ class WearReplyReceiver : BroadcastReceiver() {
         if (err is CancellationException && err !is TimeoutCancellationException) throw err
         val message = if (err is TimeoutCancellationException) "Wear notification reply timed out" else "Wear notification reply failed"
         Log.w(LOG_TAG, message, err)
-        val notifier = WearReplyNotifier(context.applicationContext)
-        val rejected = err is WearProxyException && (err.definitelyRejectedSend || err.cancelledInput)
+        val proxyError = err as? WearProxyException
+        val rejected = proxyError != null && (proxyError.definitelyRejectedSend || proxyError.cancelledInput)
         synchronized(store) {
           // A terminal event consumes the row and replaces any earlier timeout card.
           if (!remembered || store.resolve(runId, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {
-            when (notificationReplyFailureAction(err)) {
-              NotificationReplyFailureAction.RetrySamePhone -> notifier.showReplyFailure(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply)
-              NotificationReplyFailureAction.OpenApp -> notifier.showPreferredPhoneChanged(notificationTag)
-            }
+            WearReplyNotifier(context.applicationContext).showReplyFailure(
+              sessionKey,
+              notificationTag,
+              phoneNodeId,
+              gatewayRoute,
+              reply,
+              errorCode = proxyError?.code,
+            )
           }
         }
       } finally {
@@ -289,18 +292,6 @@ internal fun notificationReplyIdempotencyKey(
   notificationTag: String,
   reply: String,
 ): String = "wear-notification-${wearSha256Hex("$sessionKey\u0000$notificationTag\u0000$reply")}"
-
-internal enum class NotificationReplyFailureAction {
-  RetrySamePhone,
-  OpenApp,
-}
-
-internal fun notificationReplyFailureAction(error: Throwable): NotificationReplyFailureAction =
-  if (error is WearProxyException && error.code == "phone_changed") {
-    NotificationReplyFailureAction.OpenApp
-  } else {
-    NotificationReplyFailureAction.RetrySamePhone
-  }
 
 private const val LOG_TAG = "OpenClawWear"
 private const val NOTIFICATION_ID = 7301
