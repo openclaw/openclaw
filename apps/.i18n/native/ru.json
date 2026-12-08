@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Gateway вручную",
     "native.android.e79f32b0af7b8ab2": "Для публичных Gateway требуется wss:// или Tailscale Serve. ws:// разрешён для localhost, хостов .local, эмулятора Android и частных IP-адресов локальной сети.",
     "native.android.e7e32633960b9a05": "Исходные данные",
+    "native.android.e7eaeee76840b1ea": "Выберите исходный чат и введите ответ ещё раз.",
     "native.android.e811d66091630de4": "Приостановить аудио",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Список для чтения",

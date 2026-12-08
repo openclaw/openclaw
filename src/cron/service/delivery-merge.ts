@@ -141,6 +141,8 @@ export function mergeCronDelivery(
         }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
+        } else if (nextFd.to !== existingFd?.to) {
+          delete nextFd.threadId;
         }
         if ("mode" in patchFd) {
           const mode = normalizeOptionalString(patchFd.mode);

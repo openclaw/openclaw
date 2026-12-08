@@ -13,6 +13,7 @@ import { createGatewayHarness, type SidebarLifecycleState } from "../test-helper
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
+import * as sidebarChildSessions from "./app-sidebar-child-session-data.ts";
 import {
   findRow,
   rowElement,
@@ -90,6 +91,80 @@ function sessionTree(sidebar: SidebarLifecycleState, selected: string) {
   };
   return { row, parent, expand, reveal };
 }
+
+it("uses admitted row observations when switching held root sessions", async () => {
+  const first = mainRow("agent:main:first-held", "first-held", 10, { label: "First held" });
+  const second = mainRow("agent:main:second-held", "second-held", 10, { label: "Second held" });
+  const rows = [first, second];
+  const request = lineageRequest(
+    () => sessionsResult(rows, 10),
+    (params) => describeRow(params, rows),
+  );
+  const mounted = await mountRoster(request, mainAgents);
+  const knownRows = vi.spyOn(sidebarChildSessions, "collectKnownSessionRows");
+  try {
+    for (const row of rows) {
+      selectChat(mounted.sidebar, row.key);
+      await mounted.data.loadActiveSessionLineage(row.key);
+      await mounted.sidebar.updateComplete;
+      expect(mounted.data.activeSessionLineageSelectedRow).toMatchObject(row);
+      expect(rowElement(mounted.sidebar, row.key)?.textContent).toContain(row.label);
+    }
+    expect(knownRows).not.toHaveBeenCalled();
+    expect(mounted.sessions.state.result?.sessions.map(({ key }) => key)).toEqual(
+      rows.map(({ key }) => key),
+    );
+  } finally {
+    knownRows.mockRestore();
+    disposeRoster(mounted);
+  }
+});
+
+it.each(["content", "sample"] as const)(
+  "updates an observed root when a filtered %s read settles",
+  async (difference) => {
+    const initial = mainRow("agent:main:held-filtered-root", "held-filtered-root", 10, {
+      owner: { actor: ada },
+      derivedTitle: "Initial root title",
+      snapshotAt: 10,
+    });
+    const fresh = {
+      ...initial,
+      ...(difference === "content" ? { derivedTitle: "Fresh root title" } : { snapshotAt: 20 }),
+    };
+    const other = mainRow("agent:main:other-root", "other-root", 10, { owner: { actor: bob } });
+    let offered = initial;
+    const request = lineageRequest(
+      (params) => ({
+        ...sessionsResult(
+          params.ownerId ? [offered] : [initial, other],
+          params.ownerId ? offered.snapshotAt : 10,
+        ),
+        owners: [ada, bob],
+      }),
+      () => ({ session: fresh }),
+    );
+    const mounted = await mountRoster(request, mainAgents);
+    try {
+      await activateSessionMenuValue(mounted.sidebar, "owner:ada");
+      await mounted.data.refreshSidebarSessions();
+      expect(findRow(mounted.sessions.state.result, initial.key)).toMatchObject(initial);
+      expect(findRow(mounted.data.sessionsResult, initial.key)).toMatchObject(initial);
+      selectChat(mounted.sidebar, initial.key);
+      await mounted.data.loadActiveSessionLineage(initial.key);
+      await mounted.sidebar.updateComplete;
+      expect(mounted.data.activeSessionLineageSelectedRow).toMatchObject(initial);
+      offered = fresh;
+      await mounted.data.refreshSidebarSessions();
+      await mounted.sidebar.updateComplete;
+      expect(findRow(mounted.sessions.state.result, initial.key)).toMatchObject(fresh);
+      expect(mounted.data.activeSessionLineageSelectedRow).toMatchObject(fresh);
+      expect(rowElement(mounted.sidebar, initial.key)?.textContent).toContain(fresh.derivedTitle);
+    } finally {
+      disposeRoster(mounted);
+    }
+  },
+);
 
 it("hides a selected active main child in Archived after fresh lineage completes", async () => {
   const mainKey = "agent:main:main";

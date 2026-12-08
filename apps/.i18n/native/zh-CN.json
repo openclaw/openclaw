@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "手动配置 Gateway",
     "native.android.e79f32b0af7b8ab2": "公网网关需要使用 wss:// 或 Tailscale Serve. localhost、.local 主机、Android 模拟器和私有局域网 IP 允许使用 ws://.",
     "native.android.e7e32633960b9a05": "原始内容",
+    "native.android.e7eaeee76840b1ea": "选择原来的聊天，然后重新输入回复。",
     "native.android.e811d66091630de4": "暂停音频",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "阅读列表",

@@ -30,6 +30,7 @@ import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import * as sessionLeadingIndicator from "./session-leading-indicator.ts";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
+import { sidebarInitialChildLoading } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
@@ -42,6 +43,28 @@ let projectRows: MockInstance<typeof sidebarAgentSessionRows.projectSidebarAgent
 
 beforeEach(() => {
   projectRows = vi.spyOn(sidebarAgentSessionRows, "projectSidebarAgentSessionRows");
+});
+
+it("retains independent initial-loading projections across interleaved readers", () => {
+  const loading = new Set(["parent-a", "parent-b"]);
+  const loadedA = new Set(["parent-a"]);
+  const loadedB = new Set(["parent-b"]);
+  const read = (loaded: ReadonlySet<string>) =>
+    sidebarInitialChildLoading({
+      loadingChildSessionKeys: loading,
+      loadedChildSessionKeys: loaded,
+    });
+  const iterations = vi.spyOn(loading, Symbol.iterator);
+  const first = read(loadedA);
+  const second = read(loadedB);
+  expect([...first]).toEqual(["parent-b"]);
+  expect([...second]).toEqual(["parent-a"]);
+  iterations.mockClear();
+  expect(read(loadedA)).toBe(first);
+  expect(read(loadedB)).toBe(second);
+  expect(iterations).not.toHaveBeenCalled();
+  expect([...read(new Set(["parent-a", "parent-b"]))]).toEqual([]);
+  expect([...read(new Set())]).toEqual(["parent-a", "parent-b"]);
 });
 
 const session = (name: string, fields: Partial<GatewaySessionRow> = {}): GatewaySessionRow => ({
@@ -174,6 +197,45 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
+  it("does not reclassify the held roster when selecting another visible root", async () => {
+    const first = session("first-root", { updatedAt: 3 });
+    const second = session("second-root", { updatedAt: 2 });
+    const worker = session("subagent:hidden-worker");
+    const { sidebar, publish } = await mount([first, second, worker]);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: first.key });
+    const classify = vi.spyOn(sessionKeys, "isSubagentSessionKey");
+    try {
+      for (const selected of [second, first]) {
+        sidebar.sessionKey = selected.key;
+        const navigation = sidebar.getSessionNavigationState();
+        expect(navigation.activeRowKey).toBe(selected.key);
+        expect(navigation.visibleSessionRows.map((row) => row.key)).toEqual([
+          first.key,
+          second.key,
+        ]);
+      }
+      expect(classify.mock.calls.filter(([value]) => value === worker.key)).toHaveLength(0);
+
+      sidebar.sessionKey = worker.key;
+      expect(
+        sidebar.getSessionNavigationState().visibleSessionRows.map((row) => row.key),
+      ).toContain(worker.key);
+      sidebar.sessionKey = first.key;
+      expect(
+        sidebar.getSessionNavigationState().visibleSessionRows.map((row) => row.key),
+      ).not.toContain(worker.key);
+      classify.mockClear();
+      publish([first, { ...second, archived: true }, worker]);
+      await settleLitElement(sidebar);
+      expect(sidebar.getSessionNavigationState().visibleSessionRows.map((row) => row.key)).toEqual([
+        first.key,
+      ]);
+      expect(classify.mock.calls.some(([value]) => value === worker.key)).toBe(true);
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
   it("shares roster visibility across repeated saved-pin consumers", async () => {
     const pins = [session("first-pin"), session("second-pin"), session("third-pin")];
     const other = session("not-pinned");
