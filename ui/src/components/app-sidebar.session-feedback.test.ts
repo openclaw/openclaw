@@ -38,8 +38,8 @@ import {
   SIDEBAR_SESSION_PAGE_SIZE,
   storeSidebarSessionOwnerFilter,
 } from "./app-sidebar-session-types.ts";
-import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
+import "./app-sidebar.tsx";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
 
 const hint = "No active sessions match this filter";
@@ -688,9 +688,8 @@ it.each([
     if (concurrent) {
       expect(harness.list.mock.calls.filter(([query]) => query?.excludeSubagents)).toHaveLength(1);
     }
-    const owner = getAppSidebarOwner(sidebar.hostElement)!;
-    const roots = owner.selectedAgentSessionRows(owner.getSessionNavigationState());
-    expect(roots.find((row) => row.key === parent)?.runningChildCount).toBe(1);
+    const roots = sidebar.reconciledSidebarZone().sessionRows;
+    expect(roots.get(parent)?.runningChildCount).toBe(1);
     if (hiddenPresentation) {
       expect(
         harness.list.mock.calls
@@ -699,10 +698,8 @@ it.each([
       ).toEqual([0, 200]);
       expect(harness.sessions.state.result?.sessions).toHaveLength(pageSize);
     } else if (lateChild) {
-      expect(roots.some((row) => row.key === grandchild)).toBe(false);
-      expect(
-        roots.find((row) => row.key === parent)?.children.some((row) => row.key === grandchild),
-      ).toBe(true);
+      expect(roots.has(grandchild)).toBe(false);
+      expect(roots.get(parent)?.children.some((row) => row.key === grandchild)).toBe(true);
       expect(harness.sessions.state.result?.sessions).toHaveLength(keys.length);
     } else if (workers) {
       const retained = new Set(harness.sessions.state.result?.sessions.map((row) => row.key));
@@ -737,11 +734,9 @@ it.each([
       expect(query).toBeDefined();
       await harness.sessions.refreshList({ ...query, force: true });
       await vi.waitFor(() => {
-        const recovered = owner.selectedAgentSessionRows(owner.getSessionNavigationState());
-        expect(recovered.some((row) => row.key === older)).toBe(false);
-        expect(
-          recovered.find((row) => row.key === parent)?.children.some((row) => row.key === older),
-        ).toBe(true);
+        const recovered = sidebar.reconciledSidebarZone().sessionRows;
+        expect(recovered.has(older)).toBe(false);
+        expect(recovered.get(parent)?.children.some((row) => row.key === older)).toBe(true);
       });
     }
   },
