@@ -68,10 +68,13 @@ function resolveDiscordDeliveryOptions(ctx: DiscordOutboundContext) {
   };
 }
 
-async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
+async function createDiscordOutboundSendContext(
+  ctx: DiscordOutboundContext,
+  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
+) {
   const target = resolveDiscordAttachedOutboundTarget(ctx);
-  let replyToId = ctx.replyToId;
-  if (replyToId && target === `channel:${replyToId}`) {
+  let replyToId = ctx.replyToId && (replyTarget ? replyTarget.replyToId : ctx.replyToId);
+  if (!replyTarget && replyToId && target === `channel:${replyToId}`) {
     const { fetchMessageDiscord } = await loadDiscordSendRuntime();
     const starter = await fetchMessageDiscord(replyToId, replyToId, {
       cfg: ctx.cfg,
@@ -115,6 +118,7 @@ async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
   });
   return {
     target,
+    replyToId,
     resolveReply,
     options,
     mediaOptions: (mediaUrl: string | undefined, reply = resolveReply()) => ({
@@ -179,6 +183,116 @@ const loadDiscordThreadBindings = createLazyRuntimeModule(
 const loadDiscordComponentSendRuntime = createLazyRuntimeModule(
   () => import("./send.components.js"),
 );
+
+async function sendDiscordOutboundText(
+  ctx: DiscordOutboundContext,
+  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
+) {
+  // Execute Webhook cannot create native replies; use the bot message endpoint.
+  if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {
+    try {
+      const threadId = normalizeOptionalStringifiedId(ctx.threadId) ?? "";
+      if (threadId) {
+        const { getThreadBindingManager } = await loadDiscordThreadBindings();
+        const binding = getThreadBindingManager(ctx.accountId ?? undefined)?.getByThreadId(
+          threadId,
+        );
+        if (binding?.webhookId && binding.webhookToken) {
+          const username =
+            normalizeOptionalString(ctx.identity?.name) ||
+            normalizeOptionalString(binding.label) ||
+            binding.agentId ||
+            "";
+          const { sendWebhookMessageDiscord } = await loadDiscordSendRuntime();
+          const webhookResult = await sendWebhookMessageDiscord(ctx.text, {
+            webhookId: binding.webhookId,
+            webhookToken: binding.webhookToken,
+            accountId: binding.accountId,
+            threadId: binding.threadId,
+            cfg: ctx.cfg,
+            signal: ctx.signal,
+            username: truncateUtf16Safe(username, 80) || undefined,
+            avatarUrl: normalizeOptionalString(ctx.identity?.avatarUrl),
+            tableMode: ctx.formatting?.tableMode,
+            chunking: {
+              maxChars: ctx.formatting?.textLimit,
+              maxLines: ctx.formatting?.maxLinesPerMessage,
+            },
+            ...resolveDiscordDeliveryOptions(ctx),
+          });
+          if (webhookResult) {
+            return toDiscordOutboundDeliveryResult(webhookResult);
+          }
+        }
+      }
+    } catch (error) {
+      if (!canFallbackDiscordWebhookSend(error)) {
+        throw error;
+      }
+      // Falling back to the plain bot send is intended (persona delivery is
+      // best-effort), but the failure must stay operator-visible: a broken
+      // webhook binding otherwise degrades every reply silently.
+      log.warn("discord webhook persona send failed; falling back to bot send", { error });
+    }
+  }
+  const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
+  return toDiscordOutboundDeliveryResult(
+    await prepared.send(prepared.target, ctx.text, prepared.options()),
+  );
+}
+
+async function sendDiscordOutboundMedia(
+  ctx: Parameters<NonNullable<ChannelOutboundAdapter["sendMedia"]>>[0],
+  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
+) {
+  const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
+  const { send, target } = prepared;
+  const reply = prepared.resolveReply();
+  if (ctx.audioAsVoice && ctx.mediaUrl) {
+    return toDiscordOutboundDeliveryResult(
+      await prepared.sendVoice(target, ctx.mediaUrl, prepared.voiceOptions(reply)),
+    );
+  }
+  const options = prepared.options(reply);
+  const mediaOptions = prepared.mediaOptions(ctx.mediaUrl, reply);
+  const trimmed = ctx.text.trim() && ctx.mediaUrl?.trim();
+  if (trimmed) {
+    let path: string;
+    try {
+      const { pathname } = new URL(trimmed);
+      path = pathname.slice(pathname.lastIndexOf("/") + 1);
+      // Decode only the filename; malformed escapes in earlier path segments are irrelevant.
+      try {
+        path = decodeURIComponent(path);
+      } catch {
+        // A malformed escape leaves the original filename available for extension detection.
+      }
+    } catch {
+      path = trimmed.split(/[?#]/, 1)[0] ?? trimmed;
+    }
+    const normalized = normalizeLowercaseStringOrEmpty(path);
+    if (DISCORD_VIDEO_MEDIA_EXTENSIONS.some((ext) => normalized.endsWith(ext))) {
+      const captionResult = await send(target, ctx.text, options);
+      // Forum sends create their thread on the first message; the video belongs in that thread.
+      const mediaTarget = captionResult.receipt?.threadId
+        ? `channel:${captionResult.receipt.threadId}`
+        : target;
+      const mediaResult = await send(mediaTarget, "", {
+        ...mediaOptions,
+        reply: options.reply?.scope === "all" ? options.reply : undefined,
+      });
+      const threadId = captionResult.receipt?.threadId;
+      return toDiscordOutboundDeliveryResult({
+        ...(threadId ? captionResult : mediaResult),
+        receipt: createDiscordSendReceiptFromResults({
+          results: [captionResult, mediaResult],
+          threadId,
+        }),
+      });
+    }
+  }
+  return toDiscordOutboundDeliveryResult(await send(target, ctx.text, mediaOptions));
+}
 
 export const discordOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
@@ -330,7 +444,14 @@ export const discordOutbound: ChannelOutboundAdapter = {
       const result = await sendTextMediaPayload({
         channel: "discord",
         ctx: payloadContext,
-        adapter: discordOutbound,
+        adapter: {
+          ...discordOutbound,
+          ...createAttachedChannelResultAdapter({
+            channel: "discord",
+            sendText: (part) => sendDiscordOutboundText(part, sendContext),
+            sendMedia: (part) => sendDiscordOutboundMedia(part, sendContext),
+          }),
+        },
       });
       return completeResult(result);
     }
@@ -376,108 +497,8 @@ export const discordOutbound: ChannelOutboundAdapter = {
   },
   ...createAttachedChannelResultAdapter({
     channel: "discord",
-    sendText: async (ctx) => {
-      // Execute Webhook cannot create native replies; use the bot message endpoint.
-      if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {
-        try {
-          const threadId = normalizeOptionalStringifiedId(ctx.threadId) ?? "";
-          if (threadId) {
-            const { getThreadBindingManager } = await loadDiscordThreadBindings();
-            const binding = getThreadBindingManager(ctx.accountId ?? undefined)?.getByThreadId(
-              threadId,
-            );
-            if (binding?.webhookId && binding.webhookToken) {
-              const username =
-                normalizeOptionalString(ctx.identity?.name) ||
-                normalizeOptionalString(binding.label) ||
-                binding.agentId ||
-                "";
-              const { sendWebhookMessageDiscord } = await loadDiscordSendRuntime();
-              const webhookResult = await sendWebhookMessageDiscord(ctx.text, {
-                webhookId: binding.webhookId,
-                webhookToken: binding.webhookToken,
-                accountId: binding.accountId,
-                threadId: binding.threadId,
-                cfg: ctx.cfg,
-                signal: ctx.signal,
-                username: truncateUtf16Safe(username, 80) || undefined,
-                avatarUrl: normalizeOptionalString(ctx.identity?.avatarUrl),
-                tableMode: ctx.formatting?.tableMode,
-                chunking: {
-                  maxChars: ctx.formatting?.textLimit,
-                  maxLines: ctx.formatting?.maxLinesPerMessage,
-                },
-                ...resolveDiscordDeliveryOptions(ctx),
-              });
-              if (webhookResult) {
-                return toDiscordOutboundDeliveryResult(webhookResult);
-              }
-            }
-          }
-        } catch (error) {
-          if (!canFallbackDiscordWebhookSend(error)) {
-            throw error;
-          }
-          // Falling back to the plain bot send is intended (persona delivery is
-          // best-effort), but the failure must stay operator-visible: a broken
-          // webhook binding otherwise degrades every reply silently.
-          log.warn("discord webhook persona send failed; falling back to bot send", { error });
-        }
-      }
-      const prepared = await createDiscordOutboundSendContext(ctx);
-      return toDiscordOutboundDeliveryResult(
-        await prepared.send(prepared.target, ctx.text, prepared.options()),
-      );
-    },
-    sendMedia: async (ctx) => {
-      const prepared = await createDiscordOutboundSendContext(ctx);
-      const { send, target } = prepared;
-      const reply = prepared.resolveReply();
-      if (ctx.audioAsVoice && ctx.mediaUrl) {
-        return toDiscordOutboundDeliveryResult(
-          await prepared.sendVoice(target, ctx.mediaUrl, prepared.voiceOptions(reply)),
-        );
-      }
-      const options = prepared.options(reply);
-      const mediaOptions = prepared.mediaOptions(ctx.mediaUrl, reply);
-      const trimmed = ctx.text.trim() && ctx.mediaUrl?.trim();
-      if (trimmed) {
-        let path: string;
-        try {
-          const { pathname } = new URL(trimmed);
-          path = pathname.slice(pathname.lastIndexOf("/") + 1);
-          // Decode only the filename; malformed escapes in earlier path segments are irrelevant.
-          try {
-            path = decodeURIComponent(path);
-          } catch {
-            // A malformed escape leaves the original filename available for extension detection.
-          }
-        } catch {
-          path = trimmed.split(/[?#]/, 1)[0] ?? trimmed;
-        }
-        const normalized = normalizeLowercaseStringOrEmpty(path);
-        if (DISCORD_VIDEO_MEDIA_EXTENSIONS.some((ext) => normalized.endsWith(ext))) {
-          const captionResult = await send(target, ctx.text, options);
-          // Forum sends create their thread on the first message; the video belongs in that thread.
-          const mediaTarget = captionResult.receipt?.threadId
-            ? `channel:${captionResult.receipt.threadId}`
-            : target;
-          const mediaResult = await send(mediaTarget, "", {
-            ...mediaOptions,
-            reply: options.reply?.scope === "all" ? options.reply : undefined,
-          });
-          const threadId = captionResult.receipt?.threadId;
-          return toDiscordOutboundDeliveryResult({
-            ...(threadId ? captionResult : mediaResult),
-            receipt: createDiscordSendReceiptFromResults({
-              results: [captionResult, mediaResult],
-              threadId,
-            }),
-          });
-        }
-      }
-      return toDiscordOutboundDeliveryResult(await send(target, ctx.text, mediaOptions));
-    },
+    sendText: sendDiscordOutboundText,
+    sendMedia: sendDiscordOutboundMedia,
     sendPoll: async ({
       cfg,
       to,

@@ -48,15 +48,19 @@ describe("Discord starter reply delivery", () => {
     },
   ])("delivers an answer targeting a $name", async ({ type, replyToId, quoted }) => {
     const stored: Record<string, unknown>[] = [];
+    const text = "x".repeat(2100);
+    let starterReads = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
       if (request.method === "GET") {
-        return Response.json(
-          url.pathname.endsWith("/messages/789")
-            ? { id: "789", channel_id: "789", type }
-            : { id: "789", type: ChannelType.PublicThread },
-        );
+        if (url.pathname.endsWith("/messages/789")) {
+          starterReads += 1;
+          return starterReads === 1
+            ? Response.json({ id: "789", channel_id: "789", type })
+            : Response.json({ message: "Message lookup unavailable" }, { status: 403 });
+        }
+        return Response.json({ id: "789", type: ChannelType.PublicThread });
       }
       const body = JSON.parse(await request.text());
       if (
@@ -79,15 +83,18 @@ describe("Discord starter reply delivery", () => {
       replyToId,
       replyToIdSource: "explicit",
       text: "",
-      payload: { text: "queued answer" },
+      payload: { text },
     });
 
     expect(result.messageId).toBe("790");
-    expect(stored).toHaveLength(1);
-    expect(stored[0]?.content).toBe("queued answer");
-    expect(stored[0]?.message_reference).toEqual(
-      quoted ? { message_id: replyToId, fail_if_not_exists: false } : undefined,
-    );
+    expect(stored).toHaveLength(2);
+    expect(stored.map((message) => message.content).join("")).toBe(text);
+    expect(starterReads).toBe(replyToId === "789" ? 1 : 0);
+    for (const message of stored) {
+      expect(message.message_reference).toEqual(
+        quoted ? { message_id: replyToId, fail_if_not_exists: false } : undefined,
+      );
+    }
   });
 });
 
