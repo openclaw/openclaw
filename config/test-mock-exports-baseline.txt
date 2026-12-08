@@ -198,7 +198,6 @@
 ["extensions/codex/src/app-server/mcp-app-session-preparation.test.ts","./plugin-app-cache-key.js","862e5e5053d08c4c0b8285fc82e68f1ac27834d1c77e7f32319bd9457f0e601f",1]
 ["extensions/codex/src/app-server/mcp-app-session-preparation.test.ts","./session-permission-policy.js","5f38c24ce706f8055e02a21435a6286e345c4f79ad8136bd7f0a5df0dfc7e5c8",1]
 ["extensions/codex/src/app-server/mcp-app-session-preparation.test.ts","./shared-client.js","fbf8077b11c98f4780a987d216b0411c0a7cb863408f9e12b3221f8910761605",1]
-["extensions/codex/src/app-server/mcp-app-session-preparation.test.ts","openclaw/plugin-sdk/agent-harness-runtime","e22a62e8ab7028fcc6be381925f853e195a7d379b0e66b88ff76b538d5cb2e0e",1]
 ["extensions/codex/src/app-server/model-catalog.test.ts","./native-auth.js","8ff7ecfd6c05d32b0913819084d8ecf14f5bd7ec3774ebf544d2e0d321a01ac7",1]
 ["extensions/codex/src/app-server/model-catalog.test.ts","./request.js","b2bf608af550c8973cc89cd508c9274c7758a7b14d83fcc694c15b23db6c1c63",1]
 ["extensions/codex/src/app-server/run-attempt-session-owners.test.ts","openclaw/plugin-sdk/plugin-state-test-runtime","f513826d89f8d0d4956da1eaa9a81bddae301c91b11c662ceb1dc0f1a3f1b9db",1]
