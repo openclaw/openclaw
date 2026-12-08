@@ -1,4 +1,117 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-13 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-35 (node)",
+      "step": "Run Node test shard",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "normalCi",
+      "jobName": "checks-node-worker-e2e-2 (node)",
+      "step": "Run Node test shard",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "step": "Run Docker live model sweep",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "step": "Run Docker live ACP bind",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "step": "Run Docker live gateway Google",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 3/4)",
+      "step": "Run repo E2E suite",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 4/4)",
+      "step": "Run repo E2E suite",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "step": "Run Native live gateway profiles Google",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "step": "Run Native live test harnesses",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    },
+    {
+      "targetVersion": "2026.12.5",
+      "targetSha": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "Release operator approved this exact outstanding qualification failure for 2026.12.5."
+    }
+  ]
 }
