@@ -583,8 +583,8 @@ it
             { timeout: 15_000 },
           );
           if (mainTool) {
-            // This release settles a running child at shutdown. The parent must
-            // receive the terminal notice without restarting the stopped tool turn.
+            // The stopped delegated run still owes its parent a terminal notice.
+            // The separate chat.send turn can reconcile locally without replaying its tool.
             await vi.waitFor(
               () => {
                 const db = openNodeSqliteDatabase(
@@ -613,16 +613,21 @@ it
               },
               { timeout: 15_000 },
             );
-            const history = await client!.request<{
-              messages: unknown[];
-              sessionInfo: { hasActiveRun: boolean };
-            }>("chat.history", { sessionKey: childKey });
-            expect(JSON.stringify(history.messages)).not.toContain("CHILD_RECONCILED_RESTART");
-            expect(history.sessionInfo.hasActiveRun).toBe(false);
-            expect(childRestartRequests).toBe(0);
+            await vi.waitFor(
+              async () => {
+                const history = await client!.request<{
+                  messages: unknown[];
+                  sessionInfo: { hasActiveRun: boolean };
+                }>("chat.history", { sessionKey: childKey });
+                expect(JSON.stringify(history.messages)).toContain("CHILD_RECONCILED_RESTART");
+                expect(history.sessionInfo.hasActiveRun).toBe(false);
+              },
+              { timeout: 15_000 },
+            );
+            expect(childRestartRequests).toBe(1);
             expect(mainToolCalls).toBe(1);
           }
-          expect(childCalls).toBe(callsBeforeRestart);
+          expect(childCalls).toBe(callsBeforeRestart + (mainTool ? 1 : 0));
           return;
         }
         phase = "restored parked child";
