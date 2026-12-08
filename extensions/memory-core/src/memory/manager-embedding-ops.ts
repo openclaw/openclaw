@@ -317,6 +317,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       });
     } catch (err) {
       signal?.throwIfAborted();
+      provider.weightsChanged?.throwIfAborted();
       if (!structured) {
         log.debug("memory embeddings: batch failed", {
           provider: provider.id,
@@ -377,7 +378,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       });
     } catch (error) {
       // An interrupted check says nothing about the provider's health.
-      if (provider === this.provider && !signal?.aborted) {
+      if (provider === this.provider && !signal?.aborted && !provider.weightsChanged?.aborted) {
         this.markEmbeddingProviderFailure(error);
       }
       throw error;

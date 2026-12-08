@@ -187,6 +187,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       }
       return await this.readRetrievalIndexState(opts?.signal);
     };
+    let searchWeights: AbortSignal | undefined;
     const runSearch = async () => {
       opts?.onDebug?.({ backend: "builtin" });
       if (this.purpose === "cli") {
@@ -273,6 +274,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState,
         opts?.onDebug,
       );
+      searchWeights = this.provider?.weightsChanged;
       const refreshSearchIdentity = () =>
         embeddingBootstrapKeywordOnly
           ? this.refreshKeywordFallbackIndexIdentity(indexState)
@@ -495,6 +497,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             if (opts?.signal?.aborted) {
               throw err;
             }
+            semanticProvider.weightsChanged?.throwIfAborted();
             if (fallbackAttempt) {
               this.markEmbeddingProviderFailure(err);
               throw err;
@@ -609,9 +612,21 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     };
     return await this.withManagerOperation(async () => {
       try {
-        const results = await runSearch();
-        assertReadOwner();
-        return results;
+        for (let retried = false; ; retried = true) {
+          try {
+            const results = await runSearch();
+            assertReadOwner();
+            searchWeights?.throwIfAborted();
+            return results;
+          } catch (error) {
+            if (retried || !(searchWeights?.aborted || this.provider?.weightsChanged?.aborted)) {
+              throw error;
+            }
+            assertReadOwner();
+            await releaseReadGeneration();
+            searchWeights = undefined;
+          }
+        }
       } finally {
         await releaseReadGeneration();
         if (excludedSources.size > 0 && !database.readOnly) {

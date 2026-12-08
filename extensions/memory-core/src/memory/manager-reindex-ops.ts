@@ -119,6 +119,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
     const originalDatabase = resuming?.originalDatabase ?? this.database;
     const originalRetryState = resuming?.originalRetryState ?? this.snapshotReindexRetryState();
     const withEmbeddings = this.syncProviderGeneration?.kind === "semantic";
+    const weightsChanged = this.syncProviderGeneration?.provider?.weightsChanged;
     const shouldRetryMemoryOnFailure = this.sources.has("memory");
     const shouldRetrySessionsOnFailure = this.shouldSyncSessions(undefined, true);
     let suspended = false;
@@ -245,6 +246,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               originalRevision,
               rebuilt.vectorIndexComplete,
               () => {
+                weightsChanged?.throwIfAborted();
                 if (
                   this.closed ||
                   this.publishedDatabase !== originalDatabase ||
@@ -267,6 +269,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               extensionPath: shadow.vector.extensionPath,
             },
             () => {
+              weightsChanged?.throwIfAborted();
               if (
                 this.closed ||
                 this.publishedDatabase.closed ||
@@ -297,6 +300,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       this.clearFullReindexRetryBackoff();
     } catch (err) {
       this.adoptReindexRetryState(originalRetryState);
+      weightsChanged?.throwIfAborted();
       this.markFailedFullReindexRetry({
         memory: shouldRetryMemoryOnFailure,
         sessions: shouldRetrySessionsOnFailure,
