@@ -100,7 +100,7 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
   ]);
 });
 
-it("delivers both shared contacts with the follow-up text in the same batch", async () => {
+it("delivers shared contacts and ad referrals with follow-up text in the same batch", async () => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});
   const followUpPrepared = createDeferred<void>();
   const { listener, sock } = await startInboxMonitor(onMessage, {
@@ -128,9 +128,25 @@ it("delivers both shared contacts with the follow-up text in the same batch", as
           messageTimestamp: 1_700_000_001,
         },
         {
+          key: { ...chat, id: "ad-reply" },
+          message: {
+            extendedTextMessage: {
+              text: "I saw this ad",
+              contextInfo: {
+                externalAdReply: {
+                  title: "Example offer",
+                  body: "Book a visit",
+                  sourceUrl: "https://example.com/offer",
+                },
+              },
+            },
+          },
+          messageTimestamp: 1_700_000_002,
+        },
+        {
           key: { ...chat, id: "follow-up" },
           message: { conversation: "please introduce them" },
-          messageTimestamp: 1_700_000_002,
+          messageTimestamp: 1_700_000_003,
         },
       ],
     });
@@ -141,10 +157,20 @@ it("delivers both shared contacts with the follow-up text in the same batch", as
   expect(onMessage).toHaveBeenCalledTimes(1);
   const [message] = onMessage.mock.calls[0]!;
   expect(message.event).toMatchObject({ id: "follow-up", isBatched: true });
-  expect(message.payload.body).toBe("<contact>\n<contacts: 1 contact>\nplease introduce them");
+  expect(message.payload.body).toBe(
+    "<contact>\n<contacts: 1 contact>\nI saw this ad\nplease introduce them",
+  );
   expect(message.payload.channelStructuredContext).toMatchObject([
     { type: "contact", payload: { contacts: [{ name: "Ada Example" }] } },
     { type: "contacts", payload: { contacts: [{ name: "Bo Example" }] } },
+    {
+      type: "external_ad_reply",
+      payload: {
+        title: "Example offer",
+        body: "Book a visit",
+        sourceUrl: "https://example.com/offer",
+      },
+    },
   ]);
 });
 
