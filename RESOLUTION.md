@@ -851,3 +851,14 @@ reworded-placeholder row was RED because upstream no longer emitted
 the obsolete reason and error assertions. The full completion-contract file
 passed 6/6, including the visible-final sibling. Logs:
 `/tmp/j13a2-completion-{red,green}.log`.
+
+### Status formatter line cap (item 12)
+
+The owning formatter `src/status/status-text.ts` was 730 lines on
+`663471e19091034344b4e57718413ed626d755ee`, exceeding its 700-line cap.
+This commit moves the Telegram channel feature text and its account selection
+into `status-channel-feature-line.ts`; the formatter is now 699 lines. The
+existing status rendering file passed 57/57, including account-specific rich
+message and widget variants. `pnpm check:line-cap-ratchet`, core typecheck in
+the isolated same-host clone, format, and `git diff --check` passed. The
+pre-fix negative control is the 730-line count; the post-fix count is 699.
