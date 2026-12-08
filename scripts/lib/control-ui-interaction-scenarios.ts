@@ -97,7 +97,11 @@ export type InteractionFixtureOverrides = Omit<
 
 type InteractionFixtureOptions = {
   expandedSidebarPins?: boolean;
-  expandedSidebarSubagents?: "distributed" | "off-page-parent" | "archived-parent-events";
+  expandedSidebarSubagents?:
+    | "distributed"
+    | "off-page-parent"
+    | "archived-parent-events"
+    | "sidebar-parent-events";
   workboardResources?: boolean;
   heavyContent?: boolean;
   runningSessions?: boolean;
@@ -355,7 +359,12 @@ export function createInteractionFixture(
       sessionId: `interaction-session-${index}`,
       agentId: "main",
       kind: "direct" as const,
-      ...(options.expandedSidebarSubagents === "archived-parent-events" && index === 5_000
+      ...(options.expandedSidebarSubagents === "sidebar-parent-events" && index < 5_000
+        ? { rowMode: "sidebar" as const }
+        : {}),
+      ...((options.expandedSidebarSubagents === "archived-parent-events" ||
+        options.expandedSidebarSubagents === "sidebar-parent-events") &&
+      index === 5_000
         ? { archived: true }
         : {}),
       ...(options.expandedSidebarPins &&
@@ -1364,22 +1373,30 @@ async function prepareSessionSwitch(page: Page) {
   await switchSession(page, 0);
 }
 
-async function prepareExpandedSessionSwitch(page: Page, offPagePin?: string) {
+async function prepareExpandedSessionSwitch(page: Page, offPagePin?: string, sidebarRows = false) {
   await prepareChat(page);
   await evaluateControlUiContext(
     page,
-    async ({ navigation: nav, sessions }, entries) => {
-      nav.update({ sidebarEntries: entries });
-      await sessions.refresh({ agentId: "main", limit: 5_000, force: true });
+    async ({ navigation: nav, sessions }, options) => {
+      nav.update({ sidebarEntries: options.entries });
+      await sessions.refresh({
+        agentId: "main",
+        limit: 5_000,
+        force: true,
+        ...(options.sidebarRows ? { rowMode: "sidebar" } : {}),
+      });
       if (sessions.state.result?.sessions.length !== 5_000) {
         throw new Error("Expanded sidebar must hold all 5,000 fixture sessions");
       }
     },
-    Array.from(
-      { length: 12 },
-      (_, index) =>
-        `session:${index === 11 && offPagePin ? offPagePin : (sessionKeys[index] ?? `agent:main:interaction-${index}`)}`,
-    ),
+    {
+      sidebarRows,
+      entries: Array.from(
+        { length: 12 },
+        (_, index) =>
+          `session:${index === 11 && offPagePin ? offPagePin : (sessionKeys[index] ?? `agent:main:interaction-${index}`)}`,
+      ),
+    },
   );
   await prepareSessionSwitch(page);
   await settleSidebarBackgroundWork(page);
@@ -2819,13 +2836,17 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       await switchSession(page, 0);
     },
   },
-  ...(["off-page-parent", "distributed", "archived-parent-events"] as const).map((shape) => ({
+  ...(
+    ["off-page-parent", "distributed", "archived-parent-events", "sidebar-parent-events"] as const
+  ).map((shape) => ({
     id:
       shape === "off-page-parent"
         ? "session-switch-expanded-subagents"
         : shape === "distributed"
           ? "session-switch-distributed-subagents"
-          : "session-switch-live-worker-events",
+          : shape === "archived-parent-events"
+            ? "session-switch-full-row-worker-events"
+            : "session-switch-live-worker-events",
     explicitOnly: true,
     route: controlUiSessionPath(sessionKeys[0]),
     expected:
@@ -2833,12 +2854,13 @@ export const interactionScenarios: readonly InteractionScenario[] = [
         ? "Both retained transcripts stay navigable with 5,000 held rows and a saved off-page parent of 4,200 hidden workers."
         : shape === "distributed"
           ? "Both retained transcripts stay navigable with 100 conversations, 4,900 distributed hidden workers and 12 pins."
-          : "Both retained transcripts and worker facts stay current across two live worker updates, with 5,000 held rows and an archived off-page parent of 4,200 workers.",
+          : `Both retained transcripts and worker facts stay current across two live worker updates, with 5,000 ${shape === "sidebar-parent-events" ? "sidebar-shaped" : "full"} held rows and an archived off-page parent of 4,200 workers.`,
     fixture: { expandedSidebarPins: true, expandedSidebarSubagents: shape },
     rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
     prepare: async (page: Page) => {
       const parent = shape !== "distributed" ? expandedSidebarParentKey : undefined;
-      await prepareExpandedSessionSwitch(page, parent);
+      const workerEvents = shape === "archived-parent-events" || shape === "sidebar-parent-events";
+      await prepareExpandedSessionSwitch(page, parent, shape === "sidebar-parent-events");
       const facts = await evaluateControlUiContext(
         page,
         ({ sessions }, parentKey) => ({
@@ -2847,6 +2869,11 @@ export const interactionScenarios: readonly InteractionScenario[] = [
           parentHeld: Boolean(
             parentKey && sessions.state.result?.sessions.some((row) => row.key === parentKey),
           ),
+          sidebarRows: sessions.state.result?.sessions.filter((row) => row.rowMode === "sidebar")
+            .length,
+          permissionFields: sessions.state.result?.sessions.filter((row) =>
+            Object.hasOwn(row, "permissionMode"),
+          ).length,
         }),
         parent,
       );
@@ -2855,14 +2882,22 @@ export const interactionScenarios: readonly InteractionScenario[] = [
           "Expected 4,900 retained hidden workers and an off-page parent outside the held window",
         );
       }
-      if (parent && shape !== "archived-parent-events") {
+      if (
+        shape === "sidebar-parent-events" &&
+        ((facts.sidebarRows ?? 0) < 4_900 || facts.permissionFields !== 0)
+      ) {
+        throw new Error(
+          "Expected at least 4,900 sidebar-shaped rows with no permission field before worker events",
+        );
+      }
+      if (parent && !workerEvents) {
         await page
           .locator(`[data-session-key="${parent}"] a`)
           .first()
           .waitFor({ state: "attached" });
         await settleSidebarBackgroundWork(page);
       }
-      if (shape === "archived-parent-events") {
+      if (workerEvents) {
         const archived = await evaluateControlUiContext(
           page,
           async ({ sessions }, key) => {
@@ -2881,7 +2916,7 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     },
     run: async (page: Page) => {
       for (const index of [1, 0] as const) {
-        if (shape === "archived-parent-events") {
+        if (shape === "archived-parent-events" || shape === "sidebar-parent-events") {
           const witness = await page.evaluate((switchIndex) => {
             const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
             const key = `agent:main:subagent:interaction-${switchIndex === 1 ? 100 : 4308}`;
