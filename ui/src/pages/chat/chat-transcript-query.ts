@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
+import type { SessionLinkTitler } from "../../components/session-link-titling.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
@@ -15,6 +16,7 @@ import {
   type ChatMessageRecovery,
 } from "./chat-message-recovery.ts";
 import { subagentCompletionText } from "./chat-spawned-subagent.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import {
   createSearchHighlightMatcher,
   type SearchHighlightMatcher,
@@ -49,7 +51,10 @@ export type TranscriptSearchQuery = {
   ) => boolean;
 };
 
-export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
+export function compileTranscriptSearch(
+  query: string,
+  readSessionTitle?: SessionLinkTitler["readTitle"],
+): TranscriptSearchQuery {
   const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const literal = normalizedQuery && phraseQueryPattern(query);
   if (!literal) {
@@ -98,6 +103,11 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
         sourceMatches(markdown) ||
         markdownVisibleTexts(expansion, markdown, {
           mode: "document",
+          readSessionTitle,
+          get links() {
+            return recovery?.displayFacts?.forRow(persistedMessageEntryId(message))?.read()?.facts
+              ?.links;
+          },
           prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
           assistant: role === "assistant",
           userSkillCommands: role === "user" ? skillCommands : undefined,
@@ -110,6 +120,11 @@ export function compileTranscriptSearch(query: string): TranscriptSearchQuery {
     const prepared = prepareChatMessageRender(message);
     return markdownVisibleTexts(message, prepared.displayMarkdown, {
       prepared,
+      readSessionTitle,
+      get links() {
+        return recovery?.displayFacts?.forRow(persistedMessageEntryId(message))?.read()?.facts
+          ?.links;
+      },
       assistant: prepared.normalizedMessage.role === "assistant",
       userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
     }).some(phraseMatches);

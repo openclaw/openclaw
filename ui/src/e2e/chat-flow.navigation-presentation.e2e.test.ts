@@ -122,6 +122,11 @@ suite.define(() => {
       .filter({ hasText: title })
       .first();
     await sent.waitFor();
+    await field.press("ControlOrMeta+f");
+    const search = page.getByRole("textbox", { name: "Search loaded messages" });
+    await search.fill(title);
+    await sent.waitFor();
+    await search.press("Escape");
     const appearance = (node: Element) => {
       const style = getComputedStyle(node);
       return [

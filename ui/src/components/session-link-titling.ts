@@ -137,6 +137,13 @@ export class SessionLinkTitler {
     }
     const entry: RegisteredTitle = { element, label, display };
     this.registered.set(element, entry);
+    if (display?.title) {
+      this.titledAnchors.set(element, {
+        scope: this.currentScope(),
+        key: element.dataset.sessionKey ?? "",
+        title: display.title,
+      });
+    }
     if (!this.refreshQueued) {
       this.refreshQueued = true;
       queueMicrotask(() => {
@@ -170,6 +177,31 @@ export class SessionLinkTitler {
 
   decorate(element: HTMLElement): Promise<void> {
     return Promise.resolve(this.decorateEntry(element));
+  }
+
+  readTitle(sessionKey: string, href: string): string | undefined {
+    const scope = this.currentScope();
+    for (const { element } of this.registered.values()) {
+      const displayed = this.titledAnchors.get(element);
+      if (
+        displayed?.scope === scope &&
+        (href
+          ? element.dataset.sessionHref === href
+          : areUiSessionKeysEquivalent(displayed.key, sessionKey))
+      ) {
+        return displayed.title;
+      }
+    }
+    const parsed = !href && parseAgentSessionKey(sessionKey);
+    const path = !parsed && this.sessionPath(href);
+    const target: SessionTitleTarget | SessionReference | null = parsed
+      ? { sessionKey, agentId: parsed.agentId, namespace: "chat" }
+      : path
+        ? this.targetForPath(path)
+        : null;
+    return target && "sessionKey" in target
+      ? this.cachedOrSeededEntry(target)?.value?.title
+      : undefined;
   }
 
   private decorateEntry(
@@ -320,14 +352,7 @@ export class SessionLinkTitler {
       const parsed = parseAgentSessionKey(rawKey);
       return parsed ? { sessionKey: rawKey, agentId: parsed.agentId, namespace: "chat" } : null;
     }
-    const path = parseLocalMarkdownSessionUrl(
-      anchor.dataset.sessionHref ?? anchor.getAttribute("href") ?? "",
-      {
-        basePath: this.context?.basePath,
-        mainKey: this.mainKey(),
-        publicOrigin: markdownSessionPublicOrigin(this.context),
-      },
-    );
+    const path = this.sessionPath(anchor.dataset.sessionHref ?? anchor.getAttribute("href") ?? "");
     if (!path) {
       return null;
     }
@@ -341,6 +366,25 @@ export class SessionLinkTitler {
     }
     anchor.removeAttribute("target");
     anchor.removeAttribute("rel");
+    const target = this.targetForPath(path, targets);
+    if (!target || !("sessionKey" in target)) {
+      anchor.removeAttribute("data-session-key");
+    }
+    return target;
+  }
+
+  private sessionPath(href: string) {
+    return parseLocalMarkdownSessionUrl(href, {
+      basePath: this.context?.basePath,
+      mainKey: this.mainKey(),
+      publicOrigin: markdownSessionPublicOrigin(this.context),
+    });
+  }
+
+  private targetForPath(
+    path: NonNullable<ReturnType<typeof parseLocalMarkdownSessionUrl>>,
+    targets?: Map<string, SessionTitleTarget | SessionReference | null>,
+  ) {
     let target = targets?.get(path.url.pathname);
     if (target === undefined) {
       const row = findLocalSessionReference(
@@ -352,9 +396,6 @@ export class SessionLinkTitler {
         ? { sessionKey: row.key, agentId: path.target.agentId, namespace: path.target.namespace }
         : this.cachedReference(this.sessionReference(path.target));
       targets?.set(path.url.pathname, target);
-    }
-    if (!target || !("sessionKey" in target)) {
-      anchor.removeAttribute("data-session-key");
     }
     return target;
   }

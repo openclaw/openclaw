@@ -127,6 +127,17 @@ function createTitler(rows: GatewaySessionRow[] = [], request = vi.fn()) {
 }
 
 describe("SessionLinkTitler", () => {
+  it("reads restored titles without requests and drops them with their Gateway scope", () => {
+    const { titler, request } = createTitler();
+    titler.register(sessionAnchor(), document.createElement("span"), {
+      title: "Saved notes",
+      onTitle: vi.fn(),
+    });
+    expect(titler.readTitle(SESSION_KEY, "")).toBe("Saved notes");
+    titler.disconnect();
+    expect(titler.readTitle(SESSION_KEY, "")).toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+  });
   it("keeps a plain session link when the connection cannot read previews", async () => {
     const { titler, request } = createTitler();
     titler.context!.gateway.snapshot.hello = gatewayHelloForMethods(
@@ -371,6 +382,7 @@ describe("SessionLinkTitler", () => {
     oldPreview.resolve(previewResponse({ title: "Previous Gateway" }));
     await decorating;
     expect(previous.textContent).toBe(state === "cached" ? "Previous Gateway" : SESSION_KEY);
+    expect(titler.readTitle(SESSION_KEY, "")).toBeUndefined();
     const current = state === "cached" ? previous : sessionAnchor();
     await decorate(titler, current);
 
@@ -496,6 +508,9 @@ describe("SessionLinkTitler", () => {
     await Promise.resolve();
     const link = host.querySelector<HTMLAnchorElement>("a.markdown-session-link")!;
     expect(link).toMatchObject({ dataset: { sessionKey: key }, textContent: "Shared contract" });
+    expect(titler.readTitle(link.dataset.sessionKey ?? "", link.dataset.sessionHref ?? "")).toBe(
+      "Shared contract",
+    );
     expectAttributes(link, { title: null, target: null });
     expect(link.getAttribute("href")).toMatch(
       /^\/chat\/main\/(?:.*d0effac9|shared-contract)\?view=details#latest$/,

@@ -59,13 +59,23 @@ const linkReaderDisplays = new WeakMap<
   { read: () => ChatLinkDisplay | undefined; write: (value: ChatLinkDisplay) => void }
 >();
 
-function linkDisplayIdentity(target: HTMLElement): { key: string; replaces?: string } | undefined {
-  if (target.dataset.sessionKey && !target.dataset.sessionHref) {
-    return { key: `session:${target.dataset.sessionKey}` };
+function linkDisplayIdentity(target: HTMLElement) {
+  return markdownLinkDisplayIdentity(
+    target.dataset.sessionHref ? undefined : target.dataset.sessionKey,
+    target.dataset.sessionHref ?? target.getAttribute("href"),
+    target.classList.contains("markdown-github-item"),
+  );
+}
+
+export function markdownLinkDisplayIdentity(
+  sessionKey: string | null | undefined,
+  raw: string | null | undefined,
+  reader = false,
+): { key: string; replaces?: string } | undefined {
+  if (sessionKey) {
+    return { key: `session:${sessionKey}` };
   }
-  const raw = target.dataset.sessionHref ?? target.getAttribute("href");
   const url = raw ? URL.parse(raw, globalThis.location.href) : null;
-  const reader = target.classList.contains("markdown-github-item");
   if (
     !url ||
     url.username ||

@@ -3,9 +3,11 @@ import { ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE } from "../../../packages/markdown-
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
+import type { ChatRowDisplayFacts } from "../lib/chat/row-display-facts.ts";
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
+import { markdownLinkDisplayIdentity } from "./markdown-link-display.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
@@ -13,6 +15,7 @@ import {
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
 import { normalizeMarkdownLineBreaks } from "./markdown-text.ts";
+import type { SessionLinkTitler } from "./session-link-titling.ts";
 
 // Transcript search compares what a reader sees, not the syntax around it:
 // `Title: \`fix\`` must match "title: fix". Parse with the transcript's own
@@ -25,7 +28,10 @@ type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   prepared?: ChatMessageRenderPreparation;
   assistant?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
+  readSessionTitle?: SessionLinkTitler["readTitle"];
+  links?: ChatRowDisplayFacts["links"];
 };
+type ResolvedSessionTitle = { key: string; href: string; title: string | undefined };
 const visibleTexts = new WeakMap<
   object,
   {
@@ -33,28 +39,64 @@ const visibleTexts = new WeakMap<
     document: boolean;
     assistant: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
+    sessionTitles: ResolvedSessionTitle[];
     texts: readonly string[];
   }
 >();
+
+function resolvedSessionTitle(key: string, href: string, options: VisibleTextOptions) {
+  const title = options.readSessionTitle?.(key, href);
+  if (title !== undefined) {
+    return title;
+  }
+  const links = options.links;
+  if (!links) {
+    return undefined;
+  }
+  const identity = markdownLinkDisplayIdentity(href ? undefined : key, href);
+  return identity ? links[identity.key]?.title : undefined;
+}
 
 function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
+  options: VisibleTextOptions,
+  sessionTitles: ResolvedSessionTitle[],
 ): void {
+  let titledLink = false;
   for (const token of tokens) {
+    if (titledLink) {
+      titledLink = token.type !== "link_close";
+      continue;
+    }
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees);
+        collectVisibleText(token.children ?? [], parts, trees, options, sessionTitles);
         break;
       case "text":
       case "skill_reference":
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
-      case "code_inline":
       case "math_inline":
         parts.push(token.content);
         break;
+      case "link_open":
+      case "code_inline": {
+        const href = String(token.attrGet("data-session-href") ?? "");
+        const key = String(token.attrGet("data-session-key") ?? "");
+        const title = href || key ? resolvedSessionTitle(key, href, options) : undefined;
+        if (href || key) {
+          sessionTitles.push({ key, href, title });
+        }
+        if (title) {
+          parts.push(title);
+          titledLink = token.type === "link_open";
+        } else if (token.type === "code_inline") {
+          parts.push(token.content);
+        }
+        break;
+      }
       case "math_block":
         parts.push(token.content, "\n");
         break;
@@ -115,12 +157,16 @@ export function markdownVisibleTexts(
     cached.markdown === markdown &&
     cached.document === document &&
     cached.assistant === assistant &&
-    cached.userSkillCommands === options.userSkillCommands
+    cached.userSkillCommands === options.userSkillCommands &&
+    cached.sessionTitles.every(
+      ({ key, href, title }) => resolvedSessionTitle(key, href, options) === title,
+    )
   ) {
     return cached.texts;
   }
   let raw = markdown;
   let tree: string | undefined;
+  const sessionTitles: ResolvedSessionTitle[] = [];
   // Selected mention offsets belong to the same immutable message as this cache.
   // Recovered document-mode messages use the renderer's full parse path.
   const formatted =
@@ -151,7 +197,7 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees);
+      collectVisibleText(parser.parse(source, environment), parts, trees, options, sessionTitles);
       raw = parts.join("");
       if (trees?.length) {
         for (const [index, text] of trees) {
@@ -173,6 +219,7 @@ export function markdownVisibleTexts(
       document,
       assistant,
       userSkillCommands: options.userSkillCommands,
+      sessionTitles,
       texts,
     });
   }

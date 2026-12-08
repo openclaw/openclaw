@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, expect, it } from "vitest";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
-import { messageRecoveryKey } from "./chat-message-recovery.ts";
+import { messageRecoveryKey, type ChatMessageRecovery } from "./chat-message-recovery.ts";
 import {
   groupsOf,
   messagesOf,
@@ -9,6 +9,7 @@ import {
 } from "./chat-thread-fixtures.test-support.ts";
 import { createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 beforeEach(() => resetChatThreadState());
 const user = chatMessage.bind(null, "user");
@@ -112,6 +113,55 @@ it("finds a sent skill by its current display name without labeling literal refe
   expect(messageGroups(props)).toEqual([]);
   expect(messagesOf(messageGroups({ ...props, skillCommands }))).toEqual([sent]);
   expect(messageGroups(props)).toEqual([]);
+});
+
+it("finds a session link by its displayed title and keeps the original reference searchable", () => {
+  const message = assistant("For the release, see agent:main:design-notes.", 1000, {
+    __openclaw: { id: "reply" },
+  });
+  let title: string | undefined;
+  const readTitle = (key: string) => (key === "agent:main:design-notes" ? title : undefined);
+  const find = (query: string, messageRecovery?: ChatMessageRecovery) =>
+    messagesOf(
+      messageGroups({
+        messages: [message],
+        searchOpen: true,
+        searchQuery: compileTranscriptSearch(query, readTitle),
+        messageRecovery,
+      }),
+    );
+  expect(find("Design notes")).toEqual([]);
+  title = "Design notes";
+  expect(find("For the release, see Design notes")).toEqual([message]);
+  title = "Updated plan";
+  expect(find("Design notes")).toEqual([]);
+  expect(find("Updated plan")).toEqual([message]);
+  expect(find("agent:main:design-notes")).toEqual([message]);
+  const saved: ChatMessageRecovery = {
+    messages: new Map(),
+    revision: 0,
+    displayFacts: {
+      forRow: (id) =>
+        id === "reply"
+          ? {
+              read: () => ({
+                scope: "release-review",
+                facts: {
+                  links: {
+                    "session:agent:main:design-notes": { title: "Saved notes" },
+                  },
+                },
+              }),
+              write: () => {},
+            }
+          : undefined,
+    },
+  };
+  title = "Saved notes";
+  expect(find("Saved notes", saved)).toEqual([message]);
+  expect(find("unrelated", saved)).toEqual([]);
+  title = undefined;
+  expect(find("Saved notes", saved)).toEqual([message]);
 });
 
 it("keeps selected mention labels literal while searching surrounding formatting", () => {
