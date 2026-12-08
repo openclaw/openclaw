@@ -50,7 +50,7 @@ export async function hasOperatorDisabledGateway(env: NodeJS.ProcessEnv): Promis
       import("../daemon/schtasks-layout.js"),
       import("../daemon/schtasks-state-probe.js"),
     ]);
-    const task = probeScheduledTaskState(resolveTaskName(env), GATEWAY_SERVICE_MANAGER_TIMEOUT_MS);
+    const task = probeScheduledTaskState(resolveTaskName(env));
     return task.status === "found" && task.enabled === false;
   }
   if (process.platform !== "darwin") {
