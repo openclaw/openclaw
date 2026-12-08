@@ -418,18 +418,26 @@ export function createKnowledgeService(
               input.operation === "complete"
                 ? await resolveMemoryImportReference(input.file, observe)
                 : undefined;
-            const file =
+            const sourceFile =
               input.operation === "save"
                 ? await resolveMemoryImportReference(input.file, observe)
                 : completedFile;
             let row: Required<CheckedMemorySource> | undefined;
-            if (file && decision) {
-              if (!hasMemorySourceSelection(selection) || (learning && file.path === "DREAMS.md")) {
+            if (sourceFile && decision) {
+              if (
+                !hasMemorySourceSelection(selection) ||
+                (learning && sourceFile.path === "DREAMS.md")
+              ) {
                 throw new Error(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              row = await verifyMemoryImportSource(tool, file, learning?.excerpt, context.signal);
+              row = await verifyMemoryImportSource(
+                tool,
+                sourceFile,
+                learning?.excerpt,
+                context.signal,
+              );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string>(
@@ -438,8 +446,8 @@ export function createKnowledgeService(
               );
               const key = (path: string) =>
                 JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
-              if (file) {
-                const { path, sha256 } = file;
+              if (sourceFile) {
+                const { path, sha256 } = sourceFile;
                 const sourceKey = key(path);
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
