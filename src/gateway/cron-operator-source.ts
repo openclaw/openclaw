@@ -192,7 +192,6 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (!previous) {
     return params.capture;
   }
-  // Process schedule edits authorize what runs; an unchanged exit watch remains a control.
   const processDefinition =
     params.patch.schedule !== undefined &&
     (params.job.schedule.kind === "stream" ||
