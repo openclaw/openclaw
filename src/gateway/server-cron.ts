@@ -607,6 +607,7 @@ export function buildGatewayCronService(params: {
   });
 
   const exitWatcherHandlers = {
+    resolveGatewayContext: scheduledGatewayContextResolver,
     getDefaultAgentId: () => cron.getDefaultAgentId(),
     getJob: (id) => cron.getJob(id),
     getProcessSupervisor,

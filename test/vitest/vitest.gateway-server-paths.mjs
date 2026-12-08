@@ -57,6 +57,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/conversation-turn.test.ts",
   "src/gateway/credential-issuance.http.test.ts",
   "src/gateway/cron-command-source.test.ts",
+  "src/gateway/cron-exit-source.test.ts",
   "src/gateway/cron-stream-sandbox-authority.test.ts",
   "src/gateway/cron-stream-source-authority.test.ts",
   "src/gateway/dashboard-session-title.incognito.test.ts",
