@@ -451,7 +451,7 @@ jobs:
           repository: ${{ env.OPENCLAW_REPOSITORY }}
           ref: ${{ inputs.ref }}
           path: source
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
           persist-credentials: false
           submodules: recursive

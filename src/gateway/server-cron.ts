@@ -18,7 +18,7 @@ import { cronScriptFailureMetadata } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
-import type { CronJob } from "../cron/types.js";
+import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -120,7 +120,13 @@ export function buildGatewayCronService(params: {
 
   const getStoreKey = (): string => cron.getStoreKey();
   const { resolveCronAgent, resolveCronTarget, ...sessionEventDeps } =
-    createGatewayCronTargetResolver(env, cronLogger, scheduledGatewayContextResolver, getStoreKey);
+    createGatewayCronTargetResolver(
+      env,
+      cronLogger,
+      scheduledGatewayContextResolver,
+      getStoreKey,
+      (): readonly CronStoredJob[] | undefined => cron.getLoadedJobs(),
+    );
 
   const defaultAgentId = tryResolveAmbientOwnerAgentId(params.cfg);
   const resolveSessionStorePath = (agentId?: string) =>

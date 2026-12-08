@@ -946,7 +946,9 @@ impl GatewayClient {
             None
         } else if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
             Some(ConfirmedTerminalReply::Silent)
-        } else if receipt["status"] == "error" && receipt["stopReason"] == "rpc" {
+        } else if receipt["status"] == "error"
+            && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+        {
             Some(ConfirmedTerminalReply::Stopped)
         } else {
             None

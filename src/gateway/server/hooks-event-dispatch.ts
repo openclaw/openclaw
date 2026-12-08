@@ -20,7 +20,9 @@ import {
   peekSystemEventEntries,
 } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { captureSessionMutationRouting } from "../session-sharing-routing.js";
 import { HookWakeUnavailableError } from "./hooks-request-handler-response.js";
 
 export type HookEventTarget = {
@@ -83,13 +85,15 @@ export function createHookWakeDispatcher(
   deferHookWake?: DeferredHookWake,
 ) {
   const pendingReceipts = new Map<string, SessionEventReceipt>();
-  return async (
+  const defaultWakes = new KeyedAsyncQueue();
+  const dispatch = async (
     value: { text: string; mode: "now" | "next-heartbeat"; sessionKey?: string },
     agentId: string,
     isHooksConfigCurrent?: () => boolean,
   ) => {
+    const cfg = getRuntimeConfig();
     const target = resolveHookEventTarget({
-      cfg: getRuntimeConfig(),
+      cfg,
       resolvedAgentId: agentId,
       sessionKey: value.sessionKey,
     });
@@ -112,16 +116,29 @@ export function createHookWakeDispatcher(
       );
       assertAcceptanceCurrent();
       if (value.mode === "next-heartbeat") {
-        return await deferHookEvent(deferHookWake, {
+        const defaultMain = !value.sessionKey && !expectedTarget.sessionId;
+        if (defaultMain) {
+          expectedTarget.capturedEmptyDefaultMain = true;
+        }
+        const assertRoute = defaultMain
+          ? captureSessionMutationRouting(cfg, () => changedConfig, [
+              { agentId: target.agentId, sessionKey: target.eventSessionKey },
+            ])
+          : undefined;
+        const result = await deferHookEvent(deferHookWake, {
           text: value.text,
           agentId: target.agentId,
           expectedTarget,
           createIfMissing: true,
-          commitGuard: assertAcceptanceCurrent,
+          commitGuard: () => {
+            assertAcceptanceCurrent();
+            assertRoute?.(getRuntimeConfig());
+          },
         });
+        return configChanged ? null : result;
       }
     } catch (error) {
-      if (error === changedConfig) {
+      if (configChanged) {
         return null;
       }
       throw new HookWakeUnavailableError(formatErrorMessage(error));
@@ -197,5 +214,11 @@ export function createHookWakeDispatcher(
       throw error;
     }
     return { eventOutcome } as const;
+  };
+  return (...args: Parameters<typeof dispatch>) => {
+    const [value, agentId] = args;
+    return value.mode === "next-heartbeat" && !value.sessionKey
+      ? defaultWakes.enqueue(agentId, () => dispatch(...args))
+      : dispatch(...args);
   };
 }

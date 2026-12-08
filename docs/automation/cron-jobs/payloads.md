@@ -193,6 +193,12 @@ or permissions. If you pause the job after that run finishes, resuming the same
 schedule restores the pending check at its original time. Without a next-check
 proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
+For a saved job with authenticated channel-requester provenance, each new
+occurrence applies the linked person's current role and identity scopes. This
+also applies to older scripts and conditions without a Gateway source. An
+explicitly configured command owner keeps its owner grant; ordinary unlinked
+channel jobs keep their existing account-scoped behavior.
+
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
 run does not expire the job's tool access. The job still uses its stored authority
@@ -423,7 +429,7 @@ When the run deadline stops a command, run history retains its captured output a
 
 Script payloads run headlessly in the same code-mode executor as trigger scripts, without starting a conversational agent turn. They are available by default; setting `cron.triggers.enabled: false` disables creation and execution of script payloads together with condition-trigger scripts and stream schedules. Script jobs support only `main` and `isolated` session targets.
 
-Scripts and condition checks with a saved operator requester require `operator.write` to authorize or start arbitrary tools. A script limited to `sessions_list`, `sessions_history`, and `sessions_search` can use `operator.sessions.read` instead; a script with no tools needs no additional tool scope. Each start uses the saved requester's current access. Changing timing or display settings does not authorize new tools. If an existing job is refused, ask a Gateway administrator to grant its requester write access or narrow the job's tools.
+Scripts and condition checks created through an authenticated Gateway connection, including the CLI, retain their requester. They require `operator.write` to authorize or start arbitrary tools. A script limited to `sessions_list`, `sessions_history`, and `sessions_search` can use `operator.sessions.read` instead; a script with no tools needs no additional tool scope. Each start uses the saved requester's current access. Older person-owned jobs without a saved connection use that person's current role. Changing timing or display settings does not authorize new tools. If an existing job is refused, ask a Gateway administrator to grant its requester write access or narrow the job's tools.
 
 OpenClaw refuses a script or condition check when its requester's role or parent chat requires a restricted environment. Use an `agentTurn` automation for work that needs those restrictions. Agent-configured sandboxes remain supported for other scripts.
 
