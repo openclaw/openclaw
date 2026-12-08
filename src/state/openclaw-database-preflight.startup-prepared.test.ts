@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -20,6 +21,7 @@ import {
   closeDatabases,
   execSql,
 } from "./database-preflight-fixtures.test-support.js";
+import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import * as schemaInspection from "./openclaw-agent-schema-inspection-worker.js";
 import { AGENT_SEARCH_CASE_SCHEMA_VERSION, agentReaderFloor } from "./openclaw-schema-versions.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
@@ -148,7 +150,7 @@ it.each([
   },
 );
 
-it("still refuses an unmigrated reserved store without a recovery hold", async () => {
+it("still refuses a synthetic stamped-current unmigrated reserved store without a recovery hold", async () => {
   const fleet = databaseFixture(tempDirs.make("startup-unheld-schema-"));
   const pathname = fleet.agent("openclaw").path;
   closeDatabases();
@@ -168,6 +170,46 @@ it("still refuses an unmigrated reserved store without a recovery hold", async (
       `uses schema version ${AGENT_SEARCH_CASE_SCHEMA_VERSION}`,
     );
   });
+});
+
+it("refuses a physical v47 reserved store without changing its bytes", async () => {
+  const fleet = databaseFixture(tempDirs.make("startup-historical-v47-"));
+  fleet.state();
+  closeDatabases();
+  const pathname = fleet.agentPath("openclaw");
+  fs.mkdirSync(path.dirname(pathname), { recursive: true });
+  execSql(
+    pathname,
+    `${getOpenClawAgentMigrationSchema(AGENT_SEARCH_CASE_SCHEMA_VERSION)}
+     PRAGMA user_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION};
+     INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
+     VALUES ('primary', 'agent', ${AGENT_SEARCH_CASE_SCHEMA_VERSION}, 'openclaw', 1, 1);`,
+  );
+  {
+    using historical = new (requireNodeSqlite().DatabaseSync)(pathname, { readOnly: true });
+    expect(historical.prepare("PRAGMA user_version").get()).toEqual({ user_version: 47 });
+    expect(historical.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
+      schema_version: 47,
+    });
+    expect(
+      historical
+        .prepare("SELECT name FROM pragma_table_info('schema_meta') WHERE name = 'min_reader'")
+        .get(),
+    ).toBeUndefined();
+    expect(
+      historical
+        .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_recipient_authority'")
+        .get(),
+    ).toBeUndefined();
+  }
+  const hash = () => createHash("sha256").update(fs.readFileSync(pathname)).digest("hex");
+  const before = hash();
+  await withImmediateAdmission(async () => {
+    await expect(fleet.ready(agentConfig(["main"], "main"))).rejects.toThrow(
+      `uses schema version ${AGENT_SEARCH_CASE_SCHEMA_VERSION}`,
+    );
+  });
+  expect(hash()).toBe(before);
 });
 
 it("skips an unowned non-reserved database across startup passes while keeping Doctor strict", async () => {

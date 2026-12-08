@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
+import { getOpenClawAgentMigrationSchema } from "../../state/openclaw-agent-schema-history.js";
 import {
   AGENT_SEARCH_CASE_SCHEMA_VERSION,
   agentReaderFloor,
@@ -230,7 +232,7 @@ it("startup refuses unresolved ACP ownership even without a discovered agent sto
 });
 
 it.each(["retained-by-deletion", "unconfigured", "configured"] as const)(
-  "startup scopes old-schema ACP stores: %s",
+  "startup scopes synthetic stamped-current old-schema ACP stores: %s",
   async (disposition) => {
     await withAcpState(
       ["main", "retired"],
@@ -283,6 +285,53 @@ it.each(["retained-by-deletion", "unconfigured", "configured"] as const)(
     );
   },
 );
+
+it("startup refuses a physical v47 ACP store without changing its bytes", async () => {
+  await withAcpState(["main", "retired"], async ({ env, startup, handoff, seed }) => {
+    seed("agent:main:main");
+    const sessionKey = "agent:retired:acp:legacy";
+    const entry = sessionEntry(sessionKey);
+    seedMeta(env, sessionKey, entry.lifecycleRevision, acpMeta("retired"));
+    const pathname = resolveOpenClawAgentSqlitePath({ agentId: "retired", env });
+    fs.mkdirSync(path.dirname(pathname), { recursive: true });
+    const database = openNodeSqliteDatabase(pathname);
+    database.exec(getOpenClawAgentMigrationSchema(AGENT_SEARCH_CASE_SCHEMA_VERSION));
+    database.exec(`PRAGMA user_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION}`);
+    database
+      .prepare(
+        `INSERT INTO schema_meta
+          (meta_key, role, schema_version, agent_id, created_at, updated_at)
+         VALUES ('primary', 'agent', ?, 'retired', 1, 1)`,
+      )
+      .run(AGENT_SEARCH_CASE_SCHEMA_VERSION);
+    database
+      .prepare(
+        `INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+         VALUES (?, ?, ?, 100)`,
+      )
+      .run(sessionKey, entry.sessionId, JSON.stringify(entry));
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 47 });
+    expect(database.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
+      schema_version: 47,
+    });
+    expect(
+      database
+        .prepare("SELECT name FROM pragma_table_info('schema_meta') WHERE name = 'min_reader'")
+        .get(),
+    ).toBeUndefined();
+    expect(
+      database
+        .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_recipient_authority'")
+        .get(),
+    ).toBeUndefined();
+    database.close();
+    const hash = () => createHash("sha256").update(fs.readFileSync(pathname)).digest("hex");
+    const before = hash();
+    await expect(startup()).rejects.toMatchObject({ code: "gateway.maintenance_required" });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(hash()).toBe(before);
+  });
+});
 
 it("startup requires offline ACP repair before handing restored stores to runtime", async () => {
   await withAcpState(["main", "ops"], async ({ env, cfg, startup, handoff }) => {
