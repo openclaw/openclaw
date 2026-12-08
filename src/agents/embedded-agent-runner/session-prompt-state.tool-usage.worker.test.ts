@@ -35,7 +35,7 @@ it("imports stored transcript calls into both real listings and freezes bytes wh
       const laterId = `openclaw:core:${later}`;
       const options = { agentId: "main", env, now };
       const tools = [
-        ...Array.from({ length: 100 }, (_, index) => `fixture_${String(index).padStart(3, "0")}`),
+        ...Array.from({ length: 400 }, (_, index) => `fixture_${String(index).padStart(3, "0")}`),
         hot,
         later,
       ].map((name) =>

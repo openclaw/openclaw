@@ -422,6 +422,8 @@ it("keeps core signatures visible when the catalog overflows", () => {
   const index = description.slice(description.indexOf("Enabled async tool globals"));
   expect(index).toMatch(/Other globals [^\n]*\bextra_0_x+\b/);
   expect(index).not.toMatch(/^- extra_/m);
+  expect(index).toContain("additional tools omitted");
+  expect(index.length).toBeLessThanOrEqual(8_000);
   const lines = index.split("\n");
   const shell = lines.find((line) => line.startsWith("- exec "));
   expect(shell).toContain("command: string");

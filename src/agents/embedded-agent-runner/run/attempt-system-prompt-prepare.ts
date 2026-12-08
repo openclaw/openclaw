@@ -189,6 +189,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             sessionKey: params.setup.sandboxSessionKey,
           },
           params.toolSearchCatalogRef?.current?.entries ?? [],
+          params.getUsageRanking?.(),
         )
       : params.toolSearchDirectoryEnabled && params.toolSearchCatalogRef?.current?.entries.length
         ? buildToolSchemaDirectoryPrompt(

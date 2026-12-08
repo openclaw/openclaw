@@ -260,6 +260,7 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
               ? buildCodeModeCatalogPrompt(
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
                   catalog.ref.current?.entries ?? [],
+                  params.catalogPrompt.usageRanking,
                 )
               : buildToolSchemaDirectoryPrompt(
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
