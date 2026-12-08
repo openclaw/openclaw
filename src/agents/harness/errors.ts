@@ -57,7 +57,6 @@ export class AgentHarnessSessionCleanupError extends Error {
   }
 }
 
-/** A model-independent harness preflight failed before an attempt could start. */
 export class AgentHarnessPreflightError extends Error {
   /** Stable machine-readable reason when the owner provides one. */
   readonly code?: string;
@@ -79,6 +78,8 @@ export class AgentHarnessPreflightError extends Error {
     this.desktopMessage = options?.desktopMessage;
   }
 }
+
+export class AgentHarnessToolPolicyError extends AgentHarnessPreflightError {}
 
 /** A native session registration attempted to bypass the host's turn admission. */
 export class SessionControllerAdmissionRequiredError extends AgentHarnessPreflightError {

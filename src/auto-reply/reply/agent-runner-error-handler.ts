@@ -11,9 +11,17 @@ import { isLikelyContextOverflowError } from "../../agents/failover/context-over
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
-import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import {
+  AgentHarnessToolPolicyError,
+  isAgentHarnessPreflightError,
+} from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
-import { resolveReplyCompletion, resolveReplyExpectation } from "../../agents/reply-completion.js";
+import {
+  createMissingReplyNotice,
+  MISSING_REPLY_NOTICE_TEXT,
+  resolveReplyCompletion,
+  resolveReplyExpectation,
+} from "../../agents/reply-completion.js";
 import { isChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -258,6 +266,13 @@ export async function handleAgentExecutionError(params: {
   // The exhausted preflight is deliberate, even if its diagnostic cause looks
   // like HTTP/overload. Settle delivery and normal diagnostic policy without replay.
   if (isAgentHarnessPreflightError(err)) {
+    if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
+      const failure = await settleFailure({
+        text: MISSING_REPLY_NOTICE_TEXT,
+        summaryAsTitle: true,
+      });
+      return { ...failure, payload: markAgentRunFailureReplyPayload(createMissingReplyNotice()) };
+    }
     return await settleFailure(
       buildExternalRunFailureReply(
         { message, error: err },
