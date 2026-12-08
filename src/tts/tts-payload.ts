@@ -1,3 +1,4 @@
+import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   getReplyPayloadMetadata,
   markReplyPayloadAsTtsSupplement,
@@ -68,13 +69,54 @@ export async function listSpeechVoices(params: {
     config,
     provider: resolvedProvider,
   });
+  const providerConfig = getResolvedSpeechProviderConfig(config, resolvedProvider.id, cfg);
+  const apiKey = await resolveSpeechListingApiKey({
+    provider: resolvedProvider.id,
+    cfg,
+    explicitApiKey: params.apiKey,
+    providerConfig,
+  });
   return await resolvedProvider.listVoices({
     cfg,
-    providerConfig: getResolvedSpeechProviderConfig(config, resolvedProvider.id, cfg),
-    apiKey: params.apiKey,
+    providerConfig,
+    apiKey,
     baseUrl: params.baseUrl,
     timeoutMs,
   });
+}
+
+// Saved-credential parity for every listing surface (#215365 fixed the CLI;
+// this covers the host path chat commands use): an explicit request key wins,
+// then the provider's own (alias-resolved) configured key — the provider
+// reads it from providerConfig — and only when neither exists does the
+// credential store supply the key. Passing a stored key over a configured
+// one would silently switch accounts, since providers resolve req.apiKey
+// before config.apiKey.
+async function resolveSpeechListingApiKey(params: {
+  provider: string;
+  cfg?: OpenClawConfig;
+  explicitApiKey?: string;
+  providerConfig?: unknown;
+}): Promise<string | undefined> {
+  if (typeof params.explicitApiKey === "string" && params.explicitApiKey.trim()) {
+    return params.explicitApiKey;
+  }
+  const configuredApiKey = isObjectRecord(params.providerConfig)
+    ? params.providerConfig.apiKey
+    : undefined;
+  if (typeof configuredApiKey === "string" && configuredApiKey.trim()) {
+    return undefined;
+  }
+  try {
+    const { resolveApiKeyForProviderCore } = await import("../agents/model-auth.js");
+    const auth = await resolveApiKeyForProviderCore({
+      provider: params.provider,
+      cfg: params.cfg,
+    });
+    return typeof auth.apiKey === "string" && auth.apiKey.trim() ? auth.apiKey : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function hasLegacyFinalMediaDirective(text: string): boolean {
