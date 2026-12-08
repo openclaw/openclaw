@@ -23,7 +23,6 @@ import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-r
 import { applyTemplate } from "../auto-reply/templating.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.js";
-import type { SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -58,6 +57,8 @@ import {
 import {
   assertMediaExecutionCurrent,
   executeProviderRequest,
+  resolveAudioModelBearerEntry,
+  type ResolveModelBearerToken,
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
   type MediaExecutionContext,
@@ -166,7 +167,7 @@ export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "
   modelOverride?: ProviderModelRef;
   timeoutMs?: number;
   resolveModelRequest?: ResolveImageModelRequest;
-  resolveModelBearerToken?: (token: SecretInput, index: number) => Promise<SecretInput>;
+  resolveModelBearerToken?: ResolveModelBearerToken;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -333,28 +334,12 @@ export async function runProviderEntry(params: {
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
     // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
-    const { configuredModelIndex } = params;
-    const entryRequestAuth = entry.request?.auth;
-    const resolveToken = params.request?.resolveModelBearerToken;
-    const transport = resolveProviderRequestContext({
-      ...params,
-      entry:
-        entryRequestAuth?.mode === "authorization-bearer" &&
-        resolveToken &&
-        configuredModelIndex !== undefined
-          ? {
-              ...entry,
-              request: {
-                ...entry.request,
-                auth: {
-                  ...entryRequestAuth,
-                  token: await resolveToken(entryRequestAuth.token, configuredModelIndex),
-                },
-              },
-            }
-          : entry,
-      providerId,
-    });
+    const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
+      entry,
+      params.configuredModelIndex,
+      params.request?.resolveModelBearerToken,
+    );
+    const transport = resolveProviderRequestContext({ ...params, entry: requestEntry, providerId });
     const providerQuery = resolveProviderQuery({
       ...params,
       providerId,
@@ -409,6 +394,7 @@ export async function runProviderEntry(params: {
       );
       const auth = await resolveProviderExecutionAuth({
         ...params,
+        entry: authEntry,
         providerId,
         provider,
       });
