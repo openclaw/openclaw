@@ -728,6 +728,8 @@ async function createGatewaySessionInScope(
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
+          recordFullAccessConsent:
+            params.recordFullAccessConsent === true && params.permissionMode === "full",
           preparedSessionRoot: sessionRoot,
           preparedAgentRuntime: catalogAgentRuntime,
           patch: buildSessionCreateSettingsPatch(
