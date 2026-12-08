@@ -262,10 +262,9 @@ export class ToolSearchRuntime {
     const terms = tokenizeQuery(query);
     const hits = scoreLexical(index.text, terms);
     const nameScores = new Map(
-      scoreLexical(index.names, terms).map((hit) => [
-        hit.value,
-        hit.score * Math.max(1, hit.literalMatches),
-      ]),
+      scoreLexical(index.names, terms)
+        .filter((hit) => hit.literalMatches > 1)
+        .map((hit) => [hit.value, hit.score * hit.literalMatches]),
     );
     for (const hit of hits) {
       hit.score += nameScores.get(hit.value) ?? 0;

@@ -374,6 +374,22 @@ it.each(["openclaw", "mcp"] as const)(
   },
 );
 
+it("keeps task descriptions ahead of incidental single-term name matches", async () => {
+  const search = catalogRuntime([
+    {
+      name: "chat_history",
+      description:
+        "Read messages from a previous chat. Includes authors, timestamps, attached images, " +
+        "delivery details, continuation cursors, archived threads, and links to the original " +
+        "conversation. Supports bounded excerpts rather than returning an entire transcript.",
+    },
+    { name: "message", description: "Read a message from a chat." },
+  ]);
+  expect(await names(search, "read messages from a previous chat", { limit: 1 })).toEqual([
+    "chat_history",
+  ]);
+});
+
 it.each([
   ["cookies", "cooki"],
   ["policies", "policy"],
