@@ -54,7 +54,7 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
       expect(state.chatMessage).toBe("Unsent draft");
     }
     if (action === "unavailable") {
-      expect(state.chatError).toBeTruthy();
+      expect(state.chatError).toMatch(/full prompt.*draft.*ArrowUp/u);
     }
   },
 );

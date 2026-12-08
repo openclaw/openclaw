@@ -102,7 +102,7 @@ it("rebinds the native composer when its pane presentation changes", () => {
   expect(owner.composerDraft.read().draft).toBe("Describe this shell.");
 });
 
-it("updates edits and history from the draft owner without remounting the input", () => {
+it("updates edits and history from the draft owner without remounting the input", async () => {
   const { owner, state, view } = mountOwnedComposer();
   const textarea = view.textarea();
   inputEvent(textarea, "An ordinary edit", { inputType: "insertText" });
@@ -113,7 +113,7 @@ it("updates edits and history from the draft owner without remounting the input"
   flush();
   expect(textarea.value).toBe("@Alex restored");
   state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Earlier input", ts: 1 }];
-  state.handleChatInputHistoryKey({
+  await state.handleChatInputHistoryKey({
     key: "ArrowUp",
     selectionStart: 0,
     selectionEnd: 0,
