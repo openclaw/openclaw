@@ -1,5 +1,7 @@
+import { createServer } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { slackPlugin } from "../../extensions/slack/src/channel.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
@@ -585,6 +587,24 @@ describe("independent session creation tool", () => {
         const runId = "scope-parent-run";
         const messageId = "171.222";
         const title = "2026-12-08, Atomic opener #1, continue";
+        const requests: Array<{ path: string; body: URLSearchParams }> = [];
+        const server = createServer((request, response) => {
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk: Buffer) => chunks.push(chunk));
+          request.on("end", () => {
+            const body = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+            requests.push({ path: request.url ?? "", body });
+            const ts = requests.length === 1 ? messageId : "171.223";
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: true, channel: "C123", ts }));
+          });
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          throw new Error("isolated Slack transport did not bind a TCP port");
+        }
+        vi.stubEnv("SLACK_API_URL", `http://127.0.0.1:${address.port}/api/`);
         const token = mintMessageActionTurnCapability({
           agentId: "main",
           runId,
@@ -601,31 +621,17 @@ describe("independent session creation tool", () => {
             sessionId: "scope-parent-session",
           });
           expect(authorization).toBeDefined();
-          const sendText = vi
-            .fn()
-            .mockResolvedValueOnce({ channel: "discord", messageId })
-            .mockResolvedValueOnce({ channel: "discord", messageId: "reply-1" });
-          const plugin: ChannelPlugin = {
-            ...createOutboundTestPlugin({
-              id: "discord",
-              capabilities: { chatTypes: ["channel"] },
-              messaging: { targetResolver: { looksLikeId: () => true } },
-              outbound: { deliveryMode: "direct", sendText },
-            }),
-            config: {
-              listAccountIds: () => ["default"],
-              resolveAccount: () => ({ enabled: true }),
-              isConfigured: () => true,
-            },
-          };
           setActivePluginRegistry(
-            createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+            createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
           );
           const sendOpening = (params: Record<string, unknown>) =>
             runMessageAction({
-              cfg,
+              cfg: {
+                ...cfg,
+                channels: { slack: { botToken: "xoxb-isolated-proof" } },
+              },
               action: "send",
-              params: { channel: "discord", target: "channel-person", ...params },
+              params: { channel: "slack", target: "channel:C123", ...params },
               agentId: "main",
               runId,
               sessionId: "scope-parent-session",
@@ -636,6 +642,15 @@ describe("independent session creation tool", () => {
             });
           await sendOpening({ message: title, topLevel: true });
           await sendOpening({ message: "First reply", threadId: messageId });
+          expect(requests).toHaveLength(2);
+          expect(requests.map((request) => request.path)).toEqual([
+            "/api/chat.postMessage",
+            "/api/chat.postMessage",
+          ]);
+          expect(requests[0]?.body.get("channel")).toBe("C123");
+          expect(requests[0]?.body.get("text")).toContain("Atomic opener #1");
+          expect(requests[0]?.body.get("thread_ts")).toBeNull();
+          expect(requests[1]?.body.get("thread_ts")).toBe(messageId);
           const opening = resolveSessionOpeningReceipt({
             token,
             agentId: "main",
@@ -681,6 +696,10 @@ describe("independent session creation tool", () => {
         } finally {
           restoreActivePluginRegistrySnapshot(registrySnapshot);
           revokeMessageActionTurnCapability(token);
+          vi.unstubAllEnvs();
+          await new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          );
         }
       },
       "channel",
