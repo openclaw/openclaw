@@ -18,6 +18,7 @@ import {
   resolveManagedGitHubProfileRoot,
 } from "../agents/github-tool-identity.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import {
   createOAuthRefreshError,
@@ -46,6 +47,10 @@ import {
   type UserGitHubConnected,
   type UserGitHubDevice,
 } from "../state/user-github-connections.js";
+import {
+  isUserGitHubOAuthConnection,
+  type UserGitHubOAuthConnected,
+} from "../state/user-github-connections.types.js";
 import { assertGitHubCliAvailable } from "./github-cli-preflight.js";
 import { pollGitHubDeviceFlow, startGitHubDeviceFlow } from "./github-oauth-device-flow.js";
 import {
@@ -75,12 +80,13 @@ const withProfileLease = <T>(
     run,
   );
 
-function needsRefresh(selection: UserGitHubConnected): boolean {
+function needsRefresh(selection: UserGitHubConnected): selection is UserGitHubOAuthConnected {
   return (
-    Boolean(selection.refresh?.tokens) ||
-    (selection.refreshFailure !== "expired" &&
-      selection.refreshExpiresAtMs > Date.now() &&
-      (Boolean(selection.refresh) || selection.accessExpiresAtMs <= Date.now() + 600000))
+    isUserGitHubOAuthConnection(selection) &&
+    (Boolean(selection.refresh?.tokens) ||
+      (selection.refreshFailure !== "expired" &&
+        selection.refreshExpiresAtMs > Date.now() &&
+        (Boolean(selection.refresh) || selection.accessExpiresAtMs <= Date.now() + 600000)))
   );
 }
 
@@ -316,6 +322,7 @@ export function createPersonalGitHubOAuthLifecycle() {
       const selection = prepared.read()?.selection;
       if (
         selection?.kind !== "connected" ||
+        !isUserGitHubOAuthConnection(selection) ||
         selection.profileId !== id ||
         selection.refresh?.operationId !== operationId ||
         !selection.refresh.tokens
@@ -421,6 +428,7 @@ export function createPersonalGitHubOAuthLifecycle() {
                 const selected = prepared.read()?.selection;
                 if (
                   selected?.kind !== "connected" ||
+                  !isUserGitHubOAuthConnection(selected) ||
                   selected.profileId !== id ||
                   selected.refresh?.operationId !== operationId
                 ) {
@@ -550,6 +558,43 @@ export function createPersonalGitHubOAuthLifecycle() {
   return {
     status: resolvePersonalGitHubStatus,
     revalidateStatus: revalidatePersonalGitHubStatus,
+    /** Verify and install a supplied credential without changing the person's profile or preference. */
+    async configureToken(action: PersonalGitHubAction, token: string) {
+      registerSecretValueForRedaction(token);
+      guard(action);
+      await assertGitHubCliAvailable();
+      const prepared = await prepareUserGitHubConnection(action.owner);
+      const generation = prepared.read()?.generation ?? null;
+      const id = createManagedGitHubProfileId();
+      await withProfileLease(id, async (lease) => {
+        // Keep the old selection usable until verification and materialization succeed.
+        const assertCurrent = () => {
+          lease.assertCurrent();
+          guard(action);
+          prepared.read();
+        };
+        await installManagedGitHubProfile({
+          profileDir: profileDir(id),
+          token,
+          assertCurrent,
+          prepareEffect: () => lease.assertOwned(),
+          commitConfig: async (account) => {
+            await mutateUserGitHubConnection(
+              action.owner,
+              {
+                kind: "connectToken",
+                generation,
+                profileId: id,
+                accountId: account.accountId,
+                login: account.login,
+              },
+              assertCurrent,
+            );
+          },
+        });
+      });
+      return personalGitHubStatusAsync(action);
+    },
     async startAuthorization(
       action: PersonalGitHubAction,
     ): Promise<UsersGitHubAuthorizeStartResult> {

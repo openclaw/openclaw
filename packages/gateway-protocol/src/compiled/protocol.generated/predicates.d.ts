@@ -617,6 +617,11 @@ export function isUsersGitHubDisconnectParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").UsersGitHubDisconnectParamsSchema
 >;
+export function isUsersGitHubConfigureTokenParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").UsersGitHubConfigureTokenParamsSchema
+>;
 export function isUsersSelfResult(
   value: unknown,
 ): value is import("typebox").Static<

@@ -432,6 +432,9 @@ export const UsersGitHubAuthorizeCancelParamsSchema = closedObject({
 });
 export const UsersGitHubAuthorizeCancelResultSchema = closedObject({ cancelled: Type.Boolean() });
 export const UsersGitHubDisconnectParamsSchema = closedObject({});
+export const UsersGitHubConfigureTokenParamsSchema = closedObject({
+  token: Type.String({ minLength: 1, maxLength: 2048, pattern: "^[^\\r\\n]+$" }),
+});
 export const UsersGitHubDisconnectResultSchema = closedObject({ disconnected: Type.Literal(true) });
 export const PersonalGitHubStatusSchema = closedObject({
   stale: Type.Optional(Type.Boolean()),

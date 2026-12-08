@@ -79,9 +79,6 @@ it("lets an identified reader connect, reconnect and disconnect only their own O
   });
   await identity.verify();
   expectState(identity, { system, personal: disconnected, scope: "personal" });
-  identity.showPatFallback();
-  identity.setDraft("token", "not-a-personal-PAT");
-  await identity.configure();
   await identity.inherit();
   flush();
   expectState(identity, { patVisible: false, draft: { token: "", name: "", email: "" } });
@@ -99,6 +96,31 @@ it("lets an identified reader connect, reconnect and disconnect only their own O
   const poll = ["users.github.authorize.poll", { requestId: code.requestId }, expect.anything()];
   const calls = [read, start, poll, start, poll, ["users.github.disconnect", {}], read];
   expect(request.mock.calls).toEqual(calls);
+  expect(runExternalMutation).not.toHaveBeenCalled();
+});
+
+it("connects a personal supplied token without touching shared credentials", async () => {
+  const { identity, request, runExternalMutation } = setup({
+    "users.github.configureToken": () => connected,
+  });
+  identity.showPatFallback();
+  identity.setDraft("token", "synthetic-personal-token");
+  identity.setDraft("email", "not-an-author-override@example.test");
+  flush();
+  expectState(identity, {
+    patVisible: true,
+    draft: { token: "synthetic-personal-token", name: "", email: "" },
+  });
+  await identity.configure();
+  flush();
+  expect(request.mock.calls).toEqual([
+    ["users.github.configureToken", { token: "synthetic-personal-token" }],
+  ]);
+  expectState(identity, {
+    personal: connected,
+    patVisible: false,
+    draft: { token: "", name: "", email: "" },
+  });
   expect(runExternalMutation).not.toHaveBeenCalled();
 });
 
