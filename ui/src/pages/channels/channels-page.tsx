@@ -314,6 +314,7 @@ export function ChannelsPage() {
     channelId: string,
     onSaved?: () => void,
     retry = true,
+    savedSecrets: string[] = [],
   ): Promise<boolean> {
     const pendingEdits = channelCapability.state.configEdits[channelId];
     if (!pendingEdits) {
@@ -330,7 +331,6 @@ export function ChannelsPage() {
     interruptedSave = null;
     setSaveFeedback(null);
     setSavingChannel(channelId);
-    const savedSecrets: string[] = [];
     try {
       const effective = applyChannelConfigEdits(
         resolveChannelConfigValue(config.configForm ?? {}, channelId),
@@ -420,7 +420,7 @@ export function ChannelsPage() {
       // The file moved on before this page heard of it. Re-read it; Save goes ahead only if
       // none of the edited fields changed.
       await context.runtimeConfig.discardDraft({ reloadOnly: true });
-      return saveChannelConfig(channelId, onSaved, false);
+      return saveChannelConfig(channelId, onSaved, false, savedSecrets);
     }
     if (sent && config.lastError) {
       setSaveFeedback({ channelId, kind: "error", message: config.lastError, savedSecrets });

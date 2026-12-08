@@ -33,6 +33,9 @@ export function CredentialField(props: {
   compact?: boolean;
   secretNames?: readonly string[];
   disabled?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
+  required?: boolean;
   readonly?: boolean;
   readonlyReferenceName?: string;
   placeholder?: string;
@@ -118,6 +121,9 @@ export function CredentialField(props: {
               type={revealed() ? "text" : "password"}
               {...secretProps}
               aria-label={props.label}
+              aria-invalid={props.invalid ? "true" : undefined}
+              aria-describedby={props.describedBy}
+              required={props.required}
               placeholder={props.placeholder}
               readonly={props.readonly}
               disabled={props.disabled}
@@ -140,6 +146,8 @@ export function CredentialField(props: {
             <output
               class="input settings-input credential-field__reference"
               aria-label={props.label}
+              aria-invalid={props.invalid ? "true" : undefined}
+              aria-describedby={props.describedBy}
             >
               <code>{ref()}</code>
             </output>

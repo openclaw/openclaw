@@ -90,6 +90,35 @@ describe("ModelSetupPage first-run activation ownership", () => {
     }
   });
 
+  it("does not start setup after disposal while a new secret is being saved", async () => {
+    const { context, client, request } = createFirstRunContext();
+    const stored = createDeferred<unknown>();
+    mockRequests(request, {
+      "secrets.store.set": () => stored.promise,
+      "openclaw.setup.activate.start": () => activated("provider/verified"),
+    });
+    const { page } = await mountDetection(context, client, {
+      manualProviders: [{ id: "provider-key", label: "Provider key", secretNames: ["API_KEY"] }],
+    });
+    page.discoveryOpen = true;
+    await page.updateComplete;
+    await selectManualProvider(page, "provider-key");
+    setInput(page, 'input[type="password"]', "synthetic-key");
+    await page.updateComplete;
+    page.querySelector<HTMLInputElement>(".credential-field__opt-in input")!.click();
+    await page.updateComplete;
+    pageButton(page, ".model-setup__manual .btn.primary")!.click();
+    await waitForFast(() => expect(callsFor(request, "secrets.store.set")).toHaveLength(1));
+    unmountModelSetupPage(page);
+    stored.resolve({ ok: true });
+    await waitForFast(() =>
+      expect(request.mock.settledResults.every((entry) => entry.type !== "incomplete")).toBe(true),
+    );
+    await page.updateComplete;
+    expect(callsFor(request, "openclaw.setup.activate.start")).toHaveLength(0);
+    expect(context.navigate).not.toHaveBeenCalled();
+  });
+
   it.each(["manual key", "provider sign-in"])(
     "requires an explicit current-model choice after losing a %s activation reply",
     async (entry) => {

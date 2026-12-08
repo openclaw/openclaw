@@ -383,13 +383,21 @@ export function createModelSetup(
     pendingPrepareOption = null;
     state.wizardMode = "activate";
     await runWizardMutation(async () => {
+      const generation = wizardMutationGeneration;
       if (credential !== undefined) {
         await prepareCredentialDraft(client, credential, (reference) => {
-          if (context.gateway.snapshot.client === client && state.manualApiKey === credential) {
+          if (
+            generation === wizardMutationGeneration &&
+            context.gateway.snapshot.client === client &&
+            state.manualApiKey === credential
+          ) {
             state.manualApiKey = reference;
             state.manualSecretNotice = t("secretsStore.credential.created", { name: reference.id });
           }
         });
+      }
+      if (generation !== wizardMutationGeneration) {
+        return null;
       }
       if (
         context.gateway.snapshot.client !== client ||

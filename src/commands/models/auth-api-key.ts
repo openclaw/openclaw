@@ -260,7 +260,8 @@ export async function saveModelProviderApiKey(params: {
     undefined,
     params.assertCurrent,
     attachRuntimeConfigWriteApplication({ assertCurrent: params.assertCurrent }, application),
-  ).catch((error: unknown) => {
+  ).catch(async (error: unknown) => {
+    await reportBillingRouteChanges?.();
     throw new Error(
       "API key saved, but provider settings could not be applied: " +
         (error instanceof Error ? error.message : String(error)) +

@@ -328,17 +328,14 @@ suite.define(() => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
-        let rejectPatch = true;
+        const patchFailures = [
+          "config changed since last load",
+          "Synthetic settings-write interruption",
+        ];
         const writes = await interceptGateway(
           page,
           ["config.patch", "secrets.store.set"],
-          (method) => {
-            if (method === "config.patch" && rejectPatch) {
-              rejectPatch = false;
-              return "Synthetic settings-write interruption";
-            }
-            return undefined;
-          },
+          (method) => (method === "config.patch" ? patchFailures.shift() : undefined),
         );
         await page.goto(await fixture.open("settings/channels"));
         await waitForControlUiGatewayReady(page);
@@ -380,10 +377,10 @@ suite.define(() => {
 
             await page.locator('button[form="channel-config-sms"][type="submit"]').click();
             const feedback = page.locator(".channels-detail__feedback");
+            await feedback.getByText(/Synthetic settings-write interruption/).waitFor();
             await feedback
               .getByText(/Saved TWILIO_AUTH_TOKEN in this Gateway’s shared Secrets/)
               .waitFor();
-            await feedback.getByText(/Synthetic settings-write interruption/).waitFor();
             const rejected = JSON.parse(await readFile(fixture.instance.configPath, "utf8"));
             expect(rejected.channels.sms.accounts?.["proof-first"]).toBeUndefined();
           } else {

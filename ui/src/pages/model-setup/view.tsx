@@ -249,6 +249,9 @@ function Manual(props: ModelSetupViewProps & { detected: SystemAgentSetupDetectR
             <CredentialField
               value={props.manualApiKey}
               label={t("modelSetup.manual.accessValue")}
+              required
+              invalid={Boolean(props.manualError)}
+              describedBy={`model-discovery-manual-help${props.manualError ? " model-discovery-manual-error" : ""}`}
               inputRef={(element) => {
                 input = element;
               }}

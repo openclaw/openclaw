@@ -7,6 +7,7 @@ import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted
 import { upsertAuthProfileWithLockOrThrow } from "../agents/auth-profiles/profiles.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import { saveModelProviderApiKey } from "../commands/models/auth-api-key.js";
+import * as configWriter from "../commands/models/shared.js";
 import { updateAgentConfigEntry } from "../gateway/server-methods/agents-config-mutations.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -151,9 +152,13 @@ const keyFirstRouteWarnings = [
   expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${keyFirstRoute}`),
 ];
 
-it.each([false, true])(
-  "warns when saving a key activates an existing key-first order (profile declared: %s)",
-  async (declared) => {
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "warns when saving a key activates an existing key-first order (profile declared: %s, config failure: %s)",
+  async (declared, configFailure) => {
     const order = ["plan:manual", "plan:account"];
     writeConfig({
       plugins: { allow: [] },
@@ -178,6 +183,20 @@ it.each([false, true])(
         agentDir: path.join(stateDir, "agents", "main", "agent"),
       });
 
+    if (configFailure) {
+      const writer = vi
+        .spyOn(configWriter, "updateConfig")
+        .mockRejectedValueOnce(new Error("write failed"));
+      try {
+        await expect(saveKey()).rejects.toThrow(
+          "API key saved, but provider settings could not be applied",
+        );
+        expect(billingWarnings()).toEqual(keyFirstRouteWarnings);
+      } finally {
+        writer.mockRestore();
+      }
+      return;
+    }
     const saved = await saveKey();
     expect(billingWarnings()).toEqual([]);
     expect(await saved.reportBillingRouteChanges?.()).toEqual(keyFirstRouteWarnings);
