@@ -388,9 +388,9 @@ it("forwards stop sequences to Google generation config", () => {
   expect(params.config?.stopSequences).toEqual(["STOP"]);
 });
 
-it("strips internal attempt and cache boundary markers from systemInstruction", () => {
+it("strips the internal cache boundary marker from systemInstruction", () => {
   const params = buildParams(model, {
-    systemPrompt: `<!-- openclaw:attempt:STABLE -->\nStable\n<!-- /openclaw:attempt:STABLE -->${SYSTEM_PROMPT_CACHE_BOUNDARY}<!-- openclaw:attempt:DYNAMIC -->\nDynamic\n<!-- /openclaw:attempt:DYNAMIC -->`,
+    systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic`,
     messages: [user("hello")],
   });
   expect(params.config?.systemInstruction).toBe("Stable\nDynamic");
