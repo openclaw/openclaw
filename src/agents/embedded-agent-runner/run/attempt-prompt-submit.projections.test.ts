@@ -232,6 +232,13 @@ describe("durable model prompt projection at provider dispatch", () => {
             expect(session.getLastAssistantText()).toBe("done");
             const expected = "before\n\nlistener after extension text\n\nafter";
             expect(requests).toHaveLength(1);
+            const firstInput = buildOpenAIResponsesParams(
+              testModel,
+              { messages: expectDefined(requests[0], "first model request") },
+              undefined,
+            ).input;
+            expect(JSON.stringify(firstInput[0])).toContain("Synthetic runtime");
+            expect(JSON.stringify(firstInput.at(-1))).toContain("listener after extension text");
             expect(JSON.stringify(requests[0])).toContain(expected.replaceAll("\n", "\\n"));
             expect(readModelPromptProjection(recorder.getPersistedMessage?.())).toBe(expected);
             const entries = manager.getEntries();
@@ -253,6 +260,19 @@ describe("durable model prompt projection at provider dispatch", () => {
             session.dispose();
             const reopened = await SessionManager.openAsync(target, state.workspaceDir);
             expect(reopened.getEntries()).toEqual(entries);
+            const replay = await createTestSession({ sessionManager: reopened });
+            normalizeSession(replay.session, () => ({
+              sessionVersion: reopened.getHeader()?.version,
+              timezone: "UTC",
+            }));
+            const replayed = await replay.session.agent.convertToLlm(replay.session.messages);
+            const replayInput = buildOpenAIResponsesParams(
+              testModel,
+              { messages: replayed },
+              undefined,
+            ).input;
+            expect(replayInput.slice(0, firstInput.length)).toEqual(firstInput);
+            replay.session.dispose();
           },
         );
       } finally {

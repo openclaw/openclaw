@@ -26,6 +26,7 @@ export type RuntimeContextCustomMessage = {
     | {
         source: "openclaw-runtime-context";
         runtimeContextCarrier: true;
+        beforeUserIdempotencyKey?: string;
         fragments?: RuntimeContextFragment[];
       }
     | {

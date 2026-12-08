@@ -50,6 +50,7 @@ import {
 const runtimeContextDetailsSchema = z.object({
   source: z.literal("openclaw-runtime-context"),
   runtimeContextCarrier: z.literal(true),
+  beforeUserIdempotencyKey: z.string().min(1).optional(),
   fragments: z.array(
     z.object({
       kind: z.enum(["runtime-instruction", "conversation-data", "heartbeat-outcome"]),
@@ -274,7 +275,20 @@ function normalizeBoundaryMessages(
   });
   const override = options?.currentUserTimestampOverride;
   const activeUserMessageIndex = override ? findActiveUserMessageIndex(replay) : -1;
-  const rendered = replay.map((message, index) => {
+  const boundContexts: Array<{ message: AgentMessage; index: number; userKey: string }> = [];
+  let rendered = replay.map((message, index) => {
+    if (message.role === "custom" && message.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE) {
+      const details = asOptionalObjectRecord(message.details);
+      const userKey = details?.beforeUserIdempotencyKey;
+      if (
+        details?.source === "openclaw-runtime-context" &&
+        details.runtimeContextCarrier === true &&
+        typeof userKey === "string" &&
+        userKey
+      ) {
+        boundContexts.push({ message, index, userKey });
+      }
+    }
     if (message.role !== "user" || message.operatorMessage) {
       return message;
     }
@@ -293,6 +307,36 @@ function normalizeBoundaryMessages(
       userTranscriptMessages?.get(index),
     );
   });
+  if (boundContexts.length) {
+    const users = new Map<string, number>();
+    rendered.forEach((message, index) => {
+      if (message.role !== "user" || message.operatorMessage) {
+        return;
+      }
+      const key = asOptionalObjectRecord(
+        userTranscriptMessages?.get(index) ?? message,
+      )?.idempotencyKey;
+      if (typeof key === "string" && key) {
+        users.set(key, index);
+      }
+    });
+    const beforeUsers = new Map<number, AgentMessage[]>();
+    const moved = new Set<number>();
+    for (const context of boundContexts) {
+      const userIndex = users.get(context.userKey);
+      if (userIndex !== undefined && userIndex < context.index) {
+        const before = beforeUsers.get(userIndex) ?? [];
+        before.push(context.message);
+        beforeUsers.set(userIndex, before);
+        moved.add(context.index);
+      }
+    }
+    if (moved.size) {
+      rendered = rendered.flatMap((message, index) =>
+        moved.has(index) ? [] : [...(beforeUsers.get(index) ?? []), message],
+      );
+    }
+  }
   return projectRuntimeContextMessages(rendered, options);
 }
 
@@ -509,9 +553,10 @@ export function installModelPromptProjection(params: {
     }
     return { target, targetProjection, frozen, text, recorder };
   };
+  const carrier = params.carrier;
   const releaseCarrier =
-    params.carrier && params.recorder?.prepareModelPromptProjection
-      ? bindModelPromptProjectionAppend(params.carrier, () =>
+    carrier && params.recorder?.prepareModelPromptProjection
+      ? bindModelPromptProjectionAppend(carrier, () =>
           runWithSessionSourceScope(
             params.assertCurrent,
             async () => {
@@ -520,9 +565,20 @@ export function installModelPromptProjection(params: {
                 agent.state?.messages ?? [],
                 assertCurrent,
               );
-              return projection && projection.frozen === undefined
-                ? params.recorder?.prepareModelPromptProjection?.(projection.text, assertCurrent)
-                : undefined;
+              const prepared =
+                projection && projection.frozen === undefined
+                  ? await params.recorder?.prepareModelPromptProjection?.(
+                      projection.text,
+                      assertCurrent,
+                    )
+                  : undefined;
+              if (prepared?.intent.anchor.idempotencyKey && "source" in carrier.details) {
+                carrier.details = {
+                  ...carrier.details,
+                  beforeUserIdempotencyKey: prepared.intent.anchor.idempotencyKey,
+                };
+              }
+              return prepared;
             },
             { checkAfter: false },
           ),
