@@ -59,7 +59,16 @@ async function createReloadServer(
   port = 0,
   onReload?: (response: http.ServerResponse) => void,
 ) {
-  const state = { reloads: 0, unloads: 0, status: 200 };
+  const state = {
+    reloads: 0,
+    unloads: 0,
+    status: 200,
+    loaded: true,
+    holdStop: false,
+    inspections: 0,
+    modelFile: "",
+    workerPort: 44000,
+  };
   const server = http.createServer((req, res) => {
     state.reloads += Number(req.url === "/models?reload=1");
     state.unloads += Number(req.url === "/models/unload");
@@ -68,7 +77,33 @@ async function createReloadServer(
       onReload(res);
       return;
     }
-    res.end("{}");
+    if (req.url === "/models/unload" && res.statusCode === 200 && !state.holdStop) {
+      state.loaded = false;
+    }
+    if (req.url === "/models") {
+      state.inspections++;
+    }
+    res.end(
+      JSON.stringify({
+        data: [
+          {
+            id: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+            status: {
+              value: state.loaded ? "loaded" : "unloaded",
+              args: [
+                "llama-server",
+                "--model",
+                state.modelFile,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                String(state.workerPort),
+              ],
+            },
+          },
+        ],
+      }),
+    );
   });
   servers.push(server);
   const boundPort = await listen(server, port, host);
@@ -376,7 +411,27 @@ it("retires shared embedding weights when their file is replaced", async () => {
   await fs.writeFile(file, "GGUF-A");
   const old = await prepare();
   expect(await prepare()).toBe(old);
-  await reconcileManagedLlamaServer({ baseUrl }, old);
+  state.holdStop = true;
+  state.modelFile = file;
+  let completed = false;
+  const settled = Promise.all([
+    reconcileManagedLlamaServer({ baseUrl }, old),
+    reconcileManagedLlamaServer({ baseUrl }, old),
+  ]).then(() => {
+    completed = true;
+  });
+  await vi.waitFor(() => expect(state.inspections).toBeGreaterThan(0));
+  expect(completed).toBe(false);
+  const inspections = state.inspections;
+  state.modelFile = file + ".other";
+  state.workerPort++;
+  await vi.waitFor(() => expect(state.inspections).toBeGreaterThan(inspections));
+  expect(completed).toBe(false);
+  state.modelFile = file;
+  await settled;
+  expect(state.unloads).toBe(1);
+  state.holdStop = false;
+  state.loaded = true;
   await fs.writeFile(file + ".new", "GGUF-B");
   await fs.rename(file + ".new", file);
   await vi.waitFor(() => expect(old?.aborted).toBe(true));

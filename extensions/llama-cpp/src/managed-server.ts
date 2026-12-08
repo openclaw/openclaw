@@ -1,9 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
+import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -78,7 +80,9 @@ type PresetRevision = {
     file: string;
     digest: string;
     changed: AbortController;
-    pending: boolean;
+    pending:
+      | boolean
+      | { worker?: { port: number; argumentsHash: string }; settling?: Promise<void> };
   };
 };
 const presetRevisions = new Map<string, PresetRevision>();
@@ -94,6 +98,35 @@ function readUniqueArgument(argv: readonly string[], name: string): string | und
     return argument.startsWith(`${name}=`) ? [argument.slice(name.length + 1)] : [];
   });
   return values.length === 1 ? values[0] : undefined;
+}
+
+function loadedEmbeddingWorker(
+  status: Record<string, unknown> | undefined,
+  file: string,
+  previousPort?: number,
+) {
+  const args = status?.args;
+  if (
+    status?.value !== "loaded" ||
+    !Array.isArray(args) ||
+    !args.every((arg): arg is string => typeof arg === "string")
+  ) {
+    return undefined;
+  }
+  const port = parseTcpPort(readUniqueArgument(args, "--port"));
+  if (
+    port === null ||
+    port === previousPort ||
+    !path.isAbsolute(file) ||
+    readUniqueArgument(args, "--model") !== file ||
+    readUniqueArgument(args, "--host") !== "127.0.0.1"
+  ) {
+    return undefined;
+  }
+  const launch = args.filter(
+    (arg, index) => arg !== "--port" && !arg.startsWith("--port=") && args[index - 1] !== "--port",
+  );
+  return { port, argumentsHash: createHash("sha256").update(JSON.stringify(launch)).digest("hex") };
 }
 
 function parseHuggingFaceSource(source: string) {
@@ -450,6 +483,7 @@ export async function reconcileManagedLlamaServer(
   },
   embeddingWeightsChanged?: AbortSignal,
 ): Promise<void> {
+  let settling: Promise<void> | undefined;
   await runPresetTransition(async () => {
     const origin = new URL(params.baseUrl).origin;
     embeddingWeightsChanged?.throwIfAborted();
@@ -461,7 +495,7 @@ export async function reconcileManagedLlamaServer(
     if (!revision || (revision.applied === revision.preset && !weights?.pending)) {
       return;
     }
-    const request = async (action: "reload" | "list" | "unload") => {
+    const request = async (action: "reload" | "list" | "unload", signal = params.signal) => {
       const unload = action === "unload";
       const route = unload
         ? "/models/unload"
@@ -472,9 +506,13 @@ export async function reconcileManagedLlamaServer(
         url: origin + route,
         configuredLocalOriginBaseUrl: origin,
         policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
-        signal: params.signal,
+        signal,
         timeoutMs: LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS,
-        auditContext: unload ? "llama-server-refilled-model" : "llama-server-preset-reload",
+        auditContext: unload
+          ? "llama-server-refilled-model"
+          : action === "reload"
+            ? "llama-server-preset-reload"
+            : "llama-server-model-inventory",
         init: unload
           ? {
               method: "POST",
@@ -484,54 +522,96 @@ export async function reconcileManagedLlamaServer(
           : undefined,
       });
       try {
-        if (response.ok && weights?.pending && !unload) {
+        if (!response.ok) {
+          if (unload && response.status === 400) {
+            const body = asOptionalRecord(
+              await readProviderJsonResponse(response, "llama.cpp model unload"),
+            );
+            if (asOptionalRecord(body?.error)?.message === "model is not running") {
+              return { value: "unloaded" };
+            }
+          }
+          throw new Error(
+            `llama.cpp ${unload ? "model unload" : action === "reload" ? "preset reload" : "model inventory"} failed: HTTP ${response.status}`,
+          );
+        }
+        if (!unload && weights?.pending) {
           const inventory = await readProviderJsonResponse(
             response,
             "llama.cpp model inventory",
           ).catch(() => undefined);
-          params.signal?.throwIfAborted();
+          signal?.throwIfAborted();
           const rows = asOptionalRecord(inventory)?.data;
           const selected = Array.isArray(rows)
             ? rows.filter(
                 (row) => asOptionalRecord(row)?.id === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
               )
             : [];
-          if (
-            selected.length === 1 &&
-            asOptionalRecord(asOptionalRecord(selected[0])?.status)?.value === "unloaded"
-          ) {
-            weights.pending = false;
-          }
-        } else if (!response.ok) {
-          const error =
-            unload && response.status === 400
-              ? asOptionalRecord(
-                  asOptionalRecord(
-                    await readProviderJsonResponse(response, "llama.cpp model unload"),
-                  )?.error,
-                )
-              : undefined;
-          if (error?.message !== "model is not running") {
-            throw new Error(
-              `llama.cpp ${unload ? "model unload" : "preset reload"} failed: HTTP ${response.status}`,
-            );
-          }
+          return selected.length === 1
+            ? asOptionalRecord(asOptionalRecord(selected[0])?.status)
+            : undefined;
         }
+        return undefined;
       } finally {
         await release();
       }
     };
+    let state: Record<string, unknown> | undefined;
     if (revision.applied !== revision.preset) {
-      await request("reload");
+      state = await request("reload");
       revision.applied = revision.preset;
-    } else if (weights?.pending) {
-      await request("list").catch(() => params.signal?.throwIfAborted());
+    } else if (weights?.pending === true) {
+      state = await request("list").catch(() => {
+        params.signal?.throwIfAborted();
+        return undefined;
+      });
     }
-    if (weights?.pending) {
-      await request("unload");
+    if (!weights?.pending) {
+      return;
+    }
+    if (
+      state?.value === "unloaded" ||
+      (weights.pending === true && (await request("unload"))?.value === "unloaded")
+    ) {
       weights.pending = false;
+      return;
     }
+    if (weights.pending === true) {
+      weights.pending = { worker: loadedEmbeddingWorker(state, weights.file) };
+    }
+    const retiring = weights.pending;
+    if (!retiring.settling) {
+      const stop = AbortSignal.any([
+        weights.changed.signal,
+        AbortSignal.timeout(LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS),
+      ]);
+      retiring.settling = (async () => {
+        for (let intervalMs = 25; ; intervalMs = Math.min(250, intervalMs * 2)) {
+          const current = await request("list", stop);
+          const now =
+            retiring.worker && loadedEmbeddingWorker(current, weights.file, retiring.worker.port);
+          if (
+            current?.value === "unloaded" ||
+            (retiring.worker && now && now.argumentsHash === retiring.worker.argumentsHash)
+          ) {
+            weights.changed.signal.throwIfAborted();
+            weights.pending = false;
+            return;
+          }
+          if (typeof current?.value !== "string") {
+            throw new Error("llama.cpp did not report the embedding model's unload status.");
+          }
+          await delay(intervalMs, undefined, { signal: stop });
+        }
+      })().finally(() => {
+        retiring.settling = undefined;
+      });
+    }
+    settling = retiring.settling;
   });
+  if (settling) {
+    await racePromiseWithAbortSignal(settling, params.signal);
+  }
 }
 
 async function findAvailableLlamaServerPort(preferred = LLAMA_CPP_DEFAULT_PORT): Promise<number> {
