@@ -61,7 +61,7 @@ function generate(overrides: Partial<VideoGenerationRequest> = {}) {
   });
 }
 const model15 = "grok-imagine-video-1.5";
-const models15 = [model15, `${model15}-preview`, `${model15}-2026-05-30`];
+const models15 = [model15, `${model15}-preview`, `${model15}-2026-05-30`, `${model15}-lite`];
 
 it("releases submission before polling, waits on pending, then downloads", async () => {
   vi.useFakeTimers();

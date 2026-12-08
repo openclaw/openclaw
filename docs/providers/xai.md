@@ -335,9 +335,11 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     OpenClaw encodes those as data URLs for xAI.
     </Warning>
 
-    Video 1.5 also recognizes xAI's `grok-imagine-video-1.5-preview` and
-    `grok-imagine-video-1.5-2026-05-30` identifiers. OpenClaw forwards the
-    selected identifier unchanged, but applies the same image-only validation.
+    Video 1.5 also recognizes `grok-imagine-video-1.5-preview`,
+    `grok-imagine-video-1.5-2026-05-30`, and `grok-imagine-video-1.5-lite`.
+    OpenClaw forwards the selected identifier unchanged and applies the same
+    image-only validation. Lite forwards `1080P` requests as `1080p`; xAI
+    upscales the output from 720p.
 
     To use xAI as the default video provider:
 
