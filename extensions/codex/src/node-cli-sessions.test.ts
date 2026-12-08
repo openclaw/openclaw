@@ -206,6 +206,7 @@ it.each([true, false])("guards selected-home resume capability %s", async (sourc
     },
     config: {},
     node: { nodeId: "node-1", caps: sourceAware ? [CODEX_CLI_SESSION_SOURCE_CAPABILITY] : [] },
+    client: { scopes: ["operator.admin"] },
     invokeNode,
   });
   expect(result.ok).toBe(sourceAware);
@@ -219,6 +220,35 @@ it.each([true, false])("guards selected-home resume capability %s", async (sourc
     expect(invokeNode).not.toHaveBeenCalled();
   }
 });
+
+it.each([undefined, ["operator.read", "operator.write"], ["operator.admin"]])(
+  "admits raw Codex resume only for admin scopes %j",
+  async (scopes) => {
+    const policy = createCodexCliSessionNodeInvokePolicies().find((entry) =>
+      entry.commands.includes("codex.cli.session.resume"),
+    )!;
+    const invokeNode = vi.fn(async () => ({ ok: true as const, payload: { text: "done" } }));
+    const result = await policy.handle({
+      nodeId: "node-1",
+      command: "codex.cli.session.resume",
+      params: { sessionId: "native-thread", prompt: "continue" },
+      config: {},
+      client: scopes ? { scopes } : null,
+      invokeNode,
+    });
+    if (scopes?.includes("operator.admin")) {
+      expect(result).toEqual({ ok: true, payload: { text: "done" } });
+      expect(invokeNode).toHaveBeenCalledOnce();
+    } else {
+      expect(result).toMatchObject({
+        ok: false,
+        code: "CODEX_NODE_RESUME_ADMIN_REQUIRED",
+        message: expect.stringContaining("Codex session catalog"),
+      });
+      expect(invokeNode).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it.each(["legacy", "catalog-user"] as const)(
   "anchors relative CODEX_HOME for %s commands",
