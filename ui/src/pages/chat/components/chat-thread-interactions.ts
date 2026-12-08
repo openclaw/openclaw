@@ -562,7 +562,13 @@ export function handleTranscriptCopy(event: ClipboardEvent) {
   if (
     event.defaultPrevented ||
     !event.clipboardData ||
-    usesNativeContextMenu(event.composedPath())
+    event
+      .composedPath()
+      .some(
+        (target) =>
+          target instanceof HTMLElement &&
+          (target.isContentEditable || target.matches("input, textarea, select")),
+      )
   ) {
     return;
   }

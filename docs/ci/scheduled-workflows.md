@@ -223,13 +223,15 @@ Those variables do not disable weekly store releases. Store runs use the
 existing `ios-store-release` and `android-store-release` environments and their
 credentials; environment approval rules still apply.
 
-**Mobile Store Release Notifications** observes completed weekly attempts and
-posts one short status message per platform with the run link. Successful runs
+Each store workflow has a final notification job that runs after qualification
+and upload, including when qualification fails and upload is skipped. It posts
+one short status message per platform with the run link, without depending on a
+separate `workflow_run` event. Successful releases
 say **iOS release uploaded successfully** or **Android release uploaded successfully**;
 other outcomes say **iOS release needs attention** or **Android release needs attention**. Manual store
 releases, daily distributions, and screenshot-only runs stay silent. A rerun
-posts its own result with the attempt number. Reporting success requires a successful run
-and a successful upload job and step; it does not mean the app is publicly
+posts its own result with the attempt number. Reporting success requires successful
+qualification and upload jobs and a successful upload step; it does not mean the app is publicly
 available. Cancellation, timeout, skipped releases, and unconfirmed outcomes
 report that the release needs attention. Details come from job/step metadata, never raw logs. If the combined
 preparation/upload command fails, store acceptance is unconfirmed; the notifier
@@ -240,11 +242,13 @@ channel and save its URL as `DISCORD_MOBILE_RELEASE_WEBHOOK_URL` in each of the
 `ios-store-release` and `android-store-release` **GitHub environments**. Each
 notification job enters its matching environment and receives only the webhook
 secret; it does not access signing assets or run release code. It checks out
-trusted default-branch notification code, reads only
-the completed attempt's job metadata, disables mentions and link embeds, and waits for Discord
+the scheduled main revision's notification code, reads only
+the current attempt's job metadata, disables mentions and link embeds, and waits for Discord
 to confirm message creation. Transient delivery errors receive bounded retries;
 an ambiguous network failure can produce a duplicate message. Exhausted retries
-or a missing webhook fail only the notification workflow, never rerun an upload.
+or a missing webhook fail the notification job and its parent workflow; they
+never rerun an upload. Check the upload job's result separately when notification
+delivery fails.
 
 The schedule is best-effort: GitHub can delay or drop a scheduled run. There is
 no missed-run watchdog, and no completion notification if a run never starts.

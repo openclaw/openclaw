@@ -109,11 +109,8 @@ describe("cli json stdout contract", () => {
           }
           if (tty && format === "text") {
             expect(result.stdout).toContain("OpenClaw");
-            // Ordinary completion need not reset a cursor it never hid.
-            const terminalOutput = result.stdout + result.stderr;
-            expect(terminalOutput.lastIndexOf("\u001B[?25l")).toBeLessThanOrEqual(
-              terminalOutput.lastIndexOf("\u001B[?25h"),
-            );
+            // Stdin stays piped: no spinner may hide or restore its cursor.
+            expect(result.stderr).toBe("\r\u001B[2K");
             expect(result.stderr).not.toContain("TELEMETRY_NETWORK_FORBIDDEN");
           } else {
             expect(result.stderr).toBe("");
