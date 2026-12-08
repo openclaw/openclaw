@@ -17,15 +17,18 @@ import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-p
 import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
 import type { PortEndpoint } from "./port-types.js";
 
+// PostgreSQL jsonb rejects escaped NUL and unmatched surrogates retained in legacy event text.
 const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
   "CASE",
   "WHEN navigation_json IS NOT NULL THEN (navigation_json::jsonb -> 'navigation')::text",
-  "WHEN jsonb_typeof(event_json::jsonb) = 'object' THEN COALESCE((",
-  "SELECT jsonb_object_agg(field, value)",
-  "FROM jsonb_each(event_json::jsonb) AS event_fields(field, value)",
+  "WHEN json_typeof(event_json::json) = 'object' THEN COALESCE((",
+  "SELECT json_object_agg(field, value)",
+  "FROM (SELECT DISTINCT ON (field) field, value",
+  "FROM json_each(event_json::json) WITH ORDINALITY AS event_fields(field, value, ordinal)",
   "WHERE field IN ('type', 'id', 'parentId', 'targetId', 'appendParentId', 'appendMode')",
-  "), '{}'::jsonb)::text",
-  "ELSE '{}'::jsonb::text",
+  "ORDER BY field, ordinal DESC) AS event_fields",
+  "), '{}'::json)::text",
+  "ELSE '{}'::json::text",
   "END",
 ].join(" ");
 

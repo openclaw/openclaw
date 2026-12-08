@@ -1,11 +1,19 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
 import { describe, expect, it } from "vitest";
+import { projectTranscriptNavigationFields } from "../../config/sessions/transcript-navigation-fields.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
 import { rebuildAgentPortProjections } from "./agent-port-projections.js";
 
 type Recorded = { sql: string; values: readonly unknown[] };
+type TranscriptEventRow = {
+  seq: string;
+  created_at: string;
+  event_json: string;
+  navigation_json: string | null;
+};
 
-function transcriptEvents(count: number) {
+function transcriptEvents(count: number): TranscriptEventRow[] {
   return Array.from({ length: count }, (_, seq) => {
     const event = {
       type: "message",
@@ -25,7 +33,7 @@ function transcriptEvents(count: number) {
 }
 
 /** A recording stand-in for the network connection; the batching contract is its query count. */
-function recordingPostgres(eventsBySession: Record<string, ReturnType<typeof transcriptEvents>>) {
+function recordingPostgres(eventsBySession: Record<string, TranscriptEventRow[]>) {
   const queries: Recorded[] = [];
   const client = {
     async query(sql: string, values: readonly unknown[] = []) {
@@ -43,11 +51,20 @@ function recordingPostgres(eventsBySession: Record<string, ReturnType<typeof tra
         const rows = eventsBySession[String(values[0])] ?? [];
         if (sql.includes("navigation_json")) {
           return {
-            rows: rows.map((row) => ({
-              event_json: JSON.stringify(JSON.parse(row.navigation_json).navigation),
-              seq: row.seq,
-              created_at: row.created_at,
-            })),
+            rows: rows.map((row) => {
+              const navigation =
+                row.navigation_json === null
+                  ? (() => {
+                      const event: unknown = JSON.parse(row.event_json);
+                      return isRecord(event) ? projectTranscriptNavigationFields(event) : {};
+                    })()
+                  : JSON.parse(row.navigation_json).navigation;
+              return {
+                event_json: JSON.stringify(navigation),
+                seq: row.seq,
+                created_at: row.created_at,
+              };
+            }),
           };
         }
         if (sql.includes("ANY($2::bigint[])")) {
@@ -156,5 +173,52 @@ describe("rebuildAgentPortProjections on PostgreSQL", () => {
     const writes = queries.filter(({ sql }) => sql.includes("session_transcript_fts"));
     expect(writes.flatMap(({ values }) => values)).toContain("root");
     expect(writes.flatMap(({ values }) => values)).not.toContain("hidden-0");
+  });
+
+  it("preserves exceptional legacy payloads while selecting navigation without JSONB", async () => {
+    const root = {
+      type: "message",
+      id: "root",
+      parentId: null,
+      timestamp: 1_000,
+      message: { role: "user", content: "visible" },
+    };
+    const exceptional = {
+      type: "custom",
+      id: "legacy-custom",
+      parentId: "root",
+      data: "a\u0000b\ud800",
+    };
+    const leaf = { type: "leaf", id: "leaf", parentId: exceptional.id, targetId: "root" };
+    const events: TranscriptEventRow[] = [root, exceptional, leaf].map((event, seq) => ({
+      seq: String(seq),
+      created_at: String(seq + 1),
+      event_json: JSON.stringify(event),
+      navigation_json:
+        seq === 1
+          ? null
+          : JSON.stringify({
+              navigation: {
+                type: event.type,
+                id: event.id,
+                ...("parentId" in event ? { parentId: event.parentId } : {}),
+                ...("targetId" in event ? { targetId: event.targetId } : {}),
+              },
+            }),
+    }));
+    const { queries, db } = recordingPostgres({ "session-a": events });
+
+    await rebuildAgentPortProjections({ engine: "postgres", db, namespace: "agent_port" });
+
+    const reads = queries.filter(({ sql }) => sql.includes("FROM transcript_events"));
+    expect(reads).toHaveLength(2);
+    expect(reads[0]!.sql).toContain("json_typeof(event_json::json)");
+    expect(reads[0]!.sql).toContain("json_each(event_json::json)");
+    expect(reads[0]!.sql).not.toContain("event_json::jsonb");
+    expect(reads[1]!.sql).toContain("ANY($2::bigint[])");
+    expect(reads[1]!.values).toEqual(["session-a", [0]]);
+    const writes = queries.filter(({ sql }) => sql.includes("session_transcript_fts"));
+    expect(writes.flatMap(({ values }) => values)).toContain("root");
+    expect(writes.flatMap(({ values }) => values)).not.toContain("legacy-custom");
   });
 });
