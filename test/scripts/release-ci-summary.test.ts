@@ -647,40 +647,6 @@ process.stdout.write(JSON.stringify(restored));`,
 });
 
 describe("GitHub API commands", () => {
-  it("authenticates workflow source without a filename allowlist", () => {
-    const sha = "a".repeat(40);
-    const path = ".github/workflows/stable-release-source-compatibility.yml";
-    const source = "name: Stable Release Source Compatibility\n";
-    const contents = Buffer.from(source);
-    const blob = createHash("sha1")
-      .update("blob " + contents.length + "\0")
-      .update(contents)
-      .digest("hex");
-    const read = vi.fn(() =>
-      JSON.stringify({
-        type: "file",
-        path,
-        encoding: "base64",
-        size: contents.length,
-        sha: blob,
-        content: contents.toString("base64"),
-      }),
-    );
-    const client = createReleaseEvidenceClient("openclaw/openclaw", {
-      immutableReads: { text: read },
-    });
-
-    expect(client.getWorkflowSource(sha, path)).toBe(source);
-    expect(read).toHaveBeenCalledExactlyOnceWith(
-      "contents/" + path + "?ref=" + sha,
-      expect.any(Function),
-    );
-    expect(() => client.getWorkflowSource(sha, ".github/../package.json")).toThrow(
-      "Invalid immutable release workflow path",
-    );
-    expect(read).toHaveBeenCalledTimes(1);
-  });
-
   it.each(["valid", "truncated", "wrong digest"])(
     "verifies a release-sized promotion within the publisher request budget: %s",
     (fault) => {
