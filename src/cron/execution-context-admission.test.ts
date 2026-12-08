@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
@@ -326,6 +327,10 @@ describe("admitScheduledOccurrence", () => {
         ],
         [{}, ["exec"], { status: "ready", facts: { authority: { owner: false } } }],
       ];
+      setRuntimeConfigSnapshot({});
+      const machineOwned = await mint({ ...stored, ownerProfileId: GATEWAY_OWNER_PROFILE_ID });
+      expect(machineOwned.minted.result).toMatchObject({ status: "ready" });
+      machineOwned.occurrence.release();
       for (const [cfg, toolsAllow, expected] of cases) {
         setRuntimeConfigSnapshot(cfg);
         const occurrence = await admitScheduledOccurrence({

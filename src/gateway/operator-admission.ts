@@ -748,7 +748,7 @@ export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
   requester:
-    | { kind: "channel"; requester: CronAuthenticatedChannelRequester }
+    | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
     | { kind: "profile"; profileId: string },
 ): Promise<{ grant: TurnGrant; ceiling?: ScheduledRequesterCeiling } | undefined> {
   let enforced = false;
@@ -762,7 +762,21 @@ export async function admitScheduledRequesterGrant(
         return { grant: decideTurnGrant(owner.scopes) };
       }
       enforced = true;
-      const linked = await prepareChannelOperatorAuthority(config, sender);
+      const profileId =
+        requester.profileId === GATEWAY_OWNER_PROFILE_ID ? undefined : requester.profileId;
+      const original = profileId ? await prepareUserChannelIdentityAuthority(sender) : undefined;
+      if (
+        profileId &&
+        (!original ||
+          original.linked.profileId !==
+            captureResidentUserProfileAccess(profileId).readCurrentFacts().profileId)
+      ) {
+        throw new OperatorRefusalError("requester-access-ended");
+      }
+      const linked = await prepareChannelOperatorAuthority(
+        config,
+        profileId ? { identity: sender, prepared: original } : sender,
+      );
       if (linked.state === "unlinked") {
         return undefined;
       }
