@@ -10,7 +10,7 @@ if [[ ${1:-} == --vm ]]; then
     echo 'Refusing to reuse an existing openclaw-e2e account.' >&2
     exit 1
   fi
-  uid= registry_pid=
+  uid="" registry_pid=""
   # shellcheck disable=SC2329 # Called by the EXIT trap.
   cleanup() {
     local status=$? cleanup_status=0
