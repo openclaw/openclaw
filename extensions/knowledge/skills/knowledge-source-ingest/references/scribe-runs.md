@@ -301,8 +301,15 @@ of every tool it lists, the same one as before your Knowledge tools (the
 `mcp__openclaw__notion__notion-search`): remove exactly that prefix, then
 compare the rest. With Code Mode the tools are not listed under these names:
 discovery shows each MCP server under an identifier (`MCP.<identifier>.<tool>`)
-with its `serverName`. Use only the server whose `serverName` is exactly
-`<name>`, and its tools whose MCP tool name is one of the four; never match by
+with its `serverName`. Match exactly `<name>` only among Gateway-backed
+servers: inspect discovery provenance (`mcp.node` marks a node-backed tool)
+and the namespace list in the prompt (node-backed servers carry `(node: …)`).
+Exclude every node-backed server, even when its `serverName` is `<name>`.
+Require one unambiguous Gateway-backed server before calling any Notion tool
+or creating the checkpoint. If provenance is unavailable or the match is
+ambiguous, stop with
+`Scribe status: failed — the Gateway Notion connection <name> could not be distinguished from other connections; check the Gateway's Notion connection and run the scribe again (Run now, or Start again… for a once scribe)`.
+Use only that server's tools whose MCP tool name is one of the four; never match by
 the identifier, which can differ from the server name. Never use a near match: a name such as `notion-2__…`,
 `Notion__…` or `team__notion__…` belongs to another server. Never call another
 Notion tool. A Gateway can have several Notion servers: never read through
