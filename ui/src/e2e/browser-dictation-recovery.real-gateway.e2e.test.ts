@@ -136,7 +136,13 @@ async function observeAudio(context: BrowserContext) {
       socket.send(message);
     });
     if (connection === 1) {
-      cut = () => socket.close({ code: 1012, reason: "fixture browser link loss" });
+      cut = async () => {
+        // Playwright routes the browser and Gateway endpoints separately. A
+        // synthetic close on the browser endpoint alone can leave the real
+        // Gateway connection open. Interrupt both sides of the link.
+        const close = { code: 1012, reason: "fixture browser link loss" };
+        await Promise.all([socket.close(close), server.close(close)]);
+      };
     }
   });
   return {
