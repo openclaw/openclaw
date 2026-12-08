@@ -18,12 +18,15 @@ import {
   recordAgentDatabaseAdmissions,
 } from "../../state/agent-database-admission.js";
 import { completeAgentDeletionJournalInDatabase } from "../../state/agent-deletion-journal.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
+import {
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
+  agentReaderFloor,
+} from "../../state/openclaw-schema-versions.js";
 import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import {
   openOpenClawStateDatabase,
@@ -240,8 +243,11 @@ it.each(["retained-by-deletion", "unconfigured", "configured"] as const)(
         await closeOpenClawAgentDatabaseByPathAsync(pathname);
         const database = openNodeSqliteDatabase(pathname);
         database.exec(`BEGIN IMMEDIATE;
-          PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
-          UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1} WHERE meta_key = 'primary';
+          DROP TABLE session_recipient_authority;
+          PRAGMA user_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION};
+          UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
+            min_reader = ${agentReaderFloor(undefined, AGENT_SEARCH_CASE_SCHEMA_VERSION)}
+            WHERE meta_key = 'primary';
           COMMIT;`);
         database.close();
         if (disposition !== "configured") {
