@@ -6,7 +6,10 @@ import { sha256Base64Url } from "../infra/crypto-digest.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { GatewayAuthPolicy } from "./auth-policy.types.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
-import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
+import {
+  matchesVerifiedIdentity,
+  resolveIdentityOperatorScopes,
+} from "./operator-identity-scopes.js";
 import { isOperatorScope } from "./operator-scopes.js";
 import { checkGatewayWsBrowserOrigin } from "./origin-check.js";
 import { isGatewayDelegationCurrent } from "./trusted-proxy-delegation.js";
@@ -56,7 +59,9 @@ export function resolveGatewayAuthPolicyGrant(
       proxyUserAllowed = Boolean(
         delegation
           ? isGatewayDelegationCurrent(delegation, config)
-          : verifiedIdentity && (!allowUsers?.length || allowUsers.includes(verifiedIdentity)),
+          : verifiedIdentity &&
+              (!allowUsers?.length ||
+                allowUsers.some((identity) => matchesVerifiedIdentity(identity, verifiedIdentity))),
       );
     } else if (authMethod === "tailscale") {
       methodEnabled = auth.allowTailscale && auth.mode !== "trusted-proxy" && auth.mode !== "none";
