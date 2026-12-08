@@ -54,11 +54,12 @@ describe("configuration approval evidence", () => {
   it.each(["mcp", "nodeHost.mcp"])(
     "declines partial %s argv without bound credential context",
     (root) => {
-      for (const [path, value] of [
+      const indexedWrites: [path: string, value: string][] = [
         [`${root}.servers.docs.args[0]`, "--token=synthetic-argv-secret"],
         [`${root}.servers.docs.args[1]`, "synthetic-argv-secret"],
         [`${root}.servers["docs.with.dots"].args.1`, "visible-looking-value"],
-      ]) {
+      ];
+      for (const [path, value] of indexedWrites) {
         expect(configSet(path, value)).toEqual({ unavailable: true });
         expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
       }
