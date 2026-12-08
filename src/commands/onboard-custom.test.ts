@@ -89,6 +89,17 @@ async function runPromptCustomApi(
   });
 }
 
+const multiAgentSetup = {
+  config: {
+    agents: {
+      ownership: "explicit",
+      defaults: { systemAgent: { agentId: "main" } },
+      entries: { main: {}, ops: { workspace: "/tmp/ops-workspace" } },
+    },
+  },
+  target: { agentId: "ops", agentDir: "/tmp/ops-agent", workspaceDir: "/tmp/ops-workspace" },
+} as const;
+
 describe("promptCustomApiConfig", () => {
   beforeEach(() => {
     discoveryFetch.mockReset();
@@ -275,19 +286,25 @@ describe("promptCustomApiConfig", () => {
   it.each([
     { baseUrl: "https://claude-compatible.example.ts.net", compatibility: "anthropic" },
     { baseUrl: "https://resource.openai.azure.com", compatibility: "openai" },
-  ])("requires a key for the effective adapter at $baseUrl", async ({ baseUrl, compatibility }) => {
-    const prompter = createTestPrompter({
-      text: [baseUrl, "", "qwen3.8", "custom", "", "placeholder-key"], // pragma: allowlist secret
-      select: ["plaintext", compatibility, "plaintext"],
-      confirm: [true, true],
-    });
-    stubFetchSequence([]);
+  ])(
+    "requires a key for the effective adapter at $baseUrl with multiple agents",
+    async ({ baseUrl, compatibility }) => {
+      const prompter = createTestPrompter({
+        text: [baseUrl, "", "qwen3.8", "custom", "", "placeholder-key"], // pragma: allowlist secret
+        select: ["plaintext", compatibility, "plaintext"],
+        confirm: [true, true],
+      });
+      stubFetchSequence([]);
 
-    const result = await runPromptCustomApi(prompter, { verification: "deferred" });
+      const result = await runPromptCustomApi(prompter, {
+        ...multiAgentSetup,
+        verification: "deferred",
+      });
 
-    expect(result.config.models?.providers?.custom?.apiKey).toBe("placeholder-key"); // pragma: allowlist secret
-    expect(result.config.models?.providers?.custom?.auth).toBeUndefined();
-  });
+      expect(result.config.models?.providers?.custom?.apiKey).toBe("placeholder-key"); // pragma: allowlist secret
+      expect(result.config.models?.providers?.custom?.auth).toBeUndefined();
+    },
+  );
 
   it("prepares deferred setup without an inference request or a selected default", async () => {
     const prompter = createTestPrompter({
@@ -433,7 +450,7 @@ describe("promptCustomApiConfig", () => {
   });
 
   it.each(["HTML", "HTTP error"])(
-    "retries %s verification and cancels the successful response body",
+    "retries %s verification for the selected agent and cancels the successful response body",
     async (failure) => {
       const prompter = createTestPrompter({
         text: [
@@ -463,7 +480,7 @@ describe("promptCustomApiConfig", () => {
         });
       vi.stubGlobal("fetch", fetchMock);
 
-      await runPromptCustomApi(prompter);
+      await runPromptCustomApi(prompter, multiAgentSetup);
 
       expect(prompter.progress.mock.results[0]?.value.stop).toHaveBeenCalledWith(
         expect.stringContaining(failure === "HTML" ? "usually need a /v1 path prefix" : "400"),
