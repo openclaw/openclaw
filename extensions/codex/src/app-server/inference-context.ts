@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { embeddedAgentLog, type AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { boundedJsonUtf8Bytes } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -20,10 +20,15 @@ export type CodexInferenceStreamParams = Parameters<
 type PreparedPrefix = { text: string };
 /**
  * Where a thread's relay text sits in its native input: after `index` items, the last of
- * which serialized as `after`. Native history only appends, so later requests keep the
- * text there, and the provider's cached prefix covers it.
+ * which has the fingerprint `after`. Native history only appends, so later requests keep
+ * the text there, and the provider's cached prefix covers it.
  */
 type RelayAnchor = { index: number; after: string };
+// Anchors outlive turns and request eviction; keep a digest, never the (possibly huge) item.
+const anchorFingerprint = (item: unknown) =>
+  createHash("sha256")
+    .update(JSON.stringify(item) ?? "")
+    .digest("base64url");
 type RelayPlacement = { text: string; anchor?: RelayAnchor };
 type CarriedBytes = Partial<Record<(typeof RETAINED_FIELDS)[number], number>>;
 const retained = defineCodexBuildState("openclaw.codexPreparedRequests", () => ({
@@ -413,9 +418,9 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           const anchor =
             kept &&
             kept.index <= input.length &&
-            JSON.stringify(input[kept.index - 1]) === kept.after
+            anchorFingerprint(input[kept.index - 1]) === kept.after
               ? kept
-              : { index: input.length, after: JSON.stringify(input.at(-1)) };
+              : { index: input.length, after: anchorFingerprint(input.at(-1)) };
           preparedBody = {
             ...preparedBody,
             input: [...input.slice(0, anchor.index), item, ...input.slice(anchor.index)],
