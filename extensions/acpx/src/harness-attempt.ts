@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   AcpPermissionHandler,
+  AcpRuntimeEvent as AcpxRuntimeEvent,
   AcpRuntimeTurnInput as AcpxRuntimeTurnInput,
 } from "acpx/runtime";
 import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
@@ -24,6 +25,7 @@ import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harne
 import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -90,6 +92,13 @@ export async function runAcpHarnessAttempt(params: {
   }
   let handle: AcpRuntimeHandle | undefined;
   let text = "";
+  let streamedText = "";
+  let segmentText = "";
+  let segmentMessageId: string | undefined;
+  let toolBoundary = false;
+  let completedSegmentsSilent = true;
+  let segmentMayBeSilent = true;
+  let assistantStarted = false;
   let reasoning = "";
   let started = false;
   let settled = false;
@@ -320,6 +329,26 @@ export async function runAcpHarnessAttempt(params: {
     };
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
+    const publishText = async (next: string) => {
+      if (next === streamedText) {
+        return;
+      }
+      const delta = next.slice(streamedText.length);
+      streamedText = next;
+      const update = {
+        stream: "assistant",
+        data: { text: next, delta, itemId: assistantItemId },
+      };
+      emitAgentEvent({
+        runId: input.runId,
+        sessionKey,
+        sessionId: input.sessionId,
+        ...update,
+      });
+      await input.onAgentEvent?.(update);
+      assertActive();
+      await input.onPartialReply?.({ text: next });
+    };
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
@@ -359,33 +388,50 @@ export async function runAcpHarnessAttempt(params: {
         recorder.markSentToProvider?.();
         input.onExecutionStarted?.();
       },
-      onOutputEvent: async (event) => {
+      onOutputEvent: async (
+        event: Extract<AcpxRuntimeEvent, { type: "text_delta" | "tool_call" }>,
+      ) => {
         assertActive();
         if (event.type === "text_delta") {
           if (event.stream === "thought") {
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
-            if (!text) {
+            if (!assistantStarted) {
+              assistantStarted = true;
               await input.onAssistantMessageStart?.();
               assertActive();
             }
+            // Explicit message identity survives interleaved tool updates. Without it,
+            // a tool batch separates assistant segments, not arbitrary text chunks.
+            if (
+              segmentText &&
+              (event.messageId && segmentMessageId
+                ? event.messageId !== segmentMessageId
+                : toolBoundary)
+            ) {
+              completedSegmentsSilent &&= isSilentReplyText(segmentText);
+              segmentText = "";
+              segmentMessageId = undefined;
+              segmentMayBeSilent = true;
+            }
+            toolBoundary = false;
+            segmentMessageId = event.messageId ?? segmentMessageId;
+            segmentText += event.text;
             text += event.text;
-            const update = {
-              stream: "assistant",
-              data: { text, delta: event.text, itemId: assistantItemId },
-            };
-            emitAgentEvent({
-              runId: input.runId,
-              sessionKey,
-              sessionId: input.sessionId,
-              ...update,
-            });
-            await input.onAgentEvent?.(update);
-            assertActive();
-            await input.onPartialReply?.({ text });
+            if (completedSegmentsSilent && segmentMayBeSilent) {
+              const candidate = segmentText.trimStart();
+              segmentMayBeSilent =
+                (candidate.length <= SILENT_REPLY_TOKEN.length &&
+                  SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
+                isSilentReplyText(segmentText);
+            }
+            if (!completedSegmentsSilent || !segmentMayBeSilent) {
+              await publishText(text);
+            }
           }
         } else {
+          toolBoundary = true;
           const existing = event.toolCallId
             ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
             : undefined;
@@ -404,6 +450,13 @@ export async function runAcpHarnessAttempt(params: {
         }
       },
     });
+    assertActive();
+    // Mixed turns keep their raw text, including literal control-token examples.
+    if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
+      text = SILENT_REPLY_TOKEN;
+    } else {
+      await publishText(text);
+    }
     if (approvalFailure) {
       throw approvalFailure;
     }
