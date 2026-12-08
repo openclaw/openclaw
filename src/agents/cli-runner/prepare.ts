@@ -83,6 +83,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import {
   buildCurrentTurnInstructions,
@@ -365,7 +366,7 @@ async function prepareCliRunContextWithinReadFence(
   if (params.cliToolAvailability !== undefined && !canEnforceExactToolAvailability) {
     // Cron persists this verbatim and failure alerts truncate at 200 characters,
     // so keep the upgrade recovery and fail-closed outcome compact.
-    throw new Error(
+    throw new AgentHarnessToolPolicyError(
       `CLI backend "${backendResolved.id}" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
   }
@@ -1196,7 +1197,7 @@ async function prepareCliRunContextWithinReadFence(
       backendResolved.toolAvailabilityEnforcement === "prepare-execution" &&
       preparedExecution?.toolAvailabilityEnforced !== true
     ) {
-      throw new Error(
+      throw new AgentHarnessToolPolicyError(
         `CLI backend ${backendResolved.id} did not enforce exact per-run tool availability during execution preparation`,
       );
     }

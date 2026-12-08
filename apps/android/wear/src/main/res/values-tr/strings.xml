@@ -107,6 +107,7 @@
     <string name="notification_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"OpenClaw yanıtı"</string>
     <string name="notification_reply_failed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Yanıt gönderilmedi"</string>
     <string name="notification_reply_failed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Mesajınızı yeniden göndermeyi denemek için Gönder\'e tekrar dokunun."</string>
+    <string name="notification_reply_choose_chat" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Asıl sohbeti seçin ve yanıtınızı yeniden girin."</string>
     <string name="notification_reply_gateway_offline" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Telefonunuzda bu sohbetin Gateway bağlantısını yeniden kurun."</string>
     <string name="notification_phone_changed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Yanıtlamak için OpenClaw\'ı aç"</string>
     <string name="notification_phone_changed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Tercih ettiğiniz telefon değişti. Yanıt vermeden önce oturumu yeniden yüklemek için uygulamayı açın."</string>
