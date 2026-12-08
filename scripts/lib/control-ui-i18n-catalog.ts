@@ -659,6 +659,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         ...registerChatSessionEnglish.catalog.chat,
         ...registerChatSessionOptionalEnglish.catalog.chat,
         ...registerSessionNavigationEnglish.catalog.chat,
+        sidePanel: mergeControlUiTranslationMaps(
+          en.chat.sidePanel,
+          registerChatDetailsEnglish.catalog.chat.sidePanel,
+        ),
         sessionRoute: {
           ...registerSessionNavigationEnglish.catalog.chat.sessionRoute,
           ...registerSessionNotFoundEnglish.catalog.chat.sessionRoute,
