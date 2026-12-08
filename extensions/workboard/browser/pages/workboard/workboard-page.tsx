@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import { render } from "@solidjs/web";
-import type { ControlUiToast, ControlUiView } from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createSignal, Match, Show, Switch } from "solid-js";
 import { AgentPicker } from "../../components/host-components.tsx";
@@ -111,6 +111,7 @@ export function createWorkboardPage(
     const state = workboard.state;
     const runtime = getWorkboardRuntime(workboard);
     // Announce at the page lifetime, not at each modal that renders the same outcome.
+    type ControlUiToast = Parameters<typeof host.ui.showToast>[0];
     const notice = (
       placement: ControlUiToast["placement"],
       severity: ControlUiToast["severity"],

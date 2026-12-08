@@ -349,7 +349,7 @@ export type ControlUiReplacement<S extends ControlUiSurface = ControlUiSurface> 
 }[S];
 
 /** A transient, plain-text notice presented by the Control UI. */
-export type ControlUiToast = {
+type ControlUiToast = {
   message: string;
   severity: "info" | "error";
   /** Action results are centered; unsolicited background notices use the arrivals lane. */
