@@ -5,8 +5,7 @@ import {
   validateSessionPortalListParams,
   validateSessionPortalOpenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { createGatewayToolPolicyAssertion } from "../../agents/gateway-tool-policy.js";
-import { PortalToolSchema } from "../../agents/tools/portal-tool-contract.js";
+import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
 import {
   createPortalOperations,
   redactPortalSummary,
@@ -33,10 +32,7 @@ function sessionPortalOwner(
     );
   }
   if (opening) {
-    createGatewayToolPolicyAssertion(
-      { name: "portal", parameters: PortalToolSchema },
-      options.context.getRuntimeConfig(),
-    )({ action: "open" });
+    assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
   }
   const target = captureSessionPortalTarget(
     environments,

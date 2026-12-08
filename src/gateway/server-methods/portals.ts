@@ -8,9 +8,8 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { isConversationToolAllowed } from "../../agents/conversation-tool-policy-pipeline.js";
-import { createGatewayToolPolicyAssertion } from "../../agents/gateway-tool-policy.js";
+import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { PortalToolSchema } from "../../agents/tools/portal-tool-contract.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { admitGatewayPortalOpen, readGatewayRequestAdmission } from "../operator-admission.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
@@ -158,10 +157,7 @@ async function mutatePortal(
   let scope: Awaited<ReturnType<typeof portalOperations>> | undefined;
   try {
     if (opening) {
-      createGatewayToolPolicyAssertion(
-        { name: "portal", parameters: PortalToolSchema },
-        options.context.getRuntimeConfig(),
-      )({ action: "open" });
+      assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
     }
     scope = await portalOperations(options, service, environmentId, opening);
     const result = await mutate(scope.operations);
