@@ -347,7 +347,8 @@ it.each(["completed", "interrupted"] as const)(
           const watchdog = replyOperation!.watchdog;
           const { current, semanticDeadlineAtMs: originalDeadline } = watchdog.snapshot();
           expect(current).toBe(true);
-          clockOffset = 100_000;
+          // Prove renewal without expiring the detached inference's execution deadline.
+          clockOffset = 1;
           firstPrivateResponse!.write(
             `data: ${JSON.stringify({
               id: "private-memory-fixture",
@@ -417,7 +418,7 @@ it.each(["completed", "interrupted"] as const)(
         const humanMessages = humanRequests[0]!.messages;
         const userIndex = humanMessages.findLastIndex(isHumanMessage);
         const nextUser = text(humanMessages[userIndex]?.content);
-        // #198100 retains earlier runtime carriers; inspect only the current human turn.
+        // The model request retains earlier runtime carriers; inspect only the current human turn.
         const currentRuntimeMessages = humanMessages
           .slice(userIndex + 1)
           .filter(isModelRuntimeContextCarrier);

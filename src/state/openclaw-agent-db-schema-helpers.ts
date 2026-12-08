@@ -54,16 +54,14 @@ import {
   ensureOpenClawAgentProgressCardSchemaInTransaction,
   AGENT_PROGRESS_CARD_SCHEMA_SQL,
 } from "./openclaw-agent-progress-card-schema.js";
-import {
-  getOpenClawAgentMigrationSchema,
-  RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL,
-} from "./openclaw-agent-schema-history.js";
+import { RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL } from "./openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   AGENT_V14_ADDITIVE_SCHEMA_SQL,
   AGENT_V14_CORE_SCHEMA_SQL,
   AGENT_V14_SESSION_SHARING_SCHEMA_SQL,
 } from "./openclaw-agent-session-sharing-schema.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
 export {
@@ -316,11 +314,16 @@ function repairAndAssertAgentSchemaGroup(
 }
 
 /** Ensure the additive session-key contract table inside the caller's transaction. */
-export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
-  if (
+/** Read-only: whether `ensureSessionKeyContractSchemaInTransaction` would run its DDL. */
+export function hasPendingSessionKeyContractSchema(db: DatabaseSync): boolean {
+  return !(
     tableExists(db, "session_key_contract") &&
     db.prepare("SELECT 1 FROM session_key_contract WHERE id = 1").get()
-  ) {
+  );
+}
+
+export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
+  if (!hasPendingSessionKeyContractSchema(db)) {
     return;
   }
   db.exec(
@@ -410,8 +413,8 @@ export function migrateRetiredAgentStateLeaseSchema(
   if (targetVersion < 17 || !hasRetiredAgentStateLeaseSchema(db)) {
     return;
   }
-  // The 2026-08-10 tenant audit found no agent-DB lease writers after #121113;
-  // #121615 removed the unreachable routing arm, so v17 retires this table.
+  // The 2026-08-10 tenant audit found no agent-DB lease writers;
+  // the unreachable routing arm was removed, so v17 retires this table.
   assertSqliteSchemaContains(db, pathname, RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL);
   // DROP TABLE also removes the retired indexes and sqlite_stat rows atomically.
   db.exec("DROP TABLE state_leases;");
@@ -450,18 +453,16 @@ export function finishAgentSchemaMigration(
 ): void {
   const previousVersion = readSqliteUserVersion(db);
   const previousMetadata = readExistingAgentSchemaMeta(db);
-  // Floor-aware readers start at v43; retain strict publication for older history.
-  const additive =
-    previousVersion >= 43 &&
-    previousVersion < targetVersion &&
-    collectSqliteSchemaIssues(
-      db,
-      getOpenClawAgentMigrationSchema(previousVersion),
-      AGENT_SCHEMA_COMPATIBILITY,
-    ).length === 0;
-  const minReader = additive ? (previousMetadata?.minReader ?? previousVersion) : targetVersion;
   writeSqliteUserVersion(db, targetVersion);
-  persistAgentSchemaMetadata(db, agentId, targetVersion, minReader);
+  persistAgentSchemaMetadata(
+    db,
+    agentId,
+    targetVersion,
+    agentReaderFloor(
+      { version: previousVersion, minReader: previousMetadata?.minReader },
+      targetVersion,
+    ),
+  );
   assertAgentSchemaVersion(db, { agentId, pathname, version: targetVersion }, schemaSql);
   for (const table of integrity?.tables ?? []) {
     if (tableExists(db, table)) {

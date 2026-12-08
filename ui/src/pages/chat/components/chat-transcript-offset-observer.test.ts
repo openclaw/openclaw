@@ -17,6 +17,7 @@ import {
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
 import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
+import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
   installTranscriptDomMocks,
@@ -66,6 +67,34 @@ it("waits for measured rows before renewing a growing end destination", () => {
   expect(scroll).toHaveBeenCalledExactlyOnceWith({ behavior: "smooth" });
   state.scrollCommand = null;
   expect(isCurrent()).toBe(false);
+});
+
+it("keeps a shorter end request smooth while the native viewport is still travelling", () => {
+  const element = document.createElement("div");
+  element.scrollTop = 921;
+  const nativeScroll = vi.fn();
+  element.scrollTo = nativeScroll;
+  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    count: 0,
+    estimateSize: () => 120,
+    getScrollElement: () => element,
+    scrollToFn: vi.fn(),
+    observeElementRect: vi.fn(),
+    observeElementOffset: vi.fn(),
+  });
+  virtualizer.scrollElement = element;
+  const state = new TranscriptOffsetState();
+  state.scrollCommand = { target: "end", behavior: "smooth", offset: 960 };
+  // Virtual-core requests an automatic final approach within one viewport.
+  scrollTranscriptOffset(
+    state,
+    { layout: new TranscriptLayoutOwner(vi.fn()), contentElement: null },
+    0,
+    943,
+    { behavior: "auto" },
+    virtualizer,
+  );
+  expect(nativeScroll).toHaveBeenCalledExactlyOnceWith({ top: 943, behavior: "smooth" });
 });
 
 function createWheelForecastObserver() {
@@ -686,6 +715,7 @@ it.each([
   const dispose = mount();
   onTestFinished(() => {
     dispose();
+    expect(state.readNativeOffset).toBeNull();
     resetTranscriptTestDom();
   });
   update();
@@ -697,6 +727,7 @@ it.each([
   }
   expect(virtualizer.scrollOffset).toBe(400);
   expect(element.scrollTop).toBe(300);
+  expect(state.readNativeOffset?.()).toBe(300);
 
   // Separate observer deliveries must retain compensation until the sizer commits.
   await Promise.resolve();
@@ -714,4 +745,13 @@ it.each([
     update();
     expect(element.scrollTop).toBe(expected);
   }
+  expect(state.readNativeOffset?.()).toBe(expected);
+  scrollHeight = 100;
+  element.scrollTop = 0;
+  publishTranscriptScroll(element, {
+    type: "resize",
+    viewport: { clientHeight: 100, scrollHeight: 100, scrollTop: 0 },
+    scrollCorrection: { before: expected, after: 0 },
+  });
+  expect(state.readNativeOffset?.()).toBe(0);
 });

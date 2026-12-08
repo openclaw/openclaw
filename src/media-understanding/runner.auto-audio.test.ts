@@ -238,6 +238,33 @@ describe("runCapability audio", () => {
 });
 
 describe("runCapability provider options", () => {
+  it("keeps per-file Deepgram model and language choices ahead of configured options", async () => {
+    const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
+    transcribeAudio.mockResolvedValue({ text: "ok" });
+    await runAudio({
+      cfg: mediaConfig({
+        audio: {
+          providerOptions: {
+            deepgram: {
+              model: "nova-2",
+              language: "fr",
+              language_hint: "en",
+              detectLanguage: true,
+            },
+          },
+        },
+        models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
+      }),
+      providerRegistry: registry({ deepgram: { transcribeAudio } }),
+      request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
+    });
+    expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      model: "nova-3",
+      language: "en-GB",
+      query: undefined,
+    });
+  });
+
   it("merges provider, capability and entry transport options", async () => {
     const providerHeaders = { "X-Provider": "1", "X-Provider-Managed": "secretref-managed" };
     const configHeaders = {
@@ -258,7 +285,9 @@ describe("runCapability provider options", () => {
               headers: { "X-Config-Request": "cfg" },
               auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },
             },
-            providerOptions: { deepgram: { detect_language: true, punctuate: true } },
+            providerOptions: {
+              deepgram: { detectLanguage: false, smart_format: false, punctuate: true },
+            },
           },
           models: [
             {
@@ -274,9 +303,9 @@ describe("runCapability provider options", () => {
               providerOptions: {
                 deepgram: {
                   ["__proto__"]: "ignored",
-                  detectLanguage: false,
+                  detect_language: true,
                   punctuate: false,
-                  smart_format: true,
+                  smartFormat: true,
                 },
               },
             },
@@ -311,7 +340,7 @@ describe("runCapability provider options", () => {
     }).toStrictEqual({
       baseUrl: "https://entry.example",
       headers: { ...providerHeaders, ...configHeaders, ...entryHeaders },
-      query: { detect_language: false, punctuate: false, smart_format: true },
+      query: { detect_language: true, punctuate: false, smart_format: true },
       request: {
         headers: { "X-Config-Request": "cfg", "X-Entry-Request": "entry" },
         auth: { mode: "header", headerName: "x-config-auth", value: "cfg-secret" },

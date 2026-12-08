@@ -1,3 +1,4 @@
+import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   CronJob,
@@ -61,8 +62,7 @@ export type CronFormState = {
   triggerOnce: boolean;
   sessionTarget: "main" | "isolated" | "current" | `session:${string}`;
   wakeMode: CronJob["wakeMode"];
-  // System-owned payloads are always payloadLocked; the form only
-  // displays it, never submits it.
+  // Commands and scripts are read-only. Script copies submit the saved source, not editor text.
   payloadKind: CronPayload["kind"];
   payloadLocked: boolean;
   payloadText: string;
@@ -90,6 +90,7 @@ export type CronFormState = {
 };
 
 export type CronFieldKey =
+  | "recentChatSource"
   | "name"
   | "eventServer"
   | "eventName"
@@ -168,6 +169,8 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronRunsLoadingMore: boolean;
   cronRuns: CronRunLogEntry[];
   cronRunsHasMore: boolean;
+  /** The job's newest runs replayed against a script, from the same history read. */
+  cronRunsScriptOffer: CronScriptOffer | null;
   cronRunsNextOffset: number | null;
   cronRunsLimit: number;
   cronRunsScope: CronRunScope;
@@ -175,5 +178,10 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronRunsDeliveryStatuses: CronDeliveryStatus[];
   cronRunsQuery: string;
   cronRunsSortDir: CronSortDir;
-  cronBusy: boolean;
+  // A null key is a create with no saved job id yet. Replacing the map retires old replies.
+  cronMutations: Map<string | null, "command" | "toggle">;
+  cronActionFeedback: Map<
+    string,
+    { name: string; field: "cronError" | "cronNotice"; message: string }
+  >;
 };

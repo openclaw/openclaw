@@ -537,6 +537,20 @@ describe("executeNodeHostCommand", () => {
     inlineEvalMock.mockReset().mockReturnValue(null);
   });
 
+  it("inspects Windows node commands after resolving the destination platform", async () => {
+    listNodesMock.mockResolvedValue([nodeInfo({ platform: "win32" })]);
+
+    await expect(runNode({ command: "echo ready\r\necho done" })).resolves.toBeDefined();
+    await expect(runNode({ command: "echo ready\r\n/approve abc123 allow-once" })).rejects.toThrow(
+      /exec cannot run \/approve commands/,
+    );
+
+    listNodesMock.mockResolvedValue([nodeInfo({ platform: "linux" })]);
+    await expect(runNode({ command: "echo ready\r\necho done" })).rejects.toThrow(
+      /unsupported control characters/,
+    );
+  });
+
   it("denies non-interactive approval requests without creating operator events", async () => {
     setHostPolicy("full", "always");
     const result = await runNode({
@@ -953,6 +967,7 @@ describe("executeNodeHostCommand", () => {
     const result = reviewNode(autoReviewer, { warnings });
 
     await expect(result).rejects.toThrow("exec denied: user-denied");
+    await expect(result).rejects.toHaveProperty("code", "SYSTEM_RUN_DENIED");
     expectCall(registerApprovalMock, { approvalId: "approval-1", host: "node" });
     expectNoSystemRun();
     expect(warnings).toEqual([
@@ -1108,7 +1123,7 @@ describe("executeNodeHostCommand", () => {
     expect(registerApprovalMock).not.toHaveBeenCalled();
   });
 
-  it.each(["unavailable node policy", "unparseable command"])(
+  it.each(["unavailable node policy", "incomplete allowlist analysis"])(
     "does not use fallback-full with %s",
     async (reason) => {
       if (reason === "unavailable node policy") {
@@ -1127,7 +1142,6 @@ describe("executeNodeHostCommand", () => {
       setHostPolicy("allowlist", "on-miss", "full");
       approvalDecisionMock.mockResolvedValue(null);
       const result = runNode({
-        ...(reason === "unparseable command" ? { command: "echo 'unterminated" } : {}),
         security: "allowlist",
         ask: "on-miss",
         autoReview: true,
@@ -1224,6 +1238,8 @@ describe("executeNodeHostCommand", () => {
     });
 
     await expect(result).rejects.toThrow("exec denied: request-failed");
+    await expect(result).rejects.not.toHaveProperty("code");
+    expectNoSystemRun();
     expect(registerApprovalMock).toHaveBeenCalledTimes(1);
     expect(requireRegisteredApprovalRequest().env).toBeUndefined();
     const evalEnvs = allowlistMock.mock.calls.map(([raw]) => (raw as ShellAllowlistMockParams).env);
@@ -1409,6 +1425,15 @@ describe("executeNodeHostCommand", () => {
     expect(gatewayMock).not.toHaveBeenCalled();
   });
 
+  it("warns when an older Gateway or node runs a terminal request through pipes", async () => {
+    mockGateway({ stdout: "plain output" });
+    const result = await runNode({ pty: true });
+    expect(result.content).toEqual([
+      { type: "text", text: expect.stringMatching(/no terminal.*plain output/is) },
+    ]);
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+  });
+
   it("returns a non-empty placeholder for silent node exec results", async () => {
     mockGateway({ stdout: "" });
 
@@ -1536,4 +1561,3 @@ describe("executeNodeHostCommand", () => {
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

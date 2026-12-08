@@ -44,7 +44,45 @@ async function expectRejected(request: Partial<VideoGenerationRequest>, message:
   await expect(generateVideo(request)).rejects.toThrow(message);
 }
 
+function runtimeWithProvider(provider: ReturnType<typeof buildFalVideoGenerationProvider>) {
+  return {
+    getProvider: (id: string | undefined) => (id === provider.id ? provider : undefined),
+    listProviders: () => [provider],
+    getProviderEnvVars: () => [],
+    log: { debug: vi.fn(), warn: vi.fn() },
+  };
+}
+
 describe("fal video generation provider", () => {
+  it.each(["fal-ai/minimax/video-01-live", "fal-ai/heygen/v2/video-agent"])(
+    "lists only prompt controls for %s while preserving explicit image dispatch",
+    async (model) => {
+      const provider = buildFalVideoGenerationProvider();
+      expect(provider.catalogByModel?.[model]?.capabilities).toEqual({
+        generate: {
+          maxVideos: 1,
+          supportsResolution: false,
+          supportsAspectRatio: false,
+          supportsSize: false,
+          supportsAudio: false,
+        },
+      });
+
+      mockCompletedFalVideoJob();
+      const image = "https://example.com/frame.png";
+      await generateRuntimeVideo(
+        {
+          cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
+          prompt: "Animate this",
+          inputImages: [{ url: image }],
+        },
+        runtimeWithProvider(provider),
+      );
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
+    },
+  );
+
   it("rejects a duration that rounds to zero before submission", async () => {
     mockFalProviderRuntime();
     await expect(
@@ -70,12 +108,7 @@ describe("fal video generation provider", () => {
         resolution: "1080P",
         audio: true,
       },
-      {
-        getProvider: (id) => (id === provider.id ? provider : undefined),
-        listProviders: () => [provider],
-        getProviderEnvVars: () => [],
-        log: { debug: vi.fn(), warn: vi.fn() },
-      },
+      runtimeWithProvider(provider),
     );
     expect(result.ignoredOverrides.map((override) => override.key)).toEqual(ignored);
     const body = getSubmitBody();

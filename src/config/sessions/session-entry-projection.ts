@@ -1,4 +1,5 @@
 import { clearAllCliSessions } from "./cli-session-binding.js";
+import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { resolveSessionCreatorActor } from "./session-entry-provenance.js";
 import type { AgentPatchedSessionModelFallback } from "./session-model-fallback.js";
 import {
@@ -14,6 +15,8 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  forkRequesterUserEntryId: undefined,
+  titleFallbackReady: undefined,
   localWorkspaceHandoff: undefined,
   activeWriterRunId: undefined,
   lastRunId: undefined,
@@ -26,11 +29,14 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
   pendingWorktree: undefined,
   priorWorkspace: undefined,
   scheduledMemoryParent: undefined,
+  skillLibraryAuthoringPresentation: undefined,
   sessionDiffBaselineCapture: undefined,
   transcriptByteCompactionLatch: undefined,
-} satisfies Partial<InternalSessionEntry>;
+} satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "forkRequesterUserEntryId",
+  "titleFallbackReady",
   "localWorkspaceHandoff",
   "inheritedGitContributorProfileIds",
   "profileInvolvement",
@@ -48,9 +54,10 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "pendingWorktree",
   "priorWorkspace",
   "scheduledMemoryParent",
+  "skillLibraryAuthoringPresentation",
   "sessionDiffBaselineCapture",
   "transcriptByteCompactionLatch",
-] as const satisfies readonly (keyof InternalSessionEntry)[];
+] as const satisfies readonly (keyof SessionEntryWithForkRequesterInput)[];
 
 function stripPrivateSessionEntryFields(
   entry: InternalSessionEntry,
@@ -61,7 +68,7 @@ function stripPrivateSessionEntryFields(
   identity: "public" | "execution",
 ): Partial<SessionEntry>;
 function stripPrivateSessionEntryFields(
-  entry: Partial<InternalSessionEntry> & RetiredSessionMetadata,
+  entry: Partial<SessionEntryWithForkRequesterInput> & RetiredSessionMetadata,
   identity: "public" | "execution",
 ): Partial<SessionEntry> {
   const projected = { ...entry };
@@ -80,6 +87,7 @@ function stripPrivateSessionEntryFields(
   }
   if (identity === "public") {
     delete projected.delegatedOperatorSource;
+    delete projected.inheritedTelegramPostingRestrictions;
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
     }
@@ -124,7 +132,7 @@ export function projectCompactionAccountingPatch(
   current: InternalSessionEntry,
   params: {
     amount?: number;
-    compactionKind?: "context-engine" | "native-harness" | "server-endpoint";
+    compactionKind?: "context-engine" | "native-harness";
     now?: number;
     /** Null invalidates an earlier estimate without incrementing the boundary count. */
     tokensAfter?: number | null;

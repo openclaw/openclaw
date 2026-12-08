@@ -107,6 +107,7 @@ export async function createGatewayHttpTransport(params: {
   getPluginRouteRegistry?: () => PluginRegistry;
   isRequestRuntimeReady?: () => boolean;
   isStartupPluginRuntimeReady?: () => boolean;
+  isChannelAutostartSuppressed?: () => boolean;
   getGatewayRequestContext?: () => GatewayRequestContext | undefined;
   httpRequestLifetime?: GatewayHttpRequestLifetime;
   deferHookWake?: DeferredHookWake;
@@ -137,6 +138,8 @@ export async function createGatewayHttpTransport(params: {
   wss: WebSocketServer;
   preauthConnectionBudget: PreauthConnectionBudget;
   portalService: GatewayPortalService;
+  /** Opens config-permanent portals once the listener is up; `onChanged` publishes their arrival. */
+  startPermanentPortals: (onChanged: () => void) => void;
   getTailscaleIngressEndpoint: () => GatewayTailscaleIngressEndpoint | undefined;
   getMcpAppSandboxPort: () => number | undefined;
   ensureSandboxHostPort: () => Promise<number>;
@@ -292,8 +295,11 @@ export async function createGatewayHttpTransport(params: {
       ?.nodeCapability;
   };
 
+  // The live Gateway keeps its Tailscale route while an update candidate validates.
   const managedTailscaleMode =
-    params.tailscaleMode && params.tailscaleMode !== "off" ? params.tailscaleMode : undefined;
+    !params.updateCanary && params.tailscaleMode && params.tailscaleMode !== "off"
+      ? params.tailscaleMode
+      : undefined;
   const bindHosts = await resolveGatewayListenHosts(params.bindHost);
   if (!isLoopbackHost(params.bindHost)) {
     params.log.warn(
@@ -330,6 +336,7 @@ export async function createGatewayHttpTransport(params: {
     httpBindHosts,
     httpServers,
     ingress: params.cfg.gateway?.portals?.ingress,
+    permanent: params.cfg.gateway?.portals?.permanent,
     managedTailscale: Boolean(managedTailscaleMode),
     gatewayOrigins: [
       params.cfg.gateway?.publicOrigin,
@@ -374,6 +381,7 @@ export async function createGatewayHttpTransport(params: {
       waitForRequestRuntime: params.waitForRequestRuntime,
       isRequestRuntimeReady: params.isRequestRuntimeReady,
       isStartupPluginRuntimeReady: params.isStartupPluginRuntimeReady,
+      isChannelAutostartSuppressed: params.isChannelAutostartSuppressed,
       httpRequestLifetime: params.httpRequestLifetime,
       isTerminalEnabled: params.isTerminalEnabled,
       tlsOptions,
@@ -618,6 +626,8 @@ export async function createGatewayHttpTransport(params: {
     wss,
     preauthConnectionBudget,
     portalService,
+    startPermanentPortals: (onChanged) =>
+      portalService.startPermanent({ onChanged, warn: (message) => params.log.warn(message) }),
     getTailscaleIngressEndpoint: () => tailscaleIngressEndpoint,
     getMcpAppSandboxPort: () => mcpAppSandboxPort,
     ensureSandboxHostPort,

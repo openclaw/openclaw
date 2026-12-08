@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, createStore, createUniqueId, onSettled } from "solid-js";
+import type { GatewaySessionRow } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
@@ -11,12 +12,14 @@ import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { isSessionRunStateActive } from "../../../lib/session-run-state.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import type { ChildView } from "../subagents-panel-children.ts";
 import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 import "../../../styles/session-panel-rail.css";
 import "./chat-subagents-working.css";
 import "./chat-subagents-panel-desktop.css";
 import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
+import { SubagentModel } from "./chat-subagent-model.tsx";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
 import type { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
@@ -44,10 +47,17 @@ export type ChatSubagentsPanelDesktopProps = {
   emptyLoading?: boolean;
   error: string | null;
   hasResult: boolean;
+  nextPageViews: readonly ChildView[];
+  canShowEmpty: boolean;
+  formatCount: (count: number) => string;
+  pageNotice: JSX.Element;
+  moreLabel: (view: ChildView) => string;
+  loadingMore: boolean;
+  onLoadMore: (view: ChildView) => Promise<void>;
   nativeSnapshot?: SubagentsPanelData["nativeSnapshot"];
   nativeError?: SubagentsPanelData["nativeError"];
   active: boolean;
-  /** Whether Show more has revealed the complete Done list, not its disclosure. */
+  /** Whether Show more has revealed all loaded Done families. */
   doneExpanded?: boolean;
   onDoneExpandedChange?: (expanded: boolean) => void;
   onRefresh: () => void;
@@ -67,8 +77,17 @@ function groupFor(row: SubagentsPanelRow): Group {
       : (endedWithoutFinishing(row.session) ?? "done");
 }
 
+/** What a paused subagent waits on; undefined when it is not paused or waits on children. */
+export function pausedSubagentStatus(row: GatewaySessionRow): string | undefined {
+  const background = Boolean(row.backgroundProcessCount);
+  return row.subagentRunState === "paused" && (background || !row.hasActiveSubagentRun)
+    ? t(`chat.handoffSessionStatus.${background ? "background" : "paused"}`)
+    : undefined;
+}
+
 function DesktopRow(props: {
   row: SubagentsPanelRow;
+  familyPosition?: "first" | "middle" | "last";
   branch?: { hasChildren: boolean; rails: readonly number[] };
   onOpen: (row: SubagentsPanelRow, source: HTMLButtonElement) => void;
   createStop: ReturnType<typeof createSubagentsPresentation>["createStop"];
@@ -105,6 +124,7 @@ function DesktopRow(props: {
       class="subagents-desktop__row"
       data-session-key={props.row.session.key}
       data-depth={depth()}
+      data-family={props.familyPosition}
       data-has-children={props.branch?.hasChildren ? "" : undefined}
       data-branch-continues={props.branch?.rails.includes(depth()) ? "" : undefined}
       style={{ "--subagent-depth": depth() }}
@@ -142,7 +162,8 @@ function DesktopRow(props: {
                       group() === "waiting"
                         ? props.row.session.status === "queued"
                           ? t("common.queued")
-                          : t("chat.subagentsPanel.desktopWaiting")
+                          : (pausedSubagentStatus(props.row.session) ??
+                            t("chat.subagentsPanel.desktopWaiting"))
                         : groupLabel(group())
                     }
                   >
@@ -164,9 +185,11 @@ function DesktopRow(props: {
               {props.row.modelLabel && (
                 <>
                   {group() !== "done" && <span aria-hidden="true">·</span>}
-                  <span class="chat-subagents__model" title={props.row.modelLabel}>
-                    {props.row.modelLabel}
-                  </span>
+                  <SubagentModel
+                    label={props.row.modelLabel}
+                    compactLabel={props.row.modelCompactLabel}
+                    provider={props.row.modelProvider}
+                  />
                 </>
               )}
             </span>
@@ -293,6 +316,36 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
     return result;
   });
   const visible = (group: Group) => families().filter(([root]) => groupFor(root) === group);
+  const firstHiddenDone = () =>
+    navigation.doneOpen && !allDone() && visible("done")[10]?.[0].session.key;
+  const showMore = async (source: HTMLButtonElement, view: ChildView) => {
+    const currentScope = scope();
+    const hidden = view === "finished" && firstHiddenDone();
+    const previouslyShown = new Set(openButtons.keys());
+    if (view === "finished") {
+      setNavigation((draft) => {
+        draft.doneOpen = true;
+        draft.showAllDone = true;
+      });
+      props.onDoneExpandedChange?.(true);
+    }
+    if (!hidden) {
+      await props.onLoadMore(view);
+    }
+    onSettled(() => {
+      if (scope() !== currentScope || !props.active) {
+        return;
+      }
+      const focused = source.ownerDocument.activeElement;
+      if (focused !== source && focused !== source.ownerDocument.body) {
+        return;
+      }
+      const nextKey = hidden || [...openButtons.keys()].find((key) => !previouslyShown.has(key));
+      (nextKey ? openButtons.get(nextKey) : source.isConnected ? source : content)?.focus({
+        preventScroll: true,
+      });
+    });
+  };
   const shownGroups = createMemo(() => groups.filter((group) => visible(group).length > 0));
   const open = (row: SubagentsPanelRow, source: HTMLButtonElement) => {
     setNavigation((draft) => {
@@ -328,7 +381,7 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
           fallback={
             !props.nativeSnapshot &&
             !props.nativeError &&
-            ((props.loading && !props.hasResult) || (props.hasResult && !props.error)) && (
+            ((props.loading && !props.hasResult) || props.canShowEmpty) && (
               <Show
                 when={props.loading && !props.hasResult}
                 fallback={
@@ -353,7 +406,9 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
                   fallback={
                     <h3 class="subagents-desktop__heading">
                       <span>{groupLabel(group())}</span>
-                      <span class="subagents-desktop__count">{visible(group()).length}</span>
+                      <span class="subagents-desktop__count">
+                        {props.formatCount(visible(group()).length)}
+                      </span>
                     </h3>
                   }
                 >
@@ -369,7 +424,9 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
                     }
                   >
                     <span>{t("chat.subagentsPanel.desktopFilter.done")}</span>
-                    <span class="subagents-desktop__count">{visible("done").length}</span>
+                    <span class="subagents-desktop__count">
+                      {props.formatCount(visible("done").length)}
+                    </span>
                     <Icon name={navigation.doneOpen ? "chevronDown" : "chevronRight"} />
                   </button>
                 </Show>
@@ -385,9 +442,18 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
                     >
                       {(family) => (
                         <For each={family()} keyed={(row) => row.session.key}>
-                          {(row) => (
+                          {(row, index) => (
                             <DesktopRow
                               row={row()}
+                              familyPosition={
+                                family().length === 1
+                                  ? undefined
+                                  : index() === 0
+                                    ? "first"
+                                    : index() === family().length - 1
+                                      ? "last"
+                                      : "middle"
+                              }
                               branch={branchLayout().get(row().session.key)}
                               onOpen={open}
                               createStop={props.createStop}
@@ -399,33 +465,32 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
                       )}
                     </For>
                   </div>
-                  <Show when={group() === "done" && !allDone() && visible("done").length > 10}>
-                    <button
-                      class="subagents-desktop__more"
-                      type="button"
-                      onClick={() => {
-                        const key = visible("done")[10]?.[0].session.key;
-                        const currentScope = scope();
-                        setNavigation((draft) => {
-                          draft.showAllDone = true;
-                        });
-                        props.onDoneExpandedChange?.(true);
-                        onSettled(() => {
-                          const button = key ? openButtons.get(key) : undefined;
-                          if (scope() === currentScope && props.active && button?.isConnected) {
-                            button.focus({ preventScroll: true });
-                          }
-                        });
-                      }}
-                    >
-                      {t("chat.subagentsPanel.desktopShowMore")}
-                    </button>
-                  </Show>
                 </Show>
               </section>
             )}
           </For>
         </Show>
+        {props.pageNotice}
+        <For each={["working", "finished"] as const}>
+          {(view) => (
+            <Show
+              when={
+                props.nextPageViews.includes(view) || (view === "finished" && firstHiddenDone())
+              }
+            >
+              <button
+                class="subagents-desktop__more"
+                type="button"
+                disabled={props.loadingMore}
+                onClick={(event) => void showMore(event.currentTarget, view)}
+              >
+                {view === "finished" && firstHiddenDone()
+                  ? t("chat.subagentsPanel.desktopShowMore")
+                  : props.moreLabel(view)}
+              </button>
+            </Show>
+          )}
+        </For>
       </div>
     </div>
   );

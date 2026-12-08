@@ -2,16 +2,22 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineLegacyJsonStateMigration } from "../plugin-sdk/runtime-doctor-migrations.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { detectLegacyStateMigrations } from "./state-migrations.doctor.js";
 import { autoMigrateLegacyPluginDoctorState } from "./state-migrations.plugin-doctor.js";
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
   return {
     ...actual,
-    listPluginDoctorStateMigrationEntries: () => [{ pluginId: "fixture", migration }],
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "stateMigrations"
+        ? [{ pluginId: "fixture", migration }]
+        : actual.readPluginDoctorContracts(params),
   };
 });
 

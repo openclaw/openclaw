@@ -308,8 +308,20 @@ export function buildFallbackSlashCommands(): SlashCommandDef[] {
   return [...builtins, ...UI_ONLY_COMMANDS];
 }
 
+const slashCommandListeners = new Set<() => void>();
+
+export function subscribeSlashCommands(listener: () => void) {
+  slashCommandListeners.add(listener);
+  return () => {
+    slashCommandListeners.delete(listener);
+  };
+}
+
 export function replaceSlashCommands(next: SlashCommandDef[]) {
   SLASH_COMMANDS.splice(0, SLASH_COMMANDS.length, ...next);
+  for (const listener of slashCommandListeners) {
+    listener();
+  }
 }
 
 export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCommandDef[] {
@@ -496,10 +508,14 @@ function isReferenceableSkill(command: SlashCommandDef): boolean {
   return command.source === "skill" && command.skillReferenceable === true;
 }
 
-export function getSkillCommandCompletions(filter: string): SlashCommandDef[] {
+export function getSkillCommandCompletions(
+  filter: string,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
+): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter).normalize("NFC");
   const normalized = lower.replace(/[\s_]+/gu, "-");
-  return SLASH_COMMANDS.filter(isReferenceableSkill)
+  return commands
+    .filter(isReferenceableSkill)
     .filter((command) => {
       const displayName = normalizeLowercaseStringOrEmpty(getSkillDisplayName(command)).normalize(
         "NFC",

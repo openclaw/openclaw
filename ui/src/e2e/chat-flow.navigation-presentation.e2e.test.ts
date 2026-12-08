@@ -15,6 +15,7 @@ import {
 import {
   SESSION_DRAG_MIME,
   captureSessionAccessibilityProof,
+  captureUiProof,
   chatSessionListResponse,
   controlUiSessionPath,
   createChatFlowE2eSuite,
@@ -78,6 +79,134 @@ suite.define(() => {
     expect(await page.evaluate(() => document.activeElement?.closest(".chat-thread") == null)).toBe(
       true,
     );
+  });
+
+  it.each([
+    "Design notes",
+    "Design notes [release]: cover selection and accessibility feedback for the final review",
+  ])("drops a sidebar session into the current message without opening it: %s", async (title) => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(
+      suite,
+      {
+        sessionKey: current,
+        sessions: [
+          sessionRow(current, "Release review", 2),
+          sessionRow(source, title, 1, { displayName: title }),
+        ],
+        sessionTranscripts: {
+          [current]: { messages: [timedText("assistant", `For the release, see ${source}.`)] },
+          [source]: { messages: [timedText("assistant", "Use the amber cover.")] },
+        },
+      },
+      { viewport: { height: 820, width: 1280 } },
+    );
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    const question = "Which cover did we choose?";
+    await field.fill(question);
+    const row = page.locator(`.sidebar-recent-session[data-session-key="${source}"]`);
+    await row.hover();
+    await page.mouse.down();
+    await field.hover();
+    await field.hover({ position: { x: 12, y: 10 } });
+    await page.getByText("Add to message", { exact: true }).waitFor();
+    await captureUiProof(suite, page, "session-reference", "hover.png");
+    await page.mouse.up();
+    const chip = page.locator(".chat-composer-editor .markdown-session-link--titled");
+    const label = chip.getByText(title, { exact: true });
+    await label.waitFor({ timeout: 6500 });
+    const sent = page
+      .locator(".chat-text a.markdown-session-link--titled")
+      .filter({ hasText: title })
+      .first();
+    await sent.waitFor();
+    const appearance = (node: Element) => {
+      const style = getComputedStyle(node);
+      return [
+        style.backgroundColor,
+        style.color,
+        style.fontWeight,
+        style.borderRadius,
+        getComputedStyle(node, "::before").maskImage,
+      ];
+    };
+    expect(await chip.evaluate(appearance)).toEqual(await sent.evaluate(appearance));
+    expect(await label.textContent()).toBe(title);
+    expect(await label.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
+      title !== "Design notes",
+    );
+    expect(await label.evaluate((node) => getComputedStyle(node).textOverflow)).toBe("ellipsis");
+    // Move into empty transcript space and let the sidebar preview close before capturing the chips.
+    await page.mouse.move(1020, 490);
+    await page.locator(".session-hovercard:visible").first().waitFor({ state: "hidden" });
+    await captureUiProof(
+      suite,
+      page,
+      "session-reference",
+      title === "Design notes" ? "named.png" : "long.png",
+    );
+    expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(current));
+    await expectCount(page.locator("openclaw-chat-pane:visible"), 1);
+    const editor = page.locator("[data-composer-editor]");
+    expect(await editor.textContent()).not.toContain(source);
+    const message = (await field.inputValue()).trim();
+    expect(message).toContain(question);
+    expect(message).toContain("/chat?session=" + source);
+    await editor.press("End");
+    await editor.press("Backspace"); // trailing space
+    await editor.press("Backspace"); // the entire session reference
+    expect((await field.inputValue()).trim()).toBe(question);
+    await editor.press("ControlOrMeta+z");
+    await label.waitFor();
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+      sessionKey: current,
+      message,
+    });
+  });
+
+  it("keeps the draft usable when the drag preview module fails", async () => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(suite, {
+      sessionKey: current,
+      sessions: [sessionRow(current, "Release review", 2), sessionRow(source, "Design notes", 1)],
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    await field.fill("Keep this draft.");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const preview = "**/chat-drop-preview-*.js";
+    await page.route(preview, (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: 'throw new Error("preview unavailable")',
+      }),
+    );
+    const row = page.locator('.sidebar-recent-session[data-session-key="' + source + '"]');
+    await row.hover();
+    await page.mouse.down();
+    await Promise.all([
+      page.waitForResponse(preview, { timeout: 6500 }),
+      field.hover().then(() => field.hover({ position: { x: 12, y: 10 } })),
+    ]);
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => done()));
+        }),
+    );
+    await page.mouse.up();
+    await page
+      .locator(".chat-composer-editor .markdown-session-link--titled")
+      .waitFor({ timeout: 6500 });
+    expect(await field.inputValue()).toContain("Keep this draft. [Design notes]");
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    expect(errors).toEqual([]);
   });
 
   it("opens the conversation named by a released session link in a reply", async () => {
@@ -250,7 +379,7 @@ suite.define(() => {
     });
     await waitForChatScrollIdle(page);
     const storedAnchor = await readTopTranscriptAnchor(thread);
-    expect(storedAnchor?.key).not.toBeNull();
+    expect(storedAnchor?.key).toBeTruthy();
 
     const sessionLink = (sessionKey: string) =>
       page.locator(
@@ -322,7 +451,16 @@ suite.define(() => {
       {
         subscriptionInitialHistory: false,
         historyMessages: [timedText("assistant", "Split toolbar proof.")],
-        methodResponses: { "sessions.list": chatSessionListResponse() },
+        sessions: [
+          sessionRow("agent:main:session-a", "Session A", 2, {
+            worktree: {
+              id: "split-header",
+              branch: "feature/header",
+              repoRoot: "/workspace/example",
+            },
+          }),
+          sessionRow("agent:main:session-b", "Session B", 1),
+        ],
         sessionKey: "agent:main:session-a",
       },
       { viewport: { height: 900, width: 1440 } },

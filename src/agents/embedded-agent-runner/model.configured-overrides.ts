@@ -13,6 +13,7 @@ import {
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import { materializeConfiguredProviderModelRows } from "../../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Model } from "../../llm/types.js";
@@ -23,17 +24,16 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import {
-  modelTransportRoutesMatch,
-  resolveCatalogOwnedModelCompat,
-} from "../model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { modelKey } from "../model-ref-shared.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
+import { resolveCatalogOwnedModelCompat } from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
+import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
   attachModelProviderRequestRouteFacts,
@@ -164,10 +164,13 @@ export function resolveConfiguredProviderDefaultApi(params: {
 export function findInlineModelMatch(params: {
   providers: Record<string, InlineProviderConfig>;
   preparedModels?: readonly InlineModelEntry[];
+  useListing?: boolean;
   provider: string;
   modelId: string;
 }) {
-  const inlineModels = params.preparedModels ?? buildInlineProviderModels(params.providers);
+  const inlineModels =
+    params.preparedModels ??
+    buildInlineProviderModels(params.providers, { useListing: params.useListing });
   const normalizedProvider = normalizeProviderId(params.provider);
   const providers = new Set([
     params.provider,
@@ -202,9 +205,9 @@ export function resolveConfiguredProviderConfig(
   provider: string,
 ): InlineProviderConfig | undefined {
   const configuredProviders = cfg?.models?.providers;
-  return (
-    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider)
-  );
+  const selected =
+    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider);
+  return selected && projectOmlxModelDefaults(provider, selected, cfg?.models?.mode !== "replace");
 }
 
 export function mergeCatalogInlineModel(
@@ -228,6 +231,13 @@ export function mergeCatalogInlineModel(
   return {
     ...catalogModel,
     ...inlineModel,
+    ...(normalizeProviderId(inlineModel.provider) === "omlx" && inlineModel.input === undefined
+      ? {
+          input: modelTransportRoutesMatch(catalogModel, inlineModel)
+            ? catalogModel.input
+            : ["text"],
+        }
+      : {}),
     api: inlineModel.api ?? catalogModel.api,
     baseUrl:
       normalizeOptionalString(inlineModel.baseUrl) ?? normalizeOptionalString(catalogModel.baseUrl),
@@ -684,7 +694,7 @@ export function applyConfiguredProviderOverrides(params: {
         } as Model, // SAFETY: Runtime models allow an omitted unknown output cap.
         providerRequest,
       ),
-      providerConfig.localService,
+      configuredLocalService(providerConfig),
     ),
     params.providerMetadataOwners,
   );

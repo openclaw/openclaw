@@ -105,13 +105,14 @@ test.for([
     owner: true,
     origin: "untrusted",
   },
+  // The requester's admitted grant decides the wake, also when the command ran for another chat.
   {
     label: "cross-session",
     admin: true,
     tainted: false,
     crossSession: true,
-    owner: false,
-    origin: "untrusted",
+    owner: true,
+    origin: "agent",
   },
 ] as const)(
   "classifies a tracked memory write after an exec wake: $label",
@@ -174,6 +175,7 @@ test.for([
     );
     runningSession(started.details);
     await withinTest(waitForExecScope(sessionKey), signal);
+    await vi.waitFor(() => expect(receipts).toHaveLength(1), { timeout: 5_000 });
     const receipt = expectDefined(receipts.at(-1), "completion receipt");
     expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
     const outcome = await withinTest(receipt.settled, signal);

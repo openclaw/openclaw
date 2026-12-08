@@ -24,6 +24,7 @@ import type {
   GetReplyOptions,
   QueuedFollowupReplyDelivery,
   QueuedReplyDeliveryCorrelation,
+  ReplyThreadingPolicy,
   TurnAdoptionLifecycle,
 } from "../../get-reply-options.types.js";
 import type { OriginatingChannelType } from "../../templating.js";
@@ -34,7 +35,7 @@ import type {
   TraceLevel,
   VerboseLevel,
 } from "../../thinking.shared.js";
-import type { GoalContinuation } from "../goal-continuation.types.js";
+import type { GoalContinuation, PlanFollowup } from "../goal-continuation.types.js";
 import type { ReplyCallbackCustodyBinding } from "../reply-callback-custody.js";
 import type {
   ScheduledSessionAutomation,
@@ -64,6 +65,11 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     runId: string,
     isCurrentOwner?: () => boolean,
   ) => CronCreatorAuthorityCapability | undefined;
+  /** Fresh personal input only; the queue must retain the matching admitted human. */
+  createPersonalCronEditor?: (
+    runId: string,
+    authority?: AdmittedRunOperatorAuthority,
+  ) => CronCreatorAuthorityCapability | undefined;
   /** Original operator capability retained by this turn's queue/run lifecycle. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /**
@@ -71,6 +77,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
    * maintenance copies keep `run.senderIsOwner: false`, so they never gain owner tool authority.
    */
   memoryAudienceSenderIsOwner?: boolean;
+  /** Presentation only: captured from command admission, never used to authorize a turn. */
+  providerFailureAudience?: "owner" | "member";
   /** Latest session to claim without rewriting the queued run before store refresh. */
   admissionSessionId?: string;
   /** User-visible prompt body persisted to transcript; excludes runtime-only prompt context. */
@@ -93,6 +101,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   /** Queue-owned cancellation fence used when lifecycle cleanup invalidates pending work. */
   queueAbortSignal?: AbortSignal;
   deliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
+  prepareQueuedOriginReply?: GetReplyOptions["prepareQueuedOriginReply"];
+  queuedOriginReply?: GetReplyOptions["queuedOriginReply"];
   /** Canonical ownership lifecycle for durable ingress / reply-lane transfer. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   /** Records terminal queue-cap outcomes at the queue owner before lifecycle cleanup. */
@@ -122,6 +132,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   disableCollectBatching?: boolean;
   /** Internal Goal nudge; admission must still observe this exact active Goal. */
   goalContinuation?: GoalContinuation;
+  /** Internal follow-up after an answer whose run left a saved plan unfinished. */
+  planFollowup?: PlanFollowup;
   /** Internal marker for the one-shot stranded final recovery retry. */
   strandedReplyRetry?: boolean;
   /** This continuation owes last-resort feedback if it also stalls, including claimed input. */
@@ -154,6 +166,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   originatingReplyToId?: string;
   /** Effective reply policy for deciding whether the reply target affects queued delivery. */
   originatingReplyToMode?: ReplyToMode;
+  originatingReplyThreading?: ReplyThreadingPolicy;
   /** Chat type for context-aware threading (e.g., DM vs channel). */
   originatingChatType?: string;
   run: QueuedAgentRunParams & {

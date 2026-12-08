@@ -10,6 +10,7 @@ import {
   MCP_REQUEST_TIMEOUT_CODE,
   STALE_SELECTED_PAGE_ERROR,
   ChromeMcpReconnectRequiredError,
+  ChromeMcpDocumentUnavailableError,
   type ChromeMcpCallOptions,
   type ChromeMcpOptionsInput,
   type ChromeMcpRoutingState,
@@ -24,6 +25,7 @@ import { redactChromeMcpProfileLabelForDiagnostic } from "./chrome-mcp-diagnosti
 import { normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
 import {
   extractChromeMcpToolError,
+  extractJsonMessage,
   extractSnapshot,
   extractStructuredPages,
   formatChromeMcpToolErrorMessage,
@@ -217,6 +219,8 @@ type ChromeMcpOperation = {
 
 export type ChromeMcpPinnedTarget = ChromeMcpOperation & {
   pageId: number;
+  /** Admit the committed document (or the document owning a snapshot UID). */
+  assertDocumentAllowed?: (uid?: string) => Promise<string>;
 };
 
 export async function withChromeMcpLease<T>(
@@ -332,7 +336,45 @@ export async function withChromeMcpTarget<T>(
       if (pageId === undefined) {
         throw new BrowserTabNotFoundError({ input: params.targetId });
       }
-      return await operation({ ...sessionOperation, pageId });
+      const assertUrlAllowed = params.assertCurrentUrlAllowed;
+      if (!assertUrlAllowed) {
+        return await operation({ ...sessionOperation, pageId });
+      }
+      const readUrl = async (uid?: string): Promise<string> => {
+        const url = extractJsonMessage(
+          await sessionOperation.callTool("evaluate_script", {
+            pageId,
+            function: uid
+              ? "(root) => (root?.nodeType === 9 ? root : root?.ownerDocument) === document ? location.href : null"
+              : "() => location.href",
+            ...(uid ? { args: [uid] } : {}),
+            waitForStableDom: false,
+          }),
+        );
+        if (typeof url !== "string" || !url.trim()) {
+          throw new ChromeMcpDocumentUnavailableError(
+            "Could not verify the current page. Try again.",
+          );
+        }
+        return url;
+      };
+      const assertDocumentAllowed = async (uid?: string): Promise<string> => {
+        const url = await readUrl(uid);
+        await assertUrlAllowed(url, params.signal);
+        params.signal?.throwIfAborted();
+        // DNS admission can yield while page code navigates. The admitted URL
+        // must still identify the committed document after that wait.
+        if ((await readUrl(uid)) !== url) {
+          throw new ChromeMcpDocumentUnavailableError(
+            "Document changed during URL policy check. Try again.",
+          );
+        }
+        return url;
+      };
+      await assertDocumentAllowed();
+      const result = await operation({ ...sessionOperation, pageId, assertDocumentAllowed });
+      await assertDocumentAllowed();
+      return result;
     },
   );
 }

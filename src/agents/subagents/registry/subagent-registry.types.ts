@@ -48,6 +48,8 @@ export type SubagentCompletionRequest = {
   sessionEffects?: SubagentSessionEffects;
   completionSnapshot?: { resultText: string | null; capturedAt: number };
   terminalReply?: AgentRunTerminalReplySnapshot;
+  /** Only restart settlement reports whether the previous process saved a final. */
+  restartResult?: "confirmed" | "unconfirmed";
   /** Explicitly settle a yielded run that no continuation can reach; kill is the only other exception. */
   settleYielded?: true;
 };
@@ -69,6 +71,7 @@ type SubagentProgressOrigin = {
 };
 
 type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
+  startedByPluginId?: string;
   /** Gateway lifecycle that owns child-session effects for this run. */
   lifecycleGeneration?: string;
   /** Sticky terminal policy: this run must never mutate its child session again. */
@@ -79,6 +82,8 @@ type SubagentExecutionState = SubagentRunReadRecord["execution"] & {
 
 export type SubagentCompletionState = {
   required: boolean;
+  /** Restart recovery leaves this visible transcript for the requester and later inspection. */
+  preserveTranscript?: true;
   resultText?: string | null;
   capturedAt?: number;
   fallbackResultText?: string | null;

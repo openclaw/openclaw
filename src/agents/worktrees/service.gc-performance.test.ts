@@ -21,6 +21,7 @@ import {
 import * as gitExec from "../../infra/git-exec.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { withProjectCheckoutLifecycle } from "../../projects/project-checkout.js";
+import { writeConfigMachineStateAsync } from "../../state/config-machine-state-async.js";
 import * as stateDatabase from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
@@ -507,13 +508,12 @@ describe("worktree Git maintenance", () => {
   });
 
   it.each([
-    { label: "index", packBytes: 240_000_000, indexBytes: 20_000_000 },
-    { label: "pack", packBytes: 5_600_000_000, indexBytes: 20_000_000 },
+    { label: "object metadata", packBytes: 1_000_000, indexBytes: 5_000_000 },
+    { label: "pack data", packBytes: 150_000_000, indexBytes: 5_000 },
   ])(
-    "consolidates a backlog exceeding the old $label budget",
+    "retains packs whose $label would put a fold over the memory budget",
     async ({ packBytes, indexBytes }) => {
-      // This proves byte-budget admission; retirement deadlines are covered separately.
-      vi.spyOn(performance, "now").mockReturnValue(0);
+      const logs = captureWarnings("worktree-pack-memory");
       const repo = await initRepo(tempDirs.make("worktree-backlog-"));
       const { objects, packs: stems } = await packBlobs(repo, [
         "backlog-a",
@@ -533,13 +533,16 @@ describe("worktree Git maintenance", () => {
         }
         return result;
       });
+      const before = await packNames(repo);
       const progress = new WorktreeGcProgress();
       await createWorktreeGitMaintenance(env)({ progress });
+      expect(await packNames(repo)).toEqual(before);
       expect(progress.result.gitMaintenance).toMatchObject({
         stage: "completed",
         packsBefore: 3,
-        packsAfter: 1,
+        packsAfter: 3,
       });
+      expect(await logs.findText("memory budget; excluded inputs retained")).toBeDefined();
       expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
     },
   );
@@ -769,6 +772,130 @@ describe("worktree Git maintenance", () => {
       expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
     },
   );
+
+  it("folds affordable neighbors around a pack whose index exceeds the memory budget", async () => {
+    const logs = captureWarnings("worktree-pack-memory-neighbors");
+    const repo = await initRepo(tempDirs.make("worktree-pack-memory-neighbors-"));
+    const { objects, packs } = await packBlobs(repo, ["a", "bb", "ccc"], true);
+    await git(repo, "prune-packed");
+    await register(repo, "pack-memory-neighbors", { branch: "main" });
+    const directory = packsPath(repo);
+    const stat = fs.stat;
+    const [small, middle, large] = await Promise.all(
+      packs.map(async (stem) => (await stat(path.join(directory, `${stem}.pack`))).size),
+    );
+    expect(small).toBeLessThan(middle!);
+    expect(middle).toBeLessThan(large!);
+    expect(large).toBeLessThan(2 * small!);
+    const excludedIndex = path.join(directory, `${packs[1]}.idx`);
+    using sizes = vi.spyOn(fs, "stat");
+    sizes.mockImplementation(async (...args) => {
+      const result = await stat(...args);
+      if (result && String(args[0]) === excludedIndex) {
+        result.size = 9 * 1024 * 1024;
+      }
+      return result;
+    });
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
+    const progress = new WorktreeGcProgress();
+    await createWorktreeGitMaintenance(env)({ progress });
+    expect(progress.result.gitMaintenance).toMatchObject({ stage: "completed", packsAfter: 2 });
+    const remaining = await packNames(repo);
+    expect(remaining).toContain(`${packs[1]}.pack`);
+    expect(remaining).not.toContain(`${packs[0]}.pack`);
+    expect(remaining).not.toContain(`${packs[2]}.pack`);
+    expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob");
+    expect(await logs.findText("memory budget; excluded inputs retained")).toBeDefined();
+  });
+
+  it.each(["verify-pack", "openclaw-consolidate"])(
+    "suspends a memory-rejected fold without retiring or retrying it (%s)",
+    async (command) => {
+      const logs = captureWarnings("worktree-pack-memory-suspension");
+      const repo = await initRepo(tempDirs.make("worktree-pack-memory-suspension-"));
+      await packBlobs(repo, ["small-a", "small-b"]);
+      await git(repo, "prune-packed");
+      await register(repo, "pack-memory-suspension", { branch: "main" });
+      const original = await packNames(repo);
+      const execute = gitExec.executeGitCommand;
+      let attempts = 0;
+      vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+        if (args.includes(command)) {
+          attempts++;
+          return execute(cwd, args, {
+            ...options,
+            env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+          });
+        }
+        return execute(cwd, args, options);
+      });
+      const maintain = createWorktreeGitMaintenance(env);
+      for (let pass = 0; pass < 2; pass++) {
+        const progress = new WorktreeGcProgress();
+        await maintain({ checkBacklog: true, progress });
+        expect(progress.result.gitMaintenance?.stage).toBe("suspended");
+        expect(await packNames(repo)).toEqual(original);
+      }
+      expect(attempts).toBe(1);
+      expect(
+        await logs.findText("Git memory limit reached or unavailable; inputs retained"),
+      ).toBeDefined();
+    },
+  );
+
+  it("keeps a memory-rejected retirement's packs and folds unrelated packs", async () => {
+    const logs = captureWarnings("worktree-retirement-memory");
+    const repo = await initRepo(tempDirs.make("worktree-retirement-memory-"));
+    const legacy = await packBlobs(
+      repo,
+      ["legacy-a".repeat(65536), "legacy-b".repeat(65536)],
+      true,
+    );
+    const replacement = await pack(repo, legacy.objects, true);
+    const small = await packBlobs(repo, ["small-a", "small-b"]);
+    await git(repo, "prune-packed");
+    await register(repo, "retirement-memory", { branch: "main" });
+    await writeConfigMachineStateAsync(
+      `worktrees.packRetirement:${repo}`,
+      { hash: replacement.slice(5), selected: legacy.packs.map((stem) => `${stem}.pack`) },
+      { env },
+    );
+
+    const execute = gitExec.executeGitCommand;
+    vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+      // Lower the real Git allocator limit for the legacy replacement only.
+      if (args.includes("verify-pack") && args.includes(`${replacement}.pack`)) {
+        return execute(cwd, args, {
+          ...options,
+          env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+        });
+      }
+      return execute(cwd, args, options);
+    });
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
+    const progress = new WorktreeGcProgress();
+    await createWorktreeGitMaintenance(env)({ progress });
+    expect(
+      await logs.findText("Git memory limit reached or unavailable; inputs retained"),
+    ).toBeDefined();
+    expect(progress.result.gitMaintenance).toMatchObject({
+      stage: "completed",
+      packsBefore: 5,
+      packsAfter: 4,
+    });
+    const remaining = await packNames(repo);
+    expect(remaining).toEqual(
+      expect.arrayContaining([...legacy.packs, replacement].map((stem) => `${stem}.pack`)),
+    );
+    for (const stem of small.packs) {
+      expect(remaining).not.toContain(`${stem}.pack`);
+    }
+    expect(await objectTypes(repo, [...legacy.objects, ...small.objects])).toBe(
+      "blob\n".repeat(4).trimEnd(),
+    );
+  });
 
   it("retains a replacement that is already an input and a pack pinned during publication", async () => {
     const repo = await initRepo(tempDirs.make("worktree-pack-existing-output-"));

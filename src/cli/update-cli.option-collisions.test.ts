@@ -1,6 +1,8 @@
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { runRegisteredCli } from "../test-utils/command-runner.js";
+import { waitForSignalExitBarriers } from "./signal-exit-barrier.js";
 import { registerUpdateCli } from "./update-cli.js";
 
 const mocks = vi.hoisted(() => ({
@@ -11,7 +13,8 @@ const mocks = vi.hoisted(() => ({
   finalize: vi.fn(async (_opts: unknown) => {}),
   status: vi.fn(async (_opts: unknown) => {}),
   wizard: vi.fn(async (_opts: unknown) => {}),
-  defaultRuntime: { error: vi.fn(), exit: vi.fn() },
+  checkRelease: vi.fn(async () => ({ ok: true, surfaces: [] })),
+  defaultRuntime: { error: vi.fn(), exit: vi.fn(), writeJson: vi.fn() },
 }));
 
 // mock-isolation: test real CLI parsing without update, repair, or wizard effects.
@@ -33,6 +36,8 @@ vi.mock("./update-cli/update-command-immutable.js", () => ({
 vi.mock("./update-cli/status.js", () => ({ updateStatusCommand: mocks.status }));
 // mock-isolation: CLI parsing must not enter the interactive update wizard.
 vi.mock("./update-cli/wizard.js", () => ({ updateWizardCommand: mocks.wizard }));
+// mock-isolation: control check completion without opening configured stores.
+vi.mock("../update/check-release.js", () => ({ checkRelease: mocks.checkRelease }));
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.defaultRuntime,
@@ -64,6 +69,73 @@ const sha = "a".repeat(40);
 type Invocation = { args: string | string[]; expected: unknown };
 type ForwardedInvocation = Invocation & { target: typeof mocks.update };
 beforeEach(() => vi.clearAllMocks());
+
+it.each([
+  { args: [], elapsedMs: 180_000, expires: true },
+  { args: ["--timeout", "600"], elapsedMs: 180_001, expires: false },
+  { args: ["--timeout", "1"], elapsedMs: 1_000, expires: true },
+])("settles release checks for $args", async ({ args, elapsedMs, expires }) => {
+  const result = { ok: true, surfaces: [] };
+  const started = Promise.withResolvers<void>();
+  const completion = Promise.withResolvers<typeof result>();
+  let canceled = false;
+  mocks.checkRelease.mockImplementationOnce(() => {
+    resolveSqliteInspectionSignal()?.addEventListener("abort", () => {
+      canceled = true;
+    });
+    started.resolve();
+    return completion.promise;
+  });
+  const exitCode = process.exitCode;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const running = run([...args, "check-release", "--json"]);
+  try {
+    await Promise.race([started.promise, running]);
+    expect(mocks.checkRelease).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(elapsedMs);
+    expect(canceled).toBe(expires);
+    expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
+  } finally {
+    completion.resolve(result);
+    try {
+      await running;
+    } finally {
+      vi.useRealTimers();
+      process.exitCode = exitCode;
+    }
+  }
+  expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
+    expires ? { ok: false, reason: "check-release-timeout", surfaces: [] } : result,
+    0,
+  );
+});
+
+it("does not publish admission after the signal owner cancels a release check", async () => {
+  const started = Promise.withResolvers<void>();
+  const completion = Promise.withResolvers<{ ok: boolean; surfaces: [] }>();
+  mocks.checkRelease.mockImplementationOnce(() => {
+    started.resolve();
+    return completion.promise;
+  });
+  const outcome = run(["check-release", "--json"]).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  await started.promise;
+  const stopping = waitForSignalExitBarriers(undefined, "release-check interruption");
+  expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
+  completion.resolve({ ok: true, surfaces: [] });
+  expect(await outcome).toMatchObject({ name: "AbortError" });
+  await stopping;
+  expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
+});
+
+it("rejects an invalid inherited release-check timeout before checking the release", async () => {
+  await expect(run("--timeout 0 check-release --json")).rejects.toThrow(
+    "--timeout must be a positive integer (seconds)",
+  );
+  expect(mocks.checkRelease).not.toHaveBeenCalled();
+});
 
 it("describes the shared status deadline in rendered timeout help", async () => {
   const program = new Command();

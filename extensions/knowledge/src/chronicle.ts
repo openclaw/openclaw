@@ -1,8 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
 import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { Static } from "typebox";
 import { Check } from "typebox/value";
-import { type ChronicleOutput, TimelineInput, DayInput } from "./chronicle-contract.js";
+import {
+  type ChronicleOutput,
+  TimelineInput,
+  DayInput,
+  SinceInput,
+  LastSeenInput,
+  type LastSeenOutput,
+} from "./chronicle-contract.js";
 import { assertSourceGrouping, sourceRows } from "./chronicle-groups.js";
 import { reconcileChronicle, chronologicalIds, entityRecordIds } from "./chronicle-index.js";
 import { resolveLinks } from "./markdown-links.js";
@@ -22,6 +30,12 @@ import {
 import { digest, type SampleVault } from "./vault.js";
 
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
+export type ChronicleSource = {
+  db: DatabaseSync;
+  data: Snapshot;
+  binding: string;
+  withdrawn: Set<string>;
+};
 type Row = { row: ChronicleOutput["items"][number]; source?: LoadedRecord };
 
 /** Render a compact source-addressable temporal result without exposing raw frontmatter. */
@@ -29,14 +43,15 @@ function item(
   record: LoadedRecord,
   field: TimeField,
   visible: Set<string>,
+  date = recordDate(record, field)!,
+  summary = record.body.trim(),
 ): ChronicleOutput["items"][number] {
-  const date = recordDate(record, field)!;
   return {
     record: reference(record, visible),
     date,
     dateField: field,
     precision: date.length === 10 ? "day" : "instant",
-    summary: truncateUtf16Safe(record.body.trim(), 1000),
+    summary: truncateUtf16Safe(summary, 1000),
     entities: (record.metadata.entities ?? []).filter((id) => visible.has(id)),
     ...(record.metadata.source_page && visible.has(record.metadata.source_page)
       ? { sourcePage: record.metadata.source_page }
@@ -66,9 +81,6 @@ function reference(record: LoadedRecord, visible: Set<string>) {
 /** Validate a day/week query and compare timestamp calendar days in the requested zone. */
 function dayPredicate(input: DayInput): (value: string) => boolean {
   dateInterval(input.date);
-  if (input.date.length !== 10) {
-    throw new Error("date must be YYYY-MM-DD.");
-  }
   // Construct even for an empty result, so invalid zones never masquerade as no matches.
   calendarDay(input.date, input.timezone);
   const weekday = new Date(input.date).getUTCDay();
@@ -81,23 +93,37 @@ function dayPredicate(input: DayInput): (value: string) => boolean {
 }
 
 /** Query one authoritative scoped snapshot through its rebuildable SQLite date index. */
-export function chronicle(
-  db: DatabaseSync,
-  data: Snapshot,
-  binding: string,
+function readChronicle(
   requested: TimelineInput,
-  withdrawn = new Set<string>(),
+  source?: ChronicleSource,
   onDay?: DayInput,
+  order = requested.order ?? "desc",
 ): ChronicleOutput {
+  assertSourceGrouping(requested);
+  const predicate = onDay ? dayPredicate(onDay) : undefined;
+  if (!source) {
+    // Preserve the unprovisioned cursor without opening or creating storage.
+    timeBounds(requested);
+    const snapshot = digest(
+      JSON.stringify([
+        "unprovisioned",
+        { ...requested, offset: undefined, limit: undefined, snapshot: undefined },
+        onDay,
+      ]),
+    );
+    return chroniclePage(requested, snapshot);
+  }
+  const { db, data, binding, withdrawn } = source;
   const records = eligible(data, withdrawn, requested.eligibility === "include_inactive");
   // An entity filter naming a merged page asks about the page it was merged into.
   const merged = mergeRedirects(data.records).get(requested.entity ?? "");
-  const input =
-    merged && !withdrawn.has(requested.entity!) ? { ...requested, entity: merged } : requested;
+  const input = {
+    ...requested,
+    order,
+    entity: merged && !withdrawn.has(requested.entity!) ? merged : requested.entity,
+  };
   const byId = new Map(records.map((r) => [r.id, r])),
     visible = new Set(byId.keys());
-  assertSourceGrouping(input);
-  const predicate = onDay ? dayPredicate(onDay) : undefined;
   const field = input.timeField ?? "occurred_at";
   let { snapshot, ids } = runSqliteImmediateTransactionSync(
     db,
@@ -118,47 +144,29 @@ export function chronicle(
       input.kind ?? null,
       input.since ?? null,
       input.until ?? null,
-      input.order ?? "desc",
+      order,
       input.eligibility ?? "current",
       input.includeSources ?? false,
       input.group ?? null,
       onDay ? [onDay.date, onDay.week ?? false, onDay.timezone ?? "UTC"] : null,
     ]),
   );
-  if (input.snapshot && input.snapshot !== snapshot) {
-    throw new Error("Knowledge changed; restart temporal pagination without offset or snapshot.");
-  }
+  const result = chroniclePage(input, snapshot, data);
   if (input.entity && (!byId.has(input.entity) || byId.get(input.entity)!.kind !== "page")) {
     ids = [];
   }
   const matched = input.group
     ? groupedRows(input, ids, byId, visible, linkTargets(data.records, records))
     : recordRows(input, field, ids, byId, visible, predicate);
-  const offset = input.offset ?? 0,
+  const offset = result.offset,
     limit = input.limit ?? 20;
-  const result: ChronicleOutput = {
-    items: [],
-    total: matched.length,
-    offset,
-    nextOffset: null,
-    snapshot,
-    freshness: queryFreshness(data.checkedAt),
-    ...(input.includeSources ? { sources: [] } : {}),
-    coverage: {
-      complete: data.issues.length === 0,
-      message:
-        "Structured dated records only; undated records and Markdown-only timeline bullets are not inferred. Source dates retain their precision. " +
-        (data.issues.length
-          ? "Some authorized source material has validation issues; inspect diagnostics."
-          : ""),
-    },
-  };
+  result.total = matched.length;
   // Admit each row together with its source summary and final continuation metadata.
   for (const build of matched.slice(offset, offset + limit)) {
-    const { row, source } = build();
+    const { row, source: sourceRecord } = build();
     const sources = result.sources ? [...result.sources] : undefined;
-    if (sources && source && !sources.some((r) => r.id === source.id)) {
-      sources.push(reference(source, visible));
+    if (sources && sourceRecord && !sources.some((r) => r.id === sourceRecord.id)) {
+      sources.push(reference(sourceRecord, visible));
     }
     const count = result.items.length + 1;
     const candidate = {
@@ -255,9 +263,13 @@ function groupedRows(
     )
     .map(({ row }) => () => {
       // A standalone claim keeps its source reference, as an ungrouped row does.
-      const sourcePage = row.record.metadata.source_page;
-      const cited = sourcePage && visible.has(sourcePage) ? sourcePage : undefined;
-      const source = row.record.kind === "page" ? row.record : cited ? byId.get(cited) : undefined;
+      const base = item(row.record, "occurred_at", visible, row.date, row.summary);
+      const source =
+        row.record.kind === "page"
+          ? row.record
+          : base.sourcePage
+            ? byId.get(base.sourcePage)
+            : undefined;
       // Resolve links in the record the summary came from, as a record read does.
       const links = row.author
         ? resolveLinks(row.author, targets.candidates, targets.canonical)
@@ -270,14 +282,7 @@ function groupedRows(
         : [];
       return {
         row: {
-          record: reference(row.record, visible),
-          date: row.date,
-          dateField: "occurred_at",
-          precision: row.date.length === 10 ? "day" : "instant",
-          summary: truncateUtf16Safe(row.summary, 1000),
-          entities: (row.record.metadata.entities ?? []).filter((id) => visible.has(id)),
-          ...(cited ? { sourcePage: cited } : {}),
-          evidenceCount: row.record.metadata.evidence?.length ?? 0,
+          ...base,
           ...(row.claims === undefined ? {} : { claims: row.claims }),
           ...(row.note ? { noteRecord: row.note.id } : {}),
           ...(links.length ? { links } : {}),
@@ -287,23 +292,8 @@ function groupedRows(
     });
 }
 
-/** An operator can inspect an unprovisioned store without creating its files or database. */
-export function emptyChronicle(input: TimelineInput, onDay?: DayInput): ChronicleOutput {
-  if (!Check(TimelineInput, input) || (onDay && !Check(DayInput, onDay))) {
-    throw new Error("Invalid temporal query input.");
-  }
-  timeBounds(input);
-  assertSourceGrouping(input);
-  if (onDay) {
-    dayPredicate(onDay);
-  }
-  const snapshot = digest(
-    JSON.stringify([
-      "unprovisioned",
-      { ...input, offset: undefined, limit: undefined, snapshot: undefined },
-      onDay,
-    ]),
-  );
+/** Fence the query cursor and initialize the page, including for an unprovisioned store. */
+function chroniclePage(input: TimelineInput, snapshot: string, data?: Snapshot): ChronicleOutput {
   if (input.snapshot && input.snapshot !== snapshot) {
     throw new Error("Knowledge changed; restart temporal pagination without offset or snapshot.");
   }
@@ -313,11 +303,68 @@ export function emptyChronicle(input: TimelineInput, onDay?: DayInput): Chronicl
     offset: input.offset ?? 0,
     nextOffset: null,
     snapshot,
-    freshness: queryFreshness(new Date().toISOString()),
+    freshness: queryFreshness(data?.checkedAt ?? new Date().toISOString()),
     ...(input.includeSources ? { sources: [] } : {}),
     coverage: {
-      complete: true,
-      message: "This store has not been provisioned; no dated records are available.",
+      complete: !data?.issues.length,
+      message: !data
+        ? "This store has not been provisioned; no dated records are available."
+        : "Includes structured days and timestamps. For month-only or year-only claims, list records without a date filter. Dates are never inferred from prose. " +
+          (data.issues.length
+            ? "Some authorized source material has validation issues; inspect diagnostics."
+            : ""),
     },
+  };
+}
+
+export function chronicle(input: TimelineInput, source?: ChronicleSource) {
+  if (!Check(TimelineInput, input)) {
+    throw new Error("Invalid temporal query input.");
+  }
+  return readChronicle(input, source);
+}
+
+export function chronicleDay(input: DayInput, source?: ChronicleSource) {
+  if (!Check(DayInput, input)) {
+    throw new Error("Invalid temporal query input.");
+  }
+  const { date: _date, timezone: _zone, week: _week, ...filters } = input;
+  return readChronicle(filters, source, input, "asc");
+}
+
+export function chronicleSince(input: SinceInput, source?: ChronicleSource) {
+  if (!Check(SinceInput, input)) {
+    throw new Error("Invalid since query input.");
+  }
+  return readChronicle(input, source, undefined, "asc");
+}
+
+export function chronicleLastSeen(
+  input: LastSeenInput,
+  source?: ChronicleSource,
+): Static<typeof LastSeenOutput> {
+  if (!Check(LastSeenInput, input)) {
+    throw new Error("Invalid last-seen input.");
+  }
+  const { entity, eligibility, includeSources } = input;
+  const until = input.occurredOnOrBefore ?? new Date().toISOString();
+  const { items, snapshot, freshness, sources } = readChronicle(
+    { entity, until, eligibility, includeSources, limit: 1 },
+    source,
+  );
+  return {
+    entity,
+    selection: {
+      timeField: "occurred_at",
+      onOrBefore: until,
+      eligibility: eligibility ?? "current",
+    },
+    last: items[0] ?? null,
+    snapshot,
+    freshness,
+    ...(sources ? { sources } : {}),
+    message: source
+      ? "Latest eligible dated context; a mention is not proof of contact. No match does not establish absence of an interaction."
+      : "This store has not been provisioned; no dated context is available. Absence is not proof of no interaction.",
   };
 }

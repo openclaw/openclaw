@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputAuthorityFacts } from "../config/sessions/session-pending-input-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import {
@@ -141,7 +142,6 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     projection?: SessionRowProjection,
     members?: readonly string[],
   ) => {
-    participation.signal?.throwIfAborted();
     const participantTarget = resolveParticipantRunTarget(params, target);
     const error =
       (target && authorizesAgentRun && !participantTarget
@@ -364,6 +364,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
   }
   consuming.sharing = undefined;
   const targetChanged = (key: string) => sessionMutationTargetChanged(params.method, key);
+  const reportChangedFacts = createAuthorizationFactReporter();
   const assertTalkTargetCurrent = captureSessionSharingTalkAuthority({
     request: params,
     input: talkInput,
@@ -472,6 +473,26 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
           (!(bindsLifecycle || expected.created) ||
             current.entry.lifecycleRevision === expected.lifecycleRevision));
     if (!sameResolvedTarget) {
+      const identityFacts = (
+        target: AuthorizedSessionMutationTarget["resolved"] | undefined,
+        identity:
+          | Pick<AuthorizedSessionMutationTarget, "sessionId" | "lifecycleRevision">
+          | undefined,
+      ) => ({
+        agentId: target?.agentId,
+        canonicalKey: target?.canonicalKey,
+        storeKey: target?.storeKey,
+        storePath: target?.storePath,
+        databaseIdentity: target?.readSource?.databaseIdentity,
+        databaseBirthtime: target?.readSource?.databaseBirthtime,
+        sessionId: identity?.sessionId,
+        lifecycleRevision: identity?.lifecycleRevision,
+      });
+      reportChangedFacts("session-target", {
+        publicationState: "committed",
+        before: identityFacts(expectedResolved, expected),
+        after: identityFacts(current ?? undefined, current?.entry),
+      });
       throw targetChanged(targetRef.sessionKey);
     }
     if (!bindSessionIdentity) {
@@ -514,8 +535,6 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     params.preparedProfiles?.admit();
   }
   const admittedInput = createAdmittedSessionSharingAuthority({
-    onIncarnationTransition: (previous, current) =>
-      participation.followIncarnation(previous, current),
     target: chatTarget,
     request: params,
     consumeSharing,
@@ -570,7 +589,6 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
       committingFacts = previous;
     }
   };
-  participation.retain(authorizedTargets[0]);
   const authorization: SessionMutationAuthorization = {
     ...participation.admission,
     ...(params.preparedTargets

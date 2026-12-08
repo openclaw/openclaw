@@ -9,6 +9,7 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+const gatewayToken = "fixture-activation-token";
 
 it("seeds sibling-plugin agent defaults accepted by the current schema", () => {
   const root = fs.realpathSync(dirs.make("survivor-sibling-config-"));
@@ -21,6 +22,7 @@ it("seeds sibling-plugin agent defaults accepted by the current schema", () => {
       env: {
         PATH: process.env.PATH,
         HOME: root,
+        GATEWAY_AUTH_TOKEN_REF: gatewayToken,
         OPENCLAW_STATE_DIR: path.dirname(configPath),
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
@@ -31,6 +33,7 @@ it("seeds sibling-plugin agent defaults accepted by the current schema", () => {
   expect(seeded.status, seeded.stderr).toBe(0);
   const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
   expect(AgentDefaultsSchema.safeParse(config.agents.defaults).error).toBeUndefined();
+  expect(config.gateway.auth).toEqual({ mode: "token", token: gatewayToken });
 });
 
 it("requires installed Doctor evidence on activation and private evidence on legacy updates", () => {
@@ -40,6 +43,7 @@ it("requires installed Doctor evidence on activation and private evidence on leg
   const env = {
     PATH: process.env.PATH,
     HOME: root,
+    GATEWAY_AUTH_TOKEN_REF: gatewayToken,
     OPENCLAW_STATE_DIR: state,
     OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
     OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
@@ -100,6 +104,32 @@ it("requires installed Doctor evidence on activation and private evidence on leg
   expect(canary.status, canary.stderr).toBe(0);
   const legacy = check();
   expect(legacy.status, legacy.stderr).toBe(0);
+
+  fs.writeFileSync(
+    receipt,
+    JSON.stringify({
+      runId: "resident-run",
+      phase: "finished",
+      status: "succeeded",
+      steps: [
+        { step: "candidate-release-check", status: "completed" },
+        { step: "activating", status: "completed" },
+      ],
+    }),
+  );
+  expect(check().stderr).toContain("Activated Gateway did not register the sibling plugin");
+  const runtime = pathToFileURL(path.join(root, "custom-plugins", "memory", "index.mjs")).href;
+  const registered = run([
+    "--input-type=module",
+    "-e",
+    "const { default: plugin } = await import(process.argv[1]); plugin.register({ registerContextEngine() {} });",
+    "--",
+    runtime,
+    "gateway",
+  ]);
+  expect(registered.status, registered.stderr).toBe(0);
+  const resident = check();
+  expect(resident.status, resident.stderr).toBe(0);
 });
 
 it("requires selected activation cleanup while preserving another engine and process", () => {
@@ -122,6 +152,7 @@ it("requires selected activation cleanup while preserving another engine and pro
     PATH: process.env.PATH,
     HOME: root,
     TMPDIR: root,
+    GATEWAY_AUTH_TOKEN_REF: gatewayToken,
     NODE_OPTIONS: "--no-warnings",
     OPENCLAW_STATE_DIR: state,
     OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),

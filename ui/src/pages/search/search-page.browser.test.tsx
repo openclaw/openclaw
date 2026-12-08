@@ -41,6 +41,7 @@ describe("Search settings", () => {
     options: {
       result?: WebSearchStatusResult;
       admin?: boolean;
+      scopes?: string[];
       config?: Record<string, unknown>;
       modelsResponse?: Promise<ModelCatalogResult>;
       waitReady?: boolean;
@@ -53,7 +54,7 @@ describe("Search settings", () => {
     const page = await mountSearch({
       hello: gatewayHelloForMethods(
         [],
-        options.admin === false ? ["operator.read"] : ["operator.admin"],
+        options.scopes ?? (options.admin === false ? ["operator.read"] : ["operator.admin"]),
       ),
       waitReady: options.waitReady,
       waitForRefresh: true,
@@ -132,6 +133,16 @@ describe("Search settings", () => {
     await page.settle();
     await waitForSolid(() => expect(page.input("Search query")).not.toBeNull());
     expect(page.element.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("shows the read-access denial without calling webSearch.status", async () => {
+    const page = await mount({ scopes: ["operator.sessions.read"], waitReady: false });
+    await waitForSolid(() =>
+      expect(page.element.querySelector('[role="alert"]')?.textContent).toContain(
+        "Couldn’t view web search settings. Ask an admin to grant read access.",
+      ),
+    );
+    expect(page.calls("webSearch.status")).toEqual([]);
   });
 
   it("keeps accepted controls when a refresh returns a partial status", async () => {
@@ -300,11 +311,23 @@ describe("Search settings", () => {
       expect(page.element.querySelector('select[aria-label="Search provider"]')).not.toBeNull();
       page.expectText("Configured");
       if (outcome === "success") {
-        catalog.resolve({ models: [{ id: "local", name: "Local model", provider: "example" }] });
+        catalog.resolve({
+          models: [
+            { id: "local", name: "Another model", provider: "another" },
+            { id: "local", name: "Local model", provider: "example" },
+          ],
+        });
       } else {
         catalog.reject(new Error("Model catalog unavailable"));
       }
       await page.settle();
+      await waitForSolid(() =>
+        expect(
+          page.element.querySelector(".model-picker .picker-select__trigger")?.textContent,
+        ).toContain(
+          outcome === "success" ? "Agent default · Local model" : "Agent default · example/local",
+        ),
+      );
       expect(page.calls("webSearch.status")).toHaveLength(1);
       expect(page.element.querySelector(".settings-loading-skeleton")).toBeNull();
       page.expectText("Configured");
@@ -461,7 +484,7 @@ describe("Search settings", () => {
   });
 
   it.each(["success", "provider error", "request error"] as const)(
-    "locks the query through %s and clears health on editing",
+    "shows %s for the submitted query and clears health on editing",
     async (outcome) => {
       const page = await mount();
       const query = page.input("Search query");
@@ -473,7 +496,7 @@ describe("Search settings", () => {
       page.click("Test search");
       expect(page.calls("webSearch.test")).toHaveLength(1);
       try {
-        await waitForSolid(() => expect(query).toMatchObject({ disabled: true, value: "Query A" }));
+        await waitForSolid(() => page.expectStatus("Searching…"));
       } finally {
         if (outcome === "request error") {
           pending.reject(new Error("Previous transport error"));
@@ -520,7 +543,7 @@ describe("Search settings", () => {
           page.expectNoText("Previous transport error");
           page.expectStatus("Searching…");
           expect(page.input("Search query")).toBe(query);
-          expect(query.disabled).toBe(true);
+          expect(query.disabled).toBe(false);
           expect(page.button("Searching…")).toBe(button);
         });
         retry.complete();
@@ -535,6 +558,42 @@ describe("Search settings", () => {
       page.expectText("Not tested");
       page.expectNoText("Previous");
       expect(page.element.querySelector('a[href="https://a.test/previous"]')).toBeNull();
+    },
+  );
+
+  it.each(["success", "failure"] as const)(
+    "keeps the next draft through a late %s",
+    async (outcome) => {
+      const page = await mount();
+      const query = page.edit("Search query", "Query A", false);
+      const pending = createDeferred<unknown>();
+      page.setTestResponse(pending.promise);
+      page.click("Test search");
+      try {
+        await waitForSolid(() => page.expectStatus("Searching…"));
+        await userEvent.fill(query, "Query B");
+        await userEvent.keyboard("{Enter}");
+        page.expectStatus("Not tested");
+        expect(page.button("Searching…").disabled).toBe(true);
+        expect(page.calls("webSearch.test").map(([, params]) => params)).toEqual([
+          expect.objectContaining({ query: "Query A" }),
+        ]);
+      } finally {
+        if (outcome === "success") {
+          pending.resolve(searchResult({ content: "Previous answer" }));
+        } else {
+          pending.reject(new Error("Previous transport error"));
+        }
+      }
+      await page.settle();
+      expect(query.value).toBe("Query B");
+      page.expectStatus("Not tested");
+      page.expectNoText("Previous transport error", "Search succeeded");
+      page.setTestResponse(Promise.resolve(searchResult({ content: "New answer" })));
+      page.click("Test search");
+      await page.settle();
+      expect(page.calls("webSearch.test")[1]?.[1]).toMatchObject({ query: "Query B" });
+      page.expectStatus("Search succeeded");
     },
   );
 
@@ -669,21 +728,12 @@ describe("Search configuration lifecycle", () => {
       apiKey: { type: "string", title: "Example API key" },
     });
     if (options.advanced) {
-      const group = (title: string, properties: JsonSchema["properties"]): JsonSchema => ({
-        type: "object",
-        title,
-        additionalProperties: false,
-        properties,
-      });
       Object.assign(
         (schema.properties ??= {}),
         schemaAt(searchPath, {
           enabled: { type: "boolean" },
           provider: { type: "string" },
           maxResults: { type: "integer", title: "Result limit", default: 5 },
-          openaiCodex: group("OpenAI Codex", {
-            userLocation: group("User location", { city: { type: "string", title: "City" } }),
-          }),
         }).properties,
       );
     }
@@ -800,23 +850,6 @@ describe("Search configuration lifecycle", () => {
     await page.runtime.flushFormChanges();
   });
 
-  it("gives nested advanced settings their own rows", async () => {
-    const page = await mount({ advanced: true });
-    page.element.querySelector<HTMLDetailsElement>("details")!.open = true;
-    const label = "OpenAI Codex: User location: City";
-    const row = page.input(label).closest(".settings-row--stacked-on-narrow")!;
-    expect(row.querySelector(".settings-row__title")?.textContent).toBe(label);
-    expect(row.querySelectorAll("input")).toHaveLength(1);
-    expect(row.textContent!.split(label)).toHaveLength(2);
-    page.edit(label, "Bengaluru");
-    const submitted = await page.writeStarted.promise;
-    expect(JSON.parse(submitted.raw)).toMatchObject(
-      atPath([...searchPath, "openaiCodex", "userLocation", "city"], "Bengaluru"),
-    );
-    page.save.resolve({ config: JSON.parse(submitted.raw), hash: "saved-2" });
-    await page.runtime.flushFormChanges();
-  });
-
   it.each([
     { label: "Search endpoint", phase: "pending" },
     { label: "Search endpoint", phase: "rejected" },
@@ -871,7 +904,7 @@ describe("Search configuration lifecycle", () => {
         await page.settle(true);
         page.expectStatus("Search succeeded");
       } else {
-        await waitForSolid(() => expect(page.input("Search query").disabled).toBe(true));
+        await waitForSolid(() => page.expectStatus("Searching…"));
       }
       page.runtime.patchForm(endpointPath, "https://draft.example.test");
       await waitForSolid(() => page.expectStatus("Not tested"));

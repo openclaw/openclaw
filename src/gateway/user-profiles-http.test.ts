@@ -185,7 +185,11 @@ describe("profile avatar HTTP endpoint", () => {
     expect(authorizeControlUiReadRequestOrReply).not.toHaveBeenCalled();
     expectHeader(res, "Access-Control-Allow-Origin", "https://control.example");
     expectHeader(res, "Access-Control-Allow-Credentials", "true");
-    expectHeader(res, "Access-Control-Allow-Headers", "Authorization");
+    expectHeader(
+      res,
+      "Access-Control-Allow-Headers",
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     expect(res.writeHead).toHaveBeenCalledWith(204);
   });
 

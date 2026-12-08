@@ -2591,6 +2591,19 @@ async function recoveryChildProjection(plan, selection, client) {
   };
 }
 
+function requirePinnedRecoveryPlan(plan) {
+  if (plan.evidenceReuse.requested) {
+    throw new Error(
+      "Pinned recovery requires a direct qualification plan, not a reused aggregate verdict",
+    );
+  }
+  if (!plan.sourceAdmission.coverage.publication_artifact_source_json) {
+    throw new Error(
+      "Pinned recovery requires the original admission to select publication_artifact_source_json. Ordinary reuse_evidence=true does not qualify, and the source cannot be added to an existing run.",
+    );
+  }
+}
+
 // Sealing reuses this one observation of the original plan and child runs.
 // The full verifier still re-reads them before the manifest is written.
 async function resolveReleaseRecovery(sourceRunId, client, normalCiSelection) {
@@ -2601,16 +2614,10 @@ async function resolveReleaseRecovery(sourceRunId, client, normalCiSelection) {
     request: original.plan.sourceAdmission,
     client,
   });
-  if (
-    String(run.id) !== runId ||
-    run.status !== "completed" ||
-    plan.evidenceReuse.requested ||
-    !plan.sourceAdmission.coverage.publication_artifact_source_json
-  ) {
-    throw new Error(
-      "Recovery requires a terminal direct original plan with explicitly retained publication bytes",
-    );
+  if (String(run.id) !== runId || run.status !== "completed") {
+    throw new Error("Pinned recovery requires the original qualification run to be terminal");
   }
+  requirePinnedRecoveryPlan(plan);
   const effective = await recoveryChildProjection(plan, normalCiSelection, client);
   const childRuns = new Map();
   const childAttempts = {};
@@ -2869,14 +2876,7 @@ async function loadRecoveryEvidence({ verifier, trustedIdentity, ...options }) {
     workflowSha: parentRun.head_sha,
     workflowRef: parentRun.head_branch,
   });
-  if (
-    plan.evidenceReuse.requested ||
-    !plan.sourceAdmission.coverage.publication_artifact_source_json
-  ) {
-    throw new Error(
-      "Recovery requires the original direct qualification plan with explicitly retained publication bytes",
-    );
-  }
+  requirePinnedRecoveryPlan(plan);
   const authenticated = await restoreOriginalPublicationAdmission({
     request: plan.sourceAdmission,
     client,
@@ -4011,7 +4011,7 @@ async function validateReleaseEvidenceGraph(
     if (reuse || qualificationReuse || reuseRequest) {
       throw new Error("Fast-track binds the original direct FRV, not reused qualification.");
     }
-    const { authenticateFastTrackPolicy, parseFastTrackPacket } =
+    const { authenticateFastTrackPolicy } =
       await import("./lib/release-fast-track-publication.mts");
     const executionPlan = sourcePlans.get(currentEvidence.manifest.runId);
     const jobs = [];
@@ -4100,37 +4100,17 @@ async function validateReleaseEvidenceGraph(
       });
       await collect(run, child.runId, boundAttempt, child.runAttempt);
     }
-    const packet = parseFastTrackPacket(fastTrackRequest);
     const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-    // Beta-prerelease fast-tracks carry no reference and skip delta measurement.
-    if (packet.request.policy === "approved-fast-track-v1" && packet.request.reference) {
-      if (
-        execFileSync("git", ["-C", repositoryRoot, "rev-parse", "--is-shallow-repository"], {
-          encoding: "utf8",
-        }).trim() === "true"
-      ) {
-        execFileSync("git", ["-C", repositoryRoot, "fetch", "--unshallow", "--no-tags", "origin"], {
-          stdio: "pipe",
-        });
-      }
-      for (const commit of [packet.request.candidateSha, packet.request.reference.targetSha]) {
-        try {
-          execFileSync("git", ["-C", repositoryRoot, "cat-file", "-e", commit + "^{commit}"], {
-            stdio: "ignore",
-          });
-        } catch {
-          execFileSync("git", ["-C", repositoryRoot, "fetch", "--no-tags", "origin", commit], {
-            stdio: "pipe",
-          });
-        }
-      }
-    }
     const fastTrack = await authenticateFastTrackPolicy({
       packet: fastTrackRequest,
       publication: fastTrackPublication,
       manifest: currentEvidence.manifestJson,
       jobs,
       repositoryRoot,
+      readComparison: (reference, candidate) =>
+        evidenceClient.readWorkloadIdentity(
+          "compare/" + reference + "..." + candidate + "?per_page=1&page=2",
+        ),
       readPublishedRelease: (tag) => {
         const release = evidenceClient.readWorkloadIdentity(
           "releases/tags/" + encodeURIComponent(tag),

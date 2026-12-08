@@ -16,13 +16,13 @@ import {
 } from "../cli/update-cli/update-command-database-receipts.js";
 import { runDoctorConfigPreflight } from "../commands/doctor-config-preflight.js";
 import { resolveDoctorUpdateAdmission } from "../commands/doctor-maintenance-admission.js";
+import { captureFreshDoctorMigrationTables } from "../commands/doctor-migration-backup.js";
 import { repairAuthProfileMigration } from "../commands/doctor/auth-profile-repair.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
 import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-doctor-repair.js";
-import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -47,6 +47,7 @@ import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-su
 import {
   runUpdateStateInspectionWorker,
   parseUpdateStateInspectionWorker,
+  readUpdateSqliteDatabaseGenerationPairIsolated,
 } from "./update-candidate-state.inspection.js";
 import { readUpdateDatabaseGenerationsIsolated } from "./update-candidate-state.js";
 import { readUpdateStateDatabaseSizes } from "./update-candidate-state.sizes.js";
@@ -478,6 +479,45 @@ function legacyGeneration(file: string): string {
     .digest("hex");
 }
 
+it("migrates beside a retained legacy ledger reader without authorizing rollback over another write", async () => {
+  const env = {
+    ...process.env,
+    OPENCLAW_STATE_DIR: fs.realpathSync(directories.make("legacy-ledger-")),
+  };
+  const shared = resolveOpenClawStateSqlitePath(env);
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  using parent = new DatabaseSync(shared);
+  parent.exec(
+    "PRAGMA journal_mode=WAL; CREATE TABLE retained(value); INSERT INTO retained VALUES (7)",
+  );
+  const { physical: generations } = await readUpdateSqliteDatabaseGenerationPairIsolated([shared], {
+    env,
+  });
+  const { receipt } = await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, () =>
+    withCapture(env, generations, async () => {
+      using writer = new DatabaseSync(shared);
+      await runUpdateSqliteMigrationAsync(writer, shared, () =>
+        sqliteTransactions.runSqliteImmediateTransactionSync(writer, () => {
+          const backup = getDoctorMigrationBackup(writer, {
+            path: shared,
+            env,
+            tables: ["retained"],
+          });
+          expect(backup && fs.existsSync(backup.backupPath)).toBe(true);
+          writer.exec("ALTER TABLE retained ADD COLUMN migrated; UPDATE retained SET migrated=1");
+        }),
+      );
+      parent.exec("INSERT INTO retained(value) VALUES (99)");
+    }),
+  );
+  expect(receipt).toMatchObject({ unchanged: false, fromGenerations: generations });
+  using verified = new DatabaseSync(shared, { readOnly: true });
+  expect(verified.prepare("SELECT value, migrated FROM retained ORDER BY value").all()).toEqual([
+    { value: 7, migrated: 1 },
+    { value: 99, migrated: null },
+  ]);
+});
+
 it.each(["unchanged", "changed data", "same-content commit", "replaced file"])(
   "verifies a 2026.9.34 inventory through migration and native close: %s",
   async (change) => {
@@ -696,11 +736,6 @@ it.each(
       expect(transactions.mock.calls.length > 0).toBe(writing);
       await openOpenClawStateDatabaseForDoctor({ env });
       resolveDoctorUpdateAdmission(env).assertCurrent();
-      await executeExistingOpenClawStateRead(
-        { env },
-        { type: "updateRuns.recoveryAdmission" },
-        shape === "clean" ? { current: true, live: true } : { current: true },
-      );
       const result = await migrateLegacyExecApprovals({
         env,
         stateDir,

@@ -217,8 +217,6 @@ export type OpenClawStateReadCommand =
   | UpdateRunAdmissionReadCommand
   | { type: "updateRuns.status" }
   | { type: "updateRuns.historyStatus" }
-  | { type: "updateRuns.pluginCohortRecoveries" }
-  | { type: "updateRuns.pluginSnapshotCollection" }
   | { type: "worktrees.cleanupState" }
   | { type: "workerPlacements.changeSnapshot"; profileIds?: string[] }
   | { type: "nodeHost.config" }
@@ -265,6 +263,7 @@ export type OpenClawStateReadRequest = {
 type ReadResult<Reply> = Reply extends { ok: true } ? Omit<Reply, "ok" | "sourceAdmitted"> : Reply;
 
 export type OpenClawStateReadResult =
+  | ReturnType<typeof import("../infra/update-run-status-snapshot.js").readUpdateRunStatusSnapshot>
   | ReadResult<
       ReturnType<
         Awaited<

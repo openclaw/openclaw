@@ -147,6 +147,7 @@ export async function runCiGitStep(options: {
   revParseResult?: FetchResult;
   diffResult?: number;
   commandResults?: Record<string, { code: FetchResult; output?: string }>;
+  pluginComparisons?: Record<string, { status: string } | { error: string }>;
   workflowRuns?: {
     id: number;
     run_attempt: number;
@@ -264,6 +265,7 @@ export async function runCiGitStep(options: {
         PR_BODY: "fixture",
         GENERATED_PATHS: "generated",
         INVALIDATION_PATHS: "source",
+        PUBLISH_MODE: "publish",
         OVERLAP_POLICY: "defer",
         AUTO_MERGE: "false",
         BASE_SHA: base,
@@ -322,6 +324,10 @@ export async function runCiGitStep(options: {
           );
         }
         if (pluginRelease) {
+          write(
+            path.join(workspace, ".release-tooling/scripts/plugin-release-branch-admission.py"),
+            read("scripts/plugin-release-branch-admission.py"),
+          );
           write(path.join(workspace, "package.json"), '{"version":"2026.8.33"}\n');
         }
       }
@@ -449,6 +455,7 @@ def main():`,
           revParseResult: options.revParseResult,
           diffResult: options.diffResult,
           commandResults: options.commandResults,
+          pluginComparisons: options.pluginComparisons,
           workflowRuns: options.workflowRuns,
           workflowJobs: options.workflowJobs,
           docsAgent,

@@ -1,5 +1,5 @@
 /**
- * The one compaction trigger for every route, client and provider-side: 85% of
+ * The one compaction trigger for every route: 85% of
  * the window, capped by the window minus the separate summary/output reserve.
  * The remaining 15% leaves room for the warm summary request (appended
  * instruction plus summary output).

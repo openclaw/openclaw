@@ -178,19 +178,6 @@ describe("resolveInteractionCallbackUrl", () => {
     expect(url).toBe("http://gateway.internal:9999/mattermost/interactions/acct");
   });
 
-  it("trims trailing slashes from callbackBaseUrl", () => {
-    const url = resolveInteractionCallbackUrl("acct", {
-      channels: {
-        mattermost: {
-          interactions: {
-            callbackBaseUrl: "https://gateway.example.com/root///",
-          },
-        },
-      },
-    });
-    expect(url).toBe("https://gateway.example.com/root/mattermost/interactions/acct");
-  });
-
   it("uses merged per-account interactions.callbackBaseUrl", () => {
     const cfg = {
       gateway: { port: 9999 },
@@ -241,14 +228,30 @@ describe("buildButtonProps attachments", () => {
     setInteractionSecret("default", "test-bot-token");
   });
 
-  it("keeps alphanumeric ids, gives other values a unique routable id and signs the original value", () => {
-    const values = [
-      "approve",
-      "::删掉说明和备注两条帖子，只留表",
-      "::Yes, do it!",
-      "::yes?",
-      "::yes!",
-    ];
+  it.each([
+    {
+      name: "original regression",
+      values: ["approve", "::删掉说明和备注两条帖子，只留表", "::Yes, do it!", "::yes?", "::yes!"],
+    },
+    ...[
+      ["删掉说明和备注两条帖子，只留表", "只留表"],
+      ["🦊", "🦞"],
+      ["Yes, do it!", "No, leave it!"],
+      ["yes?", "yes!"],
+      ["do-now", "do_now"],
+      ["abcdefghijklmnop-tail", "abcdefghijklmnop_tail"],
+    ].flatMap((pair) =>
+      ["", "::"].flatMap((prefix) =>
+        [0, 1, 2].map((rotation) => {
+          const values = ["approve", ...pair.map((value) => prefix + value)];
+          return {
+            name: JSON.stringify([pair, prefix, rotation]),
+            values: [...values.slice(rotation), ...values.slice(0, rotation)],
+          };
+        }),
+      ),
+    ),
+  ])("keeps route-safe unique ids and original callback values for $name", ({ values }) => {
     const actions = requireActions(
       buildButtonAttachmentsForTest({
         callbackUrl: "http://localhost:18789/cb",
@@ -257,7 +260,9 @@ describe("buildButtonProps attachments", () => {
     );
 
     const ids = actions.map((action) => action.id);
-    expect(ids[0]).toBe("approve");
+    expect(
+      actions.find((action) => action.integration.context.callback_data === "approve")?.id,
+    ).toBe("approve");
     for (const action of actions) {
       expect(action.type).toBe("button");
       expect(action.id).toMatch(/^[A-Za-z0-9]+$/);

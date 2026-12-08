@@ -192,6 +192,8 @@ type RuntimeNodeDuplexChannel = {
 };
 
 export type RuntimeGatewayRequestOptions = {
+  /** Own this plugin-owned child's follow-up notice; throws outside tools.invoke sessions_send, never an access grant. */
+  completionOwner?: "caller";
   timeoutMs?: number;
   /** Cancel this request without extending the current caller or plugin lifetime. */
   signal?: AbortSignal;
@@ -239,6 +241,7 @@ export type PluginRuntime = PluginRuntimeCore & {
     /** Bounded redacted facts for up to 40 sessions; excludes incognito and rechecks the bound caller/lifecycle. */
     readSessionFacts: (params: {
       sessionKeys: readonly string[];
+      confirmAbsence?: boolean;
     }) => Promise<RuntimeSessionFactsResult>;
     /** Select immutable current session facts, retaining caller authority through the consumer. */
     withSessionFacts: <T>(

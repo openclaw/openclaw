@@ -63,7 +63,7 @@ const remoteProvider: ModelProviderConfig = {
 };
 
 type AudioCase = {
-  remote?: boolean;
+  remote?: ModelProviderConfig;
   profile?: string;
   resolveAuth?: MediaUnderstandingProvider["resolveAuth"];
   missing?: boolean;
@@ -79,7 +79,7 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
   const model = params.remote ? "remote-whisper" : "whisper-local";
   const requests: AudioTranscriptionRequest[] = [];
   const cfg: OpenClawConfig = {
-    ...(params.remote ? { models: { providers: { [provider]: remoteProvider } } } : {}),
+    ...(params.remote ? { models: { providers: { [provider]: params.remote } } } : {}),
     tools: {
       media: {
         models: [{ provider, model, capabilities: ["audio"], profile: params.profile }],
@@ -117,16 +117,24 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
 }
 
 const hookAuth = { kind: "api-key", apiKey: "hook-key", source: "media auth hook" } as const;
-// #74644: plugin no-auth remains available after generic auth misses.
+// Plugin no-auth remains available after generic auth misses.
 it.each<[AudioCase, Expected]>([
   [{ resolveAuth: noAuth }, { apiKey: CUSTOM_LOCAL_AUTH_MARKER, auth: noAuth() }],
   [{ resolveAuth: () => hookAuth }, { apiKey: "hook-key", auth: hookAuth }],
   [
-    { remote: true, resolveAuth: () => null },
+    { remote: remoteProvider, resolveAuth: () => null },
     { reason: 'No API key found for provider "remote-audio"' },
   ],
   [
     { missing: false, profile: "missing-profile", resolveAuth: noAuth },
+    { reason: 'No credentials found for profile "missing-profile"' },
+  ],
+  [
+    {
+      remote: { ...remoteProvider, apiKey: "provider-key" },
+      missing: false,
+      profile: "missing-profile",
+    },
     { reason: 'No credentials found for profile "missing-profile"' },
   ],
 ])("runCapability media auth case %# (%j): %j", checkAudioCase);

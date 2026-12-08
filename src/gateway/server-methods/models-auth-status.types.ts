@@ -14,6 +14,8 @@ export type ModelAuthStatusProfile = Pick<
   "profileId" | "type" | "status" | "reasonCode"
 > & {
   expiry?: ModelAuthExpiry;
+  /** Admin-only deadline for the refresh grant, in ms since epoch. */
+  refreshExpiresAt?: number;
   /** True only for saved OAuth/token profiles this gateway can remove. */
   logoutSupported?: boolean;
   /** Credential refresh is owned by an external CLI rather than OpenClaw. */
@@ -21,6 +23,12 @@ export type ModelAuthStatusProfile = Pick<
   /** Where the effective credential came from. */
   source?: "config" | "external" | "inherited" | "saved";
   displayName?: string;
+  /** Admin-only presentation label for a known stored subscription tier. */
+  planLabel?: string;
+  /** Only emitted for an account the selected agent and caller can rename. */
+  renameSupported?: true;
+  /** The name is controlled by configuration, not the saved account. */
+  nameManagedByConfig?: true;
   email?: string;
   lastUsedAt?: number;
 };
@@ -68,6 +76,10 @@ export type ModelProviderCapability = {
   apiKeySupported: boolean;
   quickApiKeySetup: boolean;
   quickApiKeyGroupLabel?: string;
+  /** The provider's own name for its key option, such as "Gemini API key". */
+  quickApiKeyLabel?: string;
+  /** Manifest group shared with other providers; the catalog shows the group as one card. */
+  groupId?: string;
   /** A provider setup suggests first: one of its text-inference choices is onboarding-featured. */
   featured?: true;
   loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];
@@ -98,6 +110,13 @@ export type ModelAuthLogoutResult = {
 export type ModelAuthOrderSetResult = {
   provider: string;
   profileIds: string[] | null;
+  billingRouteWarnings?: string[];
   /** The order was saved, but its runtime publication could not complete. */
+  warning?: string;
+};
+
+export type ModelAuthProfileRenameResult = {
+  profileId: string;
+  displayName: string | null;
   warning?: string;
 };

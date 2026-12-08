@@ -79,6 +79,40 @@ function streamChunks(chunker: EmbeddedBlockChunker, source: string, delta: numb
   return capture;
 }
 
+function* numberStreamCases(minChars: number) {
+  for (let sample = 0; sample < 24; sample += 1) {
+    const components = Array.from({ length: 2 + (sample % 3) }, (_, index) =>
+      String(sample * 31 + index * 97)
+        .padStart(4, "0")
+        .slice(-(1 + ((sample + index) % 4))),
+    );
+    const number = `${sample % 2 ? "v" : ""}${components.join(".")}`;
+    const partitions = [
+      Array.from(number),
+      ...Array.from(number.matchAll(/\./g), ({ index }) => [
+        number.slice(0, index + 1),
+        number.slice(index + 1),
+      ]),
+    ];
+    for (const breakPreference of ["paragraph", "sentence"] as const) {
+      for (const [before, after] of [
+        ["Value ", " units"],
+        ["| Value | ", " GiB |"],
+      ] as const) {
+        const prefix = before.padStart(minChars, "x");
+        for (const partition of partitions) {
+          yield {
+            source: `${prefix}${number}${after}`,
+            deltas: [prefix, ...partition, after],
+            breakPreference,
+            number,
+          };
+        }
+      }
+    }
+  }
+}
+
 describe("EmbeddedBlockChunker", () => {
   it.each([
     ["prefix words ", "`a b`", "", "a b"],
@@ -431,10 +465,35 @@ describe("EmbeddedBlockChunker", () => {
     expect(chunker.bufferedText).toBe("\n\nThird paragraph.");
   });
 
+  it.each([1, 800])(
+    "preserves generated dotted numbers across deltas at minChars=%i",
+    (minChars) => {
+      for (const { source, deltas, breakPreference, number } of numberStreamCases(minChars)) {
+        // Stay below the hard cap: only premature sentence breaks are invalid here.
+        const chunker = paragraphChunker(minChars, source.length + 1, { breakPreference });
+        const { chunks, metadata, emit } = captureChunks();
+        const context = JSON.stringify({
+          minChars,
+          breakPreference,
+          number,
+          widths: deltas.map((delta) => delta.length),
+        });
+        for (const delta of deltas) {
+          chunker.append(delta);
+          chunker.drain({ force: false, emit });
+          expect(chunks, context).toEqual([]);
+        }
+        chunker.drain({ force: true, emit });
+        expect(chunks, context).toEqual([source]);
+        expectSourceCoverage(metadata, source);
+        expectDrained(chunker, source.length);
+      }
+    },
+  );
+
   it.each([
     [1, 20, `${"x".repeat(19)}😀tail`, ["x".repeat(19)], "😀tail"],
     [1, 1, "😀tail", ["😀", "t", "a", "i", "l"], ""],
-    [1, 20, "| Memory | 11.", [], "| Memory | 11."],
     [
       10,
       20,
@@ -443,7 +502,7 @@ describe("EmbeddedBlockChunker", () => {
       "```txt\nxxx😀tail",
     ],
   ] as const)(
-    "keeps min=%i/max=%i chunks valid at UTF-16 and decimal boundaries",
+    "keeps min=%i/max=%i chunks valid at UTF-16 boundaries",
     (min, max, source, chunks, pending) => {
       const chunker = paragraphChunker(min, max);
       chunker.append(source);

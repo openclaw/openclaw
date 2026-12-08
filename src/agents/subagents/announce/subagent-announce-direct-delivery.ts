@@ -104,6 +104,7 @@ async function sendSubagentAnnounceDirectlyBound(
     params.targetRequesterSessionKey,
     params.requesterAgentId,
   );
+  const requesterToolCaller = readRetainedRequesterToolCaller();
   try {
     // A partial completion origin must retain the target from the requester's
     // recorded delivery context or the generated reply becomes undeliverable.
@@ -159,6 +160,10 @@ async function sendSubagentAnnounceDirectlyBound(
     });
     const agentMediatedCompletion =
       params.expectsCompletionMessage && isAgentMediatedCompletionSourceTool(sourceToolId);
+    const ordinaryCronCompletion =
+      params.expectsCompletionMessage &&
+      !agentMediatedCompletion &&
+      isCronRunSessionKey(canonicalRequesterSessionKey);
     const requesterActivity = resolveRequesterSessionActivity(
       params.targetRequesterSessionKey,
       requester,
@@ -204,8 +209,13 @@ async function sendSubagentAnnounceDirectlyBound(
       return deliverCompletionDirect({
         cfg,
         requesterSessionKey: canonicalRequesterSessionKey,
+        runtimePolicySessionKey:
+          requesterToolCaller?.sessionKey === canonicalRequesterSessionKey
+            ? requesterToolCaller.runtimePolicySessionKey
+            : undefined,
+        sourceSessionKey: params.sourceSessionKey,
+        sourceAgentId: params.sourceAgentId,
         requesterSessionId,
-        requesterLifecycleRevision,
         requesterAgentId: params.requesterAgentId,
         directIdempotencyKey: params.directIdempotencyKey,
         deliveryTarget,
@@ -239,7 +249,13 @@ async function sendSubagentAnnounceDirectlyBound(
         // Recovery owns the turn before its backend is ready. Queuing behind it can
         // deadlock a parent waiting for this result; steering resolves its live owner below.
         const requesterOperation = params.controllerInput.mailbox.owner.active;
-        if (requesterOperation) {
+        // A finalizing cron turn waits for the settled child result, not another backend.
+        // Let the existing cron handoff run below once the embedded attempt has ended.
+        const cronAwaitingCompletionHandoff =
+          ordinaryCronCompletion &&
+          (!requesterActivity.sessionId ||
+            !isEmbeddedAgentRunHandleActive(requesterActivity.sessionId));
+        if (requesterOperation && !cronAwaitingCompletionHandoff) {
           await waitForReplyOperationBackend(
             requesterOperation,
             params.signal
@@ -309,11 +325,7 @@ async function sendSubagentAnnounceDirectlyBound(
     }
     // A cron run keeps its session turn through finalization, so a requester turn queued
     // after its agent attempt ended would wait out the run; the run reads this row itself.
-    if (
-      params.expectsCompletionMessage &&
-      isCronRunSessionKey(canonicalRequesterSessionKey) &&
-      !agentMediatedCompletion
-    ) {
+    if (ordinaryCronCompletion) {
       const { sessionId } = resolveRequesterSessionActivity(
         params.targetRequesterSessionKey,
         await loadRequesterSessionEntry(params.targetRequesterSessionKey, params.requesterAgentId),
@@ -382,16 +394,23 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
-    if (boundRequesterSessionId) {
-      directAgentParams = bindInProcessSessionRun(directAgentParams, {
-        sessionKey: canonicalRequesterSessionKey,
-        sessionId: boundRequesterSessionId,
-        lifecycleRevision: requesterLifecycleRevision ?? null,
-        runId: params.directIdempotencyKey,
-      });
+    const requesterRun = boundRequesterSessionId
+      ? {
+          sessionKey: canonicalRequesterSessionKey,
+          sessionId: boundRequesterSessionId,
+          lifecycleRevision: requesterLifecycleRevision ?? null,
+          runId: params.directIdempotencyKey,
+        }
+      : undefined;
+    if (requesterRun) {
+      directAgentParams = bindInProcessSessionRun(directAgentParams, requesterRun);
     }
     const classifyResponse = createDirectAnnounceResponseClassifier({
       params,
+      boundReview:
+        params.requesterIsSubagent && trustedCompletionEvent?.status === "ok"
+          ? requesterRun
+          : undefined,
       parentOnly,
       requesterSessionBound,
       replyExpectation,
@@ -413,7 +432,7 @@ async function sendSubagentAnnounceDirectlyBound(
         throw new SourceOwnerChangedError();
       }
       directAnnounceResponse = await runAnnounceAgentCall({
-        agentToolCaller: readRetainedRequesterToolCaller(),
+        agentToolCaller: requesterToolCaller,
         agentParams: directAgentParams,
         subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,
@@ -441,8 +460,7 @@ async function sendSubagentAnnounceDirectlyBound(
               params.settleWakeSourceSessionKeys?.length &&
               params.isSourceSessionEffectsAllowed)) &&
           params.sourceSessionKey &&
-          requesterActivity.sessionId &&
-          params.isSourceSessionEffectsAllowed?.() !== false
+          requesterActivity.sessionId
             ? {
                 sourceSessionKey: params.sourceSessionKey,
                 ...(trustedCompletionEvent?.childSessionId
@@ -450,6 +468,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   : {}),
                 targetSessionKey: canonicalRequesterSessionKey,
                 targetSessionId: requesterActivity.sessionId,
+                oneShotSourceRevision: params.oneShotSourceRevision,
                 idempotencyKey: params.directIdempotencyKey,
                 ...(sourceToolId === "subagent_settle" && params.settleWakeSourceSessionKeys
                   ? {
@@ -510,8 +529,7 @@ async function sendSubagentAnnounceDirectlyBound(
       }
     }
 
-    const classified = directFailure ?? classifyResponse(directAnnounceResponse);
-    return classified instanceof Promise ? await classified : classified;
+    return await (directFailure ?? classifyResponse(directAnnounceResponse));
   } catch (err) {
     // A failed dispatch receipt has not admitted any delivery; its owner retries preparation.
     if (!dispatchPrepared) {

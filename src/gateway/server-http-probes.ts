@@ -6,6 +6,7 @@ import { authorizeHttpGatewayConnect } from "./auth.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { classifyGatewayProbePath } from "./gateway-http-route-contracts.js";
 import type { PreparedReadinessChecker } from "./health/types.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import {
   hasGatewayProxyIdentityHeaders,
   readPreparedGatewayIngressAttribution,
@@ -83,8 +84,12 @@ export async function handleGatewayProbeRequest(
       if (resolvedAuth.mode === "none") {
         return false;
       }
-      const { getBearerToken, resolveHttpBrowserOriginPolicy } = await getHttpAuthUtilsModule();
-      const bearerToken = getBearerToken(req);
+      const { resolveHttpBrowserOriginPolicy } = await getHttpAuthUtilsModule();
+      const selected = selectGatewayHttpAuthorization(req);
+      if (!selected.ok) {
+        return false;
+      }
+      const bearerToken = selected.token;
       return (
         await authorizeHttpGatewayConnect({
           auth: resolvedAuth,
@@ -125,6 +130,7 @@ export async function handleGatewayProbeRequest(
           req.headers.origin === undefined &&
           req.headers.authorization === undefined &&
           req.headers["proxy-authorization"] === undefined &&
+          req.headers["x-openclaw-gateway-authorization"] === undefined &&
           req.headers.cookie === undefined;
         body = startupProbeBody(result, includeDetails, includeBootId);
       }
@@ -146,6 +152,9 @@ export async function handleGatewayProbeRequest(
     body = JSON.stringify({ ok: true, status });
   }
   res.statusCode = statusCode;
+  if (statusCode === 503) {
+    res.setHeader("Retry-After", "1");
+  }
   // Node suppresses the HEAD body but never synthesizes Content-Length; set it
   // explicitly so probes keep GET/HEAD header parity (RFC 9110 §8.6).
   res.setHeader("Content-Length", String(Buffer.byteLength(body)));

@@ -57,7 +57,7 @@ type NativeSubagentCollectParams = {
   ids: string[];
   /** Zero reads current status. Omit to use the native bounded wait. */
   timeoutSeconds?: number;
-  /** Join all results without polling; mutually exclusive with timeoutSeconds. */
+  /** Join all results without polling, bounded by timeoutSeconds when given. */
   awaitResults?: boolean;
 };
 
@@ -65,7 +65,7 @@ type NativeSubagentCollection = {
   completed: Array<{
     runId: string;
     sessionKey: string;
-    status: "done" | "failed" | "killed" | "timeout";
+    status: "done" | "failed" | "interrupted" | "killed" | "timeout";
     result: string;
     /** The result may be incomplete: its complete answer was unavailable or exceeded 100 KB. */
     resultTruncated?: true;

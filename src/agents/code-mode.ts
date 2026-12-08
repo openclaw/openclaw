@@ -1,5 +1,8 @@
 import { Type } from "typebox";
-import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  getInternalToolResultProvenance,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-execution-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -48,6 +51,7 @@ import type {
   ToolSearchCatalogRef,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   hasToolUsageRanking,
   selectUsageRankedToolRows,
@@ -121,7 +125,9 @@ function formatCodeModeCatalogIndex(
 ): string {
   const priority = (entry: CodeModeCatalogBinding) =>
     entry.id === `openclaw:core:${entry.name}` &&
-    (isCoreCodingSurfaceToolName(entry.name) || entry.name === AUTOMATIONS_TOOL_NAME)
+    (isCoreCodingSurfaceToolName(entry.name) ||
+      entry.name === AUTOMATIONS_TOOL_NAME ||
+      entry.name === "progress_card")
       ? 0
       : entry.output
         ? 1
@@ -132,8 +138,7 @@ function formatCodeModeCatalogIndex(
     .toSorted((a, b) => priority(a) - priority(b) || a.callableName.localeCompare(b.callableName))
     .map((entry) => ({
       id: entry.id,
-      // On-demand tools run only as their own top-level call; guest calls refuse them.
-      line: `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}${entry.call ? " [top-level call only; not from exec]" : ""}`,
+      line: `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}`,
       pinned: priority(entry) === 0,
     }));
   const lines = rows.map((row) => row.line);
@@ -281,6 +286,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const formatResult = (
     rawResult: Awaited<ReturnType<typeof runCodeModeExec | typeof runWait>>,
     runtime: ToolSearchRuntime | undefined,
+    toolCallId: string,
     signal?: AbortSignal,
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
@@ -288,6 +294,10 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
     const controlResult = formatToolSearchControlResult(result, runtime, {
       terminalBatchStatus: result.status,
     });
+    const images = runtime?.drainValueDeliveryImages(toolCallId);
+    if (images?.length) {
+      controlResult.content.push(...images);
+    }
     runtime?.sourceReplyCell.attach(controlResult, result.status);
     return copyInternalToolResultState(controlResult, {
       ...controlResult,
@@ -311,7 +321,14 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
       ctx.abortSignal?.throwIfAborted();
       const input = readCode(args);
       let runtime: ToolSearchRuntime | undefined;
+      const start = ctx.runId
+        ? toolStartData.get(buildToolStartKey(ctx.runId, toolCallId))
+        : undefined;
+      let catalogCalls = 0;
       const result = await runCodeModeExec({
+        onCatalogOnlyCompletion: (count) => {
+          catalogCalls = count;
+        },
         toolCallId,
         ctx,
         config,
@@ -325,7 +342,11 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      return formatResult(result, runtime, signal);
+      const formatted = formatResult(result, runtime, toolCallId, signal);
+      if (start && catalogCalls > 0 && runtime?.completedReadCalls === catalogCalls) {
+        start.codeModeReadResult = getInternalToolResultProvenance(formatted);
+      }
+      return formatted;
     },
   } as AnyAgentTool);
   const waitTool = markCodeModeControlTool({
@@ -355,7 +376,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      return formatResult(result, runtime, signal);
+      return formatResult(result, runtime, toolCallId, signal);
     },
   } as AnyAgentTool);
   return [execTool, waitTool];

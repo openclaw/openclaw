@@ -639,14 +639,10 @@ export function createSidebarMenus(deps: {
       triggerRef?: (element: HTMLAnchorElement) => void,
       options?: { rail: boolean },
     ): JSX.Element {
+      const attention =
+        options?.rail && routeId === "cron" ? useApplication().sidebarAttention : undefined;
       const failure =
-        options?.rail && routeId === "cron"
-          ? projectOwner(
-              useApplication().sidebarAttention,
-              (attention) => attention.hasFailedAutomation,
-              Object.is,
-            )
-          : undefined;
+        attention && projectOwner(attention, (store) => store.hasFailedAutomation, Object.is);
       const sessionTarget = createMemo(() => {
         const routeSessionKey = isSessionRouteId(routeId) ? view.getRouteSessionKey() : "";
         const context = view.sessionDataContext;

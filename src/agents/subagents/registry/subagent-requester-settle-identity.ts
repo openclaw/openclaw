@@ -1,7 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
+import {
+  SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
+} from "./subagent-lifecycle-events.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
@@ -101,12 +105,7 @@ export function isRequesterSettleWakeForRun(params: {
 
 /** Kill, suppression, and session retirement each end a row's completion obligation. */
 export function isSubagentObligationRetired(entry: SubagentRunRecord): boolean {
-  return (
-    entry.killIntent !== undefined ||
-    entry.killReconciliation !== undefined ||
-    entry.suppressCompletionDelivery === true ||
-    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED
-  );
+  return isSubagentCompletionCancelled(entry) || entry.endedReason === SUBAGENT_ENDED_REASON_KILLED;
 }
 
 /** A requester cohort counts only members that still owe their completion. */
@@ -320,8 +319,7 @@ export function settledCompletions(rows: readonly SubagentRunRecord[]) {
   return rows.flatMap((entry) => {
     const completion = subagentCompletionForOutcome(
       { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
-      entry.execution.outcome?.status,
-      entry.endedReason === SUBAGENT_ENDED_REASON_KILLED,
+      subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
     );
     return completion ? [completion] : [];
   });

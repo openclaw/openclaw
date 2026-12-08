@@ -29,6 +29,27 @@ function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
 }
 
 describe("candidate-owned full release dispatch entry point", () => {
+  it("warns in the dispatch preview when ordinary reuse does not enable pinned recovery", () => {
+    const f = createDispatchFixture({ candidateOwned: true });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+      "-f",
+      "reuse_evidence=true",
+      "-f",
+      "rerun_group=all",
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(
+      "Pinned recovery unavailable: no publication_artifact_source_json",
+    );
+    expect(result.stderr).toContain("reuse_evidence alone");
+    expect(dispatches(f)).toEqual([]);
+  });
+
   it("rejects an invalid frozen mock before dispatch unless the local preflight is skipped", () => {
     const f = createDispatchFixture({
       candidateOwned: true,
@@ -74,6 +95,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(dispatches(f)).toEqual([P, Q]);
     const repairedP = runGit(f.origin, ["rev-parse", "refs/heads/main"]);
+    expect(result.stderr).not.toContain("Pinned recovery unavailable");
     expect(repairedP).not.toBe(f.workflowSha);
     const retained = f.record();
     expect(retained.admission.workflowSha).toBe(repairedP);
@@ -205,8 +227,8 @@ describe("candidate-owned full release dispatch entry point", () => {
           version: "2026.6.37",
           dependencies: {},
         }),
-        "CHANGELOG.md": "## 2026.6.37\n\nMaintenance release for the frozen Gateway line.\n",
       },
+      releaseNotes: "Maintenance release for the frozen Gateway line.",
     });
     const result = f.run([
       "--dry-run",
@@ -239,13 +261,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         "-f",
         "validation_purpose=publish",
         "-f",
-        `publication_selection_json=${JSON.stringify({
-          route: "normal",
-          npmDistTag: "latest",
-          publishOpenclawNpm: true,
-          pluginPublishScope: "all-publishable",
-          plugins: [],
-        })}`,
+        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
       ]);
 
       expect(result.status).toBe(1);
@@ -737,13 +753,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         "-f",
         "validation_purpose=publish",
         "-f",
-        `publication_selection_json=${JSON.stringify({
-          route: "normal",
-          npmDistTag: "latest",
-          publishOpenclawNpm: true,
-          pluginPublishScope: "all-publishable",
-          plugins: [],
-        })}`,
+        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
       ]);
       expect(prepared.status, prepared.stderr).toBe(78);
       expect(dispatches(f)).toEqual([P]);
@@ -1007,6 +1017,69 @@ describe("candidate-owned full release dispatch entry point", () => {
     expectDispatchFailure(mismatch, "conflict with the retained request");
     expect(readFileSync(fixture.requestPath())).toEqual(before);
   });
+
+  it.each([
+    { version: "2026.8.1", route: "normal", npmDistTag: "latest" },
+    { version: "2026.8.1-beta.2", route: "normal", npmDistTag: "beta" },
+    { version: "2026.6.37", route: "extended-stable", npmDistTag: "extended-stable" },
+  ])(
+    "refuses a stale $version audit before dispatch and accepts an audit-only refresh",
+    ({ version, route, npmDistTag }) => {
+      const releaseRef =
+        route === "extended-stable" ? "extended-stable/2026.6.33" : "release/2026.8.1";
+      const fixture = createDispatchFixture({
+        candidateOwned: true,
+        releaseRef,
+        targetSource: {
+          "package.json": JSON.stringify({
+            name: "openclaw",
+            version,
+            dependencies: { "@openclaw/ai": "workspace:*" },
+          }),
+          "packages/ai/package.json": JSON.stringify({
+            name: "@openclaw/ai",
+            version,
+            dependencies: {},
+          }),
+        },
+      });
+      try {
+        const args = [
+          "--dry-run",
+          "-f",
+          "validation_purpose=publish",
+          "-f",
+          "publication_selection_json=" +
+            JSON.stringify({
+              ...publicationSelectionFixture(),
+              route,
+              npmDistTag,
+            }),
+        ];
+        runGit(fixture.checkout, ["checkout", "release/2026.8.1"]);
+        writeFileSync(join(fixture.checkout, "target.txt"), "late product change\n");
+        runGit(fixture.checkout, ["commit", "-am", "fix: late product change"]);
+        const changed = runGit(fixture.checkout, ["rev-parse", "HEAD"]);
+        runGit(fixture.checkout, ["push", "origin", "HEAD:refs/heads/" + releaseRef]);
+        const select = (sha: string) => fixture.run([...args, "--sha", sha]);
+        expectDispatchFailure(select(changed), "fix: late product change");
+        expect(dispatches(fixture)).toEqual([]);
+
+        const changelog = join(fixture.checkout, "CHANGELOG.md");
+        const original = readFileSync(changelog, "utf8");
+        writeFileSync(changelog, original.replace(/(?<=\.\.)[a-f0-9]{40}(?= history:)/u, changed));
+        runGit(fixture.checkout, ["commit", "-am", "docs: audit final release source"]);
+        const refreshed = runGit(fixture.checkout, ["rev-parse", "HEAD"]);
+        runGit(fixture.checkout, ["push", "origin", "HEAD:refs/heads/" + releaseRef]);
+        const accepted = select(refreshed);
+        expect(accepted.status, accepted.stderr).toBe(0);
+        expect(accepted.stdout).toContain("candidate gates");
+        expect(dispatches(fixture)).toEqual([]);
+      } finally {
+        fixture.cleanup();
+      }
+    },
+  );
 
   it("refuses publish qualification when a squash left the contribution record target unreachable", () => {
     const fixture = createDispatchFixture({

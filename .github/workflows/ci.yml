@@ -183,6 +183,7 @@ jobs:
       run_prompt_snapshots: ${{ steps.manifest.outputs.run_prompt_snapshots }}
       run_sqlite_session_lifecycle: ${{ steps.manifest.outputs.run_sqlite_session_lifecycle }}
       run_postgres_conformance: ${{ steps.manifest.outputs.run_postgres_conformance }}
+      run_schema_reader_floor: ${{ steps.manifest.outputs.run_schema_reader_floor }}
       checks_fast_core_matrix: ${{ steps.manifest.outputs.checks_fast_core_matrix }}
       run_plugin_contracts_shards: ${{ steps.manifest.outputs.run_plugin_contracts_shards }}
       plugin_contracts_matrix: ${{ steps.manifest.outputs.plugin_contracts_matrix }}
@@ -324,6 +325,7 @@ jobs:
           import sys
           import tempfile
           import time
+          from contextlib import nullcontext
           from types import TracebackType
 
           linux = os.environ.get("RUNNER_OS", sys.platform) in ("Linux", "linux")
@@ -719,21 +721,37 @@ jobs:
 
 
           def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
-                    blobless=False, retry_failures=False, retry_codes=()):
+                    blobless=False, retry_failures=False, retry_codes=(), retry_receive_error=False):
               for attempt in range(1, max_attempts + 1):
-                  try:
-                      run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
-                              *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
-                              *(["--filter=blob:none"] if blobless else []), "origin", *refs,
-                              timeout=fetch_timeout_seconds, reclaim_locks=True)
-                      return
-                  except (FetchTimeout, GitFailure) as error:
-                      check_cancelled()
-                      retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
-                      if not retryable or attempt == max_attempts:
-                          raise
-                      print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
-                      backoff(5)
+                  # A regular file cannot fill a pipe while run_git waits for its child.
+                  with tempfile.TemporaryFile() if retry_receive_error else nullcontext() as stderr:
+                      try:
+                          run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
+                                  *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
+                                  *(["--filter=blob:none"] if blobless else []), "origin", *refs,
+                                  timeout=fetch_timeout_seconds, reclaim_locks=True, stderr=stderr,
+                                  env={"LC_ALL": "C"} if stderr is not None else None)
+                          return
+                      except (FetchTimeout, GitFailure) as error:
+                          check_cancelled()
+                          if attempt == max_attempts:
+                              raise
+                          retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
+                          if not retryable and stderr is not None and isinstance(error, GitFailure) and error.code == 128:
+                              # Status 128 alone also covers permanent errors like missing refs or locks.
+                              start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
+                              stderr.seek(start)
+                              tail = stderr.read(16384)
+                              retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                          if not retryable:
+                              raise
+                      finally:
+                          if stderr is not None and not closed:
+                              stderr.seek(0)
+                              shutil.copyfileobj(stderr, sys.stderr.buffer)
+                              sys.stderr.flush()
+                  print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
+                  backoff(5)
 
 
           def git_output(directory, *arguments, timeout=None, env=None):
@@ -912,7 +930,7 @@ jobs:
               # credential scope ends and test workers create historical worktrees.
               refs.extend(prerequisites)
               fetch(workspace, *refs, prune=True, max_attempts=1 if reset else 3,
-                    retry_codes=(124, 137) if kind == "skills" else ())
+                    retry_codes=(124, 137) if kind == "skills" else (), retry_receive_error=kind == "platform")
               run_git(workspace, "checkout", *(["--force"] if reset else []), "--detach",
                       sha if kind in ("linux-node", "android") else target)
               if kind == "android":
@@ -1697,12 +1715,6 @@ jobs:
           source .ci-harness/.github/actions/setup-pnpm-store-cache/ensure-node.sh
           openclaw_ensure_node "$REQUESTED_NODE_VERSION"
 
-      - name: Check release fast lane test-line budget
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && github.event_name == 'pull_request' && needs.preflight.outputs.release_fast_lane == 'true' }}
-        env:
-          BASE_SHA: *diff_base
-        run: node scripts/check-test-lines-ratchet.mts --base "$BASE_SHA" --no-merge-base
-
       - name: Setup protocol coverage compatibility dependencies
         id: protocol_dependencies
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.checkout_revision != github.workflow_sha }}
@@ -2427,11 +2439,13 @@ jobs:
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
 
-      - name: Check Control UI performance against base
+      - name: Check Control UI performance
         shell: bash
         run: |
           set -euo pipefail
-          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
+          elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
             pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
             echo "Skipping separate Control UI performance check: unavailable on the selected compatibility target; its artifact build retains its historical policy." >> "$GITHUB_STEP_SUMMARY"
@@ -2582,6 +2596,18 @@ jobs:
     timeout-minutes: 25
     env:
       OPENCLAW_UI_E2E_SKIP_REAL_GATEWAY: "1"
+      OPENCLAW_UI_E2E_WEBKIT_FILES: |
+        ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts
+        ui/src/e2e/chat-composer-picker-layout.e2e.test.ts
+        ui/src/e2e/chat-composer-native-selection.e2e.test.ts
+        ui/src/e2e/chat-mention-invite-editing.e2e.test.ts
+        ui/src/e2e/chat-mcp-app-fullscreen.e2e.test.ts
+        ui/src/e2e/tooltip-first-activation.e2e.test.ts
+        ui/src/e2e/overlay-menu-swap-webkit.e2e.test.ts
+        ui/src/e2e/logs-scroll.e2e.test.ts
+        ui/src/e2e/chat-history-reading-stability.e2e.test.ts
+        ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts
+        ui/src/e2e/chat-loading-animation-retention.e2e.test.ts
       OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT: ${{ needs.preflight.outputs.reuse_browser_extension_build == 'true' && needs.preflight.outputs.run_ui_e2e == 'true' && needs.preflight.outputs.compatibility_target != 'true' && '1' || '0' }}
     strategy:
       fail-fast: false
@@ -2637,19 +2663,8 @@ jobs:
           const { loadPatternListFromEnv, matchesVitestGlob } = await import("./test/vitest/vitest.pattern-file.ts");
           const selectedPatterns = loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE");
           const isSelected = (file) => selectedPatterns === null || selectedPatterns.some((pattern) => matchesVitestGlob(file, resolve(pattern)));
-          const webkitSuites = new Set([
-            resolve("ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts"),
-            resolve("ui/src/e2e/chat-composer-picker-layout.e2e.test.ts"),
-            resolve("ui/src/e2e/chat-composer-native-selection.e2e.test.ts"),
-            resolve("ui/src/e2e/chat-mention-invite-editing.e2e.test.ts"),
-            resolve("ui/src/e2e/chat-mcp-app-fullscreen.e2e.test.ts"),
-            resolve("ui/src/e2e/tooltip-first-activation.e2e.test.ts"),
-            resolve("ui/src/e2e/overlay-menu-swap-webkit.e2e.test.ts"),
-            resolve("ui/src/e2e/logs-scroll.e2e.test.ts"),
-            resolve("ui/src/e2e/chat-history-reading-stability.e2e.test.ts"),
-            resolve("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
-            resolve("ui/src/e2e/chat-loading-animation-retention.e2e.test.ts"),
-          ].filter((file) => existsSync(file) && isSelected(file)));
+          const webkitSuites = new Set(process.env.OPENCLAW_UI_E2E_WEBKIT_FILES.trim().split("\n")
+            .map((file) => resolve(file)).filter((file) => existsSync(file) && isSelected(file)));
           const runtimeSuite = resolve("ui/src/e2e/stale-build-recovery.production.e2e.test.ts");
           const hasRuntimeSuite = existsSync(runtimeSuite) && isSelected(runtimeSuite);
           let requiresWebkit = false;
@@ -2731,7 +2746,7 @@ jobs:
           remaining = 64 * 1024 * 1024
           # Only this mocked-Gateway job exports raw browser state and screenshots.
           # The JSON includes the final URL and bounded timestamped browser event ring.
-          for name in ("failure.private.json", "failure.private.png"):
+          for name in ("failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"):
               for capture in sorted(source.glob("failure-*")):
                   artifact = capture / name
                   if not artifact.is_file():
@@ -2897,6 +2912,13 @@ jobs:
           NODE
           )"
             export OPENCLAW_VITEST_INCLUDE_FILE
+          fi
+          # The selected video fixture and the Gateway both use the system media tools.
+          video_suite=ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts
+          if [[ -f "$video_suite" ]] && { [[ -z "${OPENCLAW_VITEST_INCLUDE_FILE:-}" ]] || grep -Fq "\"$video_suite\"" "$OPENCLAW_VITEST_INCLUDE_FILE"; } &&
+             { ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; }; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           config=test/vitest/vitest.ui-e2e-prebuilt.config.ts
           # Old frozen targets retain their own serial config and complete test list.
@@ -3124,7 +3146,7 @@ jobs:
               process.exit(Object.hasOwn(scripts, process.argv[1]) ? 0 : 1);
             ' "$1"
           }
-          for required_script in check:max-lines-ratchet check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
+          for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
             if ! has_package_script "$required_script"; then
               echo "Current CI targets must provide ${required_script}." >&2
               exit 1
@@ -3153,18 +3175,13 @@ jobs:
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
-            run_check max-lines pnpm check:max-lines-ratchet "${ratchet_base_args[@]}"
-            if [[ -n "${RATCHET_PR_HEAD_SHA:-}" ]]; then
-              run_check line-cap pnpm check:line-cap-ratchet "${ratchet_base_args[@]}"
-            fi
+            run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
+            run_check lint-disables pnpm check:lint-disables
             run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
             run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
             run_check database-dialect pnpm check:database-dialect-ratchet "${ratchet_base_args[@]}"
             run_check timeout-race pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"
             run_check mock-exports pnpm check:test-mock-exports "${ratchet_base_args[@]}"
-            if has_package_script check:test-lines-ratchet; then
-              run_check test-lines pnpm check:test-lines-ratchet "${ratchet_base_args[@]}"
-            fi
             run_check config-docs pnpm config:docs:check
             run_check plugin-inventory pnpm plugins:inventory:check
           fi
@@ -3202,7 +3219,7 @@ jobs:
           cmp "$OWNER_PATH" .ci-harness/.github/actions/git-owner/owner.py
           python3 -I -S "$OWNER_PATH" --git 0 --version
       - name: Prepare release-gate ratchet merge tree
-        if: (matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
+        if: (matrix.task == 'bundled-protocol' || matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: *pr_number
@@ -3240,6 +3257,8 @@ jobs:
             bundled-protocol)
               if [[ "$RUN_BUNDLED_TESTS" == "true" ]]; then
                 run_check bundled-tests pnpm test:bundled
+              else
+                run_check gateway-validators pnpm gateway:validators:check
               fi
               test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"
               run_check protocol pnpm protocol:check
@@ -3803,6 +3822,14 @@ jobs:
       - name: Install ripgrep for native grep tests
         if: matrix.requires_ripgrep == true && runner.os == 'Linux'
         uses: ./.ci-harness/.github/actions/setup-ripgrep
+
+      - name: Install strace for the Code Mode thread test
+        if: matrix.requires_strace == true && runner.os == 'Linux'
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends strace
+          fi
 
       - name: Prepare Docker sandbox image
         if: matrix.requires_sandbox_image == true && runner.os == 'Linux'
@@ -4870,6 +4897,32 @@ jobs:
           image: pgvector/pgvector:pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
           target: src/gateway/server-database-engine-cron.postgres.test.ts
 
+  # Red when a PR raises a store's reader floor or makes a non-additive schema change.
+  # No in-repo bypass: maintainers land an intended raise by hand.
+  schema-reader-floor:
+    permissions:
+      contents: read
+    name: schema-reader-floor
+    needs: [preflight]
+    if: needs.preflight.outputs.run_schema_reader_floor == 'true'
+    runs-on: *shared_small_linux_runner
+    timeout-minutes: 10
+    env:
+      CHECKOUT_BASE_SHA: *ci_diff_base
+    steps:
+      # Inline: another alias of the shared checkout step exceeds YAML's alias budget.
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: *owned_checkout_run
+      - *linux_node_setup_step
+      - name: Check reader floors against the base
+        run: pnpm check:schema-reader-floor "$CHECKOUT_BASE_SHA"
+
   check-docs:
     permissions:
       contents: read
@@ -4988,7 +5041,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":"windows-2025"}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP))) || 'windows-2025' }}
     timeout-minutes: 60
     env:
-      # Node 24.20 fixes Windows scheduler shutdown (nodejs/node#61999).
+      # Node 24.20 fixes Windows scheduler shutdown.
       NODE_VERSION: "24.22.1"
       NODE_OPTIONS: --max-old-space-size=8192
       OPENCLAW_TEST_SKIP_FULL_EXTENSIONS_SHARD: 1
@@ -5173,7 +5226,7 @@ jobs:
       matrix:
         phase: [tests]
     runs-on: *hosted_xcode_runner
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
+    timeout-minutes: &macos_swift_timeout_minutes ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
     env:
       NATIVE_RUNTIME_ARTIFACT_ID: ${{ needs.build-artifacts.outputs.native_runtime_artifact_id }}
       BUNDLED_RECOVERY_RUNTIME: ${{ needs.build-artifacts.outputs.bundled_recovery_runtime }}
@@ -5183,6 +5236,8 @@ jobs:
     steps: &macos_swift_steps
       - name: Start Swift cache clock
         id: swift-cache-clock
+        env:
+          JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
         continue-on-error: true
         timeout-minutes: 1
         run: |
@@ -5193,6 +5248,8 @@ jobs:
           assert sys.version_info >= (3, 10), "Native job clock requires Python 3.10+"
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"started={time.monotonic()}", file=output)
+              deadline = int(time.time()) + 60 * int(os.environ["JOB_TIMEOUT_MINUTES"])
+              print(f"deadline={deadline}", file=output)
           PYTHON
 
       - *platform_checkout_step
@@ -5549,6 +5606,8 @@ jobs:
 
       - name: Swift test
         id: swift-test
+        env:
+          MACOS_SWIFT_JOB_DEADLINE: ${{ steps.swift-cache-clock.outputs.deadline }}
         if: ${{ !cancelled() && steps.select-xcode.outcome == 'success' && steps.macos-native-assets.outcome == 'success' && matrix.phase == 'tests' && steps.swift-test-build.outcome == 'success' && (hashFiles('apps/macos/Sources/OpenClaw/NativeExecPolicyOwner.swift') == '' || steps.native-test-cli.outcome == 'success') }}
         run: |
           set -euo pipefail
@@ -5686,19 +5745,25 @@ jobs:
         timeout-minutes: 1
         env:
           CACHE_STARTED: ${{ steps.swift-cache-clock.outputs.started }}
+          JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
+          AUTOMATIC_TESTS: ${{ matrix.phase == 'tests' && (github.event_name == 'push' || github.event_name == 'schedule') && env.HISTORICAL_TARGET != 'true' }}
         run: |
           python3 -I -S - <<'PYTHON'
           import os
           import time
           try:
-              elapsed = time.monotonic() - float(os.environ.get("CACHE_STARTED", ""))
-              allowed = 0 <= elapsed < 20 * 60
+              started = float(os.environ.get("CACHE_STARTED", ""))
           except ValueError:
-              allowed = False
+              started = float("nan")
+          elapsed = time.monotonic() - started
+          early = 0 <= elapsed < 20 * 60
+          window = (int(os.environ["JOB_TIMEOUT_MINUTES"]) - 5) * 60
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"allowed={str(allowed).lower()}", file=output)
-          if not allowed:
-              print("::notice::Skipping optional Swift cache saves: insufficient or unknown job budget.")
+              print(f"allowed={str(early).lower()}", file=output)
+              if 0 <= elapsed <= window - 60 and (early or os.environ["AUTOMATIC_TESTS"] == "true"):
+                  print(f"build_cutoff={started + window}", file=output)
+              else:
+                  print("::notice::Skipping optional Swift cache saves: insufficient or unknown job budget.")
           PYTHON
 
       - name: Save SwiftPM cache
@@ -5714,13 +5779,23 @@ jobs:
         id: record-swift-build-cache-metadata
         continue-on-error: true
         timeout-minutes: 1
-        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && steps.swift-cache-budget.outputs.allowed == 'true' && env.HISTORICAL_TARGET != 'true'
-        run: python3 -I -S scripts/swift-build-cache-metadata.py record
+        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && steps.swift-cache-budget.outputs.build_cutoff != '' && env.HISTORICAL_TARGET != 'true'
+        env:
+          BUILD_CUTOFF: ${{ steps.swift-cache-budget.outputs.build_cutoff }}
+        run: |
+          python3 -I -S scripts/swift-build-cache-metadata.py record
+          python3 -I -S - <<'PYTHON'
+          import os
+          import time
+          remaining = float(os.environ["BUILD_CUTOFF"]) - time.monotonic()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"minutes={max(0, min(2, int(remaining // 60)))}", file=output)
+          PYTHON
 
       - name: Save Swift build directory cache
         continue-on-error: true
-        timeout-minutes: 2
-        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && steps.swift-cache-budget.outputs.allowed == 'true' && (env.HISTORICAL_TARGET == 'true' || steps.record-swift-build-cache-metadata.outcome == 'success')
+        timeout-minutes: ${{ fromJSON(steps.record-swift-build-cache-metadata.outputs.minutes || '2') }}
+        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && ((env.HISTORICAL_TARGET == 'true' && steps.swift-cache-budget.outputs.allowed == 'true') || (steps.record-swift-build-cache-metadata.outcome == 'success' && steps.record-swift-build-cache-metadata.outputs.minutes > 0))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/macos/.build
@@ -6117,6 +6192,7 @@ jobs:
             -only-testing:OpenClawTests/OpenClawTypographyTests
             -only-testing:OpenClawTests/GatewayConnectionSecurityTests
             -only-testing:OpenClawTests/GatewaySettingsStoreTests
+            -only-testing:OpenClawTests/SessionDashboardScreenTests
             -only-testing:OpenClawTests/QRScannerResultHandoffTests
           )
           if [[ "$IOS_CI_PHASE" == "tests" ]]; then
@@ -6844,12 +6920,14 @@ jobs:
   published-driver-update:
     permissions:
       contents: read
+      actions: read
     needs: [preflight, build-artifacts]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build-artifacts.outputs.published_driver_artifact_id != '' && needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == github.sha }}
     uses: ./.github/workflows/ci-published-driver-update.yml
     with:
       candidate_artifact_id: ${{ needs.build-artifacts.outputs.published_driver_artifact_id }}
       candidate_sha256: ${{ needs.build-artifacts.outputs.published_driver_sha256 }}
+      shell_installer_ref: ${{ github.event_name == 'pull_request' && github.sha || '' }}
       target_context_ref: ${{ inputs.target_context_ref || github.base_ref || github.ref_name }}
       qualification_baselines_json: ${{ inputs.qualification_baselines_json }}
 
@@ -6977,6 +7055,7 @@ jobs:
             .artifacts/docker-tests/upgrade-survivor-*/failure.json
             .artifacts/upgrade-survivor/release-update-survivor/migration-bulk-access.json
             .artifacts/upgrade-survivor/release-update-survivor/healthy/summary.json
+            .artifacts/upgrade-survivor/release-update-survivor/healthy/public-dist-tags.json
             .artifacts/upgrade-survivor/release-update-survivor/healthy/trial.json
             .artifacts/upgrade-survivor/release-update-survivor/healthy/rows-before.json
             .artifacts/upgrade-survivor/release-update-survivor/healthy/rows-after.json
@@ -6984,6 +7063,7 @@ jobs:
             .artifacts/upgrade-survivor/release-update-survivor/healthy/update-runs.json
             .artifacts/upgrade-survivor/release-update-survivor/healthy/gateway-launcher.log
             .artifacts/upgrade-survivor/release-update-survivor/crash/summary.json
+            .artifacts/upgrade-survivor/release-update-survivor/crash/public-dist-tags.json
             .artifacts/upgrade-survivor/release-update-survivor/crash/trial.json
             .artifacts/upgrade-survivor/release-update-survivor/crash/rows-before.json
             .artifacts/upgrade-survivor/release-update-survivor/crash/rows-after.json
@@ -7042,6 +7122,7 @@ jobs:
       - docker-seed-e2e
       - published-driver-update
       - postgres-conformance
+      - schema-reader-floor
     if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && github.repository == 'openclaw/openclaw' && !github.event.pull_request.draft && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ${{ (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' || github.event_name == 'workflow_dispatch' || github.run_attempt > 1 || github.repository != 'openclaw/openclaw' || github.event.pull_request.head.repo.full_name != github.repository || needs.preflight.outputs.runner_profile == 'github') && 'ubuntu-24.04' || (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
@@ -7126,6 +7207,7 @@ jobs:
       - docker-seed-e2e
       - published-driver-update
       - postgres-conformance
+      - schema-reader-floor
       - pr-failure-report
     if: ${{ (github.event_name != 'schedule' || (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main')) && ((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.OPENCLAW_CI_ON_PUSH == 'true') && always() && (github.event_name == 'schedule' || !cancelled()) && (github.event_name != 'pull_request' || !github.event.pull_request.draft)) }}
     # Preserve critical-path routing for Blacksmith PR failures.
@@ -7199,6 +7281,7 @@ jobs:
             docker-seed-e2e=${{ needs.docker-seed-e2e.result }}|${{ needs.preflight.outputs.run_docker_seed_e2e }}
             published-driver-update=${{ needs.published-driver-update.result }}|${{ needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == github.sha }}
             postgres-conformance=${{ needs.postgres-conformance.result }}|${{ needs.preflight.outputs.run_postgres_conformance }}
+            schema-reader-floor=${{ needs.schema-reader-floor.result }}|${{ needs.preflight.outputs.run_schema_reader_floor }}
             pr-failure-report=${{ (github.run_attempt != 1 || needs.preflight.outputs.run_checks_node_core_nondist != 'true') && 'skipped' || needs.pr-failure-report.result }}|${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.run_checks_node_core_nondist == 'true' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
         run: |
           set -euo pipefail
@@ -7268,6 +7351,7 @@ jobs:
       - check-additional-shard
       - check-extension-package-boundary
       - postgres-conformance
+      - schema-reader-floor
       - check-docs
       - skills-python
       - checks-windows

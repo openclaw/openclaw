@@ -2,7 +2,7 @@ import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
-import { withSandboxRuntimeStatusesInWorker } from "../../../agents/sandbox/runtime-status.js";
+import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
 import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
@@ -80,6 +80,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
     execution.senderE164 ?? "",
     execution.senderIsOwner === true,
     Boolean(run.createChannelCronAuthority),
+    Boolean(run.createPersonalCronEditor),
     execution.execOverrides?.host ?? "",
     execution.execOverrides?.security ?? "",
     execution.execOverrides?.ask ?? "",
@@ -92,7 +93,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
   ]);
 }
 
-export function resolveFollowupReplyDeliveryKey(run: FollowupRun): string {
+export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): string {
   return JSON.stringify([
     channelRouteDedupeKey({
       channel: run.originatingChannel,
@@ -100,6 +101,7 @@ export function resolveFollowupReplyDeliveryKey(run: FollowupRun): string {
       accountId: run.originatingAccountId,
       threadId: run.originatingThreadId,
     }),
+    run.originatingDeliveryTo ?? "",
     resolveFollowupReplyAnchor(run) ?? "",
     run.originatingReplyToMode ?? "",
     normalizeChatType(run.originatingChatType) ?? "",
@@ -191,35 +193,49 @@ export async function prepareNextDeliveryGroup(
   if (items.length <= 1) {
     return { items, assertCurrent };
   }
-  const policyItems = items.filter((item) => item.run.gatewayUiCommandTarget && !item.disableTools);
-  const statuses = await withSandboxRuntimeStatusesInWorker(
-    policyItems.map(({ run }) => ({
-      cfg: run.config,
-      agentId: run.agentId,
-      sessionKey: run.sessionKey,
-      classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
-    })),
-    { env: { ...process.env }, cwd: process.cwd(), assertCurrent },
-    (prepared) => prepared,
-  );
+  const first = items[0]!.run;
+  const hasPersonalTools = (item: FollowupRun) =>
+    Boolean(item.run.gatewayUiCommandTarget && !item.disableTools);
+  // Identical captured sandbox inputs need no store read unless personal tools need a target.
+  const needsSandboxRead = items.some((item) => {
+    const { run } = item;
+    return (
+      hasPersonalTools(item) ||
+      run.agentId !== first.agentId ||
+      run.sessionKey !== first.sessionKey ||
+      run.runtimePolicySessionKey !== first.runtimePolicySessionKey ||
+      run.config.session !== first.config.session ||
+      run.config.agents !== first.config.agents ||
+      run.config.tools?.sandbox !== first.config.tools?.sandbox
+    );
+  });
+  const statuses = needsSandboxRead
+    ? await readSandboxRuntimeStatusesForDelivery(
+        items.map(({ run }) => ({
+          cfg: run.config,
+          agentId: run.agentId,
+          sessionKey: run.sessionKey,
+          classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
+        })),
+        { ...process.env },
+        assertCurrent,
+      )
+    : undefined;
   return await withPreparedSessionCapabilityRead(() => {
     const group: FollowupRun[] = [];
     let firstKey: string | undefined;
-    for (const item of items) {
-      const index = policyItems.indexOf(item);
+    for (const [index, item] of items.entries()) {
+      const status = statuses && expectDefined(statuses[index], "prepared sandbox status");
       const profile =
-        index < 0
-          ? undefined
-          : resolveReplyToolAuthorityContext(
-              item,
-              undefined,
-              expectDefined(statuses[index], "prepared sandbox status"),
-            ).capabilityProfile;
+        status && hasPersonalTools(item)
+          ? resolveReplyToolAuthorityContext(item, undefined, status).capabilityProfile
+          : undefined;
       const storageKey = resolveFollowupDeliveryStorageKey(item);
       const personalTargets = profile ? resolveReplyPersonalToolTargets(item, profile) : undefined;
       const key = JSON.stringify([
         storageKey,
-        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : "null",
+        status?.deliveryPolicyKey,
+        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : undefined,
         personalTargets?.themeProfileId ?? "",
       ]);
       if (firstKey !== undefined && key !== firstKey) {
@@ -233,13 +249,29 @@ export async function prepareNextDeliveryGroup(
   });
 }
 
+export function resolveFollowupSourceMessageId(run: FollowupRun): string | undefined {
+  const origin = normalizeMessageChannel(run.originatingChannel);
+  const kind = run.run.inputProvenance?.kind;
+  return origin &&
+    origin === normalizeMessageChannel(run.run.messageProvider) &&
+    (kind === undefined || kind === "external_user")
+    ? run.messageId
+    : undefined;
+}
+
 export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined {
   if (run.originatingReplyToMode === "off") {
     return undefined;
   }
   const replyToId = normalizeOptionalString(run.originatingReplyToId);
-  if (replyToId || normalizeMessageChannel(run.originatingChannel) !== "slack") {
+  if (replyToId) {
     return replyToId;
+  }
+  if (run.originatingReplyThreading?.implicitCurrentMessage === "allow") {
+    return resolveFollowupSourceMessageId(run);
+  }
+  if (normalizeMessageChannel(run.originatingChannel) !== "slack") {
+    return undefined;
   }
   const threadId = run.originatingThreadId;
   const hasRoutedThread =
@@ -252,18 +284,18 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
 }
 
-export function collectCurrentInboundContext(
-  items: FollowupRun[],
-): FollowupRun["currentInboundContext"] {
+function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
   const contexts = items.flatMap((item, index) =>
     item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
   );
   if (items.length <= 1) {
     return contexts[0]?.context;
   }
-  const renderField = (field: "text" | "resumableText") => {
+  const renderField = (field: "text" | "resumableText", assessed = false) => {
     const blocks = contexts.flatMap(({ context, index }) => {
-      const value = context[field];
+      const value = assessed
+        ? (context.participationAssessed?.text ?? context.text)
+        : context[field];
       return value ? [`Queued #${index + 1} context:\n${value}`] : [];
     });
     return blocks.length > 0 ? blocks.join("\n\n") : undefined;
@@ -279,6 +311,18 @@ export function collectCurrentInboundContext(
   return {
     text,
     ...(resumableText ? { resumableText } : {}),
+    ...(contexts.some(({ context }) => context.participationAssessed)
+      ? {
+          participationAssessed: {
+            text: renderField("text", true)!,
+            fragments: contexts.flatMap(({ context, index }) => [
+              { kind: "runtime-instruction" as const, text: `Queued #${index + 1} context:` },
+              ...(context.participationAssessed?.fragments ??
+                context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]),
+            ]),
+          },
+        }
+      : {}),
     fragments: contexts.flatMap(({ context, index }) => {
       const fragments: RuntimeContextFragment[] = [
         { kind: "runtime-instruction", text: `Queued #${index + 1} context:` },
@@ -330,7 +374,7 @@ function collectReplyDisposition(
   };
 }
 
-export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: AbortSignal) {
+export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal?: AbortSignal) {
   const currentTurnSource = items.find(
     (item) =>
       item.currentInboundEventKind === "room_event" ||
@@ -345,6 +389,10 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
       ? [item.runObservers.onAgentRunTerminalOutcome]
       : [],
   );
+  const groupParticipation =
+    items.length > 0 && items.every((item) => item.groupParticipation)
+      ? items.at(-1)?.groupParticipation
+      : undefined;
   const deliveryCorrelations = items.flatMap((item) => item.deliveryCorrelations ?? []);
   const callbackCustodies = items.flatMap((item) => {
     const custody = item[replyCallbackCustody];
@@ -358,8 +406,10 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
     ).values(),
   ];
   return {
+    groupParticipation,
     sourceTurnId: authoritySource?.sourceTurnId,
     createChannelCronAuthority: authoritySource?.createChannelCronAuthority,
+    createPersonalCronEditor: authoritySource?.createPersonalCronEditor,
     readAdmissionConfig: authoritySource?.readAdmissionConfig,
     operatorAuthority: authoritySource?.operatorAuthority,
     personalBootstrapEligible:
@@ -422,59 +472,17 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
   };
 }
 
-export function getFollowupOriginRouting(source: FollowupRun) {
+export function getFollowupOriginRouting(source: InternalFollowupRun) {
   return {
     originatingChannel: source.originatingChannel,
     originatingTo: source.originatingTo,
+    originatingDeliveryTo: source.originatingDeliveryTo,
     originatingAccountId: source.originatingAccountId,
     originatingThreadId: source.originatingThreadId,
     originatingChatId: source.originatingChatId,
     originatingReplyToId: source.originatingReplyToId,
     originatingReplyToMode: source.originatingReplyToMode,
+    originatingReplyThreading: source.originatingReplyThreading,
     originatingChatType: source.originatingChatType,
-  };
-}
-
-export function createOverflowSummaryRetrySource(source: InternalFollowupRun): InternalFollowupRun {
-  return {
-    controllerInput: source.controllerInput,
-    ambientOverflowContext: source.ambientOverflowContext,
-    prompt: source.prompt,
-    sourceTurnId: source.sourceTurnId,
-    createChannelCronAuthority: source.createChannelCronAuthority,
-    readAdmissionConfig: source.readAdmissionConfig,
-    admissionSessionId: source.admissionSessionId,
-    operatorAuthority: source.operatorAuthority,
-    personalBootstrapEligible: source.personalBootstrapEligible,
-    queueAbortSignal: source.queueAbortSignal,
-    transcriptPrompt: source.transcriptPrompt,
-    userTurnTranscriptRecorder: source.userTurnTranscriptRecorder,
-    explicitSkillSelections: source.explicitSkillSelections,
-    toolsAllow: source.toolsAllow,
-    disableTools: source.disableTools,
-    currentTurnImagesPrepared: source.currentTurnImagesPrepared,
-    images: source.images,
-    imageOrder: source.imageOrder,
-    mediaImageLayout: source.mediaImageLayout,
-    media: source.media,
-    channelAdmissionEvidence: source.channelAdmissionEvidence,
-    gatewayLocalUserIngress: source.gatewayLocalUserIngress,
-    messageId: source.messageId,
-    summaryLine: source.summaryLine,
-    enqueuedAt: source.enqueuedAt,
-    ...getFollowupOriginRouting(source),
-    abortSignal: source.abortSignal,
-    deliveryCorrelations: source.deliveryCorrelations,
-    [replyCallbackCustody]: source[replyCallbackCustody],
-    onQueueDisposition: source.onQueueDisposition,
-    turnAdoptionLifecycle: source.turnAdoptionLifecycle,
-    replyOperationRunStates: source.replyOperationRunStates,
-    queuedFollowupReplyDisposition: source.queuedFollowupReplyDisposition,
-    runObservers: source.runObservers,
-    ...(source.currentInboundEventKind === "room_event"
-      ? { currentInboundEventKind: "room_event" }
-      : {}),
-    currentInboundContext: source.currentInboundContext,
-    run: source.run,
   };
 }

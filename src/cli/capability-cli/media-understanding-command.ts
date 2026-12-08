@@ -1,4 +1,7 @@
+import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { Command } from "commander";
+import { findDecisionReason } from "../../../packages/media-understanding-common/src/format.js";
+import { resolveSecretInputRef, type SecretInput } from "../../config/types.secrets.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
@@ -40,24 +43,55 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
         const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
         const { describeVideoFile, runMediaFileWithModel, transcribeAudioFile } =
           await import("../../media-understanding/runtime.js");
+        const commandName = audio ? "infer audio transcribe" : "infer video.describe";
         const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
-          commandName: audio ? "infer audio transcribe" : "infer video.describe",
+          commandName,
           targetIds: getModelsCommandSecretTargetIds(),
           agent,
           ...(audio ? {} : { surface: "infer video describe" }),
         });
+        const resolveModelBearerToken = async (token: SecretInput, index: number) => {
+          if (!resolveSecretInputRef({ value: token, defaults: cfg.secrets?.defaults }).ref) {
+            return token;
+          }
+          const { resolveCommandConfigWithSecrets } =
+            await import("../command-config-resolution.js");
+          const { resolvedConfig } = await resolveCommandConfigWithSecrets({
+            config: cfg,
+            commandName,
+            agentId,
+            targetIds: new Set(["tools.media.models[].request.auth.token"]),
+            allowedPaths: new Set([`tools.media.models[${index}].request.auth.token`]),
+          });
+          const resolvedAuth = resolvedConfig.tools?.media?.models?.[index]?.request?.auth;
+          return resolvedAuth?.mode === "authorization-bearer" ? resolvedAuth.token : token;
+        };
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
+        const signal = getAsyncWorkSignal();
+        let mime: "audio/webm" | undefined;
+        if (
+          audio &&
+          cfg.tools?.media?.audio?.enabled !== false &&
+          mimeTypeFromFilePath(filePath) === "video/webm"
+        ) {
+          const { probeAudioWebmMime } = await import("../../media/media-probe.js");
+          const { withCommandProcessScope } = await import("../../process/exec-spawn.js");
+          mime = await withCommandProcessScope(() => probeAudioWebmMime(filePath), signal);
+          // A best-effort probe returns no MIME hint even when its child was canceled.
+          signal?.throwIfAborted();
+        }
         // Video registers no --language/--prompt, so these stay undefined there.
         const input = {
           filePath,
+          mime,
           cfg,
           agentId,
           agentDir,
           language: opts.language,
           prompt: opts.prompt,
+          ...(audio ? { resolveModelBearerToken } : {}),
         };
-        const signal = getAsyncWorkSignal();
         const execution = signal
           ? { signal, assertCurrent: () => signal.throwIfAborted() }
           : undefined;
@@ -71,6 +105,19 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
             throw new Error(
               "No audio transcription provider is configured or ready. Configure an audio-capable tools.media.models entry, or pass --model <provider/model> after configuring that provider's auth/API key.",
             );
+          }
+          if (audio && result.decision?.outcome === "disabled") {
+            throw new Error(
+              "Audio transcription is disabled (tools.media.audio.enabled is false).",
+            );
+          }
+          if (result.decision?.outcome === "skipped") {
+            const reason = findDecisionReason(result.decision, "skipped");
+            if (reason) {
+              throw new Error(
+                `Cannot ${actionCommand.name()} ${filePath}: ${reason.replace(/^\w+: /u, "")}`,
+              );
+            }
           }
           throw new Error(
             `No ${audio ? "transcript" : "description"} returned for ${kind}: ${filePath}`,

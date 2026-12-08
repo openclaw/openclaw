@@ -152,7 +152,15 @@ extensionless files and unknown suffixes; the complete kind label is preserved.
 own Markdown table cells, collapsing whitespace for display. The JSON summary
 preserves the annotation values, including internal line breaks.
 
-For JSONL replay lanes, every transcript must report a nonnegative integer user-turn count, with matching numbers of drift entries and results for both runtimes. Missing or mismatched evidence is classified as `unknown`, so both strict confidence modes reject it. Zero-turn transcripts are allowed alongside complete replayed turns; a report with no replayed user turns remains unknown.
+`qa jsonl-replay` writes a transcript inventory with `status: "not-executed"`. It
+does not start either runtime or measure drift. The confidence report treats
+this inventory and older summaries that lack an execution status as `unknown`.
+
+For JSONL replay lanes, confidence requires `status: "executed"` and a
+nonnegative integer user-turn count for every transcript, with matching drift
+entries and results for both runtimes. Both strict confidence modes reject
+missing or mismatched evidence. Zero-turn transcripts are allowed alongside
+complete replayed turns; a report with no replayed user turns remains unknown.
 
 Treat coverage output as a discovery aid, not a gate replacement; the
 selected scenario still needs the right provider mode, live transport,

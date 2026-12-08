@@ -53,19 +53,26 @@ Use the phase-specific hooks for new plugins:
   behavior.
   Return `prependContext`, `appendContext`, `systemPrompt`,
   `prependSystemContext`, `appendSystemContext`, or `toolsAllow`. `toolsAllow`
-  can only narrow the host-resolved tool surface for the current turn; `[]`
-  submits no optional tools, while omitting it leaves the existing surface unchanged.
-  Restrictions returned by multiple hooks are intersected. The embedded runner
-  and Copilot harness apply this field to their turn-scoped submitted tool
-  surfaces. The Codex app-server harness rejects restrictive values because its
-  dynamic tools are thread-scoped and Codex `turn/start` has no tool-surface
-  override; use the embedded or Copilot runtime when a plugin requires this
-  policy.
+  limits which optional tools can run on supported runtimes. `[]` allows none
+  on this turn; omitting the field adds no restriction. Multiple hooks can
+  only narrow the list. The embedded runner [keeps tool definitions stable between turns](/reference/prompt-caching#stable-tools-between-turns):
+  tools already shown to the model stay visible, but denied calls do not run.
+  Copilot filters the tool definitions it submits for the turn. The Codex
+  app-server harness rejects restrictive lists because its tools are set for
+  the thread. [Agents API](/plugins/agentsapi#current-limitations) does not
+  enforce this hook restriction.
 - `before_prompt_build` with `{ requiresToolAuthority: true }`: runs in a
   second, post-policy phase. Use it when prompt enrichment reads data through
   a tool-backed capability and the same turn must be allowed to call that
   tool. See [Authorized prompt
   enrichment](/plugins/hooks/prompt-and-session#authorized-prompt-enrichment).
+  Use `{ requiresToolAuthority: "after-prefilter" }` for optional enrichment.
+  The Decision tool prefilter can then narrow the available tools before the hook runs.
+  Before reading plugin-private data for a tool, check
+  `ctx.toolAuthority?.routeForPluginTool?.(pluginId, toolName)`. Return early if
+  the route is absent. The embedded runner
+  verifies a direct, Tool Search or Code Mode binding. When a harness cannot
+  attest the final route, the hook skips that lookup.
 - `heartbeat_prompt_contribution`: retains its public name for receipt-owned
   proactive automation jobs and returns `prependContext` or `appendContext`.
   It adds monitoring context without changing user-initiated turns. It does not
@@ -276,6 +283,9 @@ to stop the run before the model reads the prompt. `reason` is internal;
 `message` is the user-facing replacement. Only `pass` and `block` outcomes are
 supported; unsupported decision shapes are rejected.
 
+If `before_agent_reply` answers instead of running the model, input deferred
+for the model gate is saved in chat history but excluded from model context.
+
 When a run is blocked, OpenClaw stores only the replacement text in
 `message.content` plus non-sensitive block metadata such as the blocking
 plugin id and timestamp. The original user text is not retained in transcript
@@ -383,8 +393,7 @@ augmentation.
 - `ctx.completedTurn`: `{ sessionId, entryId }` of the transcript entry that
   ended the turn. Pass it as `through` to `api.runtime.subagent.runForkedTurn`
   to review the finished turn in the background. It is absent when the runtime
-  recorded no final entry, such as CLI backends or a turn superseded before it
-  finished.
+  recorded no final entry, such as a turn superseded before it finished.
 - `ctx.turnTainted` reports turn provenance on `agent_end`, `before_agent_finalize`,
   `before_prompt_build`, `llm_input`, `llm_output`, `before_compaction`, and `after_compaction`.
   `true` means the runtime observed a network-marked tool result or inherited taint;
@@ -513,7 +522,7 @@ runtimes. A fork replays the parent's last request before the gate, so a handler
 rewrites the same input the same way keeps the parent's cached prefix. A thrown error
 fails the side question.
 
-The event is `{ runtime, requestKind, payload, provider, model, messages }`:
+The event is `{ runtime, requestKind, payload, provider, model, messages, contextSpans? }`:
 
 - `runtime` is `"embedded"` or `"cli"`.
 - `requestKind` is `"turn"` for an agent turn (including steered CLI input),
@@ -546,15 +555,27 @@ The event is `{ runtime, requestKind, payload, provider, model, messages }`:
   turn's (or steered input's) user message last. Editing it does not change the
   request. Use that metadata, not text inside a message, to decide sender
   trust.
+- `contextSpans`, when present, labels quoted conversation data in embedded
+  in-history system updates and serialized compaction history. In a summary
+  request, tool results and messages from a recorded non-owner sender are
+  labelled as they are rendered. Slicing a span returns the selected summary
+  text, including any role label or truncation marker in that entry. Each entry has `containerText` and UTF-16 `start`
+  (inclusive) and `end` (exclusive) offsets. Match the carrier against the final
+  payload before screening. OpenClaw records the ranges while rendering the
+  data, so adjacent runtime instructions are outside the spans. Ordinary
+  provider text replacements move the offsets with the quote. A rewrite that
+  crosses a quote boundary or copies other text can leave a span unavailable.
+  Older updates have no spans. Missing spans do not mean the text is trusted;
+  the plugin still receives the full payload.
 - Some requests resend history as text, so `messages` does not map one to one
   onto `payload`. A `"compaction"` summary request is the summary call itself:
   the older history is serialized into one user message inside `payload`, and
   `messages` holds only that request, with no per-message sender metadata. A CLI
   `"side_question"` carries the conversation as text inside `payload.prompt`;
   `messages` holds that history with its metadata, followed by the side question.
-  A handler that decides trust from metadata must locate that text in the
-  payload itself, and cannot tell outside content apart inside a compaction
-  summary request.
+  Match the host-labelled `contextSpans` against the embedded summary payload.
+  For a CLI side question, locate the text in the prompt using the transcript
+  metadata.
 
 The hook context carries the usual agent fields (`agentId`, `sessionKey`,
 `sessionId`, `runId`, channel and sender fields when known) plus

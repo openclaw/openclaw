@@ -330,6 +330,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-title-fields", ...input }),
     (value) => value.fields,
   ),
+  readSearchTitles: reader(
+    (input) => ({ kind: "session-search-titles", ...input }),
+    (value) => value.titles,
+  ),
   readWatermark: reader(
     (input) => ({ kind: "transcript-watermark", ...input }),
     (value) => value.watermark,
@@ -431,6 +435,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       env: captureSessionTranscriptStorageEnvironment(input.env),
       sessionKeys: [...input.sessionKeys],
       continuation: input.continuation ? { ...input.continuation } : undefined,
+      ...(input.transcript ? { transcript: true as const } : {}),
     };
     return await this.runRequest(
       () => ({ kind: "session-row-facts", ...captured }),
@@ -486,7 +491,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (value) => value.entry,
   ),
   // The native reader validates the selected file. Replacement after that read is best effort.
-  async readEntries(scope, continuation, expectedIdentity, ifRevision) {
+  async readEntries(scope, continuation, expectedIdentity, ifRevision, signal) {
     const captured = expectedIdentity && { ...expectedIdentity };
     return this.runRequest(
       () => ({
@@ -498,6 +503,12 @@ const readers: Readers & ThisType<ReaderContext> = {
       }),
       JSON.stringify({ scope, continuation, expectedIdentity: captured, ifRevision }).length * 2,
       shareSummaryRowStrings,
+      signal,
+      undefined,
+      {
+        diagnosticOperation:
+          scope.restartRecoveryAfter === undefined ? "session-entry-list" : "restart-recovery",
+      },
     );
   },
   readStoreProjection: reader(
@@ -531,18 +542,33 @@ function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {
 export function prepareSessionStoreTargetDiscovery(request: SessionStoreTargetPreparationRequest) {
   const prepared =
     "config" in request ? { ...request, config: sessionDiscoveryConfig(request.config) } : request;
-  return {
-    request: prepared,
-    inputBytes:
-      "inventory" in prepared
-        ? measureSessionStoreTargetInventoryInputBytes(prepared)
-        : "observePaths" in prepared && prepared.observePaths.inventory
-          ? measureSessionStoreTargetInventoryInputBytes({
-              ...prepared,
-              paths: prepared.observePaths.inventory.paths,
-            })
-          : JSON.stringify(prepared).length * 2,
-  };
+  if ("inventory" in prepared) {
+    return {
+      request: prepared,
+      inputBytes: measureSessionStoreTargetInventoryInputBytes(prepared),
+    };
+  }
+  if ("observePaths" in prepared && prepared.observePaths.inventory) {
+    const { inventory } = prepared.observePaths;
+    // Observation returns physical facts only. The resolved state directory is enough
+    // to recognize the incognito sentinel; keep the original pending-byte charge.
+    return {
+      request: {
+        observePaths: {
+          ...prepared.observePaths,
+          inventory: {
+            ...inventory,
+            env: { OPENCLAW_STATE_DIR: inventory.env.OPENCLAW_STATE_DIR },
+          },
+        },
+      },
+      inputBytes: measureSessionStoreTargetInventoryInputBytes({
+        ...prepared,
+        paths: inventory.paths,
+      }),
+    };
+  }
+  return { request: prepared, inputBytes: JSON.stringify(prepared).length * 2 };
 }
 
 export function createSessionStoreTargetReaders(
