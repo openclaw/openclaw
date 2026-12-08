@@ -358,14 +358,17 @@ async function runCatalogRequest(
     );
     const { plannedPluginIds, pluginIds: registeredPluginIds } = prepared;
     const retainedProviders = prepared.pluginGeneration.preparedStaticProviderCatalog?.providers;
-    const coveredRefs = prepared.staticProviderIds;
-    const uncoveredOAuthScope =
-      mayNeedOAuthOwner &&
-      exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .some((ref) => ownedProviderIds.has(ref) && !coveredRefs.has(ref));
-    const needsPlan =
-      uncoveredOAuthScope || discoveryPluginIds.some((id) => !plannedPluginIds.has(id));
+    const requestedRefs = exactAgentFacts.providerIds.map(normalizeProviderId);
+    const covered = prepared.staticProviderIds;
+    const uncoveredRefs = mayNeedOAuthOwner ? requestedRefs.filter((ref) => !covered.has(ref)) : [];
+    // Registered owners already supply their renewal hooks. Only an uncovered
+    // provider whose owner is still descriptor-only can force another plan.
+    const needsPlan = discoveryPluginIds.some(
+      (id) =>
+        !plannedPluginIds.has(id) ||
+        (!registeredPluginIds.has(id) &&
+          discoveryScope?.get(id)?.some((ref) => uncoveredRefs.includes(ref))),
+    );
     const discoveryPlan = !needsPlan
       ? undefined
       : await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
@@ -416,9 +419,7 @@ async function runCatalogRequest(
     await beginDiscovery();
     const staticProviderIds = new Set([
       ...staticOwner.staticProviderIds,
-      ...exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .filter((id) => ownedProviderIds.has(id)),
+      ...requestedRefs.filter((id) => ownedProviderIds.has(id)),
     ]);
     // Unknown credential identities cannot add static hooks. Retain only requested refs
     // with a plugin owner, including aliases and sibling providers of the same owner.
