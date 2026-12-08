@@ -71,11 +71,19 @@ export function seedPublishedDriverSessionSources(state) {
           previousSessionId: historicalSessionId,
           updatedAt: Date.now(),
         },
+        [`agent:${agentId}:reclamation`]: {
+          sessionId,
+          sessionFile: path.join(directory, `${sessionId}.jsonl`),
+          updatedAt: Date.now(),
+        },
         [`agent:${agentId}:cron:legacy-stub`]: { label: "Retained job", updatedAt: 1 },
       })}\n`,
       { flag: "wx" },
     );
     fs.writeFileSync(sessionFile, `${JSON.stringify(bootstrapHeader)}\n`, { flag: "wx" });
+    fs.writeFileSync(path.join(directory, `${sessionId}.jsonl`), `${reclamationHeader}\n`, {
+      flag: "wx",
+    });
     fs.writeFileSync(
       path.join(directory, `${historicalSessionId}.jsonl`),
       `${historicalEvents.join("\n")}\n`,
@@ -152,19 +160,9 @@ export function seedPublishedDriverLegacySqlite(state) {
           );
       }
       if (target.agentId) {
-        const key = `agent:${target.agentId}:reclamation`;
         database
-          .prepare(`INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at)
-          VALUES(?,?,?,?)`)
-          .run(key, sessionId, JSON.stringify({ sessionId, updatedAt: seededAt }), seededAt);
-        database
-          .prepare(`INSERT INTO session_windows(session_id,session_key,created_at,updated_at)
-          VALUES(?,?,?,?)`)
-          .run(sessionId, key, seededAt, seededAt);
-        database
-          .prepare(`INSERT INTO transcript_events(rowid,session_id,seq,event_json,created_at)
-          VALUES(40,?,0,?,?)`)
-          .run(sessionId, reclamationHeader, seededAt);
+          .prepare("UPDATE transcript_events SET rowid=40 WHERE session_id=? AND seq=0")
+          .run(sessionId);
         database
           .prepare(`INSERT INTO transcript_events(rowid,session_id,seq,event_json,created_at)
           VALUES(41,?,7,?,?)`)
