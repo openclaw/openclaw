@@ -105,19 +105,6 @@ enum SessionListGrouping {
         return line
     }
 
-    /// The header's approval dot is the fallback for an approval nothing else on screen shows: it stays
-    /// while some request has no row in the Needs you section (collapsed still counts as shown).
-    static func hasApprovalOutsideNeedsYou(
-        _ requests: [OpenClawChatAttentionRequest],
-        sections: [SessionListSection],
-        targets: (OpenClawChatAttentionRequest, OpenClawChatSessionEntry) -> Bool) -> Bool
-    {
-        let shown = sections.first { $0.id == .group(.needsYou) }?.sessions ?? []
-        return requests.contains { request in
-            request.sessionKey != nil && !shown.contains { targets(request, $0) }
-        }
-    }
-
     /// Families are built from every listed session first, then each top-level session takes a section and
     /// brings its children: a child without its own pin or group stays under its parent. A family that needs
     /// the user, or has work running anywhere in it, moves as one.

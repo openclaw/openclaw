@@ -256,7 +256,7 @@ struct CommandSessionsScreen: View {
             self.updateHeldPlacement(sections)
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            self.topBar(sections: sections, requests: requests)
+            self.topBar(sections: sections, approvals: approvals)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             self.bottomBar
@@ -280,9 +280,9 @@ struct CommandSessionsScreen: View {
 
     // MARK: Bars
 
-    private func topBar(sections: [SessionListSection], requests: [OpenClawChatAttentionRequest]) -> some View {
+    private func topBar(sections: [SessionListSection], approvals: SessionListApprovalIndex.Snapshot) -> some View {
         HStack(spacing: 8) {
-            if let action = self.sidebarAction(sections: sections, requests: requests) {
+            if let action = self.sidebarAction(sections: sections, approvals: approvals) {
                 OpenClawSidebarControlButton(action: action)
             }
             Spacer(minLength: 8)
@@ -299,17 +299,14 @@ struct CommandSessionsScreen: View {
         .padding(.vertical, 6)
     }
 
-    /// The header's approval dot, minus the approvals the Needs you section already lists.
     private func sidebarAction(
         sections: [SessionListSection],
-        requests: [OpenClawChatAttentionRequest]) -> OpenClawSidebarHeaderAction?
+        approvals: SessionListApprovalIndex.Snapshot) -> OpenClawSidebarHeaderAction?
     {
         guard var action = self.headerSidebarAction,
               action.hasApprovalAttention else { return self.headerSidebarAction }
-        action.hasApprovalAttention = SessionListGrouping.hasApprovalOutsideNeedsYou(
-            requests,
-            sections: sections,
-            targets: self.approval(_:targets:))
+        action.hasApprovalAttention = approvals.hasApprovalOutsideNeedsYou(
+            in: sections.first { $0.id == .group(.needsYou) })
         return action
     }
 
@@ -681,14 +678,6 @@ struct CommandSessionsScreen: View {
         case .pinned: self.$pinnedCollapsed
         case .recent: self.$recentCollapsed
         }
-    }
-
-    private func approval(_ request: OpenClawChatAttentionRequest, targets session: OpenClawChatSessionEntry) -> Bool {
-        self.appModel.approvalTargetsSession(
-            sourceSessionKey: request.sessionKey,
-            sourceAgentID: request.agentID,
-            sessionKey: session.key,
-            agentID: session.agentId ?? self.appModel.chatAgentId)
     }
 
     private var isLoading: Bool {

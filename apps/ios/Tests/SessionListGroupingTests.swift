@@ -107,7 +107,7 @@ struct SessionListGroupingTests {
         #expect(SessionListGrouping.failureReason(nil, status: "failed") == nil)
     }
 
-    @Test func `the header dot stays only for approvals the Needs you section does not list`() {
+    @MainActor @Test func `the header dot stays only for approvals the Needs you section does not list`() {
         let listed = Self.session("listed", at: 2)
         let sections = SessionListGrouping.sections(
             [listed, Self.session("other", at: 1)],
@@ -124,7 +124,10 @@ struct SessionListGroupingTests {
                 preview: "")
         }
         func dot(_ requests: [OpenClawChatAttentionRequest], _ sections: [SessionListSection]) -> Bool {
-            SessionListGrouping.hasApprovalOutsideNeedsYou(requests, sections: sections) { $0.sessionKey == $1.key }
+            SessionListApprovalIndex().resolve(
+                requests, sessions: sections.flatMap(\.sessions), mainSessionKey: "agent:main:main",
+                defaultAgentID: "main", routingContract: nil)
+                .hasApprovalOutsideNeedsYou(in: sections.first { $0.id == .group(.needsYou) })
         }
         #expect(!dot([request("listed")], sections))
         #expect(dot([request("listed"), request("agent:main:subagent:hidden")], sections))
@@ -176,7 +179,7 @@ struct SessionListGroupingTests {
         ])
     }
 
-    @Test func `a child that needs you or is working brings its family along`() {
+    @MainActor @Test func `a child that needs you or is working brings its family along`() {
         let sessions = [
             Self.session("waiting-parent", at: 1),
             Self.session("approval-child", at: 2, parent: "waiting-parent"),
@@ -200,9 +203,10 @@ struct SessionListGroupingTests {
             createdAtMs: 0,
             expiresAtMs: 1,
             preview: "")
-        #expect(!SessionListGrouping.hasApprovalOutsideNeedsYou([request], sections: sections) {
-            $0.sessionKey == $1.key
-        })
+        let approvals = SessionListApprovalIndex().resolve(
+            [request], sessions: sessions, mainSessionKey: "agent:main:main",
+            defaultAgentID: "main", routingContract: nil)
+        #expect(!approvals.hasApprovalOutsideNeedsYou(in: sections.first { $0.id == .group(.needsYou) }))
     }
 
     @Test func `children of Home stay top level on the Sessions page`() {
