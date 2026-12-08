@@ -2,7 +2,12 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
-import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+  resolveTimeoutMs,
+} from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 const providerRegistry = new Map<string, { capabilities: MediaUnderstandingCapability[] }>([
@@ -120,5 +125,56 @@ describe("resolveModelEntries", () => {
       "provider:openai",
     );
     expect(entries[0]?.entry.provider).toBe("openai");
+  });
+});
+
+describe("resolveImageRequestEndpoint", () => {
+  const entry = { provider: "ollama", model: "vision" };
+  const bearer = (token: string) => ({ mode: "authorization-bearer" as const, token });
+
+  it("applies bearer auth configured on the shared image defaults", async () => {
+    const endpoint = await resolveImageRequestEndpoint(
+      { baseUrl: "https://vision.test", request: { auth: bearer("defaults-token") } },
+      entry,
+    );
+    expect(endpoint?.headers.Authorization).toBe("Bearer defaults-token");
+  });
+
+  it("lets an entry-level bearer override the shared image defaults", async () => {
+    const endpoint = await resolveImageRequestEndpoint(
+      { baseUrl: "https://vision.test", request: { auth: bearer("defaults-token") } },
+      { ...entry, request: { auth: bearer("entry-token") } },
+    );
+    expect(endpoint?.headers.Authorization).toBe("Bearer entry-token");
+  });
+
+  it("keeps explicit Authorization headers working", async () => {
+    const endpoint = await resolveImageRequestEndpoint(
+      {
+        baseUrl: "https://vision.test",
+        request: { headers: { Authorization: "Bearer header-token" } },
+      },
+      entry,
+    );
+    expect(endpoint?.headers.Authorization).toBe("Bearer header-token");
+  });
+
+  it("prefers an explicit Authorization header over defaults-layer bearer auth", async () => {
+    const endpoint = await resolveImageRequestEndpoint(
+      {
+        baseUrl: "https://vision.test",
+        request: {
+          auth: bearer("defaults-token"),
+          headers: { Authorization: "Bearer explicit-token" },
+        },
+      },
+      entry,
+    );
+    expect(endpoint?.headers.Authorization).toBe("Bearer explicit-token");
+  });
+
+  it("still resolves when no auth is configured at either layer", async () => {
+    const endpoint = await resolveImageRequestEndpoint({ baseUrl: "https://vision.test" }, entry);
+    expect(endpoint?.headers.Authorization).toBeUndefined();
   });
 });

@@ -119,7 +119,13 @@ export async function resolveImageRequestEndpoint(
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
   const request = entry && resolveModelRequest ? await resolveModelRequest(entry) : entry?.request;
+  // Bearer auth can be configured either on the model entry's request or on the
+  // shared media-image defaults. Derive the defaults-layer bearer first so any
+  // explicit Authorization header or entry-level override still wins over it.
   const selected = mergeProviderRequestHeaders(
+    image?.request?.auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(image.request.auth.token)}` }
+      : undefined,
     image?.headers,
     image?.request?.headers,
     entry?.headers,
