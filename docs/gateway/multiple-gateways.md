@@ -40,7 +40,7 @@ During `openclaw --profile rescue onboard`:
 
 - Profile/config file
 - State directory
-- Workspace (default: `~/.openclaw/workspace-rescue`)
+- Workspace (default for a fresh rescue profile: `~/.openclaw-rescue/workspace`)
 - Managed service name
 - Base port (plus derived ports)
 - Telegram bot token
