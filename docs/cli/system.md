@@ -59,6 +59,8 @@ If a cron reminder’s next run is outside its active hours, another reminder ca
 receive the notice while the first one is still outside its active hours, even
 if the first reminder skips several scheduled runs. This also works
 when the schedule and active hours use different time zones.
+An interval reminder also lets another reminder carry the notice before its next
+active window opens, without predicting when the interval will next run.
 If the Gateway restarts before that automation runs, the event stays with it
 when the original sign-in can be recovered. If the sign-in was not saved,
 including for events accepted before requester tracking, the Gateway refuses the
