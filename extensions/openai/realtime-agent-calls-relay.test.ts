@@ -45,6 +45,7 @@ function makeCall() {
   const bridge = createAgentCallsRelay(request, {
     endpoint: "https://router.example/v1/realtime/calls",
     model: "test/voice",
+    voice: "SoftVoice",
     resolveApiKey: async () => "fixture-token",
   });
   return { bridge, request, peer, control, answer, applyingAnswer };
@@ -142,6 +143,7 @@ describe("agent WebRTC calls over the Talk gateway relay", () => {
           expect.objectContaining({
             sdp: "audio-only offer",
             model: "test/voice",
+            voice: "SoftVoice",
             instructions: request.instructions,
           }),
         );

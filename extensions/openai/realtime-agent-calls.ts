@@ -12,6 +12,7 @@ export async function createAgentCall(params: {
   apiKey: string;
   model: string;
   sdp: string;
+  voice?: string;
   instructions?: string;
   signal: AbortSignal;
   fetchImpl?: typeof fetch;
@@ -24,7 +25,7 @@ export async function createAgentCall(params: {
   }
   const body = new FormData();
   body.set("sdp", params.sdp);
-  body.set("session", JSON.stringify({ mode: "agent", instructions }));
+  body.set("session", JSON.stringify({ mode: "agent", instructions, voice: params.voice }));
   const response = await (params.fetchImpl ?? fetch)(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${params.apiKey}` },

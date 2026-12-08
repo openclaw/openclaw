@@ -31,7 +31,12 @@ function isIdlePcm(frame: Buffer): boolean {
 /** Terminates WebRTC on the Gateway for clients streaming PCM through Talk's existing relay. */
 export function createAgentCallsRelay(
   request: RealtimeVoiceBridgeCreateRequest,
-  options: { endpoint: string; model: string; resolveApiKey: () => Promise<string> },
+  options: {
+    endpoint: string;
+    model: string;
+    voice?: string;
+    resolveApiKey: () => Promise<string>;
+  },
 ): RealtimeVoiceBridge {
   assertOpenAIQuicksilverPcmOutput(request.audioFormat);
   const runAgentConsult = request.runAgentConsult;
@@ -135,6 +140,7 @@ export function createAgentCallsRelay(
       endpoint: options.endpoint,
       apiKey,
       model: options.model,
+      voice: options.voice,
       sdp: offer,
       instructions: request.instructions,
       signal,

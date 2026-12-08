@@ -8,12 +8,16 @@ import {
 } from "./realtime-quicksilver.test-helpers.js";
 
 it("returns direct SDP while the selected agent's call waits for the router controller", async () => {
-  const fetchImpl = vi.fn<typeof fetch>(
-    async () =>
-      new Response("audio-answer", {
-        headers: { "content-type": "application/sdp", location: "/calls/test-handle" },
-      }),
-  );
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    if (!(init?.body instanceof FormData)) {
+      throw new Error("Missing multipart call");
+    }
+    const session = init.body.get("session");
+    expect(JSON.parse(String(session))).toMatchObject({ voice: "SoftVoice" });
+    return new Response("audio-answer", {
+      headers: { "content-type": "application/sdp", location: "/calls/test-handle" },
+    });
+  });
   const { realtime, sockets, socketRequests } = createBroker({ fetchImpl });
   const onReady = vi.fn(),
     onUnavailable = vi.fn(),
@@ -24,6 +28,7 @@ it("returns direct SDP while the selected agent's call waits for the router cont
       {
         providerConfig: {},
         model: "router/voice",
+        voice: "SoftVoice",
         agentCallsUrl: "https://voice.example/calls",
         clientControl: { owner: "gateway" },
         gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn(), onReady, onUnavailable },
@@ -31,6 +36,7 @@ it("returns direct SDP while the selected agent's call waits for the router cont
       },
       { type: "api-key", token: "test-router-key" },
     );
+    expect(request.voice).toBe("SoftVoice");
     expect(request.clientSecret).not.toBe("test-router-key");
     const response = await postOffer(realtime, {
       token: request.clientSecret,

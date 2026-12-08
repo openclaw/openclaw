@@ -261,7 +261,8 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
         clientSecret: token,
         offerUrl: OPENAI_QUICKSILVER_OFFER_PATH,
         offerResponseMaxBytes: 256 * 1024,
-        ...(request.gaSideband || request.agentCallsUrl ? {} : { model, voice }),
+        ...(!request.gaSideband && !request.agentCallsUrl ? { model, voice } : {}),
+        ...(request.agentCallsUrl && voice ? { voice } : {}),
         expiresAt,
       };
     },
@@ -415,6 +416,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           endpoint: offer.request.agentCallsUrl,
           apiKey: offer.auth.token,
           model: offer.request.model,
+          voice: offer.request.voice,
           sdp,
           instructions: offer.request.instructions,
           signal: upstreamSignal,

@@ -537,6 +537,47 @@ describe("talk.catalog handler", () => {
     },
   );
 
+  it.each([{ voices: ["blue", "green"] }, { voices: [] }])(
+    "reports only confirmed voices for a Gateway-controlled model ($voices)",
+    async ({ voices }) => {
+      const model = "example/private-selector";
+      const providerConfig = { model, agentCallsUrl: "https://voice.example.com/calls" };
+      const provider = {
+        id: "openai",
+        label: "Realtime",
+        models: ["public-model"],
+        defaultModel: "public-model",
+        voices: ["unrelated-voice"],
+        resolveConfig: ({ rawConfig }: RealtimeVoiceProviderResolveConfigContext) => {
+          if (!rawConfig.model) {
+            throw new Error("This route requires its configured model");
+          }
+          return rawConfig;
+        },
+        isConfigured: () => true,
+        createBridge: vi.fn(),
+      };
+      mocks.listRealtimeVoiceProviders.mockReturnValue([provider]);
+      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockResolvedValue({
+        provider,
+        providerConfig,
+        capabilities: { voices },
+      });
+      const respond = await invokeTalkHandler("talk.catalog", {
+        client: readClient(),
+        config: {
+          talk: { realtime: { provider: "openai", providers: { openai: providerConfig } } },
+        },
+      });
+      const catalog = expectRespondOk(respond);
+      const entry = catalog.realtime.providers[0];
+      expect(entry).toMatchObject({ configured: true, activeVoices: voices, voices });
+      expect(entry).not.toHaveProperty("defaultModel");
+      expect(entry).not.toHaveProperty("models");
+      expect(JSON.stringify(catalog)).not.toContain(model);
+    },
+  );
+
   it("emits realtime models and voices and mirrors create-time configured inputs", async () => {
     const resolveBrowserSessionAuthRoute = vi.fn(async () => "api-key");
     const provider = {

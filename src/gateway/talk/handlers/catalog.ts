@@ -36,6 +36,7 @@ import { runInDetachedAsyncContext } from "../../../shared/detached-async-contex
 import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js";
 import { resolveTalkSessionAgentId } from "../../../talk/agent-target.js";
 import {
+  projectInternalRealtimeVoicePublicProjection,
   readInternalRealtimeVoiceProviderApi,
   resolveRealtimeVoiceProviderBrain,
   type InternalRealtimeVoiceProviderCapabilities,
@@ -351,9 +352,7 @@ async function buildTalkCatalog(
           const model =
             provider.id === activeRealtimeProvider ? realtimeModel : realtimeConfig.model;
           const rawConfigWithModel = model ? { ...rawConfig, model } : rawConfig;
-          const defaultRawConfig = { ...rawConfig };
-          delete defaultRawConfig.model;
-          const resolveConfig = async (rawInput: typeof defaultRawConfig) => {
+          const resolveConfig = async (rawInput: typeof rawConfig) => {
             if (!available) {
               return rawInput;
             }
@@ -373,17 +372,16 @@ async function buildTalkCatalog(
               return rawInput;
             }
           };
-          // Selection already prepared this request's effective config and capabilities.
-          // Only an explicit model needs a separate discovery-default resolution.
-          const defaultProviderConfig =
-            selected && rawConfigWithModel.model === undefined
-              ? selected.providerConfig
-              : await resolveConfig(defaultRawConfig);
           const providerConfig =
-            selected?.providerConfig ??
-            (available && rawConfigWithModel.model === undefined
-              ? defaultProviderConfig
-              : await resolveConfig(rawConfigWithModel));
+            selected?.providerConfig ?? (await resolveConfig(rawConfigWithModel));
+          const hints = projectInternalRealtimeVoicePublicProjection({
+            provider,
+            providerId: provider.id,
+            providerConfig,
+            config: { model: providerConfig.model },
+          }).clientHints;
+          const gatewayControlsModel =
+            hints?.control === "gateway-control-v1" && hints.modelSource === "gateway";
           const capabilities: InternalRealtimeVoiceProviderCapabilities | undefined = selected
             ? selected.capabilities
             : available
@@ -394,7 +392,9 @@ async function buildTalkCatalog(
                   agentId: realtimeAgentId,
                   surface: realtimeSurface,
                 })
-              : provider.capabilities;
+              : gatewayControlsModel
+                ? undefined
+                : provider.capabilities;
           const supportsBrowserSession = Boolean(
             capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
           );
@@ -432,19 +432,32 @@ async function buildTalkCatalog(
               entry.authRoute = authRoute;
             }
           }
-          const defaultModel =
-            normalizeOptionalString(defaultProviderConfig.model) ?? provider.defaultModel;
-          if (defaultModel) {
-            entry.defaultModel = defaultModel;
-          }
-          if (provider.models?.length) {
-            entry.models = [...provider.models];
-          }
-          if (provider.voices) {
-            entry.voices = [...provider.voices];
+          // Gateway-controlled agent calls require their configured model and have a
+          // model-specific voice catalog. The provider's discovery defaults describe other routes.
+          if (!gatewayControlsModel) {
+            const { model: _model, ...defaultRawConfig } = rawConfig;
+            const defaultProviderConfig =
+              rawConfigWithModel.model === undefined
+                ? providerConfig
+                : await resolveConfig(defaultRawConfig);
+            const defaultModel =
+              normalizeOptionalString(defaultProviderConfig.model) ?? provider.defaultModel;
+            if (defaultModel) {
+              entry.defaultModel = defaultModel;
+            }
+            if (provider.models?.length) {
+              entry.models = [...provider.models];
+            }
+            if (provider.voices) {
+              entry.voices = [...provider.voices];
+            }
           }
           if (capabilities?.voices) {
             entry.activeVoices = [...capabilities.voices];
+            if (gatewayControlsModel) {
+              // Config editors with the explicit private selector consume the public voice list.
+              entry.voices = entry.activeVoices;
+            }
           }
           if (capabilities?.voiceSelectionPolicy) {
             entry.activeVoiceSelectionPolicy = capabilities.voiceSelectionPolicy;

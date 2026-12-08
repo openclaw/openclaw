@@ -28,7 +28,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { parseAgentCallsEndpoint } from "./realtime-agent-endpoint.js";
+import { parseAgentCallsEndpoint, parseAgentCallsVoices } from "./realtime-agent-endpoint.js";
 import {
   OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
   resolveOpenAIChatGptSubscriptionAuth,
@@ -208,6 +208,7 @@ export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
   return {
     baseUrl,
     agentCallsUrl,
+    agentCallsVoices: agentCallsUrl ? parseAgentCallsVoices(raw.agentCallsVoices) : undefined,
     apiKey: normalizeResolvedSecretInputString({
       value: raw.apiKey,
       path: "plugins.entries.voice-call.config.realtime.providers.openai.apiKey",
@@ -215,7 +216,9 @@ export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
     model: normalizeOptionalString(raw.model),
     inputTranscriptionModel: normalizeOptionalString(raw.inputTranscriptionModel),
     // Session creation selects the effective model; an earlier family fallback loses overrides.
-    voice: normalizeOptionalLowercaseString(raw.speakerVoice ?? raw.voice),
+    voice: agentCallsUrl
+      ? normalizeOptionalString(raw.speakerVoice ?? raw.voice)
+      : normalizeOptionalLowercaseString(raw.speakerVoice ?? raw.voice),
     temperature: asFiniteNumber(raw.temperature),
     vadThreshold: asFiniteNumberInRange(raw.vadThreshold, { min: 0, max: 1 }),
     silenceDurationMs: asSafeIntegerInRange(raw.silenceDurationMs, { min: 0 }),

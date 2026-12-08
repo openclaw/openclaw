@@ -104,6 +104,7 @@ export function defineRealtimeConfigProjectionTests(
               openai: {
                 model: "example/voice",
                 agentCallsUrl: "https://voice.example.com/v1/realtime/calls",
+                agentCallsVoices: { "example/voice": ["One"], "other/private-selector": ["Two"] },
               },
             },
           },
@@ -114,6 +115,9 @@ export function defineRealtimeConfigProjectionTests(
     expect(response.config?.clientHints?.realtime).toMatchObject({
       control: "gateway-control-v1",
     });
+    const publicResponse = JSON.stringify(response);
+    expect(publicResponse).not.toContain("other/private-selector");
+    expect(publicResponse).not.toContain("voice.example.com");
   });
 
   const fixturePath = new URL(

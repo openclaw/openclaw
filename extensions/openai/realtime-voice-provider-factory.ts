@@ -76,6 +76,32 @@ const AGENT_CALLS_CAPABILITIES = {
   supportsGatewayControl: true;
 };
 
+function agentVoiceCatalog(
+  config: OpenAIRealtimeVoiceProviderConfig,
+  model = config.model,
+): readonly string[] {
+  return model && config.agentCallsVoices && Object.hasOwn(config.agentCallsVoices, model)
+    ? (config.agentCallsVoices[model] ?? [])
+    : [];
+}
+
+function resolveAgentCallVoice(
+  config: OpenAIRealtimeVoiceProviderConfig,
+  model = config.model,
+  selected = config.voice,
+) {
+  if (selected === undefined) {
+    return undefined;
+  }
+  const voice = agentVoiceCatalog(config, model).find(
+    (candidate) => candidate.toLowerCase() === selected.toLowerCase(),
+  );
+  if (!voice) {
+    throw new Error("Selected voice is not in this router model's voice catalog");
+  }
+  return voice;
+}
+
 const CUSTOM_ENDPOINT_CAPABILITIES: RealtimeVoiceProviderCapabilities = {
   ...OPENAI_REALTIME_CAPABILITIES,
   transports: ["gateway-relay"],
@@ -237,6 +263,7 @@ export function buildOpenAIRealtimeVoiceProvider(
         return createAgentCallsRelay(req, {
           endpoint: config.agentCallsUrl,
           model,
+          voice: resolveAgentCallVoice(config, model),
           resolveApiKey: async () => apiKey,
         });
       }
@@ -327,7 +354,12 @@ export function buildOpenAIRealtimeVoiceProvider(
           );
         }
         return quicksilverBroker.createBrowserSession(
-          { ...req, model: req.model ?? config.model, agentCallsUrl: config.agentCallsUrl },
+          {
+            ...req,
+            model: req.model ?? config.model,
+            agentCallsUrl: config.agentCallsUrl,
+            voice: resolveAgentCallVoice(config, req.model, req.voice),
+          },
           { type: "api-key", token: config.apiKey },
         );
       }
@@ -612,7 +644,7 @@ export function buildOpenAIRealtimeVoiceProvider(
     resolveBrowserSessionCapabilities: ({ cfg, providerConfig, agentId, model, clientControl }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.agentCallsUrl) {
-        return AGENT_CALLS_CAPABILITIES;
+        return { ...AGENT_CALLS_CAPABILITIES, voices: agentVoiceCatalog(config, model) };
       }
       if (config.baseUrl) {
         return CUSTOM_ENDPOINT_CAPABILITIES;
@@ -649,7 +681,7 @@ export function buildOpenAIRealtimeVoiceProvider(
     }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.agentCallsUrl) {
-        return AGENT_CALLS_CAPABILITIES;
+        return { ...AGENT_CALLS_CAPABILITIES, voices: agentVoiceCatalog(config, model) };
       }
       if (config.baseUrl) {
         return CUSTOM_ENDPOINT_CAPABILITIES;
@@ -722,7 +754,7 @@ export function buildOpenAIRealtimeVoiceProvider(
     resolveGatewayRelayCapabilities: ({ providerConfig, model }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.agentCallsUrl) {
-        return AGENT_CALLS_CAPABILITIES;
+        return { ...AGENT_CALLS_CAPABILITIES, voices: agentVoiceCatalog(config, model) };
       }
       if (config.baseUrl) {
         return CUSTOM_ENDPOINT_CAPABILITIES;

@@ -136,7 +136,12 @@ export function projectRealtimeVoicePublicProjection(ctx: {
   const modelId = typeof model === "string" ? model : undefined;
   if (normalizeOptionalString(ctx.providerConfig.agentCallsUrl)) {
     // Router selectors belong on the Gateway; the phone only needs to know who controls the call.
-    const { model: _model, ...publicConfig } = ctx.config;
+    const {
+      model: _model,
+      agentCallsUrl: _endpoint,
+      agentCallsVoices: _catalog,
+      ...publicConfig
+    } = ctx.config;
     return {
       config: publicConfig,
       clientHints: {
