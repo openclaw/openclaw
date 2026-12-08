@@ -394,59 +394,72 @@ it("preserves channel-selected runtimes and automatic accounts while leaving loc
   ).toBe("openclaw");
 });
 
-it("preserves an explicit alternate model when its runtime changes for new chats", async () => {
-  const old = await seed("explicit-alternate", {
-    providerOverride: "anthropic",
-    modelOverride: "chosen",
-    modelOverrideSource: "user",
-    authProfileOverride: "anthropic:api",
-    authProfileOverrideSource: "auto",
-  });
-  const cfg: OpenClawConfig = {
-    agents: {
-      defaults: { model: { primary: "openai/default", fallbacks: ["backup/model"] } },
-      entries: { main: { models: { "anthropic/chosen": { agentRuntime: { id: "openclaw" } } } } },
-    },
-  };
-  const candidate: OpenClawConfig = {
-    agents: {
-      ...cfg.agents,
-      entries: {
-        main: {
-          model: "anthropic/chosen@claude-cli:new",
-          models: { "anthropic/chosen": { agentRuntime: { id: "claude-cli" } } },
+it.each(["user", undefined] as const)(
+  "preserves an explicit alternate model when its runtime changes for new chats (%s)",
+  async (source) => {
+    const old = await seed("explicit-alternate", {
+      providerOverride: "anthropic",
+      modelOverride: "chosen",
+      modelOverrideSource: source,
+      authProfileOverride: source ? "anthropic:api" : undefined,
+      authProfileOverrideSource: source ? "auto" : undefined,
+    });
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { model: { primary: "openai/default", fallbacks: ["backup/model"] } },
+        entries: { main: { models: { "anthropic/chosen": { agentRuntime: { id: "openclaw" } } } } },
+      },
+    };
+    const candidate: OpenClawConfig = {
+      agents: {
+        ...cfg.agents,
+        entries: {
+          main: {
+            model: "claude-cli/chosen@claude-cli:new",
+            models: { "anthropic/chosen": { agentRuntime: { id: "claude-cli" } } },
+          },
         },
       },
-    },
-  };
-  await preserveSetupInferenceSessions({
-    config: cfg,
-    candidateConfig: candidate,
-    agentId: "main",
-    assertCurrent: () => {},
-    captureUndo: () => {},
-  });
-  const retained = await read(old);
-  expect(retained).toMatchObject({
-    providerOverride: "anthropic",
-    modelOverride: "chosen",
-    modelOverrideSource: "user",
-    agentRuntimeOverride: "openclaw",
-    authProfileOverride: "anthropic:api",
-    authProfileOverrideSource: "user",
-    updatedAt: 100,
-  });
-  expect(resolveSessionRetainedDefaultModel(retained)).toBeUndefined();
-  expect(
-    resolveEffectiveAgentRuntime({
-      cfg: candidate,
+    };
+    await preserveSetupInferenceSessions({
+      config: cfg,
+      candidateConfig: candidate,
       agentId: "main",
-      provider: "anthropic",
-      modelId: "chosen",
-      sessionEntry: retained,
-    }),
-  ).toBe("openclaw");
-});
+      assertCurrent: () => {},
+      captureUndo: () => {},
+    });
+    const retained = await read(old);
+    expect(retained).toMatchObject({
+      providerOverride: "anthropic",
+      modelOverride: "chosen",
+      modelOverrideSource: "user",
+      agentRuntimeOverride: "openclaw",
+      updatedAt: 100,
+    });
+    expect(retained?.authProfileOverride).toBe(source ? "anthropic:api" : undefined);
+    expect(retained?.authProfileOverrideSource).toBe(source ? "user" : undefined);
+    expect(resolveSessionRetainedDefaultModel(retained)).toBeUndefined();
+    const nextDefault = resolveDefaultModelForAgent({ cfg: candidate, agentId: "main" });
+    expect(
+      resolveCommandAuthProfileSelection({
+        sessionEntry: retained,
+        configuredAuthProfileId:
+          nextDefault?.provider === "anthropic" && nextDefault.model === "chosen"
+            ? "claude-cli:new"
+            : undefined,
+      }),
+    ).toEqual(source ? { id: "anthropic:api", source: "user" } : undefined);
+    expect(
+      resolveEffectiveAgentRuntime({
+        cfg: candidate,
+        agentId: "main",
+        provider: "anthropic",
+        modelId: "chosen",
+        sessionEntry: retained,
+      }),
+    ).toBe("openclaw");
+  },
+);
 
 it("preserves a channel account without importing the old default's different provider", async () => {
   const channel = await seed("channel-other-provider", {

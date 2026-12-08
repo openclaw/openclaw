@@ -8,6 +8,7 @@ import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
+import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -59,7 +60,7 @@ export async function preserveSetupInferenceSessions(params: {
     if (followsDefault(entry)) {
       return true;
     }
-    if (entry.modelSelectionLocked || entry.modelOverrideSource !== "user") {
+    if (entry.modelSelectionLocked || resolveSessionModelOverrideSource(entry) !== "user") {
       return false;
     }
     const selected = resolveSessionModelRef(config, entry, agentId);
@@ -122,7 +123,7 @@ export async function preserveSetupInferenceSessions(params: {
       continue;
     }
     let selectedModel = model;
-    if (entry.modelOverrideSource === "user") {
+    if (resolveSessionModelOverrideSource(entry) === "user") {
       const selected = resolveSessionModelRef(config, entry, agentId);
       if (!selected) {
         continue;
@@ -168,9 +169,9 @@ export async function preserveSetupInferenceSessions(params: {
       ...before,
       providerOverride: selectedModel.provider,
       modelOverride: selectedModel.model,
-      modelOverrideSource: entry.modelOverrideSource === "user" ? "user" : "auto",
+      modelOverrideSource: resolveSessionModelOverrideSource(entry) === "user" ? "user" : "auto",
       modelOverrideRouteResolution: "resolved",
-      ...(entry.modelOverrideSource !== "user" || selectedIsDefault
+      ...(resolveSessionModelOverrideSource(entry) !== "user" || selectedIsDefault
         ? {
             modelOverrideFallbackOriginProvider: selectedModel.provider,
             modelOverrideFallbackOriginModel: selectedModel.model,
