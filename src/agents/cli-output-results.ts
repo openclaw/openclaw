@@ -4,6 +4,56 @@ import type { PluginTextReplacement } from "../plugins/cli-backend.types.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { applyPluginTextReplacements } from "./plugin-text-transforms.js";
 
+function replaceNarrationText(
+  text: string,
+  replacement: PluginTextReplacement,
+  ranges: Array<{ start: number; end: number }>,
+): string {
+  const { from, to } = replacement;
+  if (!ranges.length || !to.includes("$")) {
+    return applyPluginTextReplacements(text, [replacement], ranges);
+  }
+  const scan =
+    from instanceof RegExp ? Object.assign(new RegExp(from), { lastIndex: from.lastIndex }) : from;
+  const result = text.replace(from, to);
+  if (result === text) {
+    return result;
+  }
+  const single =
+    from instanceof RegExp && from.global
+      ? new RegExp(from.source, from.flags.replace(/[gy]/g, "") + "y")
+      : undefined;
+  let shift = 0;
+  text.replace(scan, (match: string, ...args: unknown[]) => {
+    const offset = args.findLast((arg): arg is number => typeof arg === "number")!;
+    const start = offset + shift;
+    if (start >= (ranges.at(-1)?.end ?? 0)) {
+      return match;
+    }
+    const end = start + match.length;
+    let delta = result.length - text.length;
+    if (single) {
+      single.lastIndex = offset;
+      delta = text.replace(single, to).length - text.length;
+    }
+    if (delta === 0 && result.startsWith(match, start)) {
+      return match;
+    }
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      const range = ranges[i]!;
+      if (end <= range.start) {
+        range.start += delta;
+        range.end += delta;
+      } else if (start < range.end) {
+        ranges.splice(i, 1);
+      }
+    }
+    shift += delta;
+    return match;
+  });
+  return result;
+}
+
 export function transformCliResultText(
   output: CliOutput,
   replacements?: PluginTextReplacement[],
@@ -26,7 +76,10 @@ export function transformCliResultText(
         ranges.push({ start, end: start + entry.text.length, entry });
       }
     }
-    const rendered = applyPluginTextReplacements(part, replacements, ranges);
+    let rendered = part;
+    for (const replacement of replacements ?? []) {
+      rendered = replaceNarrationText(rendered, replacement, ranges);
+    }
     for (const { start, end, entry } of ranges) {
       mapped.push({
         ...entry,

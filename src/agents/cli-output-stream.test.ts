@@ -520,6 +520,18 @@ it("maps a narration span through the same non-global replacement as the deliver
   expect(recover(saved)).toEqual(saved);
 });
 
+it("keeps untouched narration between capture-group replacements", () => {
+  const text = "Build 7\n\nReading.\n\nBuild 103";
+  const narration = { text: "Reading.", offset: text.indexOf("Reading."), line: 2, timestamp: 1 };
+  const output = transformCliResultText({ text, preToolText: [narration] }, [
+    { from: /Build (\d+)/g, to: "Build number $1" },
+  ]);
+  expect(output.text).toBe("Build number 7\n\nReading.\n\nBuild number 103");
+  expect(output.preToolText).toMatchObject([
+    { text: "Reading.", offset: "Build number 7\n\n".length },
+  ]);
+});
+
 const checkingMessage = [...message("Checking now."), toolStart("toolu_1", 1), messageStop];
 const finalMessage = [...message("Final answer"), messageStop];
 it.each<[name: string, frames: unknown[], expected: string, commentary?: boolean]>([
