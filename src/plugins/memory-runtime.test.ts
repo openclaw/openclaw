@@ -28,9 +28,6 @@ import {
 } from "./runtime/gateway-request-scope.js";
 
 type AuthorizeSearchHits = NonNullable<MemoryPluginRuntime["authorizeSearchHits"]>;
-type ClassifyWorkspaceMemoryPaths = NonNullable<
-  MemoryPluginRuntime["classifyWorkspaceMemoryPaths"]
->;
 
 const mocks = vi.hoisted(() => ({
   getMemoryRuntime: vi.fn(),
@@ -58,7 +55,6 @@ vi.mock("./memory-state.js", async (importOriginal) => {
 
 import {
   authorizeActiveMemorySearchHits as authorizeHits,
-  classifyActiveMemoryWorkspacePaths as classifyPaths,
   closeActiveMemorySearchManagerCore as closeAgent,
   closeActiveMemorySearchManagersCore as closeAll,
   getActiveMemorySearchManagerCore as getManager,
@@ -70,9 +66,6 @@ import { hasMemoryRuntime } from "./memory-state.js";
 function createRuntime() {
   return {
     authorizeSearchHits: vi.fn<AuthorizeSearchHits>(async ({ hits }) => hits),
-    classifyWorkspaceMemoryPaths: vi.fn<ClassifyWorkspaceMemoryPaths>(async ({ relativePaths }) =>
-      relativePaths.map((relativePath) => ({ relativePath, originClass: "agent" as const })),
-    ),
     getMemorySearchManager: vi.fn(async () => ({ manager: null, error: "no index" })),
     resolveMemoryBackendConfig: vi.fn(() => ({ backend: "builtin" as const })),
     closeMemorySearchManager: vi.fn(async () => {}),
@@ -501,59 +494,6 @@ describe("memory runtime handles", () => {
           hits,
         }),
       ).resolves.toEqual([hits[0]]);
-    },
-  );
-
-  it.each(["local", "pinned-remote"] as const)(
-    "classifies workspace paths through the selected runtime with %s provenance support",
-    async (support) => {
-      const runtime = createRuntime();
-      const { registry } = createRegistry({
-        ...runtime,
-        ...(support === "pinned-remote"
-          ? { supportsWorkspaceMemoryReadSources: true as const }
-          : {}),
-      });
-      if (support === "local") {
-        runtime.classifyWorkspaceMemoryPaths.mockImplementationOnce(async ({ relativePaths }) => {
-          expect(currentScope()?.pluginRegistry).toBe(registry);
-          return relativePaths.map((relativePath) => ({
-            relativePath,
-            originClass: relativePath === "MEMORY.md" ? "untrusted" : "owner",
-          }));
-        });
-      }
-      mocks.loadPluginRegistryHandle.mockReturnValue(registry);
-      const remote = support === "pinned-remote";
-      const params = {
-        cfg: memoryConfig,
-        agentId: "main",
-        workspaceDir: remote ? "/gateway/workspace" : "/workspace/main",
-        relativePaths: remote ? ["USER.md"] : ["MEMORY.md", "USER.md"],
-        ...(remote
-          ? {
-              readSources: [
-                {
-                  relativePath: "USER.md",
-                  canonicalRelativePath: "memory/profile.md",
-                },
-              ],
-            }
-          : {}),
-      };
-      const result = await classifyPaths(params);
-      if (support === "local") {
-        expect(result).toEqual({
-          status: "classified",
-          classifications: [
-            { relativePath: "MEMORY.md", originClass: "untrusted" },
-            { relativePath: "USER.md", originClass: "owner" },
-          ],
-        });
-      } else {
-        expect(result).toMatchObject({ status: "classified" });
-        expect(runtime.classifyWorkspaceMemoryPaths).toHaveBeenCalledExactlyOnceWith(params);
-      }
     },
   );
 

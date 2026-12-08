@@ -3,7 +3,6 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { RequestScopedSubagentRuntimeError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { MEMORY_DREAMING_SYSTEM_EVENT_TEXT } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -82,7 +81,6 @@ async function createSweep(
   clearRuntimeConfigSnapshot();
   await configureMemoryCoreDreamingStateForTests();
   vi.spyOn(Date, "now").mockReturnValue(NOW_MS);
-  vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([]);
   await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
   if (!options.empty) {
     await fs.writeFile(

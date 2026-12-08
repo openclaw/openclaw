@@ -30,7 +30,6 @@ import {
   type HostWorkspaceMutationOptions,
 } from "./host-mutation-operations.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   mapContainerPathToWorkspaceRoot,
   resolveContainerPathCandidate,
@@ -540,7 +539,6 @@ type SandboxToolParams = {
   abortSignal?: AbortSignal;
   root: string;
   bridge: SandboxFsBridge;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;

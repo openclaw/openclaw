@@ -480,7 +480,6 @@ describe("plugin-sdk subpath exports", () => {
         ],
         "memory-core-host-runtime-core": [
           'export * from "../../packages/memory-host-sdk/src/runtime-core.js";',
-          "recordMemoryArtifactWriteProvenance",
         ],
         "memory-core-host-runtime-files": [
           'export * from "../../packages/memory-host-sdk/src/runtime-files.js";',

@@ -15,7 +15,7 @@ vi.mock("openclaw/plugin-sdk/memory-host-events", () => ({
 
 type RecallResult = Parameters<typeof recordShortTermRecalls>[0]["results"][number];
 
-function memoryRecallResult(
+function recallHit(
   memoryPath: string,
   startLine: number,
   endLine: number,
@@ -114,7 +114,7 @@ describe("short-term recall recording", () => {
         signalType: "daily",
         nowMs: Date.parse(nowIso),
         results: Array.from({ length: 32 }, () =>
-          memoryRecallResult("memory/2026-06-19.md", 1, 1, 0.9, snippet),
+          recallHit("memory/2026-06-19.md", 1, 1, 0.9, snippet),
         ),
       });
       const store = await testing.readRecallStore(workspaceDir, nowIso);
@@ -148,7 +148,7 @@ describe("short-term recall recording", () => {
     const workspaceDir = await createTempWorkspace("memory-promote-recording-");
     await fs.mkdir(path.join(workspaceDir, "memory", ".dreams"), { recursive: true });
     await recordMemoryRecalls(workspaceDir, "session recap", [
-      memoryRecallResult("memory/2026-06-18.md", 1, 1, 0.92, snippet),
+      recallHit("memory/2026-06-18.md", 1, 1, 0.92, snippet),
     ]);
 
     expect(await readRecallStoreSnippets(workspaceDir)).toEqual(accepted ? [snippet] : []);

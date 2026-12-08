@@ -12,7 +12,6 @@ import {
   isFileMissingError,
   type MemoryEntryOrigin,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-paths";
 import {
   captureOpenClawAgentDatabaseExecution,
@@ -45,7 +44,6 @@ import { collectTranscriptWrites } from "./memory-forget-curated-writes.js";
 import { planMemoryIndex } from "./memory-forget-index-sources.js";
 import { summarizeParticipantMatches, type MemoryForgetReport } from "./memory-forget-report.js";
 import { withMemoryForgetWorker } from "./memory-forget-worker.js";
-import { commitMemoryRewrite } from "./memory-rewrite.js";
 import {
   listWorkspaceDirectory,
   listWorkspaceMemoryFiles,
@@ -54,7 +52,7 @@ import {
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
 import { SESSION_CORPUS_RELATIVE_DIR } from "./session-ingestion.js";
-import { hashMemoryContent } from "./short-term-promotion-memory-write.js";
+import { commitMemoryContent, hashMemoryContent } from "./short-term-promotion-memory-write.js";
 import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
 import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 
@@ -228,41 +226,22 @@ async function forgetWorkspaceMemory(
   }
 
   const nowIso = new Date().toISOString();
-  const [
-    shortTermEntries,
-    phaseSignals,
-    ingestionState,
-    backups,
-    artifactProvenance,
-    sessionCorpusEntries,
-  ] = await Promise.all([
-    readMemoryCoreWorkspaceEntries<ShortTermRecallEntry>({
-      namespace: SHORT_TERM_RECALL_NAMESPACE,
-      workspaceDir,
-    }),
-    readPhaseSignalStore(workspaceDir, nowIso),
-    readSessionIngestionState(workspaceDir),
-    readMemoryPreimages(workspaceDir),
-    listMemoryArtifactProvenance({ workspaceDir }),
-    listSessionTranscriptCorpusEntriesForAgent(params.agentId, {
-      config: params.cfg,
-      readOnly: true,
-      includeContentRevision: false,
-    }),
-  ]);
-  const sessionKeys = new Set(targets.map((target) => target.sessionKey));
-  const curatedWrites = new Map(
-    artifactProvenance
-      .filter(({ provenance }) =>
-        provenance.sessionId
-          ? sessionIds.has(provenance.sessionId)
-          : Boolean(provenance.sessionKey && sessionKeys.has(provenance.sessionKey)),
-      )
-      .map(({ relativePath, provenance }) => [
-        relativePath,
-        { relativePath, observedAt: provenance.observedAt },
-      ]),
-  );
+  const [shortTermEntries, phaseSignals, ingestionState, backups, sessionCorpusEntries] =
+    await Promise.all([
+      readMemoryCoreWorkspaceEntries<ShortTermRecallEntry>({
+        namespace: SHORT_TERM_RECALL_NAMESPACE,
+        workspaceDir,
+      }),
+      readPhaseSignalStore(workspaceDir, nowIso),
+      readSessionIngestionState(workspaceDir),
+      readMemoryPreimages(workspaceDir),
+      listSessionTranscriptCorpusEntriesForAgent(params.agentId, {
+        config: params.cfg,
+        readOnly: true,
+        includeContentRevision: false,
+      }),
+    ]);
+  const curatedWrites = new Map<string, { relativePath: string; observedAt: number }>();
   const retainedShortTerm = shortTermEntries.filter(
     ({ key, value }) =>
       !entryKeys.has(key) &&
@@ -488,10 +467,9 @@ async function forgetWorkspaceMemory(
     });
   }
   for (const rewrite of [...memoryRewrites, ...corpusRewrites]) {
-    await commitMemoryRewrite({
+    await commitMemoryContent({
       workspaceDir,
       filePath: rewrite.absolutePath,
-      relativePath: rewrite.relativePath,
       tempPrefix: `${path.basename(rewrite.absolutePath)}.forget`,
       expectedHash: hashMemoryContent(rewrite.expectedContent),
       expectedContent: rewrite.expectedContent,

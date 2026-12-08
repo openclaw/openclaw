@@ -9,7 +9,7 @@ import { createCanonicalFixtureSkill } from "../../skills/test-support/test-help
 import { bindHostSkillCatalog } from "../harness/host-skills.js";
 import { readInstalledSkill } from "../installed-skill-catalog.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
-import { resolveSandboxFileIdentity } from "./file-mutation-identity.js";
+import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { SandboxFsPathGuard } from "./fs-bridge-path-safety.js";
 import {
   createSandbox,
@@ -209,8 +209,8 @@ describe("sandbox effective filesystem mounts", () => {
         for (const filePath of ["alias", "absolute-alias", "/workspace/cache/hop", "/data/hop"]) {
           expect((await bridge.readFile({ filePath })).toString()).toBe("B");
           await expect(bridge.stat({ filePath })).resolves.not.toBeNull();
-          expect(await resolveSandboxFileIdentity({ bridge, filePath })).toBe(
-            path.join(replacement, "hop"),
+          expect(await resolveSandboxFileMutationQueueKey({ bridge, root: "r", filePath })).toBe(
+            `r\0${path.join(replacement, "hop")}`,
           );
         }
         expect(await bridge.resolveReadPolicyPath!({ filePath: "alias" })).toBe(
@@ -340,9 +340,9 @@ describe("sandbox effective filesystem mounts", () => {
           sandbox: mountedSandbox(workspaceDir),
         });
         expect((await bridge.readFile({ filePath: "marker" })).toString()).toBe("LITERAL_ROOT");
-        expect(await resolveSandboxFileIdentity({ bridge, filePath: "marker" })).toBe(
-          path.join(workspaceDir, "marker"),
-        );
+        expect(
+          await resolveSandboxFileMutationQueueKey({ bridge, root: "r", filePath: "marker" }),
+        ).toBe(`r\0${path.join(workspaceDir, "marker")}`);
         expect(await fs.readFile(path.join(decoy, "marker"), "utf8")).toBe("SLASH_ROOT_DECOY");
       });
     },
@@ -385,8 +385,8 @@ describe("sandbox effective filesystem mounts", () => {
         ["alias", "/workspace/cache/value"],
         ["outside", "/outside/value"],
       ] as const) {
-        expect(await resolveSandboxFileIdentity({ bridge, filePath })).toBe(
-          `container:${canonical}`,
+        expect(await resolveSandboxFileMutationQueueKey({ bridge, root: "r", filePath })).toBe(
+          `r\0container:${canonical}`,
         );
         await expect(bridge.readFile({ filePath })).rejects.toThrow(
           /container-only|escapes allowed mounts/,

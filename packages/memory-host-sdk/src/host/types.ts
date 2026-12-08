@@ -62,7 +62,7 @@ export type MemoryCliSearchOutcome =
   | { agentId: string; status: "failed"; error: string };
 
 /** Automatic prompt injection is reserved for content with authoritative trusted provenance. */
-export function isMemoryOriginEligibleForAutomaticInjection(
+function isMemoryOriginEligibleForAutomaticInjection(
   originClass: unknown,
 ): originClass is "owner" | "agent" {
   return originClass === "owner" || originClass === "agent";

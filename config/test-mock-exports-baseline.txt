@@ -1171,8 +1171,6 @@
 ["src/agents/bash-tools.test.ts","../infra/channel-summary.js","404539aad0bd8d8a3666535f42e38fd1e3b93ed3e94ffad2fc60451a2e588027",1]
 ["src/agents/bash-tools.test.ts","./bash-tools.exec-approval-followup.js","fb029d782588e0706f0d21b03f52ea94847a0d5354916696ea8acf38b49e6430",1]
 ["src/agents/bash-tools.test.ts","./tools/gateway.js","da7179284a54084fd66a02875c130487cec31c69499257a6e64fcf30111e29f4",1]
-["src/agents/bootstrap-files.personal.test.ts","../plugins/memory-runtime.js","a00399ed09043afa19549d173c7dccf33af3a2f85306745732caf36174580f6e",1]
-["src/agents/bootstrap-files.test.ts","../plugins/memory-runtime.js","8c0538970a03432a04966620a21395fb6b2b815339c5bb97c555a277a83127d5",1]
 ["src/agents/btw.mocks.test-support.ts","../plugins/provider-policy-surface.js","f6bbd621edcf584ec5bc6b5768f0d261682bfeacc5f90c28fa8c3f7566d63ac4",1]
 ["src/agents/btw.mocks.test-support.ts","../plugins/provider-runtime.js","b0d6550000e3d3880ee0a62904fecab85d0f37c38a05357f4b6446a10f951d5d",1]
 ["src/agents/btw.mocks.test-support.ts","./agent-scope.js","b6ab12167eaec4538b5cfe175874bd22fefe14e8e6d64be4bd6250fee28fbca3",1]

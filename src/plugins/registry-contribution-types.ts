@@ -259,14 +259,14 @@ export type MemoryPluginRuntime = {
     /** The session caller's host-granted recall pass, exactly as its tool context received it. */
     conversationRecall?: ConversationRecallContext;
   }): Promise<MemorySearchResult[]>;
-  /** The classifier consumes pinned read sources without probing Gateway-local paths. */
+  /** @deprecated Unused: OpenClaw no longer classifies workspace memory files. */
   supportsWorkspaceMemoryReadSources?: true;
+  /** @deprecated Unused: OpenClaw no longer classifies workspace memory files. */
   classifyWorkspaceMemoryPaths?(params: {
     cfg: OpenClawConfig;
     agentId: string;
     workspaceDir: string;
     relativePaths: string[];
-    /** Already-read remote files; an absent canonical path must remain untrusted. */
     readSources?: readonly { relativePath: string; canonicalRelativePath?: string }[];
   }): Promise<Array<{ relativePath: string; originClass: MemoryOriginClass }>>;
   /** Fence and drain managers consuming these exact retiring capability objects. */

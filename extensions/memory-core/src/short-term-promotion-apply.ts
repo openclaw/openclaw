@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   DEFAULT_MEMORY_DEEP_DREAMING_MAX_PROMOTED_SNIPPET_TOKENS,
   formatMemoryDreamingDay,
@@ -24,12 +23,12 @@ import { applyMemoryConsolidationPlan, consolidateMemory } from "./dreaming-cons
 import { buildBudgetedMemoryAppend } from "./memory-budget-append.js";
 import { DEFAULT_MEMORY_FILE_MAX_CHARS } from "./memory-budget.js";
 import { pruneMemoryEntryOrigins, reserveMemoryEntryOrigins } from "./memory-entry-origins.js";
-import { commitMemoryRewrite } from "./memory-rewrite.js";
 import { readWorkspaceFile } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import {
   buildPromotionMarker,
   extractPromotionKeys,
+  commitMemoryContent,
   hashMemoryContent,
   isAtomicReplacePermissionError,
   MemoryAtomicPublicationError,
@@ -165,27 +164,6 @@ function withAuthoritativeProvenance(
   return next;
 }
 
-function withDailyFileQuarantine(
-  candidate: PromotionCandidate,
-  provenanceByPath: ReadonlyMap<
-    string,
-    { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number }
-  >,
-): PromotionCandidate {
-  const record = provenanceByPath.get(candidate.path.replaceAll("\\", "/"));
-  if (record?.originClass !== "untrusted") {
-    return candidate;
-  }
-  return {
-    ...candidate,
-    provenance: {
-      originClass: "untrusted",
-      sessionKind: candidate.provenance?.sessionKind ?? "unknown",
-      observedAt: record.observedAt,
-    },
-  };
-}
-
 function recallStoreEntryFingerprint(entry: ShortTermRecallEntry | undefined): string {
   return JSON.stringify(entry ?? null);
 }
@@ -231,19 +209,12 @@ export async function applyShortTermPromotions(
     ? [...new Set([options.agentId, ...(options.workspaceAgentIds ?? [])])]
     : [];
 
-  const dailyProvenanceEntries = await listMemoryArtifactProvenance({ workspaceDir });
-  const dailyProvenanceByPath = new Map(
-    dailyProvenanceEntries.map((entry) => [
-      entry.relativePath.replaceAll("\\", "/"),
-      entry.provenance,
-    ]),
-  );
   const store = await withMemoryWorkspaceLock(workspaceDir, async () =>
     readStore(workspaceDir, nowIso),
   );
   const currentCandidates = options.candidates.map((candidate) => {
     const entry = store.entries[candidate.key];
-    const authoritative = entry
+    return entry
       ? withAuthoritativeProvenance(
           {
             ...candidate,
@@ -255,9 +226,6 @@ export async function applyShortTermPromotions(
           entry.provenance,
         )
       : candidate;
-    // Flush quarantine is sticky at the daily-file boundary. This deliberately
-    // sacrifices trusted lines in a mixed file so untrusted text cannot promote.
-    return withDailyFileQuarantine(authoritative, dailyProvenanceByPath);
   });
   const rejections = new Map<string, { reason: string; category: PromotionRejectionCategory }>();
   const reject = (key: string, category: PromotionRejectionCategory, reason: string): false => {
@@ -372,11 +340,6 @@ export async function applyShortTermPromotions(
   let alreadyWritten = rehydratedSelected.filter((candidate) => existingMarkers.has(candidate.key));
   let toAppend = rehydratedSelected.filter((candidate) => !existingMarkers.has(candidate.key));
   const consolidationBaseMemoryHash = hashMemoryContent(existingMemory);
-  // Provenance readers classify the physical target, so record there, not at the alias.
-  const resolveMemoryProvenancePath = async () =>
-    path
-      .relative(await resolveMemoryWritePath(workspaceDir, workspaceDir), memoryWritePath)
-      .replaceAll(path.sep, "/");
   const plannedCandidateFingerprints = new Map(
     toAppend.map((candidate) => [candidate.key, consolidationCandidateFingerprint(candidate)]),
   );
@@ -509,11 +472,10 @@ export async function applyShortTermPromotions(
           operations: consolidationPlan.operations,
         });
         try {
-          await commitMemoryRewrite({
+          await commitMemoryContent({
             workspaceDir,
             workspaceFileMode: options.workspaceFileMode,
             filePath: memoryWritePath,
-            relativePath: await resolveMemoryProvenancePath(),
             tempPrefix: `${path.basename(memoryPath)}.promotion`,
             expectedHash: consolidationBaseMemoryHash,
             content: consolidationResult.content,
@@ -577,11 +539,10 @@ export async function applyShortTermPromotions(
           } else {
             // Append fallback keeps the historical read-modify-replace contract. Policy accepts
             // its external-editor race because OpenClaw writers remain serialized by this sweep lock.
-            await commitMemoryRewrite({
+            await commitMemoryContent({
               workspaceDir,
               workspaceFileMode: options.workspaceFileMode,
               filePath: memoryWritePath,
-              relativePath: await resolveMemoryProvenancePath(),
               tempPrefix: `${path.basename(memoryPath)}.promotion`,
               expectedHash: hashMemoryContent(existingMemory),
               expectedContent: existingMemory,

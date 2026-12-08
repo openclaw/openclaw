@@ -10,7 +10,6 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
@@ -87,7 +86,6 @@ test.for([
     tainted: false,
     crossSession: false,
     owner: true,
-    origin: "agent",
   },
   {
     label: "guest",
@@ -95,7 +93,6 @@ test.for([
     tainted: false,
     crossSession: false,
     owner: false,
-    origin: "untrusted",
   },
   {
     label: "tainted-owner",
@@ -103,7 +100,6 @@ test.for([
     tainted: true,
     crossSession: false,
     owner: true,
-    origin: "untrusted",
   },
   // The requester's admitted grant decides the wake, also when the command ran for another chat.
   {
@@ -112,10 +108,9 @@ test.for([
     tainted: false,
     crossSession: true,
     owner: true,
-    origin: "agent",
   },
 ] as const)(
-  "classifies a tracked memory write after an exec wake: $label",
+  "preserves caller ownership after an exec wake: $label",
   async (testCase, { signal }) => {
     const sessionKey = `agent:main:dashboard:memory-${testCase.label}`;
     const callerSessionKey = testCase.crossSession
@@ -185,10 +180,6 @@ test.for([
     await expect(fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).resolves.toBe(
       "Exec completion note.\n",
     );
-    expect({
-      owner: params.senderIsOwner,
-      origin: (await readMemoryArtifactProvenance({ workspaceDir, relativePath: "MEMORY.md" }))
-        ?.originClass,
-    }).toEqual({ owner: testCase.owner, origin: testCase.origin });
+    expect(params.senderIsOwner).toBe(testCase.owner);
   },
 );

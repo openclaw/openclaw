@@ -67,11 +67,6 @@ export function createLoadedWorkspaceBootstrapFile(
   return file;
 }
 
-/** Remote source recorded by the successful read, unavailable on hook-created copies. */
-export function getWorkspaceFileSourceRelativePath(file: object): string | undefined {
-  return workspaceFileSourceIdentities.get(file)?.[2];
-}
-
 export function workspaceFilesShareSourceIdentity(left: object, right: object): boolean {
   const leftIdentity = workspaceFileSourceIdentities.get(left);
   const rightIdentity = workspaceFileSourceIdentities.get(right);
@@ -117,7 +112,7 @@ export async function readWorkspaceFileWithGuards(
       return {
         ok: true,
         content: data.toString("utf-8"),
-        sourceIdentity: [canonicalPath, undefined, workspaceRelativePath],
+        sourceIdentity: [canonicalPath, undefined],
       };
     } catch (error) {
       assertCurrent();

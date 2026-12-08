@@ -25,7 +25,6 @@ vi.mock("../../../agents/embedded-agent.js", async (importOriginal) => ({
 }));
 
 const warn = vi.hoisted(() => vi.fn());
-const recordProvenance = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 
 vi.mock("../../../logging/subsystem.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../logging/subsystem.js")>();
@@ -35,13 +34,6 @@ vi.mock("../../../logging/subsystem.js", async (importOriginal) => {
       Object.assign(original.createSubsystemLogger(...args), { warn }),
   };
 });
-
-// mock-isolation: Observe provenance ordering and failures without writing the real provenance store.
-vi.mock("../../../memory/memory-artifact-provenance.js", () => ({
-  normalizeMemoryArtifactRelativePath: (relativePath: string) => relativePath,
-  recordMemoryArtifactWriteProvenance: recordProvenance,
-  clearMemoryArtifactProvenance: vi.fn(),
-}));
 
 vi.mock("./capture.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./capture.js")>();
@@ -142,48 +134,6 @@ describe("session-memory hook", () => {
     });
     await handler(event);
     await expectPathMissing(path.join(tempDir, "memory"));
-  });
-
-  it.each([
-    ["owner-only transcript", true, false, "agent"],
-    ["non-owner transcript", false, false, "untrusted"],
-    ["tainted assistant response", true, true, "untrusted"],
-  ] as const)("records %s provenance before writing", async (_, owner, tainted, origin) => {
-    recordProvenance.mockClear();
-    recordProvenance.mockImplementationOnce(async (write) => {
-      await expectPathMissing(path.join(write.workspaceDir, write.relativePath));
-    });
-    const events = [
-      message("user", "Retain this request", { senderIsOwner: owner }),
-      message("assistant", "Retained response", tainted ? { turnTainted: true } : undefined),
-    ];
-    const tempDir = createCaseWorkspace();
-    const { files, memoryContent } = await runNew({
-      tempDir,
-      events,
-      cfg: {
-        agents: { defaults: { workspace: tempDir } },
-        plugins: { slots: { memory: "none" } },
-      },
-    });
-    expect(files).toHaveLength(1);
-    expect(recordProvenance).toHaveBeenCalledOnce();
-    expect(recordProvenance).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir: tempDir,
-        relativePath: `memory/${files[0]}`,
-        contentBefore: "",
-        contentAfter: memoryContent,
-        originClass: origin,
-      }),
-    );
-  });
-
-  it("does not commit session memory when provenance recording fails", async () => {
-    recordProvenance.mockRejectedValueOnce(new Error("provenance unavailable"));
-    const events = [message("user", "Do not persist without provenance", { senderIsOwner: false })];
-    const { files } = await runNew({ events });
-    expect(files).toEqual([]);
   });
 
   it("records and warns when transcript loading fails after reset capture", async () => {

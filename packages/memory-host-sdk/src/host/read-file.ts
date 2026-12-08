@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   resolveMemoryHostAgentContextLimits,
   resolveMemoryHostAgentWorkspaceDir,
@@ -17,7 +16,6 @@ import {
 import { getAgentWorkspaceAccess } from "./openclaw-runtime-workspace.js";
 import { buildMemoryReadResult, type MemoryReadResult } from "./read-file-shared.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
-import { currentMemoryReadObserver } from "./read-source.js";
 import type { MemoryExtraPath } from "./types.js";
 
 // Secure markdown memory-file reader for workspace and configured extra paths.
@@ -96,17 +94,6 @@ export async function readMemoryFile(params: {
       maxChars: params.maxChars,
       suggestReadFallback: allowedWorkspace,
     });
-    const observe = currentMemoryReadObserver();
-    if (observe && result.text && inWorkspace) {
-      const workspaceRoot = allowedWorkspace
-        ? filesystem.rootReal
-        : await fs.realpath(params.workspaceDir);
-      observe({
-        workspaceDir: params.workspaceDir,
-        relativePath: path.relative(workspaceRoot, read.realPath).replaceAll(path.sep, "/"),
-        fileHash: sha256Hex(read.buffer),
-      });
-    }
     return result;
   };
   if (allowedWorkspace) {

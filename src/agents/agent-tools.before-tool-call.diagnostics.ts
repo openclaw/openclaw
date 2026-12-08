@@ -1,8 +1,5 @@
 import path from "node:path";
-import {
-  attachInternalToolResultContentSource,
-  type ObservedToolResultContentSource,
-} from "../../packages/agent-core/src/internal-hooks.js";
+import type { ToolResultContentSource } from "../../packages/agent-core/src/types.js";
 import {
   diagnosticErrorCategory,
   diagnosticHttpStatusCode,
@@ -547,7 +544,7 @@ export function summarizeToolParams(params: unknown): DiagnosticToolParamsSummar
 export function observeToolOutcome(args: {
   ctx?: HookContext;
   toolName: string;
-  resultContentSource?: ObservedToolResultContentSource;
+  resultContentSource?: ToolResultContentSource;
   toolCallOrdinal?: number;
   terminalPresentation?: string;
 }): void {
@@ -562,8 +559,5 @@ export function observeToolOutcome(args: {
     ...(args.toolCallOrdinal !== undefined ? { toolCallOrdinal: args.toolCallOrdinal } : {}),
     ...(args.terminalPresentation ? { terminalPresentation: args.terminalPresentation } : {}),
   };
-  if (args.resultContentSource === "untrusted-memory") {
-    attachInternalToolResultContentSource(observation, args.resultContentSource);
-  }
   args.ctx.onToolOutcome(observation);
 }
