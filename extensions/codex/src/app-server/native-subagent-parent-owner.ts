@@ -67,7 +67,8 @@ type ParentDependencies = {
     "restore" | "bind" | "drain" | "observeHookAcknowledgement" | "settleWrites"
   >;
   closes: Pick<CodexNativeSubagentCloseOwner, "bind" | "prune" | "settlements">;
-  deliverDetached: (state: ParentState) => void;
+  /** Returns delivery that waits for the released parent's rollout read, if one runs. */
+  deliverDetached: (state: ParentState) => Promise<void> | undefined;
   drainAdmissions: (state: ParentState, owner: ParentOwner, turnId: string) => void;
   clearAdmissions: () => void;
   prune: (state: ParentState) => void;
@@ -270,7 +271,8 @@ export async function registerNativeSubagentParent(
     state.assignmentStore ??= params.assignmentStore;
     state.owners.set(ownerKey, owner);
     state.preparing = undefined;
-    dependencies.deliverDetached(state);
+    // A registered owner keeps the parent from reading its rollout, so nothing waits here.
+    void dependencies.deliverDetached(state);
   } catch (error) {
     releaseRootModelBinding();
     state.owners.delete(ownerKey);
@@ -380,6 +382,7 @@ export async function registerNativeSubagentParent(
         return settlement ?? Promise.resolve();
       }
       registered = false;
+      let detachedDelivery: Promise<void> | undefined;
       releaseRootModelBinding();
       releaseCompletionCustody(owner);
       owner.nativeReviewRequirement = undefined;
@@ -398,12 +401,14 @@ export async function registerNativeSubagentParent(
           current.completedModelTurnsBeforeBinding = undefined;
         }
         dependencies.clearAdmissions();
-        dependencies.deliverDetached(current);
+        detachedDelivery = dependencies.deliverDetached(current);
       }
       owner.modelSource?.release();
       notifyNativeModelSourceWaiters(registeredState);
       dependencies.prune(registeredState);
       settlement = (async () => {
+        // Delivery starts once the rollout read settles; drain its writes after it.
+        await detachedDelivery;
         // A confirmed close can enqueue writes after unregister starts.
         await Promise.allSettled([ready, ...dependencies.closes.settlements(registeredState)]);
         await Promise.allSettled([dependencies.submissions.drain(registeredState)]);

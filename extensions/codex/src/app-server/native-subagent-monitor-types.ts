@@ -251,6 +251,8 @@ export type ChildState = NativeSubagentAssignment & {
   terminal: boolean;
   fallbackCompletion?: RecoveredCompletion;
   pendingCompletion?: RecoveredCompletion;
+  // The pending result already checked against the released parent's rollout.
+  sampledCompletion?: RecoveredCompletion;
   subscriptionClosed?: true;
   completionDelivery?: ReturnType<typeof registerAgentHarnessCompletion<RecoveredCompletion>>;
   settledWithoutCompletion: boolean;

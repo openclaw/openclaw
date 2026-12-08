@@ -25,7 +25,8 @@ type CompletionDeliveryDependencies = {
     child: ChildState,
     assertCurrent: () => void,
   ) => Promise<boolean>;
-  hasSampledFinalAnswer: (state: ParentState, child: ChildState) => Promise<boolean>;
+  /** Starts or joins the released parent's rollout read for sampled results. */
+  readSampledFinalAnswers: (state: ParentState) => Promise<void> | undefined;
   releaseClientRetentionIfIdle: () => void;
 };
 
@@ -170,10 +171,14 @@ export class CodexNativeSubagentCompletionDelivery {
             throw new Error("Native completion acknowledgement is no longer current.");
           }
         });
-        if (!consumed && (await this.dependencies.hasSampledFinalAnswer(state, child))) {
+        const sampled = consumed ? undefined : this.dependencies.readSampledFinalAnswers(state);
+        if (sampled) {
           // A resumed parent streams no raw receipt; its rollout proves the parent sampled it.
+          await sampled;
           assertCurrent();
-          return true;
+          if (child.deliveryReceipts.isReceived(child.runId)) {
+            return true;
+          }
         }
         if (!consumed) {
           assertCurrent();

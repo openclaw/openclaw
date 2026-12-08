@@ -149,6 +149,7 @@ class Monitor {
   private readonly releaseChildThread?: (threadId: string) => Promise<unknown>;
   private readonly childCloses: CodexNativeSubagentCloseOwner;
   private readonly parentThreadRetentions = new Map<string, () => void>();
+  private readonly sampledFinalAnswerReads = new Map<ParentState, Promise<void>>();
   private releaseClientRetention?: () => void;
   private disposed = false;
   private disposal?: Promise<void>;
@@ -200,7 +201,7 @@ class Monitor {
         this.assignments.abandon(state, child, assertCurrent),
       settleNestedCompletion: (state, child, assertCurrent) =>
         this.assignments.settleNestedCompletion(state, child, assertCurrent),
-      hasSampledFinalAnswer: (state, child) => this.hasSampledFinalAnswer(state, child),
+      readSampledFinalAnswers: (state) => this.readSampledFinalAnswers(state),
       releaseClientRetentionIfIdle: () => this.releaseClientRetentionIfIdle(),
     });
     this.turnObservation = new CodexNativeSubagentTurnObservation({
@@ -524,7 +525,16 @@ class Monitor {
       submissions: this.submissions,
       assignments: this.assignments,
       closes: this.childCloses,
-      deliverDetached: (state) => this.completionDelivery.deliverDetached(state),
+      deliverDetached: (state) => {
+        // Read before delivering, so the attempt reaches retirement before the
+        // released parent's settlement drains its writes.
+        const read = this.readSampledFinalAnswers(state);
+        if (!read) {
+          this.completionDelivery.deliverDetached(state);
+          return undefined;
+        }
+        return read.then(() => this.completionDelivery.deliverDetached(state));
+      },
       drainAdmissions: (state, owner, turnId) =>
         this.drainPendingChildAdmissionEvidence(state, owner, turnId, true),
       clearAdmissions: () => this.clearUnconsumablePendingChildAdmissionEvidence(),
@@ -2197,34 +2207,71 @@ class Monitor {
     );
   }
 
-  private async hasSampledFinalAnswer(state: ParentState, child: ChildState): Promise<boolean> {
-    const known = this.knownChildren.get(child.childThreadId);
-    const completion = child.pendingCompletion;
-    // Nested results settle through their immediate native parent instead. A
-    // parent that still owns a turn can still sample the result, or stream its receipt.
+  /**
+   * Starts reading a released parent's rollout for results its own turns
+   * already sampled, or joins the read in flight. A released parent can neither
+   * sample a result nor stream its receipt, so each pending result is read once.
+   */
+  private readSampledFinalAnswers(state: ParentState): Promise<void> | undefined {
+    const inFlight = this.sampledFinalAnswerReads.get(state);
     if (
-      !completion ||
-      known?.parent !== state ||
-      child.nativeParentThreadId !== state.parentThreadId ||
+      inFlight ||
       state.owners.size > 0 ||
       this.parentThreadRetentions.has(state.parentThreadId)
     ) {
-      return false;
+      return inFlight;
     }
+    const children = [...this.childStates.values()].filter(
+      (child) =>
+        child.pendingCompletion &&
+        child.pendingCompletion !== child.sampledCompletion &&
+        // Nested results settle through their immediate native parent instead.
+        child.nativeParentThreadId === state.parentThreadId &&
+        this.knownChildren.get(child.childThreadId)?.parent === state,
+    );
+    if (children.length === 0) {
+      return undefined;
+    }
+    for (const child of children) {
+      child.sampledCompletion = child.pendingCompletion;
+    }
+    const read = this.observeSampledFinalAnswers(state, children)
+      .catch((error: unknown) => logRecoveryFailure(state.parentThreadId, error))
+      .finally(() => this.sampledFinalAnswerReads.delete(state));
+    this.sampledFinalAnswerReads.set(state, read);
+    return read;
+  }
+
+  private async observeSampledFinalAnswers(
+    state: ParentState,
+    children: readonly ChildState[],
+  ): Promise<void> {
     const rolloutPath = await this.historyRecovery.readRolloutPath(state.parentThreadId);
     if (!rolloutPath) {
-      return false;
+      return;
     }
+    const agentPaths = new Set(
+      children.flatMap((child) => [
+        ...(this.knownChildren.get(child.childThreadId)?.agentPaths ?? []),
+      ]),
+    );
     const receipts = await readCodexNativeSampledFinalAnswers({
       rolloutPath,
-      agentPaths: known.agentPaths,
+      agentPaths,
       turnIds: state.ownedTurnIds ?? new Set(),
     });
-    // The envelope names a worker, not an assignment. The receipt owner gives
-    // each one to the oldest matching assignment, so a predecessor's sampled
-    // result never acknowledges a successor that returned the same text.
-    child.deliveryReceipts.observe(receipts);
-    return child.deliveryReceipts.isReceived(child.runId);
+    const received = children.filter((child) => {
+      const paths = this.knownChildren.get(child.childThreadId)?.agentPaths;
+      // The envelope names a worker, not an assignment. The receipt owner gives
+      // each one to the oldest matching assignment, so a predecessor's sampled
+      // result never acknowledges a successor that returned the same text.
+      child.deliveryReceipts.observe(receipts.filter(({ agentPath }) => paths?.has(agentPath)));
+      return child.deliveryReceipts.isReceived(child.runId);
+    });
+    this.completionDelivery.applyReceipts(
+      state,
+      received.map((child) => child.runId),
+    );
   }
 
   private registerAgentPath(state: ParentState, childThreadId: string, agentPath: string): void {
