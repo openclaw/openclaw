@@ -52,10 +52,6 @@ struct ChatMarkdownRenderer: View {
             return self == .thinking ? OpenClawChatTypography.callout.italic() : OpenClawChatTypography.body
         }
 
-        func tableCellFont(isHeader: Bool) -> Font {
-            isHeader ? self.proseFont.weight(.semibold) : self.proseFont
-        }
-
         var inlineMath: InlineMathTypography {
             if self.usesTranscriptSize {
                 return .init(size: OpenClawChatTypography.transcriptBodySize, relativeTo: .body)
@@ -78,22 +74,16 @@ struct ChatMarkdownRenderer: View {
 
         /// Faces for code and strong emphasis inside this text, or inside one of its headings.
         /// Only iOS sets them; elsewhere the system resolves both from the prose font.
-        func inlineFonts(headingLevel: Int? = nil) -> ChatMarkdownInlineFonts? {
+        func inlineFonts(base: Font, headingLevel: Int? = nil) -> ChatMarkdownInlineFonts? {
             #if os(iOS)
             if let headingLevel, self.headingStyle == .hierarchy {
                 let spec = OpenClawChatTypography.headingSpec(level: headingLevel, transcript: self.usesTranscriptSize)
-                let base = self.headingFont(level: headingLevel)
                 // A heading is already at its weight; strong text inside it stays level.
-                let code = OpenClawChatTypography.inlineCode(
-                    inTextOfSize: spec.size, weight: .semibold, relativeTo: spec.relativeTo)
-                return ChatMarkdownInlineFonts(strong: base, code: code, strongCode: code)
+                return ChatMarkdownInlineFonts(
+                    base: base, size: spec.size, relativeTo: spec.relativeTo, isHeading: true)
             }
-            let style: Font.TextStyle = self == .thinking && !self.usesTranscriptSize ? .callout : .body
-            return ChatMarkdownInlineFonts(
-                strong: self.proseFont.weight(.semibold),
-                code: OpenClawChatTypography.inlineCode(inTextOfSize: self.proseSize, relativeTo: style),
-                strongCode: OpenClawChatTypography.inlineCode(
-                    inTextOfSize: self.proseSize, weight: .semibold, relativeTo: style))
+            let style: Font.TextStyle = self == .thinking ? .callout : .body
+            return ChatMarkdownInlineFonts(base: base, size: self.proseSize, relativeTo: style, isHeading: false)
             #else
             return nil
             #endif
@@ -310,8 +300,9 @@ struct ChatMarkdownRenderer: View {
     {
         switch block {
         case let .prose(prose):
-            self.proseText(prose, index: index, fileLabels: fileLabels, font: self.typography.proseFont)
-                .font(self.typography.proseFont)
+            let font = self.typography.proseFont
+            self.proseText(prose, index: index, fileLabels: fileLabels, font: font)
+                .font(font)
                 .foregroundStyle(self.textColor)
                 .tint(self.linkColor)
                 .textSelection(.enabled)
@@ -403,7 +394,7 @@ struct ChatMarkdownRenderer: View {
         font: Font,
         headingLevel: Int? = nil) -> some View
     {
-        let inlineFonts = self.typography.inlineFonts(headingLevel: headingLevel)
+        let inlineFonts = self.typography.inlineFonts(base: font, headingLevel: headingLevel)
         if let reveal = self.reveal, reveal.blockIndex == index {
             // Restyled once per update, outside the animation clock.
             let prose = prose.restyledForReveal(inlineFonts)
@@ -520,11 +511,24 @@ struct ChatMarkdownRenderer: View {
     }
 }
 
-/// Faces for the inline runs a prose font cannot express by itself.
+/// Faces resolve only when a run needs them, once per prose block or table cell.
 struct ChatMarkdownInlineFonts {
-    let strong: Font
-    let code: Font
-    let strongCode: Font
+    let base: Font
+    let size: CGFloat
+    let relativeTo: Font.TextStyle
+    let isHeading: Bool
+
+    #if os(iOS)
+    private lazy var strong = self.isHeading ? self.base : self.base.weight(.semibold)
+    private lazy var code = OpenClawChatTypography.inlineCode(
+        inTextOfSize: self.size, weight: self.isHeading ? .semibold : .regular, relativeTo: self.relativeTo)
+    private lazy var strongCode = self.isHeading ? self.code : OpenClawChatTypography.inlineCode(
+        inTextOfSize: self.size, weight: .semibold, relativeTo: self.relativeTo)
+
+    mutating func font(isCode: Bool, isStrong: Bool) -> Font {
+        isCode ? (isStrong ? self.strongCode : self.code) : self.strong
+    }
+    #endif
 }
 
 struct ChatMarkdownProseReveal {
@@ -837,13 +841,14 @@ struct ChatMarkdownProse {
         fileLabels: [String: String]?,
         inlineFonts: ChatMarkdownInlineFonts? = nil) -> SwiftUI.Text
     {
+        var inlineFonts = inlineFonts
         guard let inlineContent else {
             return ChatMarkdownInlineChips.text(
                 self.attributed,
                 fileLabels: fileLabels,
                 font: font,
                 environment: environment,
-                inlineFonts: inlineFonts)
+                inlineFonts: &inlineFonts)
         }
         return inlineContent.reduce(SwiftUI.Text("")) { text, content in
             switch content {
@@ -853,7 +858,7 @@ struct ChatMarkdownProse {
                     fileLabels: fileLabels,
                     font: font,
                     environment: environment,
-                    inlineFonts: inlineFonts)
+                    inlineFonts: &inlineFonts)
             case let .math(span):
                 guard let rendered = ChatInlineMathImageCache.image(
                     latex: span.latex,
@@ -874,14 +879,15 @@ struct ChatMarkdownProse {
     /// The streaming tail in the same inline faces as the finished text, so nothing changes face when
     /// the reply completes.
     func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?) -> Self {
-        guard let fonts, !self.tail.isEmpty || !self.prefix.characters.isEmpty else { return self }
+        guard fonts != nil, !self.tail.isEmpty || !self.prefix.characters.isEmpty else { return self }
+        var fonts = fonts
         return Self(
             attributed: self.attributed,
             plainText: self.plainText,
-            prefix: ChatMarkdownInlineChips.restyled(self.prefix, fonts: fonts),
+            prefix: ChatMarkdownInlineChips.restyled(self.prefix, fonts: &fonts),
             tail: self.tail.map {
                 TailPiece(
-                    attributed: ChatMarkdownInlineChips.restyled($0.attributed, fonts: fonts),
+                    attributed: ChatMarkdownInlineChips.restyled($0.attributed, fonts: &fonts),
                     wordRange: $0.wordRange)
             },
             inlineContent: self.inlineContent)

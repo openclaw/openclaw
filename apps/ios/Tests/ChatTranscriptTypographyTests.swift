@@ -46,13 +46,50 @@ struct ChatTranscriptTypographyTests {
         #expect(below < betweenBlocks)
     }
 
+    @Test func inlineFacesPreserveCodeWeightAndDynamicType() throws {
+        let typography = ChatMarkdownRenderer.Typography.response
+        let heading = typography.headingFont(level: 2)
+        let headingSpec = OpenClawChatTypography.headingSpec(level: 2, transcript: true)
+        let bodyCode = OpenClawChatTypography.inlineCode(inTextOfSize: typography.proseSize, relativeTo: .body)
+        let strongBodyCode = OpenClawChatTypography.inlineCode(
+            inTextOfSize: typography.proseSize, weight: .semibold, relativeTo: .body)
+        let headingCode = OpenClawChatTypography.inlineCode(
+            inTextOfSize: headingSpec.size, weight: .semibold, relativeTo: headingSpec.relativeTo)
+        let source = try AttributedString(markdown: "Plain and *italic*, then `code` and ***`strong code`***.")
+
+        for (base, level, code, emphasizedCode) in [
+            (typography.proseFont, nil as Int?, bodyCode, strongBodyCode.italic()),
+            (heading, 2, headingCode, headingCode.italic()),
+        ] {
+            var fonts = typography.inlineFonts(base: base, headingLevel: level)
+            let result = ChatMarkdownInlineChips.restyled(source, fonts: &fonts)
+            #expect(result.characters.elementsEqual(source.characters))
+
+            let italic = try #require(result.runs.first { String(result[$0.range].characters) == "italic" })
+            #expect(italic.font == nil)
+            #expect(italic.inlinePresentationIntent?.contains(.emphasized) == true)
+            let normal = try #require(result.runs.first { String(result[$0.range].characters) == "code" })
+            let strong = try #require(result.runs.first { String(result[$0.range].characters) == "strong code" })
+            #expect(normal.font == code)
+            #expect(strong.font == emphasizedCode)
+            for size: DynamicTypeSize in [.xSmall, .accessibility3] {
+                var environment = EnvironmentValues()
+                environment.dynamicTypeSize = size
+                let resolution = environment.fontResolutionContext
+                #expect(normal.font?.resolve(in: resolution).pointSize == code.resolve(in: resolution).pointSize)
+                #expect(strong.font?.resolve(in: resolution).pointSize == emphasizedCode.resolve(in: resolution).pointSize)
+            }
+        }
+    }
+
     @Test func `inline code and strong text take the transcript faces`() throws {
         var environment = EnvironmentValues()
         environment.dynamicTypeSize = .large
         let typography = AssistantTextSegment.Kind.response.markdownTypography
-        let fonts = try #require(typography.inlineFonts())
+        var fonts = typography.inlineFonts(base: typography.proseFont)
+        _ = try #require(fonts)
         let source = (try? AttributedString(markdown: "Run `openclaw doctor` and **read** it.")) ?? AttributedString()
-        let styled = ChatMarkdownInlineChips.restyled(source, fonts: fonts)
+        let styled = ChatMarkdownInlineChips.restyled(source, fonts: &fonts)
 
         let code = try #require(styled.runs.first { String(styled[$0.range].characters) == "openclaw doctor" })
         let strong = try #require(styled.runs.first { String(styled[$0.range].characters) == "read" })
