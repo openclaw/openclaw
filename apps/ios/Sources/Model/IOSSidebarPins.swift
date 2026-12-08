@@ -116,9 +116,9 @@ extension NodeAppModel {
         else { return nil }
         if let config, config.token != credentials.token || config.password != credentials.password { return nil }
         let ingress = config?.ingressAuthorization
-        if GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
+        if ingress == nil, GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
             GatewayStableIdentifier.matches($0.stableID, gatewayID) && $0.accessOrigin != nil
-        }), ingress == nil { return nil }
+        }) { return nil }
         if let ingress, !ingress.isCurrent() { return nil }
         let profile = config?.nodeOptions.deviceIdentityProfile ?? .primary
         let owner = config?.nodeOptions.deviceAuthGatewayID ?? GatewaySettingsStore.authenticationOwnerID(
