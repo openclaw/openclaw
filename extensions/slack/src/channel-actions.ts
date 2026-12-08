@@ -358,7 +358,12 @@ export function createSlackActions(
             content: presentation ? accessibleContent : content,
             blocks,
           },
-          { ...ctx.toolContext, preparedEditText: accessibleContent },
+          {
+            ...ctx.toolContext,
+            preparedEditText: accessibleContent,
+            // Presentation edits pass their rendered mrkdwn fallback as content.
+            contentIsSlackMrkdwn: Boolean(presentation),
+          },
         );
       }
 

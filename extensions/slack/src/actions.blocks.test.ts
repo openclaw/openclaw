@@ -166,6 +166,24 @@ describe("Slack edits", () => {
     );
   });
 
+  it("does not reparse action edits marked as rendered mrkdwn", async () => {
+    await handleSlackAction(
+      {
+        action: "editMessage",
+        channelId: "C123",
+        messageId: "171234.567",
+        content: "1. ~old~ new",
+      },
+      { channels: { slack: { botToken: "xoxb-test" } } },
+      {
+        conversationReadOrigin: "direct-operator",
+        preparedEditText: "1. ~old~ new",
+        contentIsSlackMrkdwn: true,
+      },
+    );
+    expectUpdate("1. ~old~ new");
+  });
+
   it("does not reparse rendered mrkdwn edits as Markdown lists", async () => {
     await editSlackRenderedMessage("C123", "171234.567", "1. *First*", {
       token: "xoxb-test",

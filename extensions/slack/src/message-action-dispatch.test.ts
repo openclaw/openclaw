@@ -214,6 +214,21 @@ describe("Slack action adapter", () => {
     },
   );
 
+  it.each([
+    { name: "Markdown", presentation: undefined, contentIsSlackMrkdwn: false },
+    {
+      name: "presentation mrkdwn",
+      presentation: present({ type: "text", text: "x".repeat(3_001) }),
+      contentIsSlackMrkdwn: true,
+    },
+  ])("marks whether $name edit content is already rendered", async (params) => {
+    await edit({ message: "1. ~~old~~ new", presentation: params.presentation });
+
+    expect(firstInvokeCall(invoke)[2]).toMatchObject({
+      contentIsSlackMrkdwn: params.contentIsSlackMrkdwn,
+    });
+  });
+
   it("keeps oversized notification fallback for visibly rendered block edits", async () => {
     const message = "x".repeat(4_001);
 

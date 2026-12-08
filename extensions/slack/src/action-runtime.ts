@@ -590,6 +590,7 @@ export async function handleSlackAction(
             ...buildActionOpts("write", teamId),
             blocks,
             preparedEditText: context?.preparedEditText,
+            contentIsSlackMrkdwn: context?.contentIsSlackMrkdwn,
           },
         );
         return slackResults.slackPostMutationResult(target, account.accountId, messageId, text);
