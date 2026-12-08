@@ -246,6 +246,9 @@ export function applyJobResult(
   const shouldDelete =
     ownsSchedule &&
     isOneShotSchedule &&
+    (job.schedule.kind !== "on-exit" ||
+      opts.scheduleMode !== "preserve" ||
+      opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
     job.deleteAfterRun === true &&

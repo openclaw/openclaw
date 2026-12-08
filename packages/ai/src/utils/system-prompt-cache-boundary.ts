@@ -68,9 +68,7 @@ export function stripSystemPromptCacheBoundary(text: string): string {
   let stripped = strippedSystemPrompts.get(text);
   if (
     stripped === undefined &&
-    /<!-- (?:OPENCLAW_CACHE_BOUNDARY|\/?OPENCLAW-RELOCATABLE-BOUNDARY|\/?openclaw:attempt:(?:STABLE|DYNAMIC|PERMISSION)) -->/.test(
-      text,
-    )
+    /<!-- (?:OPENCLAW_CACHE_BOUNDARY|\/?OPENCLAW-RELOCATABLE-BOUNDARY) -->/.test(text)
   ) {
     // Marker removal is ordered: one removal can join text into the next marker.
     stripped = stripSystemPromptRelocatableBoundary(
@@ -141,12 +139,11 @@ export function splitSystemPromptCacheBoundary(
 export function splitSystemPromptCacheBoundaryForWire(
   text: string,
 ): { stablePrefix: string; dynamicSuffix: string } | undefined {
-  const prompt = stripAttemptSystemPromptMarkers(text);
-  const split = splitSystemPromptCacheBoundary(prompt);
+  const split = splitSystemPromptCacheBoundary(text);
   if (!split) {
     return undefined;
   }
-  const wireText = prompt.replaceAll(SYSTEM_PROMPT_CACHE_BOUNDARY, "\n");
+  const wireText = text.replaceAll(SYSTEM_PROMPT_CACHE_BOUNDARY, "\n");
   if (!split.stablePrefix) {
     return { stablePrefix: "", dynamicSuffix: wireText };
   }
@@ -155,19 +152,11 @@ export function splitSystemPromptCacheBoundaryForWire(
     : { stablePrefix: wireText, dynamicSuffix: "" };
 }
 
-/** Strip only reserved lifecycle wrappers; external lookalikes are escaped by their producer. */
-export function stripAttemptSystemPromptMarkers(text: string): string {
-  return text
-    .replace(/<!-- openclaw:attempt:(?:STABLE|DYNAMIC|PERMISSION) -->\n?/g, "")
-    .replace(/\n?<!-- \/openclaw:attempt:(?:STABLE|DYNAMIC|PERMISSION) -->/g, "");
-}
-
-/** Keep explicit cache breakpoints while removing lifecycle and relocation metadata. */
 export function stripSystemPromptRelocatableBoundary(text: string): string {
   // The closing marker carries its own leading newline and is dropped whole:
   // the prompt builder closes the region on its last line, so substituting a
   // newline there would leave trailing whitespace the prompt never had.
-  return stripAttemptSystemPromptMarkers(text)
+  return text
     .replaceAll(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY, "\n")
     .replaceAll(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END, "")
     .replaceAll(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY.trim(), "")

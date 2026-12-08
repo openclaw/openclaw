@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { mergeDiscordAccountConfig } from "../accounts.js";
 import { Client, CommandInteraction, createInteraction } from "../internal/discord.js";
 import { createInternalInteractionPayload } from "../internal/test-builders.test-support.js";
 import { createDiscordLoopbackRest } from "../send.test-harness.js";
@@ -50,9 +51,11 @@ function pdf() {
 }
 
 it.each([
-  ["control", 5, true],
-  ["oversized", 7, false],
-] as const)("retains the caption and PDF with a real GIF (%s)", async (_name, gifMb, attachGif) => {
+  ["control", 5, 100, true],
+  ["configured cap", 7, 100, true],
+  ["default cap", 7, undefined, true],
+  ["account cap exceeded", 7, 6, false],
+] as const)("retains the caption and PDF (%s)", async (_name, gifMb, mediaMaxMb, attachGif) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "discord-slash-media-"));
   const loopback = await createDiscordLoopbackRest();
   const client = new Client({ clientId: "app1", token: "fixture-token" }, { commands: [] });
@@ -71,12 +74,19 @@ it.each([
     }
     await fs.writeFile(gifFile, animation);
     await fs.writeFile(pdfFile, document);
-    const cfg = { channels: { discord: { mediaMaxMb: 100 } } };
+    const cfg = {
+      channels: {
+        discord: {
+          ...(mediaMaxMb === undefined ? {} : { mediaMaxMb: 100 }),
+          accounts: { test: { mediaMaxMb } },
+        },
+      },
+    };
     await deliverDiscordInteractionReply({
       ...resolveDiscordInteractionReplyOptions({
         cfg,
-        accountId: "default",
-        discordConfig: cfg.channels.discord,
+        accountId: "test",
+        discordConfig: mergeDiscordAccountConfig(cfg, "test"),
       }),
       interaction,
       mediaLocalRoots: [dir],
@@ -88,9 +98,79 @@ it.each([
     expect(upload?.body.includes('filename="animation.gif"')).toBe(attachGif);
     if (!attachGif) {
       expect(upload?.body).toContain("animation.gif: Delivery failed.");
+    } else {
+      expect(upload?.body).not.toContain("Delivery failed.");
     }
   } finally {
     await loopback.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+it.each([10, 11])(
+  "delivers a caption and all %i files within Discord's attachment limit",
+  async (count) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "discord-slash-attachments-"));
+    const tooManyFiles = (body: string) => [...body.matchAll(/filename="[^"]+"/g)].length > 10;
+    const loopback = await createDiscordLoopbackRest({
+      status: (request) => (tooManyFiles(request.body) ? 400 : 200),
+      respond: (request) =>
+        tooManyFiles(request.body)
+          ? { code: 30015, message: "Maximum number of attachments in a message reached (10)" }
+          : undefined,
+    });
+    const client = new Client({ clientId: "app1", token: "fixture-token" }, { commands: [] });
+    client.rest = loopback.rest;
+    const interaction = createInteraction(
+      client,
+      createInternalInteractionPayload({ id: "slash", token: "fixture" }),
+    );
+    const expectedFiles = Array.from({ length: count }, (_, index) => ({
+      name: `report-${index + 1}.txt`,
+      text: `Report ${index + 1}\n`,
+    }));
+    try {
+      if (!(interaction instanceof CommandInteraction)) {
+        throw new Error("Expected a command interaction");
+      }
+      await Promise.all(
+        expectedFiles.map((file) => fs.writeFile(path.join(dir, file.name), file.text)),
+      );
+      await deliverDiscordInteractionReply({
+        interaction,
+        payload: {
+          text: "Reports ready",
+          mediaUrls: expectedFiles.map((file) => path.join(dir, file.name)),
+        },
+        mediaLocalRoots: [dir],
+        textLimit: 2000,
+        chunkMode: "length",
+      });
+      const receivedFiles: typeof expectedFiles = [];
+      const receivedText: string[] = [];
+      for (const request of loopback.requests) {
+        const form = await new Response(request.body, {
+          headers: { "Content-Type": request.contentType ?? "" },
+        }).formData();
+        const payloadJson = form.get("payload_json");
+        if (typeof payloadJson !== "string") {
+          throw new Error("Expected multipart payload metadata");
+        }
+        const payload = JSON.parse(payloadJson) as { content?: string };
+        if (payload.content) {
+          receivedText.push(payload.content);
+        }
+        for (const [key, value] of form) {
+          if (key.startsWith("files[") && typeof value !== "string") {
+            receivedFiles.push({ name: value.name, text: await value.text() });
+          }
+        }
+      }
+      expect(receivedText).toEqual(["Reports ready"]);
+      expect(receivedFiles).toEqual(expectedFiles);
+    } finally {
+      await loopback.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);

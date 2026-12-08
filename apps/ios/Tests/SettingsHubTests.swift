@@ -108,8 +108,7 @@ struct SettingsHubTests {
             "https://gateway.example.test.evil.test/steal",
         ]
         for entry in entries.dropFirst() {
-            let trigger = try #require(entry["trigger"] as? [String: String])
-            let pattern = try #require(trigger["url-filter"])
+            let pattern = try #require((entry["trigger"] as? [String: Any])?["url-filter"] as? String)
             let expression = try NSRegularExpression(pattern: pattern)
             let matches: (String) -> Bool = { value in
                 expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
@@ -139,8 +138,7 @@ struct SettingsHubTests {
             "https://gateway.example.test.evil.test/steal",
         ]
         for entry in customEntries.dropFirst() {
-            let trigger = try #require(entry["trigger"] as? [String: String])
-            let pattern = try #require(trigger["url-filter"])
+            let pattern = try #require((entry["trigger"] as? [String: Any])?["url-filter"] as? String)
             let expression = try NSRegularExpression(pattern: pattern)
             let matches: (String) -> Bool = { value in
                 expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
