@@ -58,9 +58,12 @@ function resolveSlackSocketModeConnectionCount(message: unknown): number | undef
   return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
 }
 
-export function formatSlackSocketModeSharedConnectionWarning(activeConnections: number): string {
+export function formatSlackSocketModeSharedConnectionWarning(
+  activeConnections: number,
+  accountId: string,
+): string {
   return [
-    `slack socket mode reports ${activeConnections} active connections for this Slack app`,
+    `[${accountId}] slack socket mode reports ${activeConnections} active connections for this Slack app`,
     "Slack may deliver each event to any one connection",
     "check that every OpenClaw gateway sharing this app has equivalent routing and authorization, or use a separate Slack app per gateway, one relay ingress, or HTTP Request URLs behind a load balancer",
     `See ${SLACK_SOCKET_SHARED_CONNECTION_DOCS_URL}`,
