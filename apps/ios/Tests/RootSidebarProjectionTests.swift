@@ -7,7 +7,7 @@ import Testing
 struct RootSidebarProjectionTests {
     @Test func `ordinary selections reuse sections without hiding visibility changes`() throws {
         let model = RootSidebarModel()
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = Date(timeIntervalSince1970: 1_600_000_000)
         func row(_ key: String, _ title: String) -> OpenClawChatSessionEntry {
             var entry = OpenClawChatSessionEntry(key: key)
             entry.label = title
@@ -86,6 +86,7 @@ struct RootSidebarProjectionTests {
         routed.currentSessionKey = "agent:main:main"
         routed.rosterIsComplete = false
         expectChange(from: routed) { $0.sessionRoutingContract = "per-sender|first|main" }
+        expectChange(from: inputs) { $0.now = now.addingTimeInterval(101) }
 
         var variants: [RootSidebarModel.SectionInputs] = []
         func variant(_ change: (inout RootSidebarModel.SectionInputs) -> Void) {
@@ -101,7 +102,6 @@ struct RootSidebarProjectionTests {
         variant { $0.sessions[0].archivedAt = 200 }
         variant { $0.mainSessionKey = "agent:main:first" }
         variant { $0.groups = [.init(name: "Work", position: 0)] }
-        variant { $0.now = now.addingTimeInterval(101) }
         variant { $0.personalPins = IOSSidebarPins(entries: ["session:agent:main:second"]) }
         for value in variants {
             _ = project(value)
