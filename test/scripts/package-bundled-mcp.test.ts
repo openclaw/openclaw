@@ -25,7 +25,7 @@ function versionHashes(version: Version): Record<string, string> {
   );
   if (version === "1.12.0") {
     hashes["build/src/tools/input.js"] =
-      "aad728addbd659321592eda4a4da3c81ef78a77f8557d00eb27e2f515b6ea15c";
+      "8bc3c8c5cfd27e04b45468c3250c46522b36821a71067607c00d1e36046c608d";
   }
   return hashes;
 }

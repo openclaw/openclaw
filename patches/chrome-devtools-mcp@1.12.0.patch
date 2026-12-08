@@ -597,7 +597,7 @@ index cdb6730f38d6d089230ef87d5500c05916c77333..56078f7761a8de3ebe468b38d3893f25
          assert(!this.#handled, 'Cannot accept FileChooser which is already handled!');
          this.#handled = true;
 diff --git a/build/src/tools/input.js b/build/src/tools/input.js
-index fbc6ffefacca9ad99027b525b70a453d857b9ba4..d1283c2e8f87f9816e316ae8a4d391586339e88d 100644
+index fbc6ffefacca9ad99027b525b70a453d857b9ba4..95ea279fb3ceb21353d0bdce99d8d1e54dd80b8b 100644
 --- a/build/src/tools/input.js
 +++ b/build/src/tools/input.js
 @@ -55,7 +55,10 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
@@ -629,7 +629,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..d1283c2e8f87f9816e316ae8a4d39158
          includeSnapshot: includeSnapshotSchema,
      },
      blockedByDialog: true,
-@@ -581,12 +592,143 @@ export const uploadFile = definePageTool(() => ({
+@@ -581,12 +592,145 @@ export const uploadFile = definePageTool(() => ({
              local: true,
              remote: false,
          },
@@ -747,7 +747,9 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..d1283c2e8f87f9816e316ae8a4d39158
 +                    }
 +                    else {
 +                        const [chooser] = await Promise.all([
-+                            request.page.pptrPage.waitForFileChooser({ timeout: 3000 }),
++                            request.page.pptrPage.waitForFileChooser({
++                                timeout: Math.max(1, deadline - Date.now()),
++                            }),
 +                            handle.asLocator().click(),
 +                        ]);
 +                        await chooser.acceptWith(upload);
@@ -774,7 +776,7 @@ index fbc6ffefacca9ad99027b525b70a453d857b9ba4..d1283c2e8f87f9816e316ae8a4d39158
              try {
                  await handle.uploadFile(...filePaths);
              }
-@@ -615,8 +757,8 @@ export const uploadFile = definePageTool(() => ({
+@@ -615,8 +759,8 @@ export const uploadFile = definePageTool(() => ({
              }
              response.appendResponseLine(`File uploaded from ${filePaths.join(', ')}.`);
          }

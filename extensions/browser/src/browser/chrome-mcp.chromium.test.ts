@@ -90,7 +90,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           frameUrl,
           `<!doctype html>
           <input id="chosen" type="file" multiple hidden>
-          <button onclick="document.querySelector('#chosen').click()">Choose files</button>`,
+          <button onclick="document.querySelector('#chosen').click()">Choose files</button>
+          <button onclick="document.querySelector('#chosen').value = ''; setTimeout(() => document.querySelector('#chosen').click(), 3200)">Choose delayed files</button>`,
         );
         await fixture.serveHtml(
           context,
@@ -116,6 +117,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         const direct = snapshotRef(root, "button", "Direct files");
         const single = snapshotRef(root, "button", "Single file");
         const chooser = snapshotRef(root, "button", "Choose files");
+        const delayedChooser = snapshotRef(root, "button", "Choose delayed files");
         const upload = (ref: string, args: Record<string, unknown>) =>
           callTargetTool(target, "upload_file", (session) => ({
             uid: resolveChromeMcpSnapshotRef(session, target.targetId, ref).uid,
@@ -145,6 +147,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         await uploadFiles(chooser, sourcePaths);
         expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(expected);
         expect(await readFiles(page.locator("#decoy"))).toEqual([]);
+        await uploadFiles(delayedChooser, sourcePaths);
+        expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(expected);
         await uploadFiles(single, sourcePaths.slice(0, 1));
         await expect(uploadFiles(single, sourcePaths)).rejects.toThrow(/Multiple file uploads/);
         expect(await readFiles(page.locator("#single"))).toEqual([expected[0]]);

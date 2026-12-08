@@ -63,7 +63,7 @@ subsequent reactive work. An explicit `flush()` is a no-op when no work is sched
 
 `chrome-devtools-mcp@1.12.0` has an approved exact-version snapshot-identity patch, backported from [ChromeDevTools/chrome-devtools-mcp#2788](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788) at `06c8d4bc44f68bde8bd3fcd97dcc47375df81fe9` and forward-ported onto tag commit `af2834411a564d366f9cab63efb046d9084f4dba`. Stable IDs include the frame's captured CDP session and document generation; ambiguous IDs stay capture-local, and stale lazy handles cannot resolve into a replacement renderer. Frame-local lookup and retained extra handles preserve actions and labeled screenshots. The 1.12.0 CSS-style lookup resolves the same guarded handle and stays within its captured renderer, failing closed when the embedded DevTools target cannot represent a cross-renderer frame. Version 1.12.0 already exports its bundled `CdpFrame`, so the snapshot repair changes only the snapshot owner and its DOM-result caller. Original license notices remain intact, with modifications recorded in `build/src/OPENCLAW_PATCH_NOTICE.md`.
 
-The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `b460f5704ef330be623c1749a1683cd17eb45021d8e37378461a2fab6142703b`.
+The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `eb8dec3859fb8a20d1a1f962c3b9bd0cc1ca0264a201780cf20109b20c196bc6`.
 
 | Target | Published SHA-256 | Patched SHA-256 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN
 | `build/src/OPENCLAW_PATCH_NOTICE.md` | Added | `9b36611008701726e8a1973e44b56c60313654886b3c53bc67872201823471f7` |
 | `build/src/TextSnapshot.js` | `a8d830eebe70a4a0dda162d24e1ef5c83d334b09b72b6491e8ddd380da76e9c4` | `21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963` |
 | `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | `7b6cdb5b71ecc2f41d1586c45fcb73ccfb04ec125052dc960d5b1c6c565fc58a` |
-| `build/src/tools/input.js` | `7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567` | `aad728addbd659321592eda4a4da3c81ef78a77f8557d00eb27e2f515b6ea15c` |
+| `build/src/tools/input.js` | `7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567` | `8bc3c8c5cfd27e04b45468c3250c46522b36821a71067607c00d1e36046c608d` |
 
 The same patch adds `localFilePaths` for MCP-server-local files, independently
 validated by the existing filesystem-root owner, while preserving the original
