@@ -18,6 +18,8 @@ import {
   setActivePluginRegistry,
   withPluginRegistrationContext,
 } from "../plugins/runtime.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { bindPluginRuntimeLoadContextState } from "../plugins/runtime/load-context-state.js";
 import { createUserTurnTranscriptRecorder as createRecorder } from "../sessions/user-turn-transcript.js";
 import { createPassthroughEngineMethods } from "./context-engine.test-support.js";
 import {
@@ -410,10 +412,27 @@ it("uses legacy for the rest of a turn after its transcript fence is rejected", 
     const rebound = turn.begin().engine;
     await expect(rebound.assemble(params)).resolves.toMatchObject({ messages: params.messages });
     await expect(retained.compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    expect(turn.effectiveEngineId).toBe("legacy");
     const currentCompact = rebound.compact;
+    await turn.handOver();
+    const replacement = createEmptyPluginRegistry();
+    bindPluginRuntimeLoadContextState(replacement, {
+      workspaceDir: undefined,
+      rawConfig: config(),
+      activationInputFingerprint: "replacement",
+      controlPlaneFingerprint: "replacement",
+      registrationConfigKey: "replacement",
+      declaredProviderOwners: new Map(),
+      selectedContextEngine: { engineId: id, owner: null },
+    });
+    await withPluginRuntimeRegistryScope(replacement, () => turn.rebind());
+    const direct = turn.begin().engine;
+    const directCompact = direct.compact;
+    await expect(direct.assemble(params)).resolves.toMatchObject({ messages: params.messages });
     await turn.dispose();
     await expect(currentCompact(session)).rejects.toMatchObject({ name: "AbortError" });
-    await expect(rebound.compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(directCompact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(direct.compact(session)).rejects.toMatchObject({ name: "AbortError" });
     expect(compactRuntime).not.toHaveBeenCalled();
   } finally {
     await Promise.all([turn.dispose(), concurrent.dispose()]);
