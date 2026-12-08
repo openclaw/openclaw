@@ -18,13 +18,7 @@ export type CodexInferenceStreamParams = Parameters<
   NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>
 >[0]["streamParams"];
 type PreparedPrefix = { text: string };
-/**
- * Where a thread's relay text sits in its native input: after `index` items, the last of
- * which has the fingerprint `after`. Native history only appends, so later requests keep
- * the text there, and the provider's cached prefix covers it.
- */
 type RelayAnchor = { index: number; after: string };
-// Anchors outlive turns and request eviction; keep a digest, never the (possibly huge) item.
 const anchorFingerprint = (item: unknown) =>
   createHash("sha256")
     .update(JSON.stringify(item) ?? "")
@@ -117,7 +111,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
   const roots = new Map<string, Registration>();
   // Prepared bytes survive turn settlement, but confer no execution authority.
   const prefixes = new Map<string, PreparedPrefix>();
-  // Top-level `instructions` sit outside the cached prompt prefix, so relay text rides input.
   const placements = new Map<string, RelayPlacement>();
   const waiters = new Set<{ admit: () => void; cancel: (error: unknown) => void }>();
   const drain = () => {
@@ -281,7 +274,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       // Native children/reviewers and compaction/memory keep their original instructions.
       if (!requireAdmission && (child || kind === "compaction" || kind === "memory")) {
         if (metadata.threadId) {
-          // The next continuation may chain from a response that never saw relay text.
           placements.delete(metadata.threadId);
         }
         return { body, assertCurrent: assertOpen, signal: undefined };
@@ -385,13 +377,9 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         carried &&
         carried.text !== registration.text
       ) {
-        // The provider's stored chain still holds earlier relay text that is now changed or
-        // withdrawn, and a delta cannot remove it. Failing the frame closes the socket; native
-        // Codex then replays the request in full on a fresh connection, without that text.
         throw new Error("Codex parent-local context changed; replay the request in full");
       }
       if (!registration.text && threadId) {
-        // Withdrawn context leaves no position to keep.
         placements.delete(threadId);
       }
       if (kind !== "compaction" && registration.text && threadId) {
@@ -401,14 +389,12 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
           role: "developer",
           content: [{ type: "input_text", text }],
         };
-        // A cache-parity fork starts from the parent's wire prefix, text included.
         placement = placements.get(threadId) ?? registration.forkPlacement;
         const input = preparedBody.input ?? [];
         if (!Array.isArray(input)) {
           throw new Error("Codex inference request has invalid input for parent-local context");
         }
         if (preparedBody.previous_response_id != null) {
-          // The provider continues its stored prompt; only a chain without the text needs it.
           if (placement?.text !== text) {
             preparedBody = { ...preparedBody, input: [item, ...input] };
             placement = { text };

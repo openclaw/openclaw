@@ -801,7 +801,6 @@ describe("private inference WebSocket relay", () => {
         }
       }
       const expected = { ...body, type: "response.create", previous_response_id: "previous" };
-      // The first continuation carries the context once; the next one already chains from it.
       expect(received).toEqual([
         { ...expected, input: [personaMessage, ...body.input] },
         { ...expected, input: [] },
@@ -857,13 +856,11 @@ it.each([
       return await response;
     };
 
-    // Turn one: a full request places the text, and its continuation chains from it.
     const first = await open();
     expect(await exchange(first, frame(registration.generation, {}))).toBe(final);
     const continued = { previous_response_id: "turn-one", input: [] };
     expect(await exchange(first, frame(registration.generation, continued))).toBe(final);
 
-    // Turn two: native Codex continues the stored chain, which still holds the old text.
     const next = await proxy.context.register({
       threadId: "root",
       text: nextText,
@@ -881,7 +878,6 @@ it.each([
     expect(await exchange(second, frame(next.generation, stale))).toBe("closed");
     expect(received).toHaveLength(2);
 
-    // Native Codex replays the turn in full on a fresh connection; only current text remains.
     const replay = await open();
     const history = [...body.input, { role: "user", content: "next" }];
     expect(await exchange(replay, frame(next.generation, { input: history }))).toBe(final);

@@ -107,7 +107,6 @@ describe("native inference context", () => {
         controller.signal,
         "websocket",
       );
-      // With relay text: the wire body, plus the one input item its position is anchored after.
       expect(stringify).toHaveBeenCalledTimes(text ? 2 : 0);
       if (text) {
         const sent = JSON.parse(prepared.bytes.toString()) as JsonObject;
@@ -297,7 +296,6 @@ describe("native inference context", () => {
       ...request("fork", fork.generation),
       input: [{ ...declarations, tools: [] }, ...history],
     }).body;
-    // Rebuilt history no longer matches the parent's anchor, so the text follows it.
     expect(prepared.input).toEqual([declarations, ...history, relay("private")]);
     expect(prepared.tool_choice).toBe("none");
     expect(prepared).not.toHaveProperty("previous_response_id");
@@ -346,7 +344,6 @@ describe("native inference context", () => {
       };
       const prepared = contexts[index].prepare(rebuilt).body;
       expect(prepared.instructions).toBe(index === 1 ? "rebuilt" : "native base");
-      // A retained parent keeps its text where the parent's wire prefix had it.
       expect(relayIndexes(prepared)).toEqual([index === 1 ? 2 : 1]);
       expect(prepared.input).toHaveLength(3);
       child.release();
@@ -427,7 +424,6 @@ describe("native inference context", () => {
     const user = { role: "user", content: "first task" };
     const firstInput = [...(request("root").input as JsonObject[]), user];
     const opened = prepare({ ...request("root", first.generation), input: firstInput }).body;
-    // Top-level instructions are outside the provider's cached prefix; the text rides input.
     expect(opened.instructions).toBe("native base");
     expect(opened.input).toEqual([...firstInput, relay("turn context")]);
     const delta = { ...request("root", first.generation), previous_response_id: "r1", input: [] };
@@ -438,7 +434,6 @@ describe("native inference context", () => {
     first.release();
     const warm = prepare({ ...request("root", second.generation), input: nextTurn }).body;
     expect(warm.input).toEqual([...firstInput, relay("turn context"), ...nextTurn.slice(2)]);
-    // Rewritten history (native compaction) gets the current text after its new input.
     const compacted = [
       ...(request("root").input as JsonObject[]),
       { role: "user", content: "summary" },
@@ -448,13 +443,11 @@ describe("native inference context", () => {
     );
     const changed = await register("changed context");
     second.release();
-    // Changed text replaces the old copy instead of accumulating in history.
     expect(prepare({ ...request("root", changed.generation), input: nextTurn }).body.input).toEqual(
       [...nextTurn, relay("changed context")],
     );
     const startup = { ...request("root", undefined, { request_kind: "prewarm" }), generate: false };
     expect(prepare(startup).body).toEqual(startup);
-    // A continuation of a response that never carried the text receives it once.
     const unprimed = {
       ...request("root", changed.generation),
       previous_response_id: "r2",
@@ -467,7 +460,6 @@ describe("native inference context", () => {
     expect(prepare(withdrawnRequest).body).toEqual(withdrawnRequest);
     const restored = await register("changed context");
     withdrawn.release();
-    // Returning text is placed again at the end, not at a position the provider no longer has.
     expect(
       prepare({ ...request("root", restored.generation), input: nextTurn }).body.input,
     ).toEqual([...nextTurn, relay("changed context")]);

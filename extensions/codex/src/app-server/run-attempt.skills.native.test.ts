@@ -695,14 +695,11 @@ describe("native Codex skill delivery", () => {
       const bodies = relayUpstream.bodies;
       expect(bodies).toHaveLength(RELAY_TOOL_CALLS + 1);
       for (const [index, body] of bodies.entries()) {
-        // Stable and per-turn context each sit once in developer input. Top-level
-        // instructions stay outside the cached prefix, so the relay leaves them alone.
         const instructions = typeof body.instructions === "string" ? body.instructions : "";
         expect(instructions).not.toContain(turnMarker);
         expect(instructions).not.toContain(skillMarker);
         expect(developerMessageText(body).split(skillMarker)).toHaveLength(2);
         expect(developerMessageText(body).split(turnMarker)).toHaveLength(2);
-        // Each request extends the previous wire input, relay context included.
         const previous = bodies[index - 1]?.input;
         if (Array.isArray(previous) && Array.isArray(body.input)) {
           expect(body.input.slice(0, previous.length)).toEqual(previous);

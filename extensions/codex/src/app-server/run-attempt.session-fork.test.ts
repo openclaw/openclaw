@@ -228,7 +228,6 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
     expect(inferenceAdmitted).toBe(true);
     expect(sideRequest?.instructions).toBe(expectedRequest.instructions);
     expect(sideRequest?.tools).toEqual(expectedRequest.tools);
-    // The side request keeps the parent's request-only context where the parent sent it.
     const [parentContext] = expectedRequest.input as JsonObject[];
     expect(parentContext).toMatchObject({ type: "message", role: "developer" });
     expect(sideRequest?.input).toEqual([parentContext, ...nativeInput, ...completed, question]);

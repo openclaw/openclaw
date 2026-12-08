@@ -66,7 +66,6 @@ const child = {
     parent_thread_id: "parent",
   }),
 };
-/** The relay carries parent-local text as one developer input message. */
 const relayMessage = (text: string) => ({
   type: "message",
   role: "developer",
