@@ -193,15 +193,16 @@ jobs:
           CI: "true"
         run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
       - name: Publish the verified draft
-        id: activation
         env:
           GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ github.repository == 'openclaw/openclaw' && needs.publish.outputs.npm_dist_tag == 'beta' && secrets.TIDECLAW_DISCORD_BOT_TOKEN || '' }}
           RELEASE_TAG: ${{ needs.publish.outputs.release_tag }}
           SOURCE_SHA: ${{ needs.publish.outputs.source_sha }}
           RELEASE_NPM_DIST_TAG: ${{ needs.publish.outputs.npm_dist_tag }}
           RELEASE_REQUEST: ${{ needs.publish.outputs.request }}
         run: |
           set -euo pipefail
+          export -n TOKEN
           printf '%s\n' "$RELEASE_REQUEST" > "$RUNNER_TEMP/release-request.json"
           node scripts/openclaw-release-ready.mjs validate-request \
             --request "$RUNNER_TEMP/release-request.json" --output "$RUNNER_TEMP/release-button"
@@ -263,19 +264,10 @@ jobs:
             exit 1
           fi
           echo "Verified release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$was_draft" == true ]]; then
-            echo 'newly_published=true' >> "$GITHUB_OUTPUT"
+          if [[ "$was_draft" == true && "$RELEASE_NPM_DIST_TAG" == beta && "$GITHUB_REPOSITORY" == openclaw/openclaw ]]; then
+            TOKEN="$TOKEN" NOTIFICATION_KIND=beta NPM_DIST_TAG="$RELEASE_NPM_DIST_TAG" \
+              bash scripts/notify-discord-release.sh || echo "::warning::Beta Discord notification did not complete. Do not republish to retry it."
           fi
-
-      - name: Announce the verified public beta
-        if: ${{ github.repository == 'openclaw/openclaw' && needs.publish.outputs.npm_dist_tag == 'beta' && steps.activation.outputs.newly_published == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/notify-discord-release
-        with:
-          kind: beta
-          token: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
-          tag: ${{ needs.publish.outputs.release_tag }}
-          npm-dist-tag: ${{ needs.publish.outputs.npm_dist_tag }}
 
       - name: Retain Linux updater continuity evidence
         if: ${{ always() }}

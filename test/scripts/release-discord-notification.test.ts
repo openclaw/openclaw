@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const script = ".github/actions/notify-discord-release/notify.sh";
+const script = "scripts/notify-discord-release.sh";
 const hasTools =
   process.platform === "linux" && spawnSync("jq", ["--version"], { stdio: "ignore" }).status === 0;
 
@@ -36,9 +36,10 @@ function notify(kind: string, distTag: string, version: string, sourceId = "1234
     },
   });
   const entries = readFileSync(log, "utf8").trim().split("\n");
-  const requests = entries.flatMap((url, index) =>
-    index % 2 === 0 && url ? [{ url, payload: JSON.parse(entries[index + 1]) }] : [],
-  );
+  const requests = entries.flatMap((url, index) => {
+    const payload = entries[index + 1];
+    return index % 2 === 0 && url && payload ? [{ url, payload: JSON.parse(payload) }] : [];
+  });
   return { result, requests };
 }
 
