@@ -922,6 +922,9 @@ export async function main(argv = process.argv.slice(2)) {
             }
             return text.includes(`OPENCLAW_ANDROID_PHASE_READY ${name}`) ? true : undefined;
           }, 240_000);
+          if (device.role === "wear" && name === "phone-restart") {
+            diagnostic("wear-pager", androidReleaseNativeFacts(text).wearPager);
+          }
           evidence.phases.push(`${device.role}:${name}`);
           transports.push(
             androidReleaseTransportSnapshot(await control(device, "health"), device.role, name),

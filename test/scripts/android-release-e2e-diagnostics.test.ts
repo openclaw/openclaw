@@ -10,6 +10,7 @@ const phaseReady = (ready: boolean) => Object.fromEntries(phases.map((phase) => 
 const nativeDefaults = {
   class: "unknown",
   frames: [],
+  wearPager: [],
   processCrashed: false,
   instrumentationFailed: false,
   OKsingle: false,
@@ -157,6 +158,32 @@ it("redacts native source locations", () => {
       ],
     },
   );
+});
+
+it("retains only fixed Wear pager labels and numeric layout facts", () => {
+  const facts = nativeFacts(
+    "OPENCLAW_WEAR_PAGE check 0 CONTROLS 11 10 1 0 64 384 320 2 0 1 0 1000\n" +
+      "OPENCLAW_WEAR_PAGE private-token 0 page 1 2 1 0 0 10 10 2 0 1 0 1000\n" +
+      "OPENCLAW_WEAR_PAGE check 0 private-message 1 2 1 0 0 10 10 2 0 1 0 1000\n" +
+      "OPENCLAW_WEAR_PAGE check 0 page private-token 2 1 0 0 10 10 2 0 1 0 1000\n",
+  );
+  expect(facts.wearPager).toEqual([
+    {
+      moment: "check",
+      found: false,
+      kind: "CONTROLS",
+      node: 11,
+      parent: 10,
+      visible: true,
+      bounds: [0, 64, 384, 320],
+      children: 2,
+      pageRight: false,
+      exactText: true,
+      exactDescription: false,
+      elapsed: 1000,
+    },
+  ]);
+  expect(JSON.stringify(facts)).not.toContain("private");
 });
 
 it.each([
