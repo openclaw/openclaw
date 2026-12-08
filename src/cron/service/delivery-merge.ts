@@ -79,10 +79,11 @@ export function mergeCronDelivery(
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
   } else if (
     next.threadId != null &&
-    existing?.to &&
     next.to &&
-    next.to !== existing.to &&
-    (next.channel !== existing.channel || !isSameRecipientChat(existing.to, next.to, next.channel))
+    next.to !== existing?.to &&
+    (!existing?.to ||
+      next.channel !== existing.channel ||
+      !isSameRecipientChat(existing.to, next.to, next.channel))
   ) {
     delete next.threadId;
   }
