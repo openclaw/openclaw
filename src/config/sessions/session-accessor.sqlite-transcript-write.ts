@@ -14,11 +14,11 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import {
-  assertSqliteTranscriptSnapshotUnchanged,
-  isSqliteTranscriptSnapshotUnchanged,
-  readTranscriptEventRows,
+  assertSqliteTranscriptDigestUnchanged,
+  extendSqliteTranscriptDigest,
+  isSqliteTranscriptDigestUnchanged,
+  readTranscriptEventRowsDigest,
   readTranscriptSnapshot,
-  type SqliteTranscriptSnapshotRow,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
 import {
@@ -258,7 +258,7 @@ async function runNativeTranscriptWriteLock<T>(
           // openclaw-agent-db.ts cache rule: LRU eviction closes idle handles across caller awaits.
           const database = openOpenClawAgentDatabase(databaseOptions);
           const snapshot = readTranscriptSnapshot(database, resolved.sessionId);
-          transcriptSnapshot = { kind: "current", rows: snapshot.rows };
+          transcriptSnapshot = { kind: "current", digest: snapshot.digest };
           return snapshot.events;
         },
         // openclaw-agent-db.ts cache rule: never retain a handle across caller awaits; LRU may close it.
@@ -268,30 +268,28 @@ async function runNativeTranscriptWriteLock<T>(
           if (transcriptSnapshot?.kind === "stale") {
             throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
           }
-          const expectedSnapshot = transcriptSnapshot?.rows;
-          const nextSnapshot = runOpenClawAgentWriteTransaction(
+          const expectedDigest =
+            transcriptSnapshot?.kind === "current" ? transcriptSnapshot.digest : undefined;
+          const nextDigest = runOpenClawAgentWriteTransaction(
             (writeDatabase) => {
               assertLockedTranscriptWriteAllowed(writeDatabase, resolved, fencedScope);
-              if (expectedSnapshot !== undefined) {
+              if (expectedDigest !== undefined) {
                 // The writer queue is process-local. Revalidate after BEGIN IMMEDIATE
                 // so a committed cross-process append cannot be deleted by the rewrite.
-                assertSqliteTranscriptSnapshotUnchanged(
+                assertSqliteTranscriptDigestUnchanged(
                   writeDatabase,
                   resolved.sessionId,
-                  expectedSnapshot,
+                  expectedDigest,
                 );
               }
-              const nextRows: SqliteTranscriptSnapshotRow[] = [];
-              replaceSqliteTranscriptEventsInTransaction(writeDatabase, resolved, events, {
-                writtenRows: nextRows,
-              });
+              replaceSqliteTranscriptEventsInTransaction(writeDatabase, resolved, events);
               assertLockedTranscriptWriteAllowed(writeDatabase, resolved, fencedScope);
-              return nextRows;
+              return readTranscriptEventRowsDigest(writeDatabase, resolved.sessionId);
             },
             databaseOptions,
             { operationLabel: "session.transcript.locked-replace" },
           );
-          transcriptSnapshot = { kind: "current", rows: nextSnapshot };
+          transcriptSnapshot = { kind: "current", digest: nextDigest };
         },
         appendMessage: async (requested) => {
           assertLegacyTranscriptPreparation(fencedScope, requested);
@@ -308,10 +306,10 @@ async function runNativeTranscriptWriteLock<T>(
               const options = prepare?.(writeDatabase) ?? requested;
               const snapshotStillCurrent =
                 snapshotState?.kind === "current"
-                  ? isSqliteTranscriptSnapshotUnchanged(
+                  ? isSqliteTranscriptDigestUnchanged(
                       writeDatabase,
                       resolved.sessionId,
-                      snapshotState.rows,
+                      snapshotState.digest,
                     )
                   : false;
               result = appendTranscriptMessageInTransaction(
@@ -323,7 +321,11 @@ async function runNativeTranscriptWriteLock<T>(
                 nextSnapshotState = snapshotStillCurrent
                   ? {
                       kind: "current",
-                      rows: readTranscriptEventRows(writeDatabase, resolved.sessionId),
+                      digest: extendSqliteTranscriptDigest(
+                        writeDatabase,
+                        resolved.sessionId,
+                        snapshotState.digest,
+                      ),
                     }
                   : { kind: "stale" };
               }

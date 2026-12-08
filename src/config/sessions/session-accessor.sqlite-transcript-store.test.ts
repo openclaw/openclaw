@@ -17,6 +17,8 @@ import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.tes
 import {
   readTranscriptEventAtSeqInTransaction,
   readTranscriptEventRows,
+  readTranscriptEventRowsDigest,
+  readTranscriptSnapshot,
   readTranscriptStatsSync,
   readTranscriptStorageRows,
   type SqliteTranscriptSnapshotRow,
@@ -51,6 +53,27 @@ const mediaMessage = (id: string, content: string) =>
     MediaPaths: ["/media/a.png"],
     MediaTypes: ["image/png"],
   });
+
+it("returns parsed transcript events with a digest instead of retaining raw rows", async () => {
+  await withOpenClawTestState({ label: "transcript-snapshot-digest" }, async (state) => {
+    const { scope, owner, replace } = createTranscriptFixture(state, "snapshot-digest");
+    replace([
+      messageEvent("snapshot-user", null, { role: "user", content: "question" }),
+      messageEvent("snapshot-assistant", "snapshot-user", {
+        role: "assistant",
+        content: "answer",
+      }),
+    ]);
+
+    const expectedEvents = readTranscriptEventRows(owner, scope.sessionId).map(({ eventJson }) =>
+      JSON.parse(eventJson),
+    );
+    expect(readTranscriptSnapshot(owner, scope.sessionId)).toEqual({
+      events: expectedEvents,
+      digest: readTranscriptEventRowsDigest(owner, scope.sessionId),
+    });
+  });
+});
 
 it("captures the replacement's stored rows after media normalization and duplicate filtering", async () => {
   await withOpenClawTestState({ label: "replacement-snapshot" }, async (state) => {
