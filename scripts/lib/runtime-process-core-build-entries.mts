@@ -144,6 +144,10 @@ export function getStandaloneRuntimeProcessBundledDependencies(names: readonly s
   ];
 }
 
+export function getSharedRuntimeProcessMinify() {
+  return { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } };
+}
+
 export function getStandaloneRuntimeProcessMinify(name: string) {
   return Object.hasOwn(brokerNativeResourceBuildEntries, name)
     ? undefined

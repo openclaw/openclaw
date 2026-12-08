@@ -33,6 +33,7 @@ import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
 import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
+  getSharedRuntimeProcessMinify,
   getStandaloneRuntimeProcessBundledDependencies,
   getStandaloneRuntimeProcessMinify,
   getStandaloneRuntimeProcessOutputOptions,
@@ -308,7 +309,7 @@ function nodeBuildConfig(
     minify:
       typeof declarations === "object" && declarations.emitDtsOnly
         ? undefined
-        : { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } },
+        : getSharedRuntimeProcessMinify(),
     ...config,
     // Recovery diagnostics must parse on Node 22; runtime admission still guards live writers.
     target: "node22",
