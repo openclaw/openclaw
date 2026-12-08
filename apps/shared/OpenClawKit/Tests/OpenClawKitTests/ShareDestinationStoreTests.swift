@@ -57,12 +57,35 @@ struct ShareDestinationStoreTests {
         #expect(!FileManager.default.fileExists(atPath: store.fileURL.path))
     }
 
-    @Test func `saving removes the old JSON copy from the App Group defaults`() throws {
+    @Test func `saving cleans legacy destinations once and clearing always cleans`() throws {
         let defaults = try #require(UserDefaults(suiteName: OpenClawAppGroup.identifier))
-        defaults.set(Data("{}".utf8), forKey: "share.gatewayRelay.recentDestinations.v1")
-        ShareGatewayRelaySettings.saveRecentDestinations(
-            self.destinations(sessions: []),
-            store: self.makeStore())
-        #expect(defaults.object(forKey: "share.gatewayRelay.recentDestinations.v1") == nil)
+        let legacyKey = "share.gatewayRelay.recentDestinations.v1"
+        let marker = Data("{}".utf8)
+        let store = self.makeStore()
+        defer {
+            defaults.removeObject(forKey: legacyKey)
+            try? FileManager.default.removeItem(at: store.fileURL.deletingLastPathComponent())
+        }
+        defaults.set(marker, forKey: legacyKey)
+        let initial = self.destinations(sessions: [("agent:molty:ios-1", "First")])
+        ShareGatewayRelaySettings.saveRecentDestinations(initial, store: store)
+        #expect(defaults.object(forKey: legacyKey) == nil)
+        #expect(ShareGatewayRelaySettings.loadRecentDestinations(gatewayStableID: "gw", store: store) == initial)
+
+        defaults.set(marker, forKey: legacyKey)
+        for title in ["Second", "Third", "Fourth", "Fifth"] {
+            let updated = self.destinations(sessions: [("agent:molty:ios-1", title)])
+            ShareGatewayRelaySettings.saveRecentDestinations(updated, store: store)
+            #expect(ShareGatewayRelaySettings.loadRecentDestinations(gatewayStableID: "gw", store: store) == updated)
+        }
+        #expect(defaults.data(forKey: legacyKey) == marker)
+
+        ShareGatewayRelaySettings.saveRecentDestinations(nil, store: store)
+        #expect(defaults.object(forKey: legacyKey) == nil)
+        #expect(ShareGatewayRelaySettings.loadRecentDestinations(gatewayStableID: "gw", store: store) == nil)
+
+        defaults.set(marker, forKey: legacyKey)
+        ShareGatewayRelaySettings.saveRecentDestinations(nil, store: store)
+        #expect(defaults.object(forKey: legacyKey) == nil)
     }
 }

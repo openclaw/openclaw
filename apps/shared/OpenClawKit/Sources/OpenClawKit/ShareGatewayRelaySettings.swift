@@ -124,6 +124,7 @@ public enum ShareGatewayRelaySettings {
     private static let relayCredentialAccount = "credentials.v1"
     private static let lastEventKey = "share.gatewayRelay.event.v1"
     private static let legacyRecentDestinationsKey = "share.gatewayRelay.recentDestinations.v1"
+    private static let legacyRecentDestinationsCleanup: Void = removeLegacyRecentDestinations()
 
     private static var defaults: UserDefaults {
         UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard
@@ -223,7 +224,11 @@ public enum ShareGatewayRelaySettings {
         _ destinations: ShareRecentDestinations?,
         store: ShareDestinationStore? = ShareDestinationStore.shared)
     {
-        self.removeLegacyRecentDestinations()
+        if destinations == nil {
+            self.removeLegacyRecentDestinations()
+        } else {
+            _ = self.legacyRecentDestinationsCleanup
+        }
         store?.save(destinations)
     }
 
