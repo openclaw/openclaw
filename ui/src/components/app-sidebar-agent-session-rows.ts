@@ -413,6 +413,7 @@ export function projectSidebarSessionReference({
   // Pinning removes incoming links to this root. All other links are shared
   // unless its descriptor supplies a different ordered list of children.
   const sharedLinks =
+    row.archived === true ||
     listedChildren === row.childSessions ||
     ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
       (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
@@ -424,7 +425,7 @@ export function projectSidebarSessionReference({
     grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,
-    childKeysByParent: sharedLinks ? scope.childKeys() : undefined,
+    childKeysByParent: row.archived ? undefined : sharedLinks ? scope.childKeys() : undefined,
     loadingChildKeys: host.sessionData.loadingChildSessionKeys,
     isChildSessionVisible: (parent, key, child) =>
       key !== row.key &&

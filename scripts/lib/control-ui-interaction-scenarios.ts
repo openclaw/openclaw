@@ -97,7 +97,7 @@ export type InteractionFixtureOverrides = Omit<
 
 type InteractionFixtureOptions = {
   expandedSidebarPins?: boolean;
-  expandedSidebarSubagents?: "distributed" | "off-page-parent";
+  expandedSidebarSubagents?: "distributed" | "off-page-parent" | "archived-parent-events";
   workboardResources?: boolean;
   heavyContent?: boolean;
   runningSessions?: boolean;
@@ -322,7 +322,9 @@ export function createInteractionFixture(
   }
   const config = createInteractionConfig();
   const captureSources = config.transcripts.autoStart;
-  const offPageParent = options.expandedSidebarSubagents === "off-page-parent";
+  const offPageParent =
+    options.expandedSidebarSubagents !== undefined &&
+    options.expandedSidebarSubagents !== "distributed";
   const keyForIndex = (index: number) =>
     offPageParent && index === 5_000
       ? expandedSidebarParentKey
@@ -353,6 +355,9 @@ export function createInteractionFixture(
       sessionId: `interaction-session-${index}`,
       agentId: "main",
       kind: "direct" as const,
+      ...(options.expandedSidebarSubagents === "archived-parent-events" && index === 5_000
+        ? { archived: true }
+        : {}),
       ...(options.expandedSidebarPins &&
       index < 12 &&
       (!options.expandedSidebarSubagents || index >= 2)
@@ -2814,21 +2819,25 @@ export const interactionScenarios: readonly InteractionScenario[] = [
       await switchSession(page, 0);
     },
   },
-  ...(["off-page-parent", "distributed"] as const).map((shape) => ({
+  ...(["off-page-parent", "distributed", "archived-parent-events"] as const).map((shape) => ({
     id:
       shape === "off-page-parent"
         ? "session-switch-expanded-subagents"
-        : "session-switch-distributed-subagents",
+        : shape === "distributed"
+          ? "session-switch-distributed-subagents"
+          : "session-switch-live-worker-events",
     explicitOnly: true,
     route: controlUiSessionPath(sessionKeys[0]),
     expected:
       shape === "off-page-parent"
         ? "Both retained transcripts stay navigable with 5,000 held rows and a saved off-page parent of 4,200 hidden workers."
-        : "Both retained transcripts stay navigable with 100 conversations, 4,900 distributed hidden workers and 12 pins.",
+        : shape === "distributed"
+          ? "Both retained transcripts stay navigable with 100 conversations, 4,900 distributed hidden workers and 12 pins."
+          : "Both retained transcripts and worker facts stay current across two live worker updates, with 5,000 held rows and an archived off-page parent of 4,200 workers.",
     fixture: { expandedSidebarPins: true, expandedSidebarSubagents: shape },
     rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
     prepare: async (page: Page) => {
-      const parent = shape === "off-page-parent" ? expandedSidebarParentKey : undefined;
+      const parent = shape !== "distributed" ? expandedSidebarParentKey : undefined;
       await prepareExpandedSessionSwitch(page, parent);
       const facts = await evaluateControlUiContext(
         page,
@@ -2846,17 +2855,98 @@ export const interactionScenarios: readonly InteractionScenario[] = [
           "Expected 4,900 retained hidden workers and an off-page parent outside the held window",
         );
       }
-      if (parent) {
+      if (parent && shape !== "archived-parent-events") {
         await page
           .locator(`[data-session-key="${parent}"] a`)
           .first()
           .waitFor({ state: "attached" });
         await settleSidebarBackgroundWork(page);
       }
+      if (shape === "archived-parent-events") {
+        const archived = await evaluateControlUiContext(
+          page,
+          async ({ sessions }, key) => {
+            const result = await sessions.describe({ key });
+            return (
+              result.session?.archived === true && result.session.childSessions?.length === 4_200
+            );
+          },
+          expandedSidebarParentKey,
+        );
+        if (!archived) {
+          throw new Error("Expected the off-page reference to be archived with 4,200 workers");
+        }
+        await settleSidebarBackgroundWork(page);
+      }
     },
     run: async (page: Page) => {
-      await switchSession(page, 1);
-      await switchSession(page, 0);
+      for (const index of [1, 0] as const) {
+        if (shape === "archived-parent-events") {
+          const witness = await page.evaluate((switchIndex) => {
+            const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
+            const key = `agent:main:subagent:interaction-${switchIndex === 1 ? 100 : 4308}`;
+            const parentKey =
+              switchIndex === 1 ? "agent:main:interaction-a" : "agent:main:interaction-2";
+            const row = gateway.getSessionRow(key);
+            if (row.spawnedBy !== parentKey) {
+              throw new Error("Worker fixture parent changed");
+            }
+            const parent = gateway.getSessionRow(parentKey);
+            const updatedAt = Math.max(
+              Date.now(),
+              (row.updatedAt ?? 0) + 1,
+              (parent.updatedAt ?? 0) + 1,
+            );
+            const label = `Worker update ${switchIndex}`;
+            const worker = {
+              ...row,
+              label,
+              displayName: label,
+              updatedAt,
+              snapshotAt: updatedAt,
+              permissionMode: "guarded" as const,
+              hasActiveRun: true,
+              status: "running" as const,
+              activeRunIds: [`worker-run-${switchIndex}`],
+            };
+            const ancestor = {
+              ...parent,
+              updatedAt,
+              snapshotAt: updatedAt,
+              hasActiveSubagentRun: true,
+            };
+            gateway.setSessionRow(worker);
+            gateway.setSessionRow(ancestor);
+            gateway.emit("sessions.changed", {
+              sessionKey: key,
+              sessionId: worker.sessionId,
+              agentId: "main",
+              reason: "update",
+              ts: updatedAt,
+              session: worker,
+              ancestorSessions: [ancestor],
+            });
+            return { key, label };
+          }, index);
+          await switchSession(page, index);
+          const accepted = await evaluateControlUiContext(
+            page,
+            ({ sessions }, expected) =>
+              sessions.state.result?.sessions.some(
+                (row) =>
+                  row.key === expected.key &&
+                  row.label === expected.label &&
+                  row.hasActiveRun === true,
+              ),
+            witness,
+          );
+          if (!accepted) {
+            throw new Error("A worker event did not reach the retained roster");
+          }
+        } else {
+          await switchSession(page, index);
+        }
+      }
     },
   })),
   {
