@@ -112,9 +112,9 @@ function resolveRequestOrigin(request: IncomingMessage, trustedProxies?: string[
   // Only a configured trusted proxy may report the client-facing scheme, and only to upgrade it.
   const secure =
     ("encrypted" in request.socket && request.socket.encrypted) ||
-    (isTrustedProxyAddress(request.socket.remoteAddress, trustedProxies) &&
-      typeof forwardedProto === "string" &&
-      forwardedProto.trim().toLowerCase() === "https");
+    (typeof forwardedProto === "string" &&
+      forwardedProto.trim().toLowerCase() === "https" &&
+      isTrustedProxyAddress(request.socket.remoteAddress, trustedProxies));
   const scheme = secure ? "https" : "http";
   try {
     return new URL(`${scheme}://${request.headers.host ?? "localhost"}`).origin;
@@ -282,10 +282,14 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           const instanceName =
             (agentIds[0] ? resolveAgentConfig(config, agentIds[0])?.name?.trim() : undefined) ||
             "OpenClaw";
-          const trustedProxies = runtime.config.current().gateway?.trustedProxies;
-          const advertisedOrigin =
-            a2aConfig.advertisedUrl ??
-            resolveRequestOrigin(request, trustedProxies ? [...trustedProxies] : undefined);
+          let advertisedOrigin = a2aConfig.advertisedUrl;
+          if (advertisedOrigin == null) {
+            const trustedProxies = runtime.config.current().gateway?.trustedProxies;
+            advertisedOrigin = resolveRequestOrigin(
+              request,
+              trustedProxies ? [...trustedProxies] : undefined,
+            );
+          }
           return {
             name: instanceName,
             description: "OpenClaw agent gateway using the Agent2Agent protocol.",
