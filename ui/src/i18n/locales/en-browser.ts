@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 // Browser consumers register their fallback without taxing UI startup.
 const enBrowser = {
   browser: {
+    sharedWithAgent: "A shared browser for you and {agent}.",
     nativeTab: "App tab",
     remoteTab: "Agent browser tab",
     stop: "Stop loading",

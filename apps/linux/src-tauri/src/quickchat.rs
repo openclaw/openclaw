@@ -2027,7 +2027,9 @@ mod tests {
                 json!({"status":"ok","terminalReply":{"disposition":"silent"}}),
             ),
             ("stopped", json!({"status":"error","stopReason":"rpc"})),
+            ("stopped", json!({"status":"error","stopReason":"stop"})),
             ("interrupted", json!({"status":"ok","stopReason":"rpc"})),
+            ("interrupted", json!({"status":"ok","stopReason":"stop"})),
             (
                 "interrupted",
                 json!({"status":"timeout","stopReason":"rpc"}),
@@ -2052,6 +2054,10 @@ mod tests {
             (
                 "interrupted",
                 json!({"runId":"other-run","status":"error","stopReason":"rpc"}),
+            ),
+            (
+                "interrupted",
+                json!({"runId":"other-run","status":"error","stopReason":"stop"}),
             ),
         ] {
             let mut fixture = RpcFixture::new().await;

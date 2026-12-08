@@ -46,7 +46,6 @@ export function createGatewayConnectionState(params: {
     connectionRows.delete(client);
     client.presenceSnapshot = undefined;
   });
-  // Subscription changes revoke ancestor certification, not socket-held wire rows.
   const forgetConnectionAncestors = (connId: string) => {
     const client = clients.getByConnectionId(connId);
     if (client) {
@@ -90,6 +89,23 @@ export function createGatewayConnectionState(params: {
     isConnectionActive,
     forgetConnectionAncestors,
   );
+  sessionMessageSubscribers.onChange((key, connId) => {
+    if (
+      sessionEventSubscribers.getAll().has(connId) ||
+      sessionMessageSubscribers.get(key).has(connId)
+    ) {
+      return;
+    }
+    const client = clients.getByConnectionId(connId);
+    const references = client && connectionRows.get(client);
+    if (references) {
+      const agentId = resolveSessionEventAgentScope(loadRuntimeConfig(), key)?.[1];
+      references.retire(key, agentId);
+      if (agentId && key === `agent:${agentId}:global`) {
+        references.retire("global", agentId);
+      }
+    }
+  });
   // Lifecycle owns viewer declarations; agent-finished pushes fail open until it attaches them.
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
   const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
@@ -253,6 +269,17 @@ export function createGatewayConnectionState(params: {
         }
         if ("all" in change) {
           clearAncestors();
+        } else if (change.facts?.kind === "removed") {
+          const key = change.sessionKey;
+          const agentId = resolveSessionEventAgentScope(
+            loadRuntimeConfig(),
+            key,
+            change.agentId,
+          )?.[1];
+          const histories = new Map<object, object>();
+          for (const client of clients) {
+            connectionRows.get(client)?.retire(key, agentId, histories);
+          }
         } else if (change.factsInvalidated || (change.facts && change.facts.kind !== "unchanged")) {
           forgetAncestor(change.sessionKey);
         }

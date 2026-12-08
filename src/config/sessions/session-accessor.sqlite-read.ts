@@ -556,7 +556,12 @@ export function findTranscriptEventInDatabase(
   {
     malformed = "skip",
     diagnostics,
-  }: { malformed?: "skip" | "throw"; diagnostics?: SessionTranscriptMatchDiagnostics } = {},
+    afterSeq,
+  }: {
+    malformed?: "skip" | "throw";
+    diagnostics?: SessionTranscriptMatchDiagnostics;
+    afterSeq?: number;
+  } = {},
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
     const events = getSessionKysely(database.db)
@@ -565,13 +570,13 @@ export function findTranscriptEventInDatabase(
     const selection = navigationMatch
       ? transcriptEventNavigationSql(database.db)
       : transcriptEventJsonSql(database.db);
-    for (const row of iterateSqliteQuerySync(
-      database.db,
-      events
-        .select(["seq", selection.as("event_json")])
-        .select((eb) => eb("navigation_json", "is not", null).as("projected"))
-        .orderBy("seq", "desc"),
-    )) {
+    let query = events
+      .select(["seq", selection.as("event_json")])
+      .select((eb) => eb("navigation_json", "is not", null).as("projected"));
+    if (afterSeq !== undefined) {
+      query = query.where("seq", ">", afterSeq);
+    }
+    for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
       if (diagnostics) {
         diagnostics.rowsVisited++;
         if (row.projected) {
@@ -607,6 +612,7 @@ export function findAssistantTranscriptEventInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   idempotencyKey?: string,
+  afterSeq?: number,
 ): { event: TranscriptEvent } | undefined {
   const matches = (event: TranscriptEvent) => {
     const message = readTranscriptEventMessage(event);
@@ -615,7 +621,7 @@ export function findAssistantTranscriptEventInDatabase(
       (idempotencyKey === undefined || message.idempotencyKey === idempotencyKey)
     );
   };
-  return findTranscriptEventInDatabase(database, sessionId, matches, matches);
+  return findTranscriptEventInDatabase(database, sessionId, matches, matches, { afterSeq });
 }
 
 export function readTranscriptEventMessage(

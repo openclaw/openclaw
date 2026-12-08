@@ -40,6 +40,10 @@ Use `--mode now` to submit a system event to ordinary session execution. It
 targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, waits for a suitable scheduled
 automation for that session. It reports an error if no eligible automation exists.
+Omit `--session-key` to queue a deferred event before the first main chat.
+Accepting it creates the conversation. If an earlier webhook is waiting for its
+reminder to open main after an upgrade, let that reminder run before retrying.
+If the reminder cannot run, adjust its active hours or schedule. Disabling it discards the waiting notice.
 When that automation is due, your event starts a separate turn with your
 permissions. The scheduled automation keeps its own permissions and instructions.
 A one-shot reminder can receive the event even if it must wait for its active
