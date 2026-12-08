@@ -129,6 +129,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   hasBoard?: boolean;
   membership: ReadonlySet<string>;
   parents: Set<string>;
+  /** Last published live controller for this entry; never used to grant access. */
+  disclosureControllerKey?: string;
   generation: string | symbol;
   /** Exact private reads retain their session claim only for the consuming frame. */
   privateSource?: { identity: SessionActorVersion["epoch"]; assertCurrent(): void };

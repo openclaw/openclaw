@@ -37,6 +37,7 @@ export type AgentEventStream =
 
 /** Enriched event delivered to subscribers after sequencing and context stamping. */
 export type AgentEventPayload = {
+  readonly execSourceRunId?: string;
   runId: string;
   seq: number;
   stream: AgentEventStream;

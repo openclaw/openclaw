@@ -113,11 +113,15 @@ any failure. Offline messages still use the durable queue.
 
 After a Gateway outage, the watch can return to the chat it had open even when the phone has a different chat open. If the watch loses contact with its phone, it reopens that chat when the same phone confirms it on the same Gateway. Older phones that cannot identify the Gateway use the phone’s active chat on reconnect. If a refresh fails, the next chat event can retry it. A chat identifier is never used to look up that chat on a different Gateway. Update both apps if you need the watch to reopen a chat outside the recent list. They negotiate an optional Gateway-scoped lookup on wire version 1. Without it, the watch can fall back to the phone’s active chat. Reading a listed chat and sending a reply do not require that capability.
 
+Expand a watch reply notification and tap **Open** to read its chat. With a phone that identifies its Gateway, the watch opens the originating chat instead of the previously selected one. If that phone or Gateway is no longer selected, the watch asks you to refresh instead of opening an unrelated chat.
+
 The Wear OS companion uses the paired Android phone's authenticated Gateway connection; the watch never receives or stores Gateway credentials. It can select agents and sessions, read bounded transcripts, send text or dictated replies, abort an active run, start realtime Talk inside the selected session, and connect or disconnect the paired phone's Gateway. It also offers local reply notifications, dark or light appearance, and optional automatic speech for replies. Agent and Gateway controls are capability-negotiated for staggered phone/watch updates. Realtime Talk streams microphone and playback audio over a temporary Wear OS Data Layer channel and stops when the selected phone, Gateway connection, or audio channel is lost.
 
 If you switch Gateways on the phone while typing or dictating on the watch, Send still uses the chat where you started. The watch confirms when the original chat accepts the message. If that Gateway is unavailable, the text stays in the original chat as a draft. Return to that chat to edit or send it; opening it does not send the draft.
 
 If a reply finishes silently, fails or times out before answering, or is stopped on another device, the watch may still show it as running. Refresh the chat. With both apps updated, you can send again once the phone confirms that reply has ended.
+
+If a reply sent from a watch notification fails, the watch shows **Reply not sent**, even if the app is closed and the phone already confirmed the send. If the original chat’s Gateway is offline, reconnect it on your phone first. Tap **Send again** to retry the same text without typing or dictating it again. **Reply** starts a new message instead. If the phone couldn’t confirm delivery, the original reply may still arrive.
 
 With a phone that identifies its Gateway, the watch keeps an unconfirmed message in its original chat. If the connection drops, reopen that chat after reconnecting. Tap **Send again** to retry the same message. To change it, tap **Edit as a new message**, edit the text, then tap **Send new message**. The first message may still arrive.
 
@@ -387,6 +391,13 @@ In the Android app:
 - If discovery is blocked, use **Manual Gateway** on that page: enter the host and port, select **Connection security**, and tap **Save & Connect**. Private LAN hosts support `ws://`; for Tailscale/public hosts, use **Secure (TLS)** with a `wss://` / Tailscale Serve endpoint.
 
 Gateway tokens, bootstrap tokens, passwords, and setup codes are masked and accept paste. The app requests password input with autocorrection disabled, but cannot guarantee how a third-party keyboard stores or learns from input.
+
+For an HTTPS reverse proxy that requires HTTP Basic login, choose **Proxy
+authentication → HTTP Basic → Configure** during setup. Saved logins are under
+**Settings → Gateway**. Proxy credentials stay separate from Gateway credentials
+and pairing. With a newer Gateway, image and source-preview requests can use
+both credentials independently. If chat works but those resources fail, update
+the Gateway and check [HTTP authentication behind a proxy](/gateway/config-gateway#http-authentication-behind-a-proxy).
 
 After the first successful pairing, Android auto-reconnects on launch to the active paired Gateway (best-effort for discovered Gateways, which must be visible on the network).
 

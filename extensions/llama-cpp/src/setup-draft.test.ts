@@ -9,6 +9,7 @@ const { runLlamaCppSetup } = await import("./setup.js");
 
 it.each([
   "qualified",
+  "first-setup",
   "cached",
   "low-memory",
   "low-disk",
@@ -56,7 +57,9 @@ it.each([
       },
     });
     const ctx = authContext(scenario !== "declined");
-    ctx.config.models!.providers!["llama-cpp"]!.localService = { command: "/test/llama-server" };
+    if (scenario !== "first-setup") {
+      ctx.config.models!.providers!["llama-cpp"]!.localService = { command: "/test/llama-server" };
+    }
     ctx.config.models!.providers!["llama-cpp"]!.models = [model];
     let existingPreset: string | undefined;
     if (scenario === "expert-preset") {
@@ -94,12 +97,17 @@ it.each([
     expect(result.defaultModel).toBe(`llama-cpp/${model.id}`);
     const prepared = mocks.prepareServer.mock.calls.at(-1)![0];
     const preset = buildLlamaServerPreset(existingPreset, prepared);
-    const enabled = scenario === "qualified" || scenario === "cached";
+    const enabled = scenario === "qualified" || scenario === "first-setup" || scenario === "cached";
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);
     expect(preset).toContain(`ctx-size = ${scenario === "larger-context" ? 131072 : 65536}`);
     if (enabled) {
       const confirmation = vi.mocked(ctx.prompter.confirm).mock.calls[0]![0].message;
       expect(confirmation).toContain(scenario === "cached" ? "verified cache" : "1.65 GB download");
+      if (scenario === "first-setup") {
+        expect(confirmation).toContain("enable local memory search");
+        expect(result.configPatch?.memory?.search?.provider).toBe("local");
+        expect(ctx.config.memory).toBeUndefined();
+      }
       expect(preset.slice(preset.indexOf("[embeddinggemma"))).not.toContain("spec-draft");
       const targetOnly = buildLlamaServerPreset(preset, {
         ...prepared,

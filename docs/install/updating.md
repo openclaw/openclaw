@@ -267,10 +267,17 @@ cause and the runtime change needed. `runuser` from util-linux must be installed
 For an already-current package, the CLI skips a restart only when the unit is
 active and its main process started after the package root last changed. If the
 unit is inactive, its process predates the package, or the comparison is
-unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
-the CLI checks that systemd reports the unit active and prints the commands to
-inspect the service. It does not assume HTTP when TLS is configured only in the
-service's state: active does not prove that startup migration has completed.
+unavailable, the CLI restarts it unless you set `--no-restart`.
+
+After a restart, the CLI waits up to 20 minutes for the unit's Gateway to answer
+[`/startupz`](/gateway/health#http-checks) as started on its listener, without
+systemd restarting the unit meanwhile. It finds the listener from the system,
+not the service's state, and tries HTTPS when plain HTTP is refused. If the new
+package exits, crash-loops, or never starts, the CLI puts the previous package
+back, restarts the unit on it, and fails with the cause.
+The package rollback does not undo state the new version already migrated
+during its start; if the previous version then cannot start, restore the
+backup you made before updating.
 
 ```bash
 sudo systemctl status openclaw-gateway.service
@@ -349,8 +356,9 @@ sudo systemctl list-timers openclaw-update.timer
 sudo journalctl -u openclaw-update.service
 ```
 
-Updates then follow the administrator's timer, not the Gateway's idle window,
-and this path does not roll back a bad beta.
+Updates then follow the administrator's timer, not the Gateway's idle window.
+A beta that does not start is rolled back to the previous package, but state it
+already migrated stays migrated.
 
 ### Older installed updaters
 
@@ -1979,7 +1987,10 @@ not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. On the first switch to a newer
 dev build, OpenClaw starts the Git worktree it already built as a trial. If that
 build fails to start after migrating state, the launcher restores the previous
-npm installation and only the data backed up for the trial. Other explicit package specs
+npm installation and only the data backed up for the trial. The first switch builds the
+current dev commit only. If that commit does not build, does not support release updates,
+or cannot read the package's databases, the switch refuses with the next command to run
+and the package stays installed. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.

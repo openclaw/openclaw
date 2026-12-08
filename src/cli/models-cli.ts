@@ -148,6 +148,12 @@ export function runAuthModelCommand<T extends object>(
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
       }
+      // The Gateway logged these in its own process; older Gateways omit the field.
+      for (const line of Array.isArray(result.billingRouteWarnings)
+        ? result.billingRouteWarnings
+        : []) {
+        defaultRuntime.error(sanitizeTerminalText(line));
+      }
       defaultRuntime.log(
         `Auth profile: ${sanitizeTerminalText(result.profileId)} (${sanitizeTerminalText(result.provider)}/api_key)`,
       );
