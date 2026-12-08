@@ -9,7 +9,16 @@ const source = Type.Union([MemoryImportPath, Type.String({ pattern: `^lancedb:${
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String({ pattern: `^${uuid}$` });
-const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
+const learning = Type.Object(
+  {
+    excerpt: Type.String({
+      ...RememberInput.properties.excerpt,
+      description: "Quote this source verbatim.",
+    }),
+    items: RememberInput.properties.items,
+  },
+  { additionalProperties: false },
+);
 const reviewed = Type.Object(
   { noDurableFacts: Type.String({ minLength: 1, maxLength: 500 }) },
   { additionalProperties: false },
