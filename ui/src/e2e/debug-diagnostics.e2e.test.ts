@@ -409,6 +409,62 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
 }
 
 suite.define(() => {
+  it("restores Debug and its Models pane after the returning diagnostics are accepted", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const models = Array.from({ length: 26 }, (_, i) =>
+        catalogModel("example-ai", "example-text-" + i, "Example Text " + i),
+      );
+      const lanes = Array.from({ length: 18 }, (_, i) => ({
+        lane: "agent:worker-" + i,
+        activeCount: 0,
+        queuedCount: 0,
+        maxConcurrent: 4,
+        draining: false,
+        generation: 1,
+      }));
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          status: { version: "2026.12.0" },
+          health: { ok: true },
+          "last-heartbeat": { status: "ok" },
+          "diagnostics.lanes": { lanes, dynamic: null },
+          "models.list": { models },
+        },
+      });
+      const main = page.locator("main#control-ui-main");
+      const pane = main.getByRole("group", { name: "Models", exact: true });
+      const top = (element: Locator) => element.evaluate((node) => node.scrollTop);
+      const position = async () => ({
+        page: await top(main),
+        models: await top(pane),
+        paneY: (await pane.boundingBox())?.y,
+      });
+      await page.goto(suite.server.baseUrl + "debug");
+      await contains(pane, "example-text-25");
+      const mainBox = (await main.boundingBox())!;
+      await page.mouse.move(mainBox.x + mainBox.width - 20, mainBox.y + 100);
+      await page.mouse.wheel(0, 4000);
+      await expect.poll(() => top(main)).toBeGreaterThan(1_000);
+      const modelsBox = (await pane.boundingBox())!;
+      await page.mouse.move(modelsBox.x + modelsBox.width / 2, modelsBox.y + 100);
+      await page.mouse.wheel(0, 585);
+      await expect.poll(() => top(pane)).toBe(585);
+      const before = await position();
+
+      await page.locator('.settings-sidebar__item[href="/settings/about"]').click();
+      await page.locator("openclaw-about-page").waitFor();
+      const after = await gateway.deferNext("status");
+      await page.goBack();
+      await page.waitForURL("**/debug");
+      await gateway.waitForRequest("status", { after });
+      await expect.poll(() => pane.textContent()).not.toContain("example-text-25");
+      expect(await top(pane)).toBe(0);
+      await gateway.resolveDeferred("status");
+      await contains(pane, "example-text-25");
+      await expect.poll(position).toEqual(before);
+    });
+  });
+
   it("renders Gateway diagnostics and current work independently of session history", async () => {
     const viewport = { height: 1000, width: 1280 };
     await suite.withPage(

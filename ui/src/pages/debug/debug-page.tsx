@@ -13,6 +13,7 @@ import {
 import type { ApplicationContext } from "../../app/context.ts";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { highlightJsonHtml } from "../../components/markdown-code-blocks.ts";
 import { KeyboardShortcut, ShortcutText } from "../../components/solid/kbd.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
@@ -41,6 +42,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { requestDebugOverlayToggle } from "./debug-overlay-contract.ts";
+import { bindDebugPaneHistory } from "./debug-pane-history.ts";
 import { CommandLaneRows } from "./lane-table.tsx";
 import "../../styles/debug-data.css";
 
@@ -108,7 +110,12 @@ export function DebugPage() {
   let agent = context.settingsAgentSelection.state.selectedId;
   let client = context.gateway.snapshot.client;
   let needsRefresh = true;
+  let diagnosticsReady = false;
   let disposed = false;
+  let host!: HTMLElement;
+  let lanesPane!: HTMLDivElement;
+  let modelsRow!: HTMLDivElement;
+  let paneHistory: ReturnType<typeof bindDebugPaneHistory>;
   const polling = useVisiblePoll(3000, () => void loadLiveDiagnostics());
   const diagnostics = createPageRequest(publish, {
     task: ([source, selectedAgent]: Parameters<typeof loadGatewayDiagnostics>, { signal }) =>
@@ -116,9 +123,12 @@ export function DebugPage() {
     onComplete: (data) => {
       state.data = data;
       state.diagnosticsError = state.liveError = null;
+      diagnosticsReady = true;
+      paneHistory?.present();
     },
     onError: (error) => {
       state.diagnosticsError = formatUiError(error);
+      paneHistory?.cancel();
     },
   });
   // Poll admission stays quiet; only a completed live read publishes.
@@ -170,6 +180,7 @@ export function DebugPage() {
   function invalidate() {
     diagnostics.cancel();
     live.cancel();
+    paneHistory?.cancel();
     needsRefresh = true;
     callEpoch += 1;
   }
@@ -182,6 +193,7 @@ export function DebugPage() {
     if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
       // These diagnostics need operator.read; show the Gateway's denial without the calls.
       needsRefresh = false;
+      paneHistory?.cancel();
       state.diagnosticsError = formatMissingOperatorReadScopeMessage("gateway diagnostics");
       publish();
       return;
@@ -213,6 +225,13 @@ export function DebugPage() {
     }
   }
   onSettled(() => {
+    paneHistory = bindDebugPaneHistory({
+      entries: context.historyEntries,
+      host,
+      panes: () => ({ lanes: lanesPane, models: modelsRow.firstElementChild }),
+      scope: () => ({ client, agent }),
+      ready: () => diagnosticsReady,
+    });
     // Every connection transition aborts diagnostics and retires RPC results before reconnect.
     const stopGateway = context.gateway.subscribe(() => {
       const snapshot = context.gateway.snapshot;
@@ -221,6 +240,7 @@ export function DebugPage() {
       }
       if (client !== snapshot.client) {
         client = snapshot.client;
+        diagnosticsReady = false;
         state.data = emptyDiagnostics();
         state.callResult = state.callError = state.diagnosticsError = state.liveError = null;
       }
@@ -236,6 +256,7 @@ export function DebugPage() {
         return;
       }
       agent = next;
+      diagnosticsReady = false;
       state.data = { ...state.data, models: [] };
       invalidate();
       void loadDiagnostics();
@@ -246,6 +267,7 @@ export function DebugPage() {
     return () => {
       disposed = true;
       invalidate();
+      paneHistory?.stop();
       stopSelection();
       stopGateway();
       lifecycle.dispose();
@@ -281,6 +303,14 @@ export function DebugPage() {
   const read = <K extends keyof typeof state>(key: K) => {
     revision();
     return state[key];
+  };
+  const layoutPending = () => {
+    revision();
+    return (
+      !diagnosticsReady &&
+      gateway.read().snapshot.phase === "connected" &&
+      (needsRefresh || diagnostics.pending)
+    );
   };
 
   function RefreshButton(props: { pending: boolean }) {
@@ -375,7 +405,12 @@ export function DebugPage() {
             </button>
           }
         >
-          <div class="data-table-container command-lanes-table-wrap">
+          <div
+            ref={(element) => {
+              lanesPane = element;
+            }}
+            class="data-table-container command-lanes-table-wrap"
+          >
             <table class="data-table command-lanes-table settings-table--stacked" role="table">
               <thead>
                 <tr>
@@ -480,7 +515,13 @@ export function DebugPage() {
           </Show>
         </Section>
         <Section title={t("debug.modelsTitle")} description={t("debug.modelsSubtitle")}>
-          <div class="settings-row settings-row--stacked" data-settings-info>
+          <div
+            ref={(element) => {
+              modelsRow = element;
+            }}
+            class="settings-row settings-row--stacked"
+            data-settings-info
+          >
             <CodeBlock title={t("debug.modelsTitle")} value={read("data").models} />
           </div>
         </Section>
@@ -513,11 +554,17 @@ export function DebugPage() {
   }
 
   return (
-    <openclaw-debug-page>
-      <SettingsPageHeader title={t("tabs.debug")} />
-      <SettingsWorkspace>
-        <DebugPageView />
-      </SettingsWorkspace>
+    <openclaw-debug-page
+      ref={(element) => {
+        host = element;
+      }}
+    >
+      <ShellLayoutBoundary traits={{ mainPaneLayoutPending: layoutPending() }}>
+        <SettingsPageHeader title={t("tabs.debug")} />
+        <SettingsWorkspace>
+          <DebugPageView />
+        </SettingsWorkspace>
+      </ShellLayoutBoundary>
     </openclaw-debug-page>
   );
 }
