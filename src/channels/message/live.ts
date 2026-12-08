@@ -398,6 +398,8 @@ export function createLivePreviewLifecycle<TPayload, TId>(
     draft?: LivePreviewDraft<TId>;
     retainOnError?: boolean;
     cleanupUndelivered?: boolean;
+    /** Transient progress placeholders are removed even when the turn failed later. */
+    clearFailedPreview?: boolean;
     onFinalStarted?: () => void;
     onFinalDelivered?: () => void;
     onCleanupFailure?: (error: unknown) => void;
@@ -429,12 +431,13 @@ export function createLivePreviewLifecycle<TPayload, TId>(
         if (
           current !== generation ||
           current.state.phase === "finalized" ||
-          current.outcome === "failed" ||
+          (current.outcome === "failed" && !options.clearFailedPreview) ||
           current.outcome === "sending" ||
           current.outcome === "accepted" ||
           current.outcome === "partial" ||
           (current.outcome === "error" && options.retainOnError) ||
-          (!hasAccepted(current) && (failed || !options.cleanupUndelivered))
+          (!hasAccepted(current) &&
+            (failed ? !options.clearFailedPreview : !options.cleanupUndelivered))
         ) {
           return;
         }
