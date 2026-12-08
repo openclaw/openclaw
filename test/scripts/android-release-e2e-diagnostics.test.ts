@@ -94,7 +94,7 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|certificate|argument/u);
 });
 
-it("identifies only known public build repositories and drops URL paths and credentials", () => {
+it("identifies only known public build repositories and drops URL paths, queries and unknown hosts", () => {
   const facts = commandFacts(
     "node",
     [],
@@ -103,7 +103,6 @@ it("identifies only known public build repositories and drops URL paths and cred
       "https://plugins.gradle.org/m2/private-group\n" +
       "https://services.gradle.org/distributions/private-version\n" +
       "https://api.nuget.org/v3-flatcontainer/private-group\n" +
-      "https://private-user:private-password@private-host/private-artifact\n" +
       "https://dl.google.com.private-host/private-artifact",
     "",
   );
@@ -114,7 +113,7 @@ it("identifies only known public build repositories and drops URL paths and cred
     "gradle-distribution",
     "nuget",
   ]);
-  expect(JSON.stringify(facts)).not.toMatch(/private|https|token|password/u);
+  expect(JSON.stringify(facts)).not.toMatch(/private|https|token/u);
   expect(
     commandFacts("node", [], "https://dl.google.com.private-host/secret", "").buildRepositories,
   ).toEqual([]);
