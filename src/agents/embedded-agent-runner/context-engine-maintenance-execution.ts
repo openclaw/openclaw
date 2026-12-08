@@ -6,7 +6,10 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
-import { resolveContextEngineOwnerPluginId } from "../../context-engine/registry.js";
+import {
+  resolveContextEngineOwnerPluginId,
+  runScheduledContextEngineMaintenance,
+} from "../../context-engine/registry.js";
 import type {
   ContextEngine,
   ContextEngineMaintenanceResult,
@@ -114,12 +117,13 @@ export async function executeContextEngineMaintenance(
     executionMode: "foreground" | "background";
   },
 ): Promise<ContextEngineMaintenanceResult | undefined> {
-  if (typeof params.contextEngine.maintain !== "function") {
+  const maintain = params.contextEngine.maintain;
+  if (typeof maintain !== "function") {
     return undefined;
   }
   params.abortSignal?.throwIfAborted();
   params.assertActive?.();
-  const result = await params.contextEngine.maintain({
+  const input = {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     sessionTarget: params.sessionTarget,
@@ -133,7 +137,10 @@ export async function executeContextEngineMaintenance(
       allowDeferredCompactionExecution: params.executionMode === "background",
     }),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
-  });
+  };
+  const result = await (params.executionMode === "background"
+    ? runScheduledContextEngineMaintenance(params.contextEngine, maintain, input)
+    : maintain.call(params.contextEngine, input));
   if (result.changed) {
     log.info(
       `[context-engine] maintenance(${params.reason}) changed transcript ` +

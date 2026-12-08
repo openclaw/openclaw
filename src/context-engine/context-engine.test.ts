@@ -43,6 +43,7 @@ import {
   resolveContextEngine as resolve,
   resolveContextEngineOwnerPluginId as ownerOf,
   resolveLogicalTurnContextEngines as resolveTurn,
+  runScheduledContextEngineMaintenance,
 } from "./registry.js";
 import {
   captureContextEngineRegistryStateForTests,
@@ -286,20 +287,29 @@ it("disposes once after retained turn work rejects", async () => {
   raw.maintain = async () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 });
   const value = await lease();
   const retained = value.begin().engine;
-  const maintain = () => retained.maintain?.({ ...session, sessionFile: "session" });
+  const input = { ...session, sessionFile: "session" };
+  const maintain = retained.maintain!;
   value.deferDisposalUntil(hold.promise);
   await value.dispose();
   await value.dispose();
   expect(dispose).not.toHaveBeenCalled();
   expect(() => value.begin()).toThrow("already disposed");
-  await expect(maintain()).resolves.toMatchObject({ changed: false });
+  await expect(maintain(input)).rejects.toMatchObject({ name: "AbortError" });
+  await expect(
+    runScheduledContextEngineMaintenance(retained, maintain, input),
+  ).resolves.toMatchObject({
+    changed: false,
+  });
+  await expect(maintain(input)).rejects.toMatchObject({ name: "AbortError" });
   await expect(retained.assemble({ ...session, messages: [] })).rejects.toMatchObject({
     name: "AbortError",
   });
   hold.reject(new Error("pending turn work failed"));
   await disposed.promise;
   await value.dispose();
-  await expect(maintain()).rejects.toMatchObject({ name: "AbortError" });
+  await expect(
+    runScheduledContextEngineMaintenance(retained, maintain, input),
+  ).rejects.toMatchObject({ name: "AbortError" });
   expect(dispose).toHaveBeenCalledOnce();
 });
 

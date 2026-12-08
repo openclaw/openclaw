@@ -60,6 +60,7 @@ type RegisterContextEngineForOwnerOptions = {
   lifecycle?: ContextEngineRegistrationLifecycle;
 };
 
+type ContextEngineMaintain = NonNullable<ContextEngine["maintain"]>;
 type GuardedContextEngineMethodName = Exclude<keyof ContextEngine, "info" | "dispose">;
 const GUARDED_CONTEXT_ENGINE_METHODS = new Set<PropertyKey>(
   "bootstrap maintain ingest ingestBatch afterTurn commitTurn assemble compact prepareSubagentSpawn onSubagentEnded".split(
@@ -239,11 +240,16 @@ function wrapResolvedContextEngine(
         const callMethod = (params: Record<string, unknown>) =>
           method.call(engine, prepareParams(methodName, params));
         const invokeRaw = fallbackLifetime
-          ? (params: Record<string, unknown>) =>
-              fallbackLifetime.signal.aborted &&
-              (!turn || methodName !== "maintain" || disposal !== undefined)
+          ? (params: Record<string, unknown>) => {
+              let retired = fallbackLifetime.signal.aborted;
+              if (methodName === "maintain" && turn && turn.scheduledMaintenance === params) {
+                turn.scheduledMaintenance = undefined;
+                retired = disposal !== undefined;
+              }
+              return retired
                 ? Promise.reject(new DOMException("Context engine has been disposed", "AbortError"))
-                : callMethod(params)
+                : callMethod(params);
+            }
           : callMethod;
         if (!legacyForCall) {
           return invokeRaw;
@@ -344,6 +350,23 @@ function wrapResolvedContextEngine(
   });
   return wrapped;
 }
+export function runScheduledContextEngineMaintenance(
+  engine: ContextEngine,
+  maintain: ContextEngineMaintain,
+  params: Parameters<ContextEngineMaintain>[0],
+) {
+  const turn = resolvedEngineMetadata.get(engine)?.logicalTurn;
+  if (!turn) {
+    return maintain.call(engine, params);
+  }
+  turn.scheduledMaintenance = params;
+  try {
+    return maintain.call(engine, params);
+  } finally {
+    turn.scheduledMaintenance = undefined;
+  }
+}
+
 const CORE_CONTEXT_ENGINE_OWNER = "core";
 
 const getContextEngines = () => requireActivePluginRegistry().contextEngines;
@@ -523,6 +546,7 @@ export type LogicalTurnContextEngineResolution = {
   configuredId: string;
   configuredFailure?: string;
   fallbackLifetime?: AbortController;
+  scheduledMaintenance?: Parameters<ContextEngineMaintain>[0];
   fallback: ResolvedContextEngineRef;
   sourceResources?: ReadonlyMap<ContextEngine, readonly ContextEngineFactoryResources[]>;
 };
