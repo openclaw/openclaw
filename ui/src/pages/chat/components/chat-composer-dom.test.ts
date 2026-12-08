@@ -124,3 +124,32 @@ it("measures a mounted field in the layout frame, not during the mount commit", 
     textarea.remove();
   }
 });
+
+it("uses the delivered field width instead of measuring in the resize callback", async () => {
+  let deliver: ResizeObserverCallback | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        deliver ??= callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const textarea = document.createElement("textarea");
+  document.body.append(textarea);
+  observeTextareaOverflow(textarea);
+  try {
+    await new Promise(requestAnimationFrame);
+    const rect = vi.spyOn(textarea, "getBoundingClientRect");
+    const entry = { target: textarea, borderBoxSize: [{ inlineSize: 320, blockSize: 36 }] };
+    deliver?.([entry as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    expect(rect).not.toHaveBeenCalled();
+  } finally {
+    disconnectTextareaOverflowObserver(textarea);
+    textarea.remove();
+    vi.unstubAllGlobals();
+  }
+});
