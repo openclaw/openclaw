@@ -66,3 +66,17 @@ index 473e37b3af1221f4b3813ada01f9ff00e01f9da7..0162a53d0285e361e1f7d4f59ce8466e
      "jimp": "^1.6.1",
      "link-preview-js": "^3.0.0",
      "sharp": "*"
+diff --git a/lib/Socket/messages-recv.js b/lib/Socket/messages-recv.js
+--- a/lib/Socket/messages-recv.js
++++ b/lib/Socket/messages-recv.js
+@@ -1618,6 +1618,10 @@
+     ws.on('CB:receipt', async (node) => {
+         await processNode('receipt', node, 'handling receipt', handleReceipt);
+     });
++    // Backport Baileys fd5d862 (upstream #2958).
++    ws.on('CB:status', async (node) => {
++        await processNode('message', node, 'processing status', handleMessage);
++    });
+     ws.on('CB:notification', async (node) => {
+         await processNode('notification', node, 'handling notification', handleNotification);
+     });
