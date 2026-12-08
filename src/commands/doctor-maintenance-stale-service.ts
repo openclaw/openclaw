@@ -126,6 +126,8 @@ export async function inspectStaleDoctorGateway(params: {
   return { version, buildId, pid, port };
 }
 
+const STALE_GATEWAY_STOP_POLL_MS = 100;
+
 export async function assertStaleDoctorGatewayStopped(params: {
   stale: DoctorStaleGateway;
   env: NodeJS.ProcessEnv;
@@ -134,7 +136,16 @@ export async function assertStaleDoctorGatewayStopped(params: {
   remainingServiceInspectionMs: () => number | undefined;
   signal: AbortSignal;
   assertCurrent?: () => void;
+  pollIntervalMs?: number;
 }): Promise<void> {
+  const service = resolveGatewayService();
+  const pollIntervalMs = Math.max(1, params.pollIntervalMs ?? STALE_GATEWAY_STOP_POLL_MS);
+  const remainingStopBudgetMs = () =>
+    Math.min(
+      params.stopDeadline - performance.now(),
+      params.remainingServiceInspectionMs() ?? Infinity,
+    );
+
   let legacy = await readLegacyGatewayLockIdentity(params.env);
   if (
     process.platform === "win32" &&
@@ -150,22 +161,26 @@ export async function assertStaleDoctorGatewayStopped(params: {
       heartbeat === undefined
         ? 0
         : Math.ceil(heartbeat + GATEWAY_OWNER_HEARTBEAT_STALE_MS - Date.now()) + 1;
-    if (
-      delay > 0 &&
-      delay <=
-        Math.min(
-          params.stopDeadline - performance.now(),
-          params.remainingServiceInspectionMs() ?? Infinity,
-        )
-    ) {
+    if (delay > 0 && delay <= remainingStopBudgetMs()) {
       await sleep(delay, params.signal);
       legacy = await readLegacyGatewayLockIdentity(params.env);
     }
   }
-  const runtime = await resolveGatewayService().readRuntime(params.env);
-  const port = await probePortUsage(params.stale.port);
-  params.assertCurrent?.();
-  if (runtime.status !== "stopped" || (runtime.pid ?? 0) > 0 || port !== "free" || legacy) {
+
+  for (;;) {
+    const runtime = await service.readRuntime(params.env);
+    const port = await probePortUsage(params.stale.port);
+    params.assertCurrent?.();
+    if (runtime.status === "stopped" && (runtime.pid ?? 0) <= 0 && port === "free" && !legacy) {
+      return;
+    }
+    const remainingMs = params.stopped.stopped ? remainingStopBudgetMs() : 0;
+    if (remainingMs > 0 && !params.signal.aborted) {
+      await sleep(Math.min(pollIntervalMs, remainingMs), params.signal);
+      params.assertCurrent?.();
+      legacy = await readLegacyGatewayLockIdentity(params.env);
+      continue;
+    }
     const observed = `service=${runtime.status}, PID=${runtime.pid ?? "none"}, port ${params.stale.port}=${port}, legacy lock owner=${legacy?.pid ?? "none"}`;
     const stale = `Stale Gateway PID ${params.stale.pid ?? "unknown"}`;
     // Only a running service, a busy port or a live lock shows the old Gateway still runs.
