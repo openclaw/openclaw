@@ -385,7 +385,6 @@ struct OpenClawMascotCanvas: View {
         return path
     }()
 
-    /// A vector sleep mark can change size and position without caching a glyph bitmap for each transform.
     private static let sleepMarkPath = Path { path in
         path.addLines([
             CGPoint(x: -2, y: -2), CGPoint(x: 2, y: -2),
