@@ -71,6 +71,9 @@ export function createLiveRestartResumeMarker(
     {
       ...marker,
       ...(sourceRunId ? { sourceRunId } : {}),
+      directChat:
+        marker.directChat ??
+        (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
       // A later cancellation callback can arrive after its input custody closed. An
       // exact saved requester survives that loss; a newly captured source otherwise wins.
       operatorSource:
