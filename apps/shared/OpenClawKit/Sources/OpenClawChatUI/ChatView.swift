@@ -1174,13 +1174,11 @@ extension OpenClawChatView {
         bubble.userBubbleAccessories = ChatUserBubbleAccessories(
             menu: { AnyView(ChatDeferredContent { self.messageMenuActions(for: actionMessage) }) },
             reactions: {
-                AnyView(Group {
-                    if msg.presentationOwnsFooter {
-                        ChatReactionPill(viewModel: self.viewModel, message: msg) {
-                            self.reactionPickerMessage = actionMessage
-                        }
-                    }
-                })
+                guard msg.presentationOwnsFooter else { return nil }
+                let pill = ChatReactionPill(viewModel: self.viewModel, message: msg) {
+                    self.reactionPickerMessage = actionMessage
+                }
+                return pill.content.map { AnyView($0) }
             }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel))
         return bubble
         #else

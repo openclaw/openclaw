@@ -1530,6 +1530,63 @@ extension OpenClawSnapshotUITests {
             .firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testUserBubbleKeepsPositionWhenFirstReactionReturns() throws {
+        func assertUnchanged(_ actual: CGRect, _ expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(actual.minX, expected.minX, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.minY, expected.minY, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.width, expected.width, accuracy: 0.01, file: file, line: line)
+            XCTAssertEqual(actual.height, expected.height, accuracy: 0.01, file: file, line: line)
+        }
+
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let message = app.staticTexts["Great"]
+        let neighbor = app.staticTexts["React to my message with an emoji"]
+        let pill = app.buttons["chat-message-reactions-thanks"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        XCTAssertTrue(neighbor.exists)
+        XCTAssertFalse(pill.exists)
+        let messageFrame = message.frame
+        let neighborFrame = neighbor.frame
+        self.attachScreenshot(named: "user-reaction-empty")
+
+        message.press(forDuration: 0.8)
+        let add = app.buttons["chat-add-reaction"]
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        let choice = app.buttons["chat-reaction-choice-😂"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.isHittable)
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+        let firstPillFrame = pill.frame
+        self.attachScreenshot(named: "user-reaction-first")
+        assertUnchanged(pill.frame, firstPillFrame)
+
+        pill.tap()
+        let selected = app.buttons["chat-reaction-😂"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 3))
+        XCTAssertTrue(selected.isSelected)
+        selected.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+
+        message.press(forDuration: 0.8)
+        XCTAssertTrue(add.waitForExistence(timeout: 3))
+        add.tap()
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        XCTAssertTrue(pill.isHittable)
+        assertUnchanged(pill.frame, firstPillFrame)
+        assertUnchanged(message.frame, messageFrame)
+        assertUnchanged(neighbor.frame, neighborFrame)
+        self.attachScreenshot(named: "user-reaction-reinserted")
+    }
+
     func testFirstAndLastReactionUpdateOnlyTheSelectedReplyPill() throws {
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
         let app = try XCTUnwrap(self.app)

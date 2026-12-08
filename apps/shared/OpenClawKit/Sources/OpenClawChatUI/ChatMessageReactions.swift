@@ -122,30 +122,46 @@ struct ChatReactionPill: View {
     let openPicker: () -> Void
 
     var body: some View {
-        if let messageID = self.message.transcriptMessageID,
-           let summary = ChatReactionSummary(self.viewModel.messageReactions(for: self.message))
-        {
-            Group {
-                if self.viewModel.canReact(to: self.message) {
-                    Button(action: self.openPicker) { ChatReactionPillLabel(summary: summary) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(self.accessibilityLabel)
-                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
-                } else {
-                    ChatReactionPillLabel(summary: summary)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(self.accessibilityLabel)
-                        .accessibilityIdentifier("chat-message-reactions-\(messageID)")
-                }
-            }
-            .padding(.leading, self.alignsWithReply ? -ChatReactionPillLabel.ring : 0)
-        }
+        self.content
     }
 
-    private var accessibilityLabel: String {
-        self.viewModel.messageReactions(for: self.message)
-            .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
-            .joined(separator: "; ")
+    var content: ChatReactionPillContent? {
+        guard let messageID = self.message.transcriptMessageID else { return nil }
+        let reactions = self.viewModel.messageReactions(for: self.message)
+        guard let summary = ChatReactionSummary(reactions) else { return nil }
+        return ChatReactionPillContent(
+            summary: summary,
+            messageID: messageID,
+            canReact: self.viewModel.canReact(to: self.message),
+            accessibilityLabel: reactions
+                .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
+                .joined(separator: "; "),
+            alignsWithReply: self.alignsWithReply,
+            openPicker: self.openPicker)
+    }
+}
+
+struct ChatReactionPillContent: View {
+    let summary: ChatReactionSummary
+    let messageID: String
+    let canReact: Bool
+    let accessibilityLabel: String
+    let alignsWithReply: Bool
+    let openPicker: () -> Void
+
+    var body: some View {
+        Group {
+            if self.canReact {
+                Button(action: self.openPicker) { ChatReactionPillLabel(summary: self.summary) }
+                    .buttonStyle(.plain)
+            } else {
+                ChatReactionPillLabel(summary: self.summary)
+                    .accessibilityElement(children: .ignore)
+            }
+        }
+        .accessibilityLabel(self.accessibilityLabel)
+        .accessibilityIdentifier("chat-message-reactions-\(self.messageID)")
+        .padding(.leading, self.alignsWithReply ? -ChatReactionPillLabel.ring : 0)
     }
 }
 
