@@ -133,22 +133,23 @@ export function ChatScheduledRetry(props: {
       canManage() && (job() || (inventory()?.enabled && props.resetAt > readVisibleTime(1_000))),
     ),
   );
-  const control = () => (
+  const control = (pending = false) => (
     <button
       type="button"
       class="btn btn--sm btn--ghost chat-run-failure__retry"
       title={new Date(props.resetAt).toLocaleString()}
-      disabled={saving()}
+      disabled={pending || saving()}
+      aria-busy={pending ? "true" : undefined}
       onClick={() =>
         void change().catch((error: unknown) =>
           showToast({ message: formatUiError(error), severity: "error" }),
         )
       }
     >
-      <Show when={!job()}>
+      <Show when={pending || !job()}>
         <Icon name="clock" />
       </Show>
-      {job() ? t("common.cancel") : t("chat.recovery.tryAt", { time: time() })}
+      {!pending && job() ? t("common.cancel") : t("chat.recovery.tryAt", { time: time() })}
     </button>
   );
   const schedule = createMemo(() =>
@@ -180,7 +181,20 @@ export function ChatScheduledRetry(props: {
         }))
       }
     >
-      <Loading fallback={props.children(() => undefined)}>{props.children(schedule)}</Loading>
+      <Loading
+        fallback={props.children(() =>
+          canManage() && props.resetAt > readVisibleTime(1_000)
+            ? {
+                waiting: false,
+                resetAt: props.resetAt,
+                time: time(),
+                control: control(true),
+              }
+            : undefined,
+        )}
+      >
+        {props.children(schedule)}
+      </Loading>
     </Errored>
   );
 }
