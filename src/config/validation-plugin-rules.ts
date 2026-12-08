@@ -37,7 +37,10 @@ import {
   collectChannelDmPolicyDependencyWarnings,
   hasChannelDmPolicyDependencyWarningCandidates,
 } from "./validation-channel-rules.js";
-import { collectRedactPatternWarnings } from "./validation-core.js";
+import {
+  collectDeniedWritePatchWarnings,
+  collectRedactPatternWarnings,
+} from "./validation-core.js";
 import {
   formatChannelConfigIssueMessage,
   resolveDeferredChannelConfigWarning,
@@ -116,6 +119,7 @@ export function validatePreparedConfigWithPlugins(
   if (opts.semanticValidation === "strict" && warnings.length > 0) {
     return { ok: false, issues: warnings, warnings: [] };
   }
+  warnings.push(...collectDeniedWritePatchWarnings(raw));
   if (workshopPolicy.ignored) {
     warnings.push({
       path: "plugins",
