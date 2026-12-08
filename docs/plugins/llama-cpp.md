@@ -170,6 +170,12 @@ free space separately. Shared storage pools and volumes whose independence canno
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
+When memory search has no authored settings, the first managed-server confirmation
+also offers to enable local memory search with that downloaded model. Accepting it
+saves the local embedding selection after chat verification succeeds. It does not
+change an existing shared or per-agent memory choice, or enable local memory when
+a managed server is already configured. Setup does not rebuild memory indexes.
+
 Before measuring free space, setup removes managed download and extraction
 leftovers that have not been modified for more than ten minutes. In the model cache,
 this preflight checks only partials for built-in chat, embedding, and media artifacts.
@@ -195,6 +201,13 @@ device discovery. When an NVIDIA GPU has no compatible managed CUDA build,
 setup explains the limitation and names CPU execution in the confirmation.
 For other acceleration backends, run a compatible server yourself and choose
 **Existing llama-server**.
+
+On Linux, llmman can serve on an NVIDIA (CUDA, llmman 0.1.694 or newer), AMD
+(ROCm), or Vulkan GPU. It downloads a matching `llama-server` and checks it
+against the release digest. Stop any running llmman daemon, then start
+`llmman serve --runtime bin` before running `llmman pull`. Pulling first can
+start a daemon with the default runtime. Follow the
+[llmman provider setup](/providers/llmman#getting-started) to connect OpenClaw.
 
 Runtime validation allows up to two minutes per executable version check so
 macOS security assessment and Metal initialization can finish after installation

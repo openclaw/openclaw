@@ -2,8 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MAX_NETWORK_REQUESTS, type BrowserObservationSource } from "./pw-session-contracts.js";
 
-type ObservationKind = "console" | "error" | "dialog" | "request";
-type ObservationContext = { kind: ObservationKind; source?: BrowserObservationSource };
+type ObservationKind = "console" | "error" | "dialog" | "request" | "response";
+type ObservationContext = {
+  kind: ObservationKind;
+  source?: BrowserObservationSource;
+  /** A redirect reports the previous response while dispatching the next request. */
+  responseSource?: BrowserObservationSource;
+};
 const observationContext = new AsyncLocalStorage<ObservationContext | undefined>();
 
 export function runWithBrowserObservationSource<T>(
@@ -15,7 +20,11 @@ export function runWithBrowserObservationSource<T>(
 
 export function currentBrowserObservationSource(kind: ObservationKind) {
   const context = observationContext.getStore();
-  return context?.kind === kind ? context.source : undefined;
+  return context?.kind === kind
+    ? context.source
+    : kind === "response"
+      ? context?.responseSource
+      : undefined;
 }
 
 function networkOrigin(url: string | undefined): string | undefined {
@@ -283,6 +292,8 @@ export function createCdpObservationSources() {
         const frameId = readStringField(params, "frameId");
         const requestId = readStringField(params, "requestId");
         const requestKey = requestId ? `${sessionId}:${requestId}` : undefined;
+        const responseSource =
+          params.redirectResponse && requestKey ? page.requests.get(requestKey) : undefined;
         let source: BrowserObservationSource | undefined;
         if (params.type === "Document") {
           const origin = networkOrigin(readStringField(asOptionalRecord(params.request), "url"));
@@ -312,7 +323,13 @@ export function createCdpObservationSources() {
             : source;
           remember(page.requests, requestKey, logSource);
         }
-        return { kind: "request", source };
+        return { kind: "request", source, ...(params.redirectResponse ? { responseSource } : {}) };
+      } else if (method === "Network.responseReceived") {
+        const requestId = readStringField(params, "requestId");
+        return {
+          kind: "response",
+          source: requestId ? page.requests.get(`${sessionId}:${requestId}`) : undefined,
+        };
       } else if (method === "Log.entryAdded") {
         const requestId = readStringField(asOptionalRecord(params.entry), "networkRequestId");
         return {

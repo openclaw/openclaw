@@ -361,9 +361,9 @@ export class SqliteDatabaseAdmissionRegistry {
   }
 
   changeReferences(record: Admission, change: 1 | -1): boolean {
-    let references = record.references.get(threadId);
-    if (!references) {
-      references = new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
+    const previous = record.references.get(threadId);
+    const references = previous ?? new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
+    if (!previous) {
       record.references.set(threadId, references);
     }
     const count = Atomics.add(new Int32Array(references), 0, change) + change;
@@ -373,19 +373,27 @@ export class SqliteDatabaseAdmissionRegistry {
     if (change === -1) {
       this.retireUnreferenced(record);
     }
-    this.publish(record);
+    // A published cell already exposes its count. Workers still report boundary
+    // transitions so the host can acknowledge an open or retire the final borrow.
+    if (
+      threadId !== 0 ||
+      !previous ||
+      isSqliteDatabaseAdmissionRetired(record) ||
+      this.scopeSweeps.get(record) !== readSqliteDatabaseGeneration(record, "writeScopeRevision")
+    ) {
+      this.publish(record);
+    }
     return true;
   }
 
   private retireUnreferenced(record: Admission): void {
-    if (
-      threadId !== 0 ||
-      isSqliteDatabaseAdmissionRetired(record) ||
-      [...record.references.values()].some(
-        (references) => Atomics.load(new Int32Array(references), 0) > 0,
-      )
-    ) {
+    if (threadId !== 0 || isSqliteDatabaseAdmissionRetired(record)) {
       return;
+    }
+    for (const references of record.references.values()) {
+      if (Atomics.load(new Int32Array(references), 0) > 0) {
+        return;
+      }
     }
     for (const [name, fact] of record.facts) {
       if (
@@ -699,12 +707,12 @@ export class SqliteDatabaseAdmissionRegistry {
   }
 
   install(admissions: SqliteDatabaseAdmissions): boolean {
-    const changedRecords: AdmissionPublications = new Map();
+    let changedRecords: AdmissionPublications | undefined;
     for (const incoming of admissions) {
       let record = this.records.get(incoming.identity);
       if (incoming.descriptorOwner !== 0 || isSqliteDatabaseAdmissionRetired(incoming)) {
         if (record && isSqliteDatabaseAdmissionRetired(record)) {
-          changedRecords.set(record, undefined);
+          (changedRecords ??= new Map()).set(record, undefined);
         }
         continue;
       }
@@ -740,7 +748,7 @@ export class SqliteDatabaseAdmissionRegistry {
           changed = true;
         }
       }
-      const scopeKeys = changedRecords.get(record) ?? [];
+      let scopeKeys = changedRecords?.get(record);
       for (const bucket of incoming.writeScopes) {
         for (const [key, revision] of bucket) {
           if (Atomics.load(revision.state, 1) !== 0) {
@@ -762,7 +770,7 @@ export class SqliteDatabaseAdmissionRegistry {
             }
           }
           retainSqliteDatabaseWriteScope(record, key, revision);
-          scopeKeys.push(key);
+          (scopeKeys ??= []).push(key);
           changed = true;
         }
       }
@@ -790,12 +798,12 @@ export class SqliteDatabaseAdmissionRegistry {
       this.retireUnreferenced(record);
       if (changed || isSqliteDatabaseAdmissionRetired(record)) {
         // Reuse the admitted snapshot; only imported cells need keyed publication.
-        changedRecords.set(record, scopeKeys.length > 0 ? scopeKeys : undefined);
+        (changedRecords ??= new Map()).set(record, scopeKeys);
       }
     }
-    if (changedRecords.size > 0) {
+    if (changedRecords) {
       this.publish(changedRecords);
     }
-    return changedRecords.size > 0;
+    return changedRecords !== undefined;
   }
 }

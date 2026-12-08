@@ -254,7 +254,7 @@ type SessionStoreSummaryWorkerInput = {
   continuation?: CanonicalSessionReaderContinuation;
 };
 
-export const MAX_SESSION_ROW_FACTS_KEYS = 64;
+export const MAX_SESSION_ROW_FACTS_KEYS = 512;
 
 export type {
   SessionRowFactsWorkerInput,

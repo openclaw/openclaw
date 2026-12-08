@@ -441,7 +441,6 @@ function enrichAgentEvent(
     seq: nextSeq,
     ts: Date.now(),
   };
-  // Producer fields cannot claim parentage; only this run's registered host context can.
   Reflect.deleteProperty(enriched, "execSourceRunId");
   if (event.stream === "lifecycle") {
     // A listener can synchronously emit a terminal before this event reaches the publisher.

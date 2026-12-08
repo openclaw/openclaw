@@ -37,7 +37,6 @@ export type AgentEventStream =
 
 /** Enriched event delivered to subscribers after sequencing and context stamping. */
 export type AgentEventPayload = {
-  /** Host-stamped exec continuation identity, read-only and absent from wire events. */
   readonly execSourceRunId?: string;
   runId: string;
   seq: number;

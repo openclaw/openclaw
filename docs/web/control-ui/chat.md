@@ -410,7 +410,8 @@ expressions like `$x^2$` and prices like `$5 or $10` follow ordinary Markdown.
 Use `$$...$$` or `\[...\]` for display equations. Wide display equations
 scroll horizontally inside the message instead of widening the page. Focus a
 display equation to scroll it with the keyboard. To copy an equation as LaTeX,
-select it with any surrounding text, then right-click and choose **Copy**.
+select it with any surrounding text, then press **Ctrl+C** (**Cmd+C** on macOS)
+or right-click and choose **Copy**.
 
 Chat Find scrolls a matching label into view. You can still search for TeX
 commands that aren’t shown literally.
