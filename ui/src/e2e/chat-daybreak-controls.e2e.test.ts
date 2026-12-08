@@ -113,15 +113,16 @@ suite.define(() => {
               animations: "disabled",
             });
           }
+          expect(await toggle.count()).toBe(scenario === "clear stale" ? 1 : 0);
           if (scenario === "clear stale") {
-            await expect.poll(() => toggle.isChecked()).toBe(true);
+            expect(await toggle.isChecked()).toBe(true);
+            expect(await toggle.isEnabled()).toBe(true);
+            expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
             await trigger.click();
             await sendAndReceive();
             expect(
               (await gateway.getRequests("sessions.patch")).map(({ params }) => params),
             ).toEqual([expect.objectContaining({ key, cyberAccessProgram: null })]);
-          } else {
-            expect(await toggle.count()).toBe(0);
           }
           return;
         }
