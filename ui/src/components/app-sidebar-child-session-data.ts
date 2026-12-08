@@ -2,7 +2,10 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  fetchChildSessionRows,
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
@@ -355,7 +358,13 @@ export function applySidebarChildSessionSnapshot(
   query.hydration = (async () => {
     const isCurrent = () => ownsQuery() && childRead.isCurrent();
     try {
-      const rows = await fetchChildSessionRows({ sessions, parentKey, isCurrent, initialResult });
+      const rows = await fetchChildSessionRows({
+        sessions,
+        parentKey,
+        pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
+        isCurrent,
+        initialResult,
+      });
       if (!rows || !isCurrent()) {
         return;
       }

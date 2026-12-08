@@ -366,3 +366,27 @@ unixTest("explains an unsigned Discovery refusal once without stopping or dialin
     expect.stringContaining("If the owner removed this node, re-join it"),
   ]);
 });
+
+unixTest.each(["relay_unreachable", "claw_unreachable"])(
+  "re-resolves Discovery after %s and dials its updated relay",
+  async (failure) => {
+    connect.mockRejectedValue(new Error(failure));
+    const tunnel = await start();
+    expect(await requestThrough(tunnel)).toBe(502);
+    expect(connect).toHaveBeenLastCalledWith(
+      world.binding.body.k_srv.slice(5),
+      expect.any(Buffer),
+      expect.objectContaining({ relayUrl: "https://relay.example/" }),
+    );
+    served.descriptor.relay_url = "https://relay2.example/";
+    expect(await requestThrough(tunnel)).toBe(502);
+    expect(reads).toBe(2);
+    expect(connect).toHaveBeenLastCalledWith(
+      world.binding.body.k_srv.slice(5),
+      expect.any(Buffer),
+      expect.objectContaining({ relayUrl: "https://relay2.example/" }),
+    );
+    expect(saved.relayUrl).toBe("https://relay2.example/");
+    expect(signatureErrors).toEqual([]);
+  },
+);
