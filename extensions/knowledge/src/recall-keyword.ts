@@ -11,7 +11,7 @@ export type KeywordExcerptPolicy = {
 };
 
 /** One page the keyword shortlist may offer: its gate entry plus the text it is matched on. */
-export type KeywordPage = { entry: GateEntry; body: string };
+export type KeywordPage<T = GateEntry> = { entry: T; body: string };
 
 export const KEYWORD_STOPWORDS: ReadonlySet<string> = new Set(
   "a an and are as at be been can did do does for from had has have how i in is it me my of on or our should that the their them there these they this to us was we were what when where which who why with would you your please tell about now".split(
@@ -136,12 +136,12 @@ function passages(body: string): string[] {
  * `limit` pages that share at least one query term, each with its best
  * passages as the excerpt. Ties keep page id order, so results are stable.
  */
-export function keywordCandidates(
+export function keywordCandidates<T extends Pick<GateEntry, "id" | "label">>(
   input: string | readonly string[],
-  pages: readonly KeywordPage[],
+  pages: readonly KeywordPage<T>[],
   limit: number,
   policy: KeywordExcerptPolicy,
-): (GateEntry & { text: string })[] {
+): (T & { text: string })[] {
   const query = [...new Set(typeof input === "string" ? keywordTokens(input) : input)];
   if (query.length === 0 || pages.length === 0 || limit < 1) {
     return [];
@@ -199,9 +199,7 @@ export function keywordCandidates(
     )
     .slice(0, limit);
   return scored.map(({ doc }) => {
-    const { id, line, label, handle } = doc.page.entry;
-    const text = excerpt(doc.parts, query, idf, policy);
-    return handle === undefined ? { id, line, label, text } : { id, line, label, handle, text };
+    return Object.assign({}, doc.page.entry, { text: excerpt(doc.parts, query, idf, policy) });
   });
 }
 

@@ -763,15 +763,15 @@ function createReadToolDefinitionInternal(
             }
 
             if (sourceRead) {
-              assertFileToolNotAborted(signal);
               if (!textDetails) {
                 throw new Error("The read did not return a file text page.");
               }
-              sourceRead.returnedFileText = true;
-              return {
-                content: [{ type: "text", text: textDetails.content }],
-                details: textDetails,
+              sourceRead.page = {
+                content: textDetails.content,
+                continuation:
+                  textDetails.kind === "truncated" ? { ...textDetails.continuation } : undefined,
               };
+              content = [{ type: "text", text: textDetails.content }];
             }
             if (note && content[0]?.type === "text") {
               content = [

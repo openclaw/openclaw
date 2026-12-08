@@ -73,7 +73,6 @@ import {
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import type { ReadSuppliedFiles } from "./supplied-conversation-files.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
@@ -108,7 +107,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
   reviewTranscript?: NonNullable<OpenClawCodingToolsOptions["exec"]>["reviewTranscript"];
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
-  readSuppliedFiles?: ReadSuppliedFiles;
 }) {
   const { attempt } = params;
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
@@ -415,7 +413,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
-          knowledge_read_supplied_files: params.readSuppliedFiles,
           ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
             ? {
                 knowledge_conversation_history_after: (key: string) =>

@@ -591,20 +591,14 @@ export function leanToolResults(
       if (!terms.length) {
         return result;
       }
-      const lines: KeywordPage[] = [];
+      type Source = { path: string; attachment?: number };
+      const lines: KeywordPage<{ id: string; label: string; file: Source; line: number }>[] = [];
       const complete: unknown = await read(
-        (file: { path: string; attachment?: number }, text: string) => {
+        ({ path, attachment }: Source, text: string) => {
+          const file = attachment === undefined ? { path } : { path, attachment };
           for (const [i, body] of text.split(/\r?\n/u).entries()) {
             if (body.trim()) {
-              lines.push({
-                entry: {
-                  id: file.path,
-                  line: String(i + 1),
-                  label: "",
-                  handle: file.attachment?.toString(),
-                },
-                body,
-              });
+              lines.push({ entry: { id: path, label: "", file, line: i + 1 }, body });
             }
           }
         },
@@ -620,17 +614,9 @@ export function leanToolResults(
         pageChars: 300,
       });
       if (matches.length) {
-        result.fileMatches = matches.map(({ id: path, line, text, handle }) => {
-          const match: NonNullable<typeof result.fileMatches>[number] = {
-            path,
-            line: Number(line),
-            text,
-          };
-          if (handle !== undefined) {
-            match.attachment = Number(handle);
-          }
-          return match;
-        });
+        result.fileMatches = matches.map(({ file, line, text }) =>
+          Object.assign({ line, text }, file),
+        );
       }
       return result;
     }),

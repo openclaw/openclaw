@@ -294,8 +294,15 @@ async function runEmbeddedAttemptOwned(
     const preparedToolBase = await prepare("attempt.tool-base", () =>
       prepareEmbeddedAttemptToolBase({
         agentDir,
-        attempt: flush ? { ...params, ...flush } : params,
-        readSuppliedFiles: (...args) => readSuppliedFiles?.(...args),
+        attempt: {
+          ...params,
+          ...flush,
+          toolBindings: {
+            ...params.toolBindings,
+            knowledge_read_supplied_files: (...args: Parameters<ReadSuppliedFiles>) =>
+              readSuppliedFiles?.(...args),
+          },
+        },
         setup,
         markCoreToolStage: (name) => corePluginToolStages.mark(name),
         onYield: (message, acknowledgment, messageWaitRegistered, options) => {

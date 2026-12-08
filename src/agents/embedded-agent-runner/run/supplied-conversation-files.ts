@@ -1,6 +1,5 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { Check } from "typebox/value";
 import type { MediaFact } from "../../../media/media-facts.js";
 import type { AgentToolResultMiddlewareContext } from "../../../plugins/agent-tool-result-middleware-types.js";
 import { classifyAgentToolSource } from "../../../plugins/tool-metadata.js";
@@ -11,9 +10,12 @@ import { runWithToolExecutionValidation } from "../../agent-tools.execution-vali
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { createAgentToolResultMiddlewareRunner } from "../../harness/tool-result-middleware.js";
 import type { AgentSession } from "../../sessions/index.js";
-import { exactTextRead, type ExactTextFile } from "../../sessions/tools/read-page.js";
-import type { ReadToolDetails } from "../../sessions/tools/tool-contracts.js";
-import { readToolOutputSchema } from "../../sessions/tools/tool-schemas.js";
+import {
+  exactTextRead,
+  type ExactTextFile,
+  type ExactTextRead,
+} from "../../sessions/tools/read-page.js";
+import type { ReadToolContinuation } from "../../sessions/tools/tool-contracts.js";
 import { isToolResultError } from "../../tool-result-error.js";
 import type {
   ToolSearchCatalogRef,
@@ -46,10 +48,8 @@ export function suppliedConversationFiles(params: SourceFiles): Map<string, Supp
       !fact.unresolvedThisTurn &&
       (fact.contentType?.startsWith("text/") || /\.(?:md|txt)$/iu.test(fact.fileName ?? file))
     ) {
-      files.set(file, {
-        path: fact.fileName || path.basename(file),
-        attachment: uploads.length > 1 ? index + 1 : undefined,
-      });
+      const name = fact.fileName || path.basename(file);
+      files.set(file, uploads.length > 1 ? { path: name, attachment: index + 1 } : { path: name });
     }
   }
   const instructions = params.workspaceInstructions.find(
@@ -65,24 +65,21 @@ export function suppliedConversationFiles(params: SourceFiles): Map<string, Supp
   ] as const) {
     for (const line of text?.split(/\r?\n/u) ?? []) {
       const list =
-        /(?:^|[.!?]\s+)(?:(?:supplied|available) )?conversation files:\s*(.+)$/iu.exec(line) ||
-        (fromChat && /(?:^|[.!?]\s+)supplied files:\s*(.+)$/iu.exec(line)) ||
-        (/\bsupplied conversation files\b/iu.test(line) &&
-          /\bavailable files:\s*(.+)$/iu.exec(line));
-      const paths = list && list[1];
+        /(?:^|[.!?]\s+)(?:(?:supplied|available) )?conversation files:\s*(.+)$/iu.exec(line) ??
+        (fromChat ? /(?:^|[.!?]\s+)supplied files:\s*(.+)$/iu.exec(line) : null) ??
+        (/\bsupplied conversation files\b/iu.test(line)
+          ? /\bavailable files:\s*(.+)$/iu.exec(line)
+          : null);
+      const paths = list?.[1];
       if (!paths) {
         continue;
       }
       const entries = paths
         .trim()
         .replace(/\.$/u, "")
-        .matchAll(/\s*(?:`[^`]*`|"[^"]*"|'[^']*'|[^,\s`"'][^,]*)\s*(?:,|$)/guy);
-      for (const [field] of entries) {
-        const name = field
-          .replace(/,$/u, "")
-          .trim()
-          .replace(/^([`"'])(.*)\1$/u, "$2")
-          .replaceAll("\\", "/");
+        .matchAll(/\s*(?:`([^`]*)`|"([^"]*)"|'([^']*)'|([^,\s`"'][^,]*))\s*(?:,|$)/guy);
+      for (const [, code, doubleQuoted, singleQuoted, bare = ""] of entries) {
+        const name = (code ?? doubleQuoted ?? singleQuoted ?? bare.trim()).replaceAll("\\", "/");
         if (
           /\.(?:txt|md)$/iu.test(name) &&
           !path.win32.isAbsolute(name) &&
@@ -126,10 +123,7 @@ export function createSuppliedConversationFileReader(
       return undefined;
     }
     const tool =
-      direct ??
-      params.catalog?.current?.entries.find(
-        (e) => e.name === "read" && e.source === "openclaw" && e.sourceName === "core",
-      )?.tool;
+      direct ?? params.catalog?.current?.entries.find((e) => e.id === "openclaw:core:read")?.tool;
     if (!tool) {
       return undefined;
     }
@@ -139,24 +133,22 @@ export function createSuppliedConversationFileReader(
       file: ExactTextFile,
     ) => {
       const toolCallId = `${parentToolCallId}:read:${++sequence}`;
-      const scope = { toolCallId, returnedFileText: false, file };
-      const { path: requestedPath, offset, cursor } = args;
+      const scope: ExactTextRead = { toolCallId, file };
       let executedArgs: Record<string, unknown> | undefined;
-      const bindSelection = (finalInput: unknown) => {
-        const adjusted = asOptionalRecord(finalInput);
+      const validate = (finalInput: unknown) => {
+        const selected = asOptionalRecord(finalInput);
         if (
-          !adjusted ||
-          adjusted.path !== requestedPath ||
-          (adjusted.offset ?? 1) !== offset ||
-          (adjusted.cursor ?? 0) !== cursor
+          selected?.path !== args.path ||
+          (selected.offset ?? 1) !== args.offset ||
+          (selected.cursor ?? 0) !== args.cursor
         ) {
           throw new Error("The read no longer selects the supplied file and range.");
         }
-        executedArgs = { ...adjusted };
+        executedArgs = { ...selected };
       };
-      let page: Extract<ReadToolDetails, { kind: "text" | "truncated" }> | undefined;
+      let page: ExactTextRead["page"];
       const result = await exactTextRead.run(scope, () =>
-        runWithToolExecutionValidation(toolCallId, bindSelection, () =>
+        runWithToolExecutionValidation(toolCallId, validate, () =>
           execute({
             tool,
             toolId: "openclaw:core:read",
@@ -166,19 +158,13 @@ export function createSuppliedConversationFileReader(
             toolCallId,
             parentToolCallId,
             signal,
-            input: args,
+            input: { ...args },
             acceptResultBeforeProjection: async (raw) => {
-              const d = raw.details;
-              const source =
-                executedArgs &&
-                scope.returnedFileText &&
-                Check(readToolOutputSchema, d) &&
-                (d.kind === "text" || d.kind === "truncated")
-                  ? { ...d }
-                  : undefined;
               const shown = await middleware.applyToolResultMiddleware({
                 toolCallId,
                 toolName: "read",
+                result: raw,
+                isError: isToolResultError(raw),
                 args:
                   executedArgs ??
                   asOptionalRecord(
@@ -187,11 +173,11 @@ export function createSuppliedConversationFileReader(
                     ),
                   ) ??
                   {},
-                result: raw,
-                isError: isToolResultError(raw),
               });
+              const source = scope.page;
               if (
                 source &&
+                executedArgs &&
                 !isToolResultError(shown) &&
                 !("isError" in shown && shown.isError === true) &&
                 shown.content.some(
@@ -208,56 +194,48 @@ export function createSuppliedConversationFileReader(
       return isToolResultError(result) ? undefined : page;
     };
     let remaining = 256 * 1024;
-    let readsLeft = 64;
+    let reads = 0;
     let complete = true;
-    for (const [file, citation] of files) {
-      if (!remaining || !readsLeft) {
+    for (const [filePath, citation] of files) {
+      if (!remaining || reads === 64) {
         return false;
       }
-      const source: ExactTextFile = { maxBytes: 3 * remaining + 3 };
+      const file: ExactTextFile = { maxBytes: 3 * remaining + 3 };
       let text = "";
-      let partialLine = false;
-      let offset = 1;
-      let cursor = 0;
+      let next: ReadToolContinuation | undefined;
       try {
-        while (remaining > 0) {
+        do {
           signal?.throwIfAborted();
-          readsLeft--;
-          const page = await read({ path: file, offset, cursor }, source);
+          reads++;
+          const page = await read(
+            {
+              path: filePath,
+              offset: next?.offset ?? 1,
+              cursor: next?.kind === "cursor" ? next.cursor : 0,
+            },
+            file,
+          );
           if (!page) {
             complete = false;
             break;
           }
-          const content = (offset > 1 && cursor === 0 ? "\n" : "") + page.content;
-          const chunk = content.slice(0, remaining);
-          text += chunk;
-          remaining -= chunk.length;
-          partialLine =
-            chunk.length < content.length
-              ? !chunk.endsWith("\n") && content[chunk.length] !== "\n"
-              : page.kind === "truncated" && page.continuation.kind === "cursor";
-          if (!remaining || !readsLeft || page.kind === "text") {
-            complete &&= chunk.length === content.length && page.kind === "text";
-            break;
-          }
-          const next = page.continuation;
-          const nextCursor = next.kind === "cursor" ? next.cursor : 0;
-          if (next.offset < offset || (next.offset === offset && nextCursor <= cursor)) {
-            complete = false;
-            break;
-          }
-          offset = next.offset;
-          cursor = nextCursor;
-        }
+          text += (next?.kind === "line" ? "\n" : "") + page.content;
+          next = page.continuation;
+        } while (next && text.length < remaining && reads < 64);
       } catch {
         signal?.throwIfAborted();
         complete = false;
       }
-      if (partialLine) {
-        text = text.slice(0, text.lastIndexOf("\n") + 1);
-      }
-      if (text) {
-        visit(citation, text);
+      const prefix = text.slice(0, remaining);
+      const cutLine =
+        prefix.length < text.length
+          ? !prefix.endsWith("\n") && text[prefix.length] !== "\n"
+          : next?.kind === "cursor";
+      const lines = cutLine ? prefix.slice(0, prefix.lastIndexOf("\n") + 1) : prefix;
+      complete &&= !next && prefix.length === text.length;
+      remaining -= prefix.length;
+      if (lines) {
+        visit(citation, lines);
       }
     }
     return complete;

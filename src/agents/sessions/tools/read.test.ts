@@ -339,9 +339,8 @@ console.log("headless-read-ok");`,
     const { tool, tempDir } = await fileFixture("crew’s notes.txt", "\n\nMae: Nine inches.");
     await fs.writeFile(path.join(tempDir, "report.txt"), "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF");
     const search = (file: string) =>
-      exactTextRead.run(
-        { toolCallId: "read", returnedFileText: false, file: { maxBytes: 512 } },
-        () => executeRead(tool, { path: file, limit: 2 }),
+      exactTextRead.run({ toolCallId: "read", file: { maxBytes: 512 } }, () =>
+        executeRead(tool, { path: file, limit: 2 }),
       );
     expect(textContent(await search("crew’s notes.txt"))).toBe("\n");
     await expect(search("crew's notes.txt")).rejects.toThrow();

@@ -145,7 +145,7 @@ export function registerSandboxReadTests(
     const file = { maxBytes: Buffer.byteLength(contents) };
     const scan = (offset: number) => {
       const toolCallId = `scan-${offset}`;
-      return exactTextRead.run({ toolCallId, file, returnedFileText: false }, () =>
+      return exactTextRead.run({ toolCallId, file }, () =>
         tool.execute(toolCallId, { path: "SKILL.md", offset }),
       );
     };

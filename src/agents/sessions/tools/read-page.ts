@@ -14,10 +14,15 @@ export type ExactTextFile = {
   snapshot?: { operations: object; path: string; bytes: Buffer };
 };
 
+export type ExactTextRead = {
+  toolCallId: string;
+  file: ExactTextFile;
+  page?: { content: string; continuation?: ReadToolContinuation };
+};
+
 export const exactTextRead = resolveGlobalSingleton(
   Symbol.for("openclaw.exactTextRead"),
-  () =>
-    new AsyncLocalStorage<{ toolCallId: string; returnedFileText: boolean; file: ExactTextFile }>(),
+  () => new AsyncLocalStorage<ExactTextRead>(),
 );
 
 type BoundedReadTextPage = {

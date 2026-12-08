@@ -38,7 +38,8 @@ it("selects current text attachments and explicitly listed workspace transcripts
 
 it("visits complete source lines only for the supplied file selection", async () => {
   const workspace = path.resolve("workspace");
-  const bytes = Buffer.from("Gate 9\n" + "More meeting notes. ".repeat(15_000));
+  const completeLines = "Gate 9\n" + "Meeting notes.\n".repeat(2_000) + "Revised gate 12\n";
+  const bytes = Buffer.from(completeLines + "More meeting notes. ".repeat(15_000));
   const readFile = vi.fn(async () => bytes);
   const [definition] = toToolDefinitions([
     createReadTool(workspace, {
@@ -70,7 +71,7 @@ it("visits complete source lines only for the supplied file selection", async ()
   });
   const visit = vi.fn();
   expect(await read(visit, "original")).toBe(false);
-  expect(visit.mock.calls).toEqual([[{ path: "notes.txt" }, "Gate 9\n"]]);
+  expect(visit.mock.calls).toEqual([[{ path: "notes.txt" }, completeLines]]);
   changeSelection = true;
   visit.mockClear();
   expect(await read(visit, "changed")).toBe(false);
