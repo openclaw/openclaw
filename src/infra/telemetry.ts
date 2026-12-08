@@ -359,7 +359,6 @@ export async function checkTelemetryUpdate(
     endpoint,
     context.worker?.admission.coordinationKey ?? context.databasePath,
   ]);
-  // A caller must not join a request another lifecycle can abort.
   let flights = signal ? scopedInFlightUpdates.get(signal) : inFlightUpdates;
   if (!flights && signal) {
     flights = new Map();
