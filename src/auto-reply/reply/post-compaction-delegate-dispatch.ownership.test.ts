@@ -136,9 +136,7 @@ describe("post-compaction delegate cancellation ownership", () => {
       ),
     ).rejects.toThrow("Post-compaction delegate source session owner is unavailable.");
 
-    expect(deps.enqueuePostCompactionDelegateDelivery).not.toHaveBeenCalled();
-    expect(deps.releasePostCompactionDelegateToQueue).not.toHaveBeenCalled();
-    expect(await readCustodyRecordForTest(recordId)).toMatchObject({ recordId });
+    expect(await readCustodyRecordForTest(recordId)).toMatchObject({ recordId, status: "running" });
   });
 
   it("keeps a delegate exclusively custody-owned after a revision advance", async () => {

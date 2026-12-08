@@ -72,11 +72,11 @@ function historicalStore(
 }
 function migrate(
   database: ReturnType<typeof openNodeSqliteDatabase>,
-  path: string,
+  databasePath: string,
   env: NodeJS.ProcessEnv,
 ) {
   return withAgentDatabaseMaintenanceLease({ env }, async () =>
-    ensureOpenClawAgentDatabaseSchema(database, { agentId: "main", path, env }),
+    ensureOpenClawAgentDatabaseSchema(database, { agentId: "main", path: databasePath, env }),
   );
 }
 function expectHealthy(database: ReturnType<typeof openNodeSqliteDatabase>) {
