@@ -368,7 +368,7 @@ it("toasts an upload rejection once and preserves the ordinary replacement contr
   await waitForSolid(() => {
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
       severity: "error",
-      message: "Couldn’t save your background. Check your connection and try again.",
+      message: "There was a problem updating your background.",
       description: "Synthetic upload failure token=[redacted]",
       signal: expect.any(AbortSignal),
     });
@@ -564,7 +564,7 @@ it("toasts the personal profile requirement before sending a background mutation
   await waitForSolid(() => {
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
       severity: "error",
-      message: "Couldn’t save your background. Check your connection and try again.",
+      message: "There was a problem updating your background.",
       description:
         "Connect with a personal profile to add, replace, or remove a custom background image.",
       signal: expect.any(AbortSignal),
@@ -662,7 +662,7 @@ it("recovers thumbnail errors without waiting for a retired image and revokes th
   first.reject(new Error("Synthetic thumbnail failure"));
   await waitForSolid(() =>
     expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      "Couldn’t load your background image",
+      "Couldn’t load the background image preview",
     ),
   );
   element.querySelector<HTMLButtonElement>('[data-background-source="theme"]')!.click();
