@@ -144,6 +144,16 @@ keep the existing synchronous fallback.
     });
     ```
 
+    On an exec-completion continuation, `onAgentEvent` receives an optional,
+    read-only `execSourceRunId` on the `lifecycle` event whose `data.phase` is
+    `"start"`. It identifies the run that launched the command; `runId` still
+    identifies the new continuation. The host preserves this fact across Gateway
+    restarts when the command or queued result recorded it. Older records without
+    the fact leave it absent. Ordinary turns and still-running notices leave it
+    absent too. It is correlation only, not an authorization grant. The property
+    is non-enumerable and is not included in serialized or wire events; existing
+    listener visibility and session binding are unchanged.
+
     `onApprovalDecision` observes successful operator resolutions for active
     exec and plugin requests with an admitted run. A recorded decision can
     allow or deny an action. It does not prove execution. This subscription is

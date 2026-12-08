@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
@@ -60,13 +61,18 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
   expect(state.chatMessage).toBe("Draft to retain");
 });
 
-it.each(["original", "replacement"])(
+it.each(["original", "replacement", "unavailable"])(
   "checks a handed-off draft against the opening transcript: %s",
   async (sessionId) => {
     const { state } = createNativeShowEarlierPane(
-      vi.fn().mockResolvedValue({
-        sessionInfo: { key: "agent:main:current", kind: "direct", sessionId, updatedAt: 1 },
-        messages: [nativeHistoryMessage(1)],
+      vi.fn().mockImplementation(async () => {
+        if (sessionId === "unavailable") {
+          throw new GatewayRequestError({ code: "UNAVAILABLE", message: "History read failed" });
+        }
+        return {
+          sessionInfo: { key: "agent:main:current", kind: "direct", sessionId, updatedAt: 1 },
+          messages: [nativeHistoryMessage(1)],
+        };
       }),
     );
     const { state: dock } = createNativeShowEarlierPane(vi.fn(), 1);
@@ -84,7 +90,7 @@ it.each(["original", "replacement"])(
   },
 );
 
-it("restores the draft after a same-session refresh but not a transcript replacement", async () => {
+it("keeps drafts across refreshes, not transcript replacements", async () => {
   const earlier = nativeHistoryMessage(1);
   const incoming = nativeHistoryMessage(3);
   const page = (sessionId: string, messages: (typeof earlier)[]) => ({
@@ -95,6 +101,9 @@ it("restores the draft after a same-session refresh but not a transcript replace
     .fn()
     .mockResolvedValueOnce(page("original", [earlier]))
     .mockResolvedValueOnce(page("original", [earlier, incoming]))
+    .mockRejectedValueOnce(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "History read failed" }),
+    )
     .mockResolvedValueOnce(page("replacement", []));
   const { state } = createNativeShowEarlierPane(request);
   const refresh = () => loadChatHistory(state, { deferBranches: true });
@@ -109,6 +118,10 @@ it("restores the draft after a same-session refresh but not a transcript replace
   expect(state.chatMessage).toBe("Keep my unsent draft");
   press("ArrowUp");
   expect(state.chatMessage).toBe("message 3");
+  await refresh();
+  press("ArrowDown");
+  expect(state.chatMessage).toBe("Keep my unsent draft");
+  press("ArrowUp");
   await refresh();
   expect(press("ArrowDown")).toBe(false);
 });

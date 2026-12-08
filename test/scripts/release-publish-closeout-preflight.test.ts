@@ -158,8 +158,9 @@ it("reports pending main reconciliation without making it a publication prerequi
   expect(result).not.toContainEqual(expect.objectContaining({ status: "FAIL" }));
 });
 
-it("admits a public release and reconciles main with the pinned refreshed notes", () => {
-  const { dir, sha } = sourceFixture("## 2026.9.5\n\n- Stale notes.\n", "2026.9.5");
+it("admits the shipped notes and leaves publisher-note drift for main closeout", () => {
+  const shipped = "## 2026.9.5\n\n- Shipped notes.";
+  const { dir, sha } = sourceFixture(shipped + "\n", "2026.9.5");
   const git = fixtureGit(dir, "Test", "test@example.invalid");
   const provenance = formatContributionRecordProvenance({
     base: "v2026.9.4",
@@ -181,12 +182,12 @@ it("admits a public release and reconciles main with the pinned refreshed notes"
   const result = evaluate(
     { dir, sha, toolingSha },
     `await (async () => {
-      const runGh = (args) => {
+      const readRelease = (body) => (args) => {
         const endpoint = args[1];
         if (endpoint.includes('/releases/tags/')) return JSON.stringify({
           id: 7, tag_name: input.tag, draft: false, prerelease: false,
           html_url: "https://github.com/openclaw/openclaw/releases/tag/v2026.9.5", target_commitish: input.sourceSha,
-          body: ${JSON.stringify(body)}, assets: [{name: 'openclaw-2026.9.5-dependency-evidence.zip'}],
+          body, assets: [{name: 'openclaw-2026.9.5-dependency-evidence.zip'}],
         });
         if (endpoint.endsWith('git/ref/heads/main')) return JSON.stringify({object:{sha:input.toolingSha}});
         if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_ID')) return JSON.stringify({value:'fixture-drill'});
@@ -194,19 +195,20 @@ it("admits a public release and reconciles main with the pinned refreshed notes"
         throw new Error('Unexpected read ' + endpoint);
       };
       const toolingRoot = process.cwd();
+      const runGh = readRelease(${JSON.stringify(shipped)});
       return {
-        stale: await admit({runGh}),
-        refreshed: await admit({runGh, toolingRoot}),
+        shipped: await admit({runGh, toolingRoot}),
+        overwritten: await admit({runGh: readRelease(${JSON.stringify(body)}), toolingRoot}),
         closeout: inspectStableCloseoutPreflight({...closeoutInput, runGh, toolingRoot}),
       };
     })()`,
   );
-  expect(result.stale).toMatchObject({
+  expect(result.overwritten).toMatchObject({
     admitted: false,
     message: expect.stringContaining("noncanonical postpublish evidence"),
   });
-  expect(result.refreshed.admitted, result.refreshed.message).toBe(true);
-  expectGate(result.closeout, { id: "stable-closeout.main-source", status: "PASS" });
+  expect(result.shipped.admitted, result.shipped.message).toBe(true);
+  expectGate(result.closeout, { id: "stable-closeout.main-source", status: "WARN" });
 });
 
 it("validates frozen release notes before looking up the release page", () => {

@@ -426,6 +426,24 @@ describe("cron trigger evaluation", () => {
     expect(h.cron.getJob(job.id)?.state.triggerEvalCount).toBe(1);
   });
 
+  it("keeps an unchanged watcher armed when once is enabled", async () => {
+    const script = "return { fire: trigger.state === undefined, state: 1 }";
+    const h = await createHarness({
+      evaluateCronTrigger: async ({ state }) => evaluated(state === undefined, { state: 1 }),
+    });
+    const job = await h.cron.add(watcher({ trigger: { script } }));
+    await runWhenDue(h.cron, job.id);
+    expect(readHistory(h.storePath, job.id)).toHaveLength(1);
+
+    await h.cron.update(job.id, { trigger: { script, once: true } });
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      enabled: true,
+      state: { triggerState: 1 },
+    });
+    expect(readHistory(h.storePath, job.id)).toHaveLength(1);
+  });
+
   it("appends the fired trigger message to the main payload and history", async () => {
     const h = await createHarness({
       evaluateCronTrigger: async () =>

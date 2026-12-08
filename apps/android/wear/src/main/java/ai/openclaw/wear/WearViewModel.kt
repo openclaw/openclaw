@@ -1753,7 +1753,7 @@ internal class WearViewModel(
       if (!snapshot.connected) recoverRosterIfIdle(inbound.sourceNodeId)
       return
     }
-    if (event.sessionKey != selected.key) return
+    if (event.sessionKey != selected.key || (event.gatewayRoute != null && selected.gatewayRoute != null && event.gatewayRoute != selected.gatewayRoute)) return
     when (event.state) {
       "status" -> {
         val runId = event.runId

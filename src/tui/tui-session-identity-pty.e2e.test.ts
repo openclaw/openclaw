@@ -453,3 +453,27 @@ it("persists the selected session before returning from Ctrl+D exit with empty i
     expect(returned?.payload).toEqual({ rememberedSessionKey: "agent:main:mode-target" });
   });
 }, 65_000);
+
+it("honors a session picker choice after startup confirms the remembered chat", async ({
+  signal,
+}) => {
+  const stateDir = tempDirs.make("openclaw-tui-picker-startup-");
+  await seedRememberedSession(stateDir);
+  const fixture = await sessionFixture(stateDir, {}, { holdSessionDescription: true });
+  await withFixture(fixture, async () => {
+    await expectPendingPreview(fixture, signal);
+    await fixture.write("\u0010");
+    await fixture.containing("Filter:", "main", "Picker target");
+    await fixture.write("\x1b[B\x1b[A");
+    await fixture.releaseStartup();
+    await fixture.containing("Filter:", "local ready");
+    await fixture.write("\r");
+    const rows = await fixture.rows(
+      (frame) =>
+        !frame.some((row) => row.includes("Filter:")) &&
+        frame.some((row) => row.includes("local ready")),
+    );
+    await sendTo(fixture, signal, "picker startup choice proof", "main");
+    expect(rows.join("\n")).toContain("session main");
+  });
+}, 65_000);
