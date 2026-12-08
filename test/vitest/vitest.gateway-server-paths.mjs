@@ -588,6 +588,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/worker-turn-context-engine.test.ts",
   "src/gateway/worker-environments/worker-turn-detached-context.test.ts",
   "src/gateway/worker-environments/worker-turn-early-final.test.ts",
+  "src/gateway/worker-environments/worker-turn-finalization-reconnect.test.ts",
   "src/gateway/worker-environments/worker-turn-execution.test.ts",
   "src/gateway/worker-environments/worker-turn-execution.web-search-allowance.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-assembly.test.ts",
