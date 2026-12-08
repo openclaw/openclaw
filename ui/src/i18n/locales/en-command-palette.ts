@@ -35,7 +35,7 @@ const enCommandPalette = {
     archived: "Archived",
     filterLabel: "Filter search results",
     filters: { all: "All", sessions: "Sessions", messages: "Messages" },
-    searchFailed: "OpenClaw couldn’t finish the search.",
+    searchFailed: "OpenClaw couldn’t finish the search. Edit your search to try again.",
     searchOffline: "Session search is unavailable without a Gateway connection.",
     modelSearchFailed: "OpenClaw couldn’t load the model list. Edit your search to try again.",
     skillSearchFailed: "Couldn’t search skills. Change your search to try again.",
