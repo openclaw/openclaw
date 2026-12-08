@@ -239,6 +239,10 @@ prevents the next start. Without a verifier and requester reference, the Gateway
 saves the job paused and reports why. Open chat's session-only scope cannot create
 shared automations.
 
+OCC sets `gateway.auth.trustedProxy.delegation.automationVerifier.url` to the
+Agent revision's private HTTPS endpoint. Set `automationVerifier.caFile` to an
+absolute PEM bundle path when the endpoint uses a private CA.
+
 ## Organization co-author defaults
 
 Optionally import a commit-credit name/email pair from your existing identity-aware

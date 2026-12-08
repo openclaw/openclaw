@@ -180,6 +180,12 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Accept revision-scoped OCE browser identity and scope grants through the private trusted proxy. Delegated profiles do not use email aliases or device grants.",
   "gateway.auth.trustedProxy.delegation.credentialFile":
     "Absolute path to a private file containing the revision's 32-byte credential as 64 lowercase hexadecimal characters. File replacement or removal invalidates existing grants.",
+  "gateway.auth.trustedProxy.delegation.automationVerifier":
+    "Private OpenClaw Control Plane transport for checking the original delegated requester at each scheduled automation start.",
+  "gateway.auth.trustedProxy.delegation.automationVerifier.url":
+    "Private HTTPS endpoint scoped to this Agent revision. OpenClaw Enterprise populates this endpoint for the Gateway.",
+  "gateway.auth.trustedProxy.delegation.automationVerifier.caFile":
+    "Absolute path to a PEM CA bundle for the private verifier. Omit it to use the system trust store.",
   "gateway.auth.trustedProxy.cloudflareAccessJwt":
     "Opt-in check that each request's cf-access-jwt-assertion is signed by your Cloudflare Access team, is for this application, and has not expired. The user header must match the signed email claim. Without it, the Gateway trusts the identity headers from any trusted proxy source, including other local processes.",
   "gateway.auth.trustedProxy.cloudflareAccessJwt.issuer":

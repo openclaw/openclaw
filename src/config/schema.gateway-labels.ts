@@ -71,6 +71,10 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.auth.trustedProxy.cloudflareAccessOidc": "Cloudflare Access OIDC GitHub Identity",
   "gateway.auth.trustedProxy.delegation": "Enterprise Browser Delegation",
   "gateway.auth.trustedProxy.delegation.credentialFile": "Delegation Credential File",
+  "gateway.auth.trustedProxy.delegation.automationVerifier": "OCC Automation Verifier",
+  "gateway.auth.trustedProxy.delegation.automationVerifier.url": "OCC Automation Verifier URL",
+  "gateway.auth.trustedProxy.delegation.automationVerifier.caFile":
+    "OCC Automation Verifier CA File",
   "gateway.auth.trustedProxy.cloudflareAccessOidc.issuer": "Cloudflare Access Issuer",
   "gateway.auth.trustedProxy.cloudflareAccessOidc.providerId": "Cloudflare Access OIDC Provider ID",
   "gateway.auth.trustedProxy.cloudflareAccessOidc.githubAccountIdClaim": "GitHub Account ID Claim",

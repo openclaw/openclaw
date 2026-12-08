@@ -193,7 +193,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     if (
       patch.enabled === true &&
       savedDelegation &&
-      !hasDelegatedAutomationVerifier(savedDelegation.automationRequester)
+      !hasDelegatedAutomationVerifier(savedDelegation.automationRequester, cfg)
     ) {
       respondInvalidCronParams(
         respond,

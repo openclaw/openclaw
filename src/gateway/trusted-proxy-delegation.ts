@@ -57,6 +57,11 @@ function credentialOwner(path: string): CredentialOwner {
   return owner;
 }
 
+function captureCredentialCurrentness(owner: CredentialOwner): () => boolean {
+  const generation = owner.generation;
+  return () => owner.generation === generation && owner.value !== undefined;
+}
+
 export function disposeGatewayDelegationCredentials(): void {
   for (const owner of credentials.values()) {
     owner.generation += 1;
@@ -112,14 +117,13 @@ export function authorizeGatewayDelegation(
   if (!owner.value || !safeEqualSecret(owner.value, key)) {
     return undefined;
   }
-  const generation = owner.generation;
   const identity: DelegatedUserIdentity = { authority: delegatedProfileAuthority, subject: user };
   return Object.freeze({
     identity,
     scopes: Object.freeze([scope]),
     credentialFile: delegation.credentialFile,
     ...(automationRequester ? { automationRequester } : {}),
-    isCurrent: () => owner.generation === generation && owner.value !== undefined,
+    isCurrent: captureCredentialCurrentness(owner),
   });
 }
 
@@ -136,15 +140,15 @@ export function isGatewayDelegationCurrent(
   );
 }
 
-function configuredAutomationVerifier() {
-  const raw = process.env.OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_URL;
-  if (!raw) {
+function configuredAutomationVerifier(config: OpenClawConfig) {
+  const verifier = config.gateway?.auth?.trustedProxy?.delegation?.automationVerifier;
+  if (!verifier) {
     return undefined;
   }
   try {
-    const url = new URL(raw);
+    const url = new URL(verifier.url);
     if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash) {
-      return url;
+      return { url, caFile: verifier.caFile };
     }
   } catch {
     return undefined;
@@ -152,8 +156,11 @@ function configuredAutomationVerifier() {
   return undefined;
 }
 
-export function hasDelegatedAutomationVerifier(requester: string | undefined): boolean {
-  return Boolean(requester && configuredAutomationVerifier());
+export function hasDelegatedAutomationVerifier(
+  requester: string | undefined,
+  config: OpenClawConfig,
+): boolean {
+  return Boolean(requester && configuredAutomationVerifier(config));
 }
 
 /** A successful response proves current OCC Agent access, independently of the browser. */
@@ -161,11 +168,11 @@ export async function verifyDelegatedAutomationRequester(
   delegation: Pick<GatewayDelegation, "identity" | "scopes" | "automationRequester">,
   config: OpenClawConfig,
 ): Promise<"allowed" | "denied" | "unavailable"> {
-  const url = configuredAutomationVerifier();
+  const verifier = configuredAutomationVerifier(config);
   const auth = config.gateway?.auth;
   const file = auth?.trustedProxy?.delegation?.credentialFile;
   if (
-    !url ||
+    !verifier ||
     auth?.mode !== "trusted-proxy" ||
     !file ||
     !isAbsolute(file) ||
@@ -175,7 +182,7 @@ export async function verifyDelegatedAutomationRequester(
     return "denied";
   }
   const owner = credentialOwner(file);
-  const generation = owner.generation;
+  const isCurrent = captureCredentialCurrentness(owner);
   if (!owner.value) {
     return "denied";
   }
@@ -187,7 +194,7 @@ export async function verifyDelegatedAutomationRequester(
     subject: delegation.identity.subject,
   });
   try {
-    const caFile = process.env.OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_CA_FILE;
+    const { url, caFile } = verifier;
     const ca = caFile ? readFileSync(caFile) : undefined;
     const status = await new Promise<number | undefined>((resolve, reject) => {
       const req = request(
@@ -210,7 +217,7 @@ export async function verifyDelegatedAutomationRequester(
       req.once("error", reject);
       req.end(data);
     });
-    if (status === 204 && owner.generation === generation) {
+    if (status === 204 && isCurrent()) {
       return "allowed";
     }
     if (status === 401 || status === 403 || status === 404) {

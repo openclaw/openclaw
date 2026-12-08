@@ -217,7 +217,9 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     return;
   }
   const delegation = creatorOptions.operatorSource?.snapshot.authPolicy?.delegation;
-  if (delegation && !hasDelegatedAutomationVerifier(delegation.automationRequester)) {
+  const pauseForVerifier =
+    delegation && !hasDelegatedAutomationVerifier(delegation.automationRequester, cfg);
+  if (pauseForVerifier) {
     jobCreate.enabled = false;
     enabledExplicit = true;
   }
@@ -399,7 +401,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
             ? await resolveCronDeliveryPreview({ ...previewContext, job })
             : deliveryPreview,
       }),
-      ...(delegation && !hasDelegatedAutomationVerifier(delegation.automationRequester)
+      ...(pauseForVerifier
         ? {
             warning:
               "Automation saved paused. OpenClaw Enterprise must be able to verify the original requester's Agent access before this automation can run.",

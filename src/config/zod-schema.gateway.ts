@@ -368,6 +368,15 @@ export const GatewayConfigSchema = z
                 credentialFile: z
                   .string()
                   .refine(isAbsolute, "Expected an absolute credential file path"),
+                automationVerifier: z
+                  .strictObject({
+                    url: z.url({ protocol: /^https$/u }),
+                    caFile: z
+                      .string()
+                      .refine(isAbsolute, "Expected an absolute CA bundle path")
+                      .optional(),
+                  })
+                  .optional(),
               })
               .optional(),
             /** Optional organization commit credit, supplied only by the authenticated proxy. */
