@@ -205,8 +205,10 @@ The bundled `fal` video-generation provider defaults to
     - `fal/bytedance/seedance-2.0/image-to-video`
     - `fal/bytedance/seedance-2.0/reference-to-video`
 
-    MiniMax Live and HeyGen requests send only the prompt plus an optional
-    single reference image; other overrides are not forwarded. Seedance models
+    MiniMax Live requests send only the prompt plus an optional single
+    reference image, and HeyGen requests send only the prompt; other overrides
+    are not forwarded. HeyGen video-agent is text-to-video only, so requests
+    with a reference image are rejected before submission. Seedance models
     accept `aspectRatio`, `size`, `resolution`, durations of 4-15 seconds, and
     an audio toggle.
     Unsupported geometry and audio hints for MiniMax Live and HeyGen appear in

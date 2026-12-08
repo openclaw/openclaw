@@ -159,9 +159,18 @@ function isFalPromptOnlyVideoModel(model: string): boolean {
   return PROMPT_ONLY_VIDEO_MODELS.includes(normalizeLowercaseStringOrEmpty(model));
 }
 
+function isFalHeygenVideoModel(model: string): boolean {
+  return normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL;
+}
+
 function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
+  // fal's HeyGen video-agent input schema has no image field, so reference
+  // images must be rejected instead of being sent as an unknown image_url.
+  if (isFalHeygenVideoModel(model)) {
+    return { generate: PROMPT_ONLY_CONTROLS, imageToVideo: { enabled: false } };
+  }
   const unsupported = isFalPromptOnlyVideoModel(model)
     ? PROMPT_ONLY_CONTROLS
     : isFalSeedance2Model(model)
@@ -289,6 +298,11 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
     return;
   }
 
+  if (imageCount > 0 && isFalHeygenVideoModel(model)) {
+    throw new Error(
+      `fal ${HEYGEN_VIDEO_AGENT_MODEL} does not accept reference images. Remove the image, or choose an image-to-video model.`,
+    );
+  }
   if (videoCount > 0) {
     throw new Error("fal video generation does not support video reference inputs.");
   }
@@ -332,6 +346,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
   const promptOnlyCatalogEntry = {
     capabilities: { generate: { maxVideos: 1, ...PROMPT_ONLY_CONTROLS } },
   };
+  const heygenCatalogEntry = { ...promptOnlyCatalogEntry, modes: ["generate"] as const };
   return {
     id: "fal",
     label: "fal",
@@ -346,7 +361,10 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model),
     catalogByModel: Object.fromEntries(
-      PROMPT_ONLY_VIDEO_MODELS.map((model) => [model, promptOnlyCatalogEntry]),
+      PROMPT_ONLY_VIDEO_MODELS.map((model) => [
+        model,
+        isFalHeygenVideoModel(model) ? heygenCatalogEntry : promptOnlyCatalogEntry,
+      ]),
     ),
     capabilities: {
       generate: buildFalVideoModeCapabilities(SEEDANCE_2_VIDEO_MODELS),

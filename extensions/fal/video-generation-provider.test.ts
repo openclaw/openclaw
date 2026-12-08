@@ -55,8 +55,8 @@ function runtimeWithProvider(provider: ReturnType<typeof buildFalVideoGeneration
 
 describe("fal video generation provider", () => {
   it.each(["fal-ai/minimax/video-01-live", "fal-ai/heygen/v2/video-agent"])(
-    "lists only prompt controls for %s while preserving explicit image dispatch",
-    async (model) => {
+    "lists only prompt controls for %s",
+    (model) => {
       const provider = buildFalVideoGenerationProvider();
       expect(provider.catalogByModel?.[model]?.capabilities).toEqual({
         generate: {
@@ -67,21 +67,50 @@ describe("fal video generation provider", () => {
           supportsAudio: false,
         },
       });
+    },
+  );
 
-      mockCompletedFalVideoJob();
-      const image = "https://example.com/frame.png";
-      await generateRuntimeVideo(
+  it("preserves explicit image dispatch for MiniMax Live", async () => {
+    const model = "fal-ai/minimax/video-01-live";
+    mockCompletedFalVideoJob();
+    const image = "https://example.com/frame.png";
+    await generateRuntimeVideo(
+      {
+        cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
+        prompt: "Animate this",
+        inputImages: [{ url: image }],
+      },
+      runtimeWithProvider(buildFalVideoGenerationProvider()),
+    );
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+    expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
+  });
+
+  it("lists HeyGen as text-to-video only and rejects reference images before submission", async () => {
+    const model = "fal-ai/heygen/v2/video-agent";
+    const provider = buildFalVideoGenerationProvider();
+    expect(provider.catalogByModel?.[model]?.modes).toEqual(["generate"]);
+    expect(
+      await provider.resolveModelCapabilities?.({ provider: "fal", model, cfg: {} }),
+    ).toMatchObject({ imageToVideo: { enabled: false } });
+
+    mockFalProviderRuntime();
+    await expect(
+      generateRuntimeVideo(
         {
           cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
           prompt: "Animate this",
-          inputImages: [{ url: image }],
+          inputImages: [{ url: "https://example.com/frame.png" }],
         },
         runtimeWithProvider(provider),
-      );
-      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
-      expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
-    },
-  );
+      ),
+    ).rejects.toThrow(`fal/${model} does not support image-to-video generation`);
+    await expectRejected(
+      { model, inputImages: [{ url: "https://example.com/frame.png" }] },
+      `fal ${model} does not accept reference images. Remove the image, or choose an image-to-video model.`,
+    );
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
 
   it("rejects a duration that rounds to zero before submission", async () => {
     mockFalProviderRuntime();
