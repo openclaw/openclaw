@@ -9,6 +9,7 @@ import type {
   BootstrapTruncationCause,
 } from "./bootstrap-budget.types.js";
 import {
+  getBootstrapContentForPrompt,
   resolveBootstrapMaxChars,
   resolveBootstrapTotalMaxChars,
   USER_BOOTSTRAP_MAX_CHARS,
@@ -151,7 +152,7 @@ export function buildBootstrapInjectionStats(params: {
     const name =
       normalizeOptionalString(file.name) ??
       (normalizedPath ? path.posix.basename(normalizedPath) : "bootstrap");
-    const rawChars = file.missing ? 0 : (file.content ?? "").trimEnd().length;
+    const rawChars = file.missing ? 0 : getBootstrapContentForPrompt(file).trimEnd().length;
     const injected = pathValue ? injectedByPath.get(pathValue) : undefined;
     const injectedChars = injected?.length ?? 0;
     const truncated = !file.missing && injectedChars < rawChars;

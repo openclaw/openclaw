@@ -7,6 +7,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sliceUtf16Safe, truncateUtf16Safe } from "../../utils.js";
 import { resolveAgentConfig } from "../agent-scope.js";
+import { projectIdentityMarkdownForPrompt } from "../identity-file.js";
+import { DEFAULT_IDENTITY_FILENAME } from "../workspace-bootstrap-policy.js";
 import type { WorkspaceBootstrapFile } from "../workspace.js";
 import { DEFAULT_BOOTSTRAP_MAX_CHARS } from "./bootstrap-limits.js";
 import type { EmbeddedContextFile } from "./context-file.js";
@@ -296,6 +298,14 @@ function clampToBudget(content: string, budget: number): string {
     : `${truncateUtf16Safe(content, budget - 1)}…`;
 }
 
+/** Text eligible for prompt budgets; source files and avatar readers retain raw bytes. */
+export function getBootstrapContentForPrompt(file: { name: string; content?: string }): string {
+  const content = file.content ?? "";
+  return file.name === DEFAULT_IDENTITY_FILENAME
+    ? projectIdentityMarkdownForPrompt(content)
+    : content;
+}
+
 export function buildBootstrapContextFiles(
   files: (Omit<WorkspaceBootstrapFile, "name"> & { name: string })[],
   opts?: {
@@ -355,7 +365,7 @@ export function buildBootstrapContextFiles(
       opts?.warn?.("Personal USER.md exceeds the bootstrap budget; using shared defaults.");
       continue;
     }
-    const content = file.content ?? "";
+    const content = getBootstrapContentForPrompt(file);
     const contentHash = content.length > fileMaxChars ? sha256Hex(content) : undefined;
     const cacheKey = contentHash && JSON.stringify([file.name, contentHash, fileMaxChars]);
     const cached = cacheKey ? trimmedBootstrapCache.get(cacheKey) : undefined;

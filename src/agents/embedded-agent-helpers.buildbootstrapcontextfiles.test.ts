@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { buildBootstrapInjectionStats } from "./bootstrap-budget.js";
 import {
   buildBootstrapContextFiles,
   resolveBootstrapMaxChars,
@@ -38,6 +39,35 @@ function renderMiddle(lines: string[], maxChars: number) {
 }
 
 describe("buildBootstrapContextFiles", () => {
+  it.each(["- Avatar:", "- **Avatar:**", "- `Avatar`:"])(
+    "omits inline identity avatars before budgeting (%s), without changing raw files",
+    (label) => {
+      const avatar = `data:image/webp;base64,${"A".repeat(4536)}`;
+      const content = `- Name: Example\n${label} ${avatar}\n- Vibe: Helpful\n`;
+      const identity = makeFile({ name: "IDENTITY.md", path: "/tmp/IDENTITY.md", content });
+      const other = makeFile({
+        name: "SOUL.md",
+        path: "/tmp/SOUL.md",
+        content: "- Avatar: data:image/png;base64,AAAA\nKeep human instructions.",
+      });
+      const result = buildBootstrapContextFiles([identity, other], {
+        maxChars: 200,
+        totalMaxChars: 200,
+      });
+      expect(result.map((file) => file.content)).toEqual([
+        "- Name: Example\n- Avatar: [inline image omitted]\n- Vibe: Helpful",
+        other.content,
+      ]);
+      expect(
+        buildBootstrapInjectionStats({
+          bootstrapFiles: [identity, other],
+          injectedFiles: result,
+        }).some((file) => file.truncated),
+      ).toBe(false);
+      expect(identity.content).toBe(content);
+    },
+  );
+
   it("serves the seeded AGENTS.md whole, without truncation, within 1500 chars", () => {
     const template = fs.readFileSync(
       new URL("../../docs/reference/templates/AGENTS.md", import.meta.url),
