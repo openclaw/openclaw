@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import {
   asFiniteNumber,
   asNullableRecord,
@@ -159,14 +160,18 @@ export function renderWikiMarkdown(params: {
 }
 
 function extractTitleFromMarkdown(body: string): string | undefined {
-  // Masking keeps offsets: "# comment" lines in code cannot match, and the title is
-  // read from the unmasked line so inline code in a real heading survives.
-  for (const heading of maskMarkdownCode(body).matchAll(/^#[ \t].*$/gm)) {
-    const title = normalizeOptionalString(
-      body.slice(heading.index + 1, heading.index + heading[0].length),
-    );
-    if (title) {
-      return title;
+  for (const node of fromMarkdown(body).children) {
+    if (node.type !== "heading" || node.depth !== 1) {
+      continue;
+    }
+    // Slice the original inline content so code spans and other markup keep their spelling.
+    const start = node.children[0]?.position?.start.offset;
+    const end = node.children.at(-1)?.position?.end.offset;
+    if (start !== undefined && end !== undefined) {
+      const title = normalizeOptionalString(body.slice(start, end).replace(/\r\n?|\n/g, " "));
+      if (title) {
+        return title;
+      }
     }
   }
   return undefined;

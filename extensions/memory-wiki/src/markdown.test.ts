@@ -105,6 +105,16 @@ describe("renderWikiMarkdown", () => {
 });
 
 describe("toWikiPageSummary", () => {
+  it.each([
+    ["Release `Guide`\n=============\n", "Release `Guide`"],
+    ["First line\r\nsecond line\r\n===\r\n", "First line second line"],
+    ["Subtitle\n--------\n\n  # Real title ##\n", "Real title"],
+    ["Subtitle\n--------\n", "test"],
+    ["---\ntitle: Explicit\n---\nBody title\n==========\n", "Explicit"],
+  ])("uses the first level-one Markdown heading as the fallback title for %j", (raw, title) => {
+    expect(scanWikiSummary(raw).title).toBe(title);
+  });
+
   it("reports and excludes sequence frontmatter roots from page scans", () => {
     const raw = "---\n- pageType: synthesis\n---\n\n# Invalid Root";
     const relativePath = "syntheses/invalid-root.md";
