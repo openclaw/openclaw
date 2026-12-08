@@ -34,7 +34,9 @@ function ownExit(owner: Parameters<typeof registerSignalExitOwner>[0]) {
   return release;
 }
 
-it("retains an exclusive process exit owner until its exact release", async () => {
+it("retains an exclusive process exit owner without native disposal", async () => {
+  vi.stubGlobal("DisposableStack", undefined);
+  onTestFinished(() => vi.unstubAllGlobals());
   const exit = exitProbe();
   const owner = vi.fn();
   const other = vi.fn();
@@ -133,6 +135,7 @@ it.skipIf(process.platform === "win32").each([
     createNodeEvalArgs(
       `import { once } from 'node:events';
          import { installCliSignalExitHandlers, installCliDoctorSignalExitHandlers, registerSignalExitBarrier, startSignalObserver } from ${JSON.stringify(new URL("./signal-exit-barrier.ts", import.meta.url).href)};
+         delete globalThis.DisposableStack;
          const releaseSignals = installCliSignalExitHandlers();
          if (${JSON.stringify(kind)} === 'fallback') { installCliSignalExitHandlers(); releaseSignals(); releaseSignals(); }
          const backstop = setTimeout(() => process.exit(99), 5000);
