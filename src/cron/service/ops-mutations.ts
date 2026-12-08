@@ -321,6 +321,17 @@ async function updateLoadedJob(params: {
   if (!nextJob || !previousJob) {
     throw new Error(`unknown cron job id: ${id}`);
   }
+  if (
+    patch.failureAlert &&
+    previousJob.failureAlert &&
+    previousJob.failureAlert.accountId &&
+    nextJob.failureAlert
+  ) {
+    mutation.patch = {
+      ...patch,
+      failureAlert: { ...patch.failureAlert, accountId: nextJob.failureAlert.accountId ?? null },
+    };
+  }
   const captured = consumeRuntimeAuthorityMutationOptions(opts);
   Object.assign(mutation.options, captured);
   if (!previousJob.pluginCommand) {

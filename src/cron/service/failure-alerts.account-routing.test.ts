@@ -9,6 +9,7 @@ import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { applyJobPatch } from "./jobs.js";
+import { readJob, withCronGatewayState } from "./ops.gateway.test-support.js";
 import type { DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -118,11 +119,21 @@ it.each([
     "tg-ops",
   ],
   [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
-  [{ to: "tg:42" }, { channel: "slack", to: "C123" }, undefined],
 ] as const)("scopes the alert account when editing %j with %j", (route, patch, accountId) => {
   const job = makeCronJob({ failureAlert: { ...route, accountId: "tg-ops" } });
   applyJobPatch(job, { failureAlert: patch });
-  expect(job.failureAlert && job.failureAlert.accountId).toBe(accountId);
+  expect(job.failureAlert).toEqual({ ...route, ...patch, accountId });
+});
+
+it("persists a channel switch from a prefixed recipient", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const job = await fixture.cron.add(
+      makeCronJob({ failureAlert: { to: "tg:42", accountId: "tg-ops" } }),
+    );
+    const route = { channel: "slack", to: "C123" };
+    await fixture.cron.update(job.id, { failureAlert: route });
+    expect((await readJob(fixture, job.id))?.failureAlert).toEqual(route);
+  });
 });
 
 it("does not inherit the primary account for another channel", () => {
