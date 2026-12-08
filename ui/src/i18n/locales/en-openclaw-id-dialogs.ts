@@ -22,6 +22,8 @@ const enOpenClawIdDialogs = {
     approvalMemberDeny: "Deny request",
     approvalMemberCompare:
       "Approve only if {member} reads you the code over a channel you trust. If you were not expecting this, deny.",
+    approvalDenyUnconfirmed:
+      "Could not confirm that the request was denied. Check its status before trying again.",
     approvalMemberUncertain:
       "Could not confirm the approval. In Access, check {member}’s device list. If this browser has access, use Remove before starting a new request.",
     approvalMemberDevices: "Member devices in Access",
