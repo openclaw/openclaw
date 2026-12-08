@@ -45,6 +45,7 @@ export type CronLaunchContext = {
   generation: number;
   batch: { notified: boolean };
   started?: boolean;
+  cancelledBySessionStop?: Promise<boolean>;
   preparation?: { agentId: string; controller: AbortController };
   eventTransferred?: boolean;
   removeCancellation?: () => void;
@@ -137,7 +138,7 @@ export async function launchCronRun(
   entry: CronQueuedRun,
   pending: CronLaunchContext,
   charge: ReturnType<typeof createCronExtraRunCharge>,
-  cancel: (reason: string) => Promise<void>,
+  cancel: (reason: string) => Promise<unknown>,
 ) {
   const { options } = pending;
   const continuationSession = resolveCronContinuationSessionKey(entry.job);
@@ -150,6 +151,10 @@ export async function launchCronRun(
     });
   }
   await ensureLoaded(state);
+  if (pending.cancelledBySessionStop) {
+    await pending.cancelledBySessionStop;
+    return;
+  }
   pending.context.admission.assertCurrent();
   // Request authority ends at enqueue; occurrences restore the job's scheduled authority.
   // On-exit watchers still own their source until execution consumes the exit.
@@ -256,8 +261,12 @@ export async function launchCronRun(
     action: "started",
     runAtMs: entry.runReceipt.startedAtMs,
   });
-  if (state.stopped || pending.generation !== state.lifecycleGeneration) {
-    await cancel("cron service stopped before execution");
+  if (
+    pending.cancelledBySessionStop ||
+    state.stopped ||
+    pending.generation !== state.lifecycleGeneration
+  ) {
+    await (pending.cancelledBySessionStop ?? cancel("cron service stopped before execution"));
     if (manual) {
       clearManualCronJobActive(state, entry.job.id, activeJobMarker);
     } else {

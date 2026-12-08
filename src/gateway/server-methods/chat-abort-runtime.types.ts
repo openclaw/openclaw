@@ -40,6 +40,7 @@ export type ChatSessionAbortParams = {
   cascadeDescendants?: true;
   /** Key-only sessions.abort without clearQueued: Stop ends the turn and waiting inputs run next. */
   keepQueued?: true;
+  clearQueuedCronOccurrences?: true;
   /** Current session lifecycle owner; reporting only, never descendant selection. */
   yieldedRequesterRunId?: string;
   /** Exact lifecycle owners may include hidden and side runs for this one session. */
@@ -66,6 +67,7 @@ export type ChatAbortLifecycle = {
   ) => void;
   cascadeDescendants?: true;
   keepQueued?: true;
+  clearQueuedCronOccurrences?: true;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
 };

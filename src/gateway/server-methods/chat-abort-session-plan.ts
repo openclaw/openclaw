@@ -281,6 +281,7 @@ export function prepareChatSessionAbort(
     ]),
   ];
 
+  let cronCancellation: Promise<boolean> | undefined;
   let workerCancellationPersistence: Promise<string[]> | undefined;
   let stopExecution: SessionStopExecution | undefined;
   // Reentrant cancellation can revoke the next effect. Keep committed outcomes
@@ -404,6 +405,26 @@ export function prepareChatSessionAbort(
         runIds: selectedRunIds,
       });
     }
+    if (
+      params.clearQueuedCronOccurrences &&
+      canRunLifecycleCleanup &&
+      session?.entry &&
+      (params.requiredSessionId === undefined ||
+        session.entry.sessionId === params.requiredSessionId) &&
+      canRequesterAbortChatRun({}, requester)
+    ) {
+      cronCancellation = params.context.cron.cancelQueuedSessionRuns?.({
+        agentId: session.agentId,
+        sessionKey: session.canonicalKey,
+      });
+      if (cronCancellation) {
+        cronCancellation = cronCancellation.then((cancelled) => {
+          result.aborted ||= cancelled;
+          return cancelled;
+        });
+        void cronCancellation.catch(() => undefined);
+      }
+    }
     const stopRequest = {
       capture: stopCapture,
       assertCurrent: params.assertCurrent,
@@ -465,7 +486,7 @@ export function prepareChatSessionAbort(
         stopFailure = error;
       }
       const abortedRunIds = new Set(result.runIds);
-      const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
+      const [worker, terminal, exec, cron] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
           Promise.all([
@@ -475,6 +496,7 @@ export function prepareChatSessionAbort(
               .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
           ]),
           commands.settle(),
+          cronCancellation,
         ]),
       );
 
@@ -482,7 +504,7 @@ export function prepareChatSessionAbort(
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
       }
-      for (const settled of [worker, terminal, exec]) {
+      for (const settled of [worker, terminal, exec, cron]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
         }

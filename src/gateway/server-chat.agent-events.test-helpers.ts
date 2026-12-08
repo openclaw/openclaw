@@ -202,6 +202,7 @@ export function createDirectChatContext(
       throw new Error("prepared chat metadata is unavailable in direct handler tests");
     }),
     dedupe: new Map(),
+    cron: { cancelQueuedSessionRuns: () => undefined },
     ...overrides,
   } as unknown as GatewayRequestContext;
 }

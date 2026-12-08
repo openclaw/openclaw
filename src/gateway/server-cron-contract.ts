@@ -10,6 +10,11 @@ import type { CronExitWatchers } from "./cron-exit-watchers.js";
 export type GatewayCronServiceContract = CronServiceContract & {
   /** Borrow the current resident jobs without loading storage. */
   getLoadedJobs(): readonly CronStoredJob[] | undefined;
+  /** Consume unstarted timed occurrences for the exact conversation without loading cron. */
+  cancelQueuedSessionRuns?(target: {
+    agentId: string;
+    sessionKey: string;
+  }): Promise<boolean> | undefined;
   /** Whether this Gateway would save and run `script` as the job's payload. */
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean;
   /** Selected opaque partition after a list/job read prepares the serving cron owner. */

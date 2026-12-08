@@ -560,6 +560,9 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
         // Stop keeps waiting inputs; they run next. Only clearQueued cancels them.
         ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
+        ...(!requestedRunId && p.clearQueued === true
+          ? { clearQueuedCronOccurrences: true as const }
+          : {}),
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
         onDescendantsCancelled: (result) => {

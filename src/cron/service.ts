@@ -14,6 +14,8 @@ import * as readOps from "./service/ops-read.js";
 import * as runOps from "./service/ops-run.js";
 import * as streamOps from "./service/ops-stream.js";
 import type { OnExitRunOptions } from "./service/run-options.js";
+import { cancelQueuedCronSessionRuns } from "./service/run-queue.js";
+import { refreshCronScheduler } from "./service/scheduler-actor.js";
 import {
   type CronAddOptions,
   type CronRemoveOptions,
@@ -230,6 +232,14 @@ export class CronService implements CronServiceContract {
   /** In-memory job snapshot; undefined until the store is loaded. */
   getLoadedJobs(): readonly CronStoredJob[] | undefined {
     return this.state.store?.jobs;
+  }
+
+  cancelQueuedSessionRuns(target: { agentId: string; sessionKey: string }) {
+    const cancellation = cancelQueuedCronSessionRuns(this.state, target);
+    if (cancellation) {
+      refreshCronScheduler(this.state);
+    }
+    return cancellation;
   }
 
   async readJob(id: string): Promise<CronStoredJob | undefined> {

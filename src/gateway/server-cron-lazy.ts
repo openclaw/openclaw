@@ -203,6 +203,9 @@ export function createLazyGatewayCronState(
     getLoadedJobs() {
       return loaded?.cron.getLoadedJobs();
     },
+    cancelQueuedSessionRuns(target) {
+      return runWithInstallation(() => loaded?.cron.cancelQueuedSessionRuns?.(target));
+    },
     readJob: bindCron((state) => state.cron.readJob.bind(state.cron)),
     async readScratch(id, options) {
       options?.assertCurrent?.();

@@ -15,6 +15,7 @@ import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-work
 import { CronEventClaimInvalidatedError } from "../event-source.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { currentPluginCommandHostProcessId } from "../plugin-command-schedule.js";
+import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { getCronJobsStoreRevision } from "../store.js";
 import type {
   CronQueuedRun,
@@ -291,9 +292,9 @@ async function cancelCronRunRequests(
   state: CronServiceState,
   receiptIds: string[],
   reason: string,
-) {
+): Promise<boolean> {
   if (receiptIds.length === 0) {
-    return;
+    return false;
   }
   const context =
     launchState(state).contexts.get(receiptIds[0]!)?.context ?? captureOpenClawStateWorkerContext();
@@ -317,6 +318,49 @@ async function cancelCronRunRequests(
   for (const skipped of result.skipped) {
     publishSkipped(state, skipped);
   }
+  return result.skipped.length > 0;
+}
+
+/** Consume timed occurrences this conversation has not started, not the job itself. */
+export function cancelQueuedCronSessionRuns(
+  state: CronServiceState,
+  target: { agentId: string; sessionKey: string },
+): Promise<boolean> | undefined {
+  const pending = [...launchState(state).contexts.values()].filter((run) => {
+    if (
+      run.started ||
+      run.cancelledBySessionStop ||
+      run.receipt.agentId !== target.agentId ||
+      !parseCronScheduledRunId(run.receipt.receiptId)
+    ) {
+      return false;
+    }
+    const sessionKey = resolveCronContinuationSessionKey(run.job);
+    if (!sessionKey) {
+      return false;
+    }
+    const resolved = state.deps.resolveSessionEventTarget?.({
+      agentId: target.agentId,
+      sessionKey,
+    });
+    return resolved?.agentId === target.agentId && resolved.sessionKey === target.sessionKey;
+  });
+  if (pending.length === 0) {
+    return;
+  }
+  const cancelled = locked(state, () =>
+    cancelCronRunRequests(
+      state,
+      pending.map(({ receipt }) => receipt.receiptId),
+      "cron: queued occurrence cleared by session stop",
+    ),
+  );
+  // A committed activation may already be waiting on the same conversation.
+  // Mark it before Stop releases the conversation and the launch can proceed.
+  for (const run of pending) {
+    run.cancelledBySessionStop = cancelled;
+  }
+  return cancelled;
 }
 
 export function getCronRunQueueRequests(
@@ -561,6 +605,7 @@ export async function launchCronRunQueueResult(
       .catch(async (error: unknown) => {
         if (
           launchState(state).contexts.get(entry.runReceipt.receiptId) !== launch ||
+          launch.cancelledBySessionStop ||
           (preparation && launch.preparation !== preparation)
         ) {
           return;
