@@ -130,68 +130,6 @@ async function open(route: string) {
 }
 
 suite.define(() => {
-  it("shows a rejected key's cause on the failed reply and links to Models", async () => {
-    await suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        await page.goto(await open("chat"));
-        await waitForControlUiGatewayReady(page);
-        await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
-        await page.getByRole("button", { name: "Send message", exact: true }).click();
-        const failure = page.locator(".chat-run-failure").first();
-        await failure.waitFor({ timeout: 60_000 });
-        expect(upstreamRequests).toBeGreaterThan(0);
-        const shot = process.env.OPENCLAW_E2E_SHOT;
-        if (shot) {
-          await page.screenshot({ path: shot });
-        }
-        // The cause is on the line itself, without opening the details.
-        expect(await failure.locator(".chat-run-failure__title").textContent()).toBe(
-          "fixture didn’t accept the saved credentials",
-        );
-        // Reloading reads the same cause back from the stored transcript.
-        await page.reload();
-        await waitForControlUiGatewayReady(page);
-        const stored = page.locator(".chat-run-failure").first();
-        await stored.waitFor({ timeout: 30_000 });
-        expect(await stored.locator(".chat-run-failure__title").textContent()).toBe(
-          "fixture didn’t accept the saved credentials",
-        );
-        await stored.getByRole("button", { name: "Open Models", exact: true }).click();
-        await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
-        expect(new URL(page.url()).searchParams.get("provider")).toBe("fixture");
-      },
-    );
-  });
-
-  it("shows a configured provider name in Models, the model picker and the failed reply", async () => {
-    await suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        await page.goto(await open("settings/model-providers"));
-        await waitForControlUiGatewayReady(page);
-        const row = page.locator('li.provider-row[data-provider-id="rtx-pro-workstation"]');
-        await expect
-          .poll(() => row.locator(".provider-row__name").textContent())
-          .toBe("Workstation");
-
-        await page.goto(await open("chat"));
-        await waitForControlUiGatewayReady(page);
-        await openChatModelPicker(page);
-        const toggle = page.locator('[data-chat-model-provider-toggle="rtx-pro-workstation"]');
-        expect(await toggle.getAttribute("aria-label")).toBe("Workstation");
-        await selectChatModelOption(page, "rtx-pro-workstation/current");
-        await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
-        await page.getByRole("button", { name: "Send message", exact: true }).click();
-        // The newest failure is this send's; an earlier case may have left one above it.
-        const failure = page.locator(".chat-run-failure__title").last();
-        await expect
-          .poll(() => failure.textContent(), { timeout: 60_000 })
-          .toBe("Workstation didn’t accept the saved credentials");
-      },
-    );
-  });
-
   it("keeps the blank tool call explanation in the saved chat", async () => {
     blankToolStream = true;
     try {
@@ -238,5 +176,69 @@ suite.define(() => {
     } finally {
       blankToolStream = false;
     }
+  });
+
+  it("shows a rejected key's cause on the failed reply and links to Models", async () => {
+    await suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await page.goto(await open("chat"));
+        await waitForControlUiGatewayReady(page);
+        await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
+        const failures = page.locator(".chat-run-failure");
+        const priorFailures = await failures.count();
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        await expect.poll(() => failures.count(), { timeout: 60_000 }).toBe(priorFailures + 1);
+        const failure = failures.last();
+        expect(upstreamRequests).toBeGreaterThan(0);
+        const shot = process.env.OPENCLAW_E2E_SHOT;
+        if (shot) {
+          await page.screenshot({ path: shot });
+        }
+        // The cause is on the line itself, without opening the details.
+        expect(await failure.locator(".chat-run-failure__title").textContent()).toBe(
+          "fixture didn’t accept the saved credentials",
+        );
+        // Reloading reads the same cause back from the stored transcript.
+        await page.reload();
+        await waitForControlUiGatewayReady(page);
+        const stored = failures.last();
+        await stored.waitFor({ timeout: 30_000 });
+        expect(await stored.locator(".chat-run-failure__title").textContent()).toBe(
+          "fixture didn’t accept the saved credentials",
+        );
+        await stored.getByRole("button", { name: "Open Models", exact: true }).click();
+        await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
+        expect(new URL(page.url()).searchParams.get("provider")).toBe("fixture");
+      },
+    );
+  });
+
+  it("shows a configured provider name in Models, the model picker and the failed reply", async () => {
+    await suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await page.goto(await open("settings/model-providers"));
+        await waitForControlUiGatewayReady(page);
+        const row = page.locator('li.provider-row[data-provider-id="rtx-pro-workstation"]');
+        await expect
+          .poll(() => row.locator(".provider-row__name").textContent())
+          .toBe("Workstation");
+
+        await page.goto(await open("chat"));
+        await waitForControlUiGatewayReady(page);
+        await openChatModelPicker(page);
+        const toggle = page.locator('[data-chat-model-provider-toggle="rtx-pro-workstation"]');
+        expect(await toggle.getAttribute("aria-label")).toBe("Workstation");
+        await selectChatModelOption(page, "rtx-pro-workstation/current");
+        await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        // The newest failure is this send's; an earlier case may have left one above it.
+        const failure = page.locator(".chat-run-failure__title").last();
+        await expect
+          .poll(() => failure.textContent(), { timeout: 60_000 })
+          .toBe("Workstation didn’t accept the saved credentials");
+      },
+    );
   });
 });
