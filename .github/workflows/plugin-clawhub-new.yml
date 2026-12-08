@@ -148,6 +148,14 @@ jobs:
             fi
           fi
 
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          node-version: ${{ env.NODE_VERSION }}
+          install-bun: "false"
+          install-deps: "false"
+
       - name: Resolve checked-out ref
         id: ref
         env:
@@ -222,13 +230,6 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .release-tooling
           fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "false"
 
       - name: Install trusted plugin tooling dependencies
         working-directory: .release-tooling
@@ -495,26 +496,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.resolve_bootstrap_plan.outputs.ref_revision }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
-
-      - name: Verify target revision
-        env:
-          PRETAG_VALIDATION: ${{ inputs.pretag_validation }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          TARGET_SHA: ${{ needs.resolve_bootstrap_plan.outputs.ref_revision }}
-        run: |
-          set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "${TARGET_SHA}" ]]
-          if [[ "${PRETAG_VALIDATION}" != "true" ]]; then
-            git fetch --force --depth=1 --no-tags origin \
-              "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-            tag_sha="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
-            [[ "${tag_sha}" == "${TARGET_SHA}" ]] || {
-              echo "Plugin ClawHub bootstrap target ${TARGET_SHA} does not match ${RELEASE_TAG} (${tag_sha})." >&2
-              exit 1
-            }
-          fi
 
       - name: Checkout trusted workflow tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -526,10 +509,10 @@ jobs:
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:
-          cache-mode: restore
+          cache-mode: off
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
-          install-deps: "true"
+          install-deps: "false"
 
       - name: Install trusted plugin tooling dependencies
         working-directory: .release-harness
@@ -537,6 +520,31 @@ jobs:
           CI: "true"
         # Corepack reads this checkout's packageManager before pnpm processes arguments.
         run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+
+      - name: Checkout target revision
+        env:
+          PRETAG_VALIDATION: ${{ inputs.pretag_validation }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          TARGET_SHA: ${{ needs.resolve_bootstrap_plan.outputs.ref_revision }}
+        run: |
+          set -euo pipefail
+          if [[ "${PRETAG_VALIDATION}" == "true" ]]; then
+            git fetch --depth=1 --no-tags origin "${TARGET_SHA}"
+          else
+            git fetch --force --depth=1 --no-tags origin \
+              "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+            tag_sha="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+            [[ "${tag_sha}" == "${TARGET_SHA}" ]] || {
+              echo "Plugin ClawHub bootstrap target ${TARGET_SHA} does not match ${RELEASE_TAG} (${tag_sha})." >&2
+              exit 1
+            }
+          fi
+          git checkout --detach "${TARGET_SHA}"
+
+      - name: Install target dependencies
+        env:
+          CI: "true"
+        run: pnpm install --frozen-lockfile --prefer-offline --config.engine-strict=false --config.enable-pre-post-scripts=true
 
       - &materialize_bootstrap_clawhub_cli
         name: Materialize locked ClawHub CLI

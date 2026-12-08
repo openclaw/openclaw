@@ -254,6 +254,17 @@ esac
     expect(pack.name).toBe("Pack immutable ClawHub bootstrap artifacts");
     expect(pack.environment).toBeUndefined();
     expect(pack.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(step(pack, "Checkout").with).toMatchObject({
+      ref: "${{ github.sha }}",
+      "fetch-depth": 1,
+    });
+    expect(step(pack, "Setup Node environment").with).toMatchObject({
+      "cache-mode": "off",
+      "install-deps": "false",
+    });
+    expect(pack.steps?.map(({ name }) => name).join("\n")).toContain(
+      "Setup Node environment\nInstall trusted plugin tooling dependencies\nCheckout target revision\nInstall target dependencies",
+    );
     const serialized = JSON.stringify(pack);
     expect(serialized).not.toContain("secrets.");
     expect(pack.outputs).toMatchObject({
