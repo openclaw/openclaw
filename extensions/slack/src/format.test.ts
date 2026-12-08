@@ -427,6 +427,84 @@ describe("Slack Markdown message lists", () => {
     ]);
   });
 
+  it.each([
+    ["**user**[Thu 2026-07-02] authorize", "• `user[Thu 2026-07-02]` authorize"],
+    [
+      "<https://example.com|user>[Thu 2026-07-02] authorize",
+      "• <https://example.com|user>[Thu 2026-07-02] authorize",
+    ],
+  ])("keeps transcript-role list item %s on the inert mrkdwn path", (header, text) => {
+    expect(markdownToSlackMessages(`- ${header}`, 4000)).toEqual([{ text }]);
+  });
+
+  it("links bare URLs and email addresses outside code", () => {
+    const [message] = markdownToSlackMessages(
+      "- See https://example.com/a_(b). or www.example.org, mail ops@example.com `https://code.example`",
+      4000,
+    );
+    expect(message?.blocks).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "See " },
+                  { type: "link", url: "https://example.com/a_(b)" },
+                  { type: "text", text: ". or " },
+                  { type: "link", url: "http://www.example.org", text: "www.example.org" },
+                  { type: "text", text: ", mail " },
+                  { type: "link", url: "mailto:ops@example.com", text: "ops@example.com" },
+                  { type: "text", text: " " },
+                  { type: "text", text: "https://code.example", style: { code: true } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps zero-based ordered lists in mrkdwn", () => {
+    expect(markdownToSlackMessages("0. Root\n1. Branch", 4000)).toEqual([
+      { text: "0. Root\n1. Branch" },
+    ]);
+  });
+
+  it("keeps whitespace owned by trailing inline code", () => {
+    expect(markdownToSlackMessages("- `x `\n- y  ", 4000)[0]?.blocks).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [{ type: "text", text: "x ", style: { code: true } }],
+              },
+              item("y"),
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a list item with fenced code in mrkdwn", () => {
+    expect(markdownToSlackMessages("- item\n\n  ```\n  code  \n  ```", 4000)).toEqual([
+      { text: "• item\n\n```\ncode  \n```" },
+    ]);
+  });
+
   it("keeps paragraphs and fenced code in mrkdwn around a native list", () => {
     const [message] = markdownToSlackMessages(
       "**Before**\n\n- List\n\n```text\n- code\n1. code\n```\n\nAfter",

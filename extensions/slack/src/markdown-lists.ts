@@ -3,12 +3,50 @@ import type { MarkdownIR } from "openclaw/plugin-sdk/text-chunking";
 import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
-// Match Slack's inline tokens in parsed item text only. Code and Markdown links
-// already have their own spans and take precedence.
-const SLACK_INLINE_TOKEN = /<([^<>\n]+)>|:([a-zA-Z0-9_+-]+):/gu;
+// Match Slack's inline tokens and the bare links Slack linkifies in mrkdwn text.
+// Code and Markdown links already have their own spans and take precedence.
+// Leftmost-first scanning lets a link consume colons that would otherwise look like emoji.
+const SLACK_INLINE_TOKEN =
+  /<([^<>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):/giu;
+
+/** The plain-text view of native list items, with code-styled ranges marked inert. */
+export type SlackNativeListProjection = {
+  text: string;
+  excludedRanges: Array<{ start: number; end: number }>;
+};
 
 function isSlackRichTextUrl(url: string): boolean {
   return /^(?:https?:\/\/|slack:\/\/|mailto:|tel:)/iu.test(url);
+}
+
+// Trailing sentence punctuation and unbalanced closing parentheses belong to the prose.
+function trimBareLink(raw: string): string {
+  let link = raw;
+  for (;;) {
+    const last = link.at(-1);
+    if (last && ".,;:!?'\"*_~".includes(last)) {
+      link = link.slice(0, -1);
+    } else if (last === ")" && link.split(")").length > link.split("(").length) {
+      link = link.slice(0, -1);
+    } else {
+      return link;
+    }
+  }
+}
+
+function bareLinkElement(
+  link: string,
+  style: RichTextElement["style"],
+): RichTextElement | undefined {
+  if (/^https?:\/\//iu.test(link)) {
+    return /^https?:\/\/[^/?#]*\w/iu.test(link) ? { type: "link", url: link, style } : undefined;
+  }
+  if (/^www\./iu.test(link)) {
+    return /^www\.[\w-]+\.\w/iu.test(link)
+      ? { type: "link", url: `http://${link}`, text: link, style }
+      : undefined;
+  }
+  return { type: "link", url: `mailto:${link}`, text: link, style };
 }
 
 function slackInlineToken(
@@ -33,6 +71,37 @@ function slackInlineToken(
     return { type: "link", url: target, ...(label ? { text: label } : {}), style };
   }
   return undefined;
+}
+
+function pushInlineText(
+  elements: RichTextElement[],
+  text: string,
+  style: RichTextElement["style"],
+): void {
+  let cursor = 0;
+  for (const match of text.matchAll(SLACK_INLINE_TOKEN)) {
+    let tokenText = match[0];
+    let token: RichTextElement | undefined;
+    if (match[3]) {
+      token = { type: "emoji", name: match[3], style };
+    } else if (match[2]) {
+      tokenText = trimBareLink(match[2]);
+      token = bareLinkElement(tokenText, style);
+    } else {
+      token = slackInlineToken(match[1] ?? "", style);
+    }
+    if (!token) {
+      continue;
+    }
+    if (cursor < match.index) {
+      elements.push({ type: "text", text: text.slice(cursor, match.index), style });
+    }
+    elements.push(token);
+    cursor = match.index + tokenText.length;
+  }
+  if (cursor < text.length) {
+    elements.push({ type: "text", text: text.slice(cursor), style });
+  }
 }
 
 function renderListItem(ir: MarkdownIR, itemStart: number, itemEnd: number): RichTextElement[] {
@@ -66,7 +135,6 @@ function renderListItem(ir: MarkdownIR, itemStart: number, itemEnd: number): Ric
           style.underline = true;
           break;
         case "code":
-        case "code_block":
           style.code = true;
           break;
         default:
@@ -85,36 +153,94 @@ function renderListItem(ir: MarkdownIR, itemStart: number, itemEnd: number): Ric
     } else if (style.code) {
       elements.push({ type: "text", text, style });
     } else {
-      let cursor = 0;
-      for (const match of text.matchAll(SLACK_INLINE_TOKEN)) {
-        const token: RichTextElement | undefined = match[2]
-          ? { type: "emoji", name: match[2], style: elementStyle }
-          : slackInlineToken(match[1] ?? "", elementStyle);
-        if (!token) {
-          continue;
-        }
-        if (cursor < match.index) {
-          elements.push({
-            type: "text",
-            text: text.slice(cursor, match.index),
-            style: elementStyle,
-          });
-        }
-        elements.push(token);
-        cursor = match.index + match[0].length;
-      }
-      if (cursor < text.length) {
-        elements.push({ type: "text", text: text.slice(cursor), style: elementStyle });
-      }
+      pushInlineText(elements, text, elementStyle);
     }
   }
   return elements;
 }
 
+function isCodeStyle(style: string): boolean {
+  return style === "code" || style === "code_block";
+}
+
+// Drop the separator after an item without removing whitespace that a code span owns.
+function resolveItemContentEnd(ir: MarkdownIR, contentStart: number, itemEnd: number): number {
+  const codeSpans = ir.styles.filter(
+    ({ start, end, style }) => isCodeStyle(style) && start < itemEnd && end > contentStart,
+  );
+  let end = itemEnd;
+  while (
+    end > contentStart &&
+    /\s/u.test(ir.text[end - 1] ?? "") &&
+    !codeSpans.some((span) => span.start < end && span.end >= end)
+  ) {
+    end -= 1;
+  }
+  return end;
+}
+
+function richTextElementVisibleText(element: RichTextElement): string {
+  switch (element.type) {
+    case "text":
+      return element.text;
+    case "link":
+      return element.text ?? element.url;
+    case "emoji":
+      return `:${element.name}:`;
+    case "user":
+    case "usergroup":
+    case "broadcast":
+      return "@";
+    case "channel":
+      return "#";
+    default:
+      return "";
+  }
+}
+
+/** Project native list items as visible lines so callers can apply text-only guards. */
+export function projectSlackNativeListText(
+  blocks: readonly KnownBlock[],
+): SlackNativeListProjection {
+  const projection: SlackNativeListProjection = { text: "", excludedRanges: [] };
+  for (const block of blocks) {
+    if (block.type !== "rich_text") {
+      continue;
+    }
+    for (const list of block.elements) {
+      if (list.type !== "rich_text_list") {
+        continue;
+      }
+      for (const item of list.elements) {
+        // Each native item starts a visual line, independent of the separator used here.
+        projection.text += projection.text ? "\n" : "";
+        for (const element of item.elements) {
+          const visible = richTextElementVisibleText(element);
+          const start = projection.text.length;
+          projection.text += visible;
+          if (visible && element.type === "text" && element.style?.code) {
+            projection.excludedRanges.push({ start, end: projection.text.length });
+          }
+        }
+      }
+    }
+  }
+  return projection;
+}
+
+/**
+ * Render Markdown lists as native Slack blocks, or return undefined when native
+ * output cannot carry the same text, numbering, links, and authorship cues as
+ * the mrkdwn fallback.
+ */
 export function renderSlackMarkdownLists(
   ir: MarkdownIR,
   renderMrkdwn: (start: number, end: number) => string,
 ): KnownBlock[] | undefined {
+  // Native lists have no inert-code marker for assistant transcript-role headers.
+  if (ir.annotations?.length) {
+    return undefined;
+  }
   const items = (ir.listItems ?? [])
     .filter((item) => item.listMarker && item.start !== undefined && item.end !== undefined)
     .toSorted((a, b) => (a.start ?? 0) - (b.start ?? 0));
@@ -141,6 +267,15 @@ export function renderSlackMarkdownLists(
     if (markerEnd >= end) {
       continue;
     }
+    const contentEnd = resolveItemContentEnd(ir, markerEnd, end);
+    // A native list item holds inline text only; fenced code keeps the mrkdwn layout.
+    if (
+      ir.styles.some(
+        (span) => span.style === "code_block" && span.start < contentEnd && span.end > markerEnd,
+      )
+    ) {
+      return undefined;
+    }
     appendProse(start);
     if (!richText) {
       richText = { type: "rich_text", elements: [] };
@@ -148,22 +283,26 @@ export function renderSlackMarkdownLists(
     }
     if (!list || listId !== item.listId) {
       const indent = item.depth ?? 0;
-      const offset =
-        item.kind === "ordered"
-          ? Number.parseInt(ir.text.slice(item.listMarker?.start, markerEnd), 10) - 1
-          : 0;
+      let offset = 0;
+      if (item.kind === "ordered") {
+        const number = Number.parseInt(ir.text.slice(item.listMarker?.start, markerEnd), 10);
+        // Slack numbers native lists from 1 and has no negative offset.
+        if (!Number.isSafeInteger(number) || number < 1) {
+          return undefined;
+        }
+        offset = number - 1;
+      }
       list = {
         type: "rich_text_list",
         style: item.kind,
         indent,
-        ...(Number.isFinite(offset) && offset > 0 ? { offset } : {}),
+        ...(offset > 0 ? { offset } : {}),
         elements: [],
       };
       listId = item.listId;
       richText.elements.push(list);
     }
-    const content = ir.text.slice(markerEnd, end);
-    const elements = renderListItem(ir, markerEnd, markerEnd + content.trimEnd().length);
+    const elements = renderListItem(ir, markerEnd, contentEnd);
     list.elements.push({
       type: "rich_text_section",
       elements: elements.length ? elements : [{ type: "text", text: " " }],

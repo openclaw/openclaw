@@ -14,7 +14,7 @@ import {
   renderMarkdownWithMarkers,
   sliceMarkdownIR,
 } from "openclaw/plugin-sdk/text-chunking";
-import { renderSlackMarkdownLists } from "./markdown-lists.js";
+import { projectSlackNativeListText, renderSlackMarkdownLists } from "./markdown-lists.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
 const SLACK_ANGLE_TOKEN_RE = /<[^>\n]+>/g;
@@ -560,6 +560,14 @@ export function prepareSlackSendTextChunks(
   return messages.length ? messages : [{ text }];
 }
 
+// Native list items carry no inert-code marker, so any header protection keeps the mrkdwn text.
+function slackNativeListsNeedRoleProtection(text: string, blocks: readonly KnownBlock[]): boolean {
+  return (
+    text.startsWith(SLACK_ASSISTANT_TRANSCRIPT_PREFIX) ||
+    slackProjectionHasRoleHeader(projectSlackNativeListText(blocks))
+  );
+}
+
 function renderSlackMarkdownChunks(
   ir: MarkdownIR,
   limit: number,
@@ -592,6 +600,8 @@ function renderSlackMarkdownChunks(
             protectSlackAssistantTranscriptRoleHeaders(render(sliceMarkdownIR(source, start, end))),
           )
         : undefined;
-    return blocks ? { text, blocks } : { text };
+    return blocks && !slackNativeListsNeedRoleProtection(text, blocks)
+      ? { text, blocks }
+      : { text };
   });
 }

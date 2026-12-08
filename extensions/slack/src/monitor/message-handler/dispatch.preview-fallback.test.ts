@@ -506,6 +506,7 @@ vi.mock("../../actions.js", async (importOriginal) => ({
 // mock-isolation: Keep draft transport effects inside the per-test stream fixtures.
 vi.mock("../../draft-stream.js", () => ({ createSlackDraftStream: createSlackDraftStreamMock }));
 
+// mock-isolation: Text-only formatting keeps preview scenarios independent of native list rendering.
 vi.mock("../../format.js", () => createSlackFormatMock(normalizeSlackOutboundTextMock));
 
 // mock-isolation: Fixed limits keep split and rotation scenarios independent of runtime config.
