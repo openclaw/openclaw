@@ -25,10 +25,8 @@ export class CodexThreadBindingConflictError extends Error {
   }
 }
 
-// Stable AgentHarnessPreflightError code documented by the harness SDK.
 const NATIVE_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
 
-/** Another run still owns the native thread; no turn was sent for this attempt. */
 export class CodexThreadBusyError extends AgentHarnessPreflightError {
   override readonly code = NATIVE_THREAD_BUSY_CODE;
 }
@@ -43,7 +41,6 @@ export class CodexAdoptedThreadActiveError extends AgentHarnessPreflightError {
       options,
     );
     this.name = "CodexAdoptedThreadActiveError";
-    // Only the plain busy refusal is certified; restart and reconnect variants stay terminal.
     this.code = message === undefined ? NATIVE_THREAD_BUSY_CODE : undefined;
   }
 }

@@ -61,18 +61,14 @@ import {
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 
 const MAX_LIVE_SWITCH_RETRIES = 2;
-// Busy native threads usually free within seconds, but cron turns and subagent work
-// can hold one for minutes. Stop still cancels the wait at any point.
 const THREAD_BUSY_RETRY_BASE_DELAY_MS = 2_000;
 const THREAD_BUSY_RETRY_MAX_DELAY_MS = 60_000;
 const THREAD_BUSY_RETRY_BUDGET_MS = 10 * 60_000;
 const THREAD_BUSY_EXHAUSTED_TEXT =
   "⚠️ The agent was still busy with earlier work, so this message was not processed. Send it again once that work finishes.";
 
-/** Run-scoped bookkeeping for bounded retries of certified busy-thread refusals. */
 export type ThreadBusyRetryState = { attempts: number; firstRefusedAtMs?: number };
 
-/** Phases after which an attempt may have sent native work, so its run cannot be replayed. */
 export function isNativeWorkExecutionPhase(phase: EmbeddedAgentExecutionPhase): boolean {
   return (
     phase === "before_agent_reply" ||
@@ -106,7 +102,6 @@ export async function handleAgentExecutionError(params: {
   state: AgentFallbackCycleState;
   liveModelSwitchRetries: number;
   threadBusyRetry: ThreadBusyRetryState;
-  /** Whether any attempt in this run reached native work, including failed candidates. */
   nativeWorkStarted: boolean;
   shouldSurfaceToControlUi: boolean;
   timing: AgentTurnTimingTracker;
@@ -300,9 +295,6 @@ export async function handleAgentExecutionError(params: {
     outcome: "error",
     error: message,
   });
-  // The harness certified that this attempt sent no native turn because another run
-  // held the thread; the host adds that no attempt in this run reached native work.
-  // Only then does the same admitted run retry, so the input is answered at most once.
   if (isAgentHarnessThreadBusyRefusal(err) && !params.nativeWorkStarted) {
     const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, Date.now());
     if (delayMs === undefined) {

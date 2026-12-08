@@ -14,8 +14,6 @@ type EmbeddedAgentParams = Parameters<typeof runEmbeddedAgent>[0];
 
 const state = await setupAgentRunnerExecutionTestState();
 
-// Mirrors the owner-certified refusal a native harness raises while another run holds
-// its thread, before any native turn starts (openclaw#206500).
 class ThreadBusyRefusal extends AgentHarnessPreflightError {
   override readonly code = "NATIVE_THREAD_BUSY";
   constructor() {
@@ -91,7 +89,6 @@ describe("busy native thread refusals", () => {
     expect(result).toMatchObject({ kind: "final", payload: { isError: true } });
   });
 
-  // The busy code is opt-in: harness plugins that never set it keep terminal refusals.
   it.each([
     ["without a code", new AgentHarnessPreflightError("Codex thread thread-1 is claimed")],
     [

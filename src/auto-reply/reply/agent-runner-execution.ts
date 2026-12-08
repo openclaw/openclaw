@@ -248,9 +248,6 @@ async function executeAgentTurnInternalLoop(
   let lastRunStartupPhase: ReturnType<typeof resolveRunStartupPhase>;
   // Failed candidates cannot lend prepared facts or late callbacks to their successor.
   let toolExecutionStarted = false;
-  // Whole-run fact, including late callbacks from failed candidates: once any attempt
-  // reached native work, a later busy refusal can no longer be replayed safely.
-  // Client run-start notifications can also come from preflight progress.
   let nativeWorkObserved = false;
   const createAgentRunStartCallbacks = () => {
     let active = true;
