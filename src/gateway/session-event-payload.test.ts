@@ -119,6 +119,16 @@ it("publishes and explicitly clears the background-process wait independently of
   expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
 });
 
+it.each([false, true])("publishes and clears yielded waits (lifecycle=%s)", (lifecycle) => {
+  expectBoth(
+    wire(snapshot({ yieldWaitReasons: ["children", "background-command"] }, { lifecycle })),
+    {
+      yieldWaitReasons: ["children", "background-command"],
+    },
+  );
+  expectBoth(wire(snapshot({}, { lifecycle })), { yieldWaitReasons: null });
+});
+
 it("preserves active run id ownership across omitted, liveness, and exact states", () => {
   const build = (activeRunState?: { active: boolean; runIds?: string[] }) =>
     wire(snapshot({ kind: "global", updatedAt: 7 }, { activeRunState }));

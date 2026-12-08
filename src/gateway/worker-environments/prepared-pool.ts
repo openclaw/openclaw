@@ -234,6 +234,8 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     maintain,
     canPruneDemand,
     cancelPreparation,
+    cancelActivePreparation: (environmentId: string, authorize?: () => void) =>
+      preparations.has(environmentId) ? cancelPreparation(environmentId, authorize) : undefined,
     summary: () => ({
       maxTotal: options.getConfig().cloudWorkers?.preparedPool?.maxTotal ?? pool.DEFAULT_MAX_TOTAL,
       reservedEnvironmentIds: store.preparedReservationEnvironmentIds(),

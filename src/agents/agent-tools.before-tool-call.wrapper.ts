@@ -30,6 +30,7 @@ import {
   runWithBoundAgentToolSourceExecutionScope,
 } from "./agent-tool-source-execution-guard.js";
 import {
+  markToolDecisionRecorded,
   recordGenericToolActionDecision,
   runWithGenericToolActionDecision,
 } from "./agent-tools.before-tool-call.decision.js";
@@ -389,20 +390,28 @@ export function wrapToolWithBeforeToolCallHook(
       const attempt = ctx ? prepareToolAttempt(ctx, normalizedToolName, toolCallId) : undefined;
       let outcome: HookOutcome;
       try {
-        outcome = await runBeforeToolCallHook({
-          toolName,
-          params: hookParams,
-          ...hookMetadata,
-          toolCallId,
-          attemptId: attempt?.attemptId,
-          ctx: ctx
-            ? { ...ctx, toolOwnerPluginId }
-            : toolOwnerPluginId
-              ? { toolOwnerPluginId }
-              : undefined,
-          signal,
-          approvalMode: hookOptions.approvalMode,
-        });
+        outcome = ctx?.admitToolCall
+          ? await ctx.admitToolCall({
+              toolName: normalizedToolName,
+              params: hookParams,
+              toolCallId,
+              attemptId: attempt?.attemptId,
+              signal,
+            })
+          : await runBeforeToolCallHook({
+              toolName,
+              params: hookParams,
+              ...hookMetadata,
+              toolCallId,
+              attemptId: attempt?.attemptId,
+              ctx: ctx
+                ? { ...ctx, toolOwnerPluginId }
+                : toolOwnerPluginId
+                  ? { toolOwnerPluginId }
+                  : undefined,
+              signal,
+              approvalMode: hookOptions.approvalMode,
+            });
       } catch (error) {
         recordPreExecutionError(error, hookParams, "before_tool_call");
         throw tagBeforeToolCallFailure(error, signal, "before_tool_call");
@@ -476,6 +485,17 @@ export function wrapToolWithBeforeToolCallHook(
               // Charge the invocation after the source read, at the effect boundary.
               signal?.throwIfAborted();
               assertAgentPluginRuntimeCurrent();
+              try {
+                outcome.assertAdmissionCurrent?.();
+              } catch (error) {
+                recordPreExecutionBlockedToolCall(toolCallId, ctx?.runId);
+                // The generic decision scope would otherwise attribute an allowed call.
+                markToolDecisionRecorded();
+                recordGenericToolActionDecision(tool, toolCallId, "suppressed");
+                const failure = tagBeforeToolCallFailure(error, signal, "before_tool_call");
+                registerTrustedToolNoStartError(failure);
+                throw failure;
+              }
               assertGatewayToolPolicy(executeParams);
               admitExecution?.();
               onImplementationStart?.();

@@ -220,7 +220,7 @@ not grant access during a policy failure.
 - `terminal.enabled`: the admin-scoped operator terminal. Default: `true`; set `false` to opt out. The terminal starts a host PTY in the selected agent workspace, inherits the Gateway process environment, and is refused for agents with `sandbox.mode: "all"`. Changes hot-apply: disabling closes attached, detached, and conversation-owned sessions and cancels pending opens; re-enabling allows fresh sessions. Reload open Control UI pages to pick up the updated content security policy.
 - `terminal.shell`: optional shell executable. When unset, OpenClaw uses `$SHELL` on Unix and `%ComSpec%` on Windows. Changes hot-apply to newly opened terminals; existing terminals keep running their original shell.
 - `terminal.detachedSessionTimeoutSeconds`: how long a terminal session survives after its connection drops (page reload, laptop sleep), staying reattachable via `terminal.attach` with its recent output replayed. Default: `300`. Set `0` to kill sessions the moment their connection drops. Changes hot-apply to existing detached sessions using their original disconnect time; expired sessions close immediately, while attached terminals keep running. Detached sessions keep running their commands, so shorten this on shared or exposed hosts.
-- `openclawId`: experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). `enabled` is the Labs switch (default `false`); `relayUrl` is the only iroh relay the tunnel uses; `issuerUrl`, `discoveryUrl` and `loaderDomain` are needed to turn on remote access for a claw; `clientId` (a public PKCE client) enables Sign in with OpenClaw ID in the Control UI account menu; `ownerDeviceInactivityDays` (default 90) and `memberDeviceInactivityDays` (default 30) set how long an owner device or a member's browser may go unused before the claw removes it. Off means inert: no tunnel child, no tunnel sockets and no calls to OpenClaw ID, Discovery or relays. Changes hot-apply.
+- `openclawId`: experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). `enabled` is the Labs switch (default `false`); `relayUrl` selects one iroh relay; optional nonempty `relayUrls` overrides it with a list from which iroh selects its home relay. Discovery advertises the first entry until the home is known, then follows home changes. Existing `relayUrl`-only configurations are unchanged; `issuerUrl`, `discoveryUrl` and `loaderDomain` are needed to turn on remote access for a claw; `clientId` (a public PKCE client) enables Sign in with OpenClaw ID in the Control UI account menu; `ownerDeviceInactivityDays` (default 90) and `memberDeviceInactivityDays` (default 30) set how long an owner device or a member's browser may go unused before the claw removes it. Off means inert: no tunnel child, no tunnel sockets and no calls to OpenClaw ID, Discovery or relays. Changes hot-apply.
 - `remote.transport`: `ssh` (default) or `direct` (ws/wss). For `direct`, `remote.url` must be `wss://` for public hosts; plaintext `ws://` is accepted only for loopback, LAN, link-local, `.local`, `.ts.net`, and Tailscale CGNAT hosts.
 - `remote.url`: remote client endpoint. In macOS SSH mode, its loopback port selects the local tunnel port independently of `gateway.port`.
 - `remote.remotePort`: Gateway port on the remote SSH host. The macOS tunnel falls back to the port in `remote.url`, then `18789`; set this explicitly when the tunnel and destination ports differ.
@@ -250,6 +250,67 @@ not grant access during a policy failure.
   unavailable to non-owner callers even when allowlisted.
 
 </Accordion>
+
+### HTTP authentication behind a proxy
+
+An HTTPS reverse proxy can require HTTP Basic login while the Gateway separately
+requires a token, password, or paired-device credential. On Gateway-owned HTTP
+routes, send the proxy credential in `Authorization: Basic …` and the Gateway
+credential in `X-OpenClaw-Gateway-Authorization: Bearer …`. Ordinary
+`Authorization: Bearer …` remains supported. Supplying two different Gateway
+Bearer credentials is rejected.
+
+Forward the separate header unchanged on every Gateway-owned route and method,
+including upload routes and APIs outside the Control UI mount path. Caddy and
+nginx normally forward it. Include it in every applicable request-header
+allowlist before updating the Gateway or clients. A route that strips this
+header may reject a request that previously worked with ordinary Bearer
+authentication. The Control UI reports the failure without automatically
+replaying a write.
+
+Preserve the response headers `X-OpenClaw-Gateway-Authorization-Accepted` and
+`X-OpenClaw-Gateway-Authorization-Rejected`, both with value `v1`. The first
+confirms that the Gateway accepted the dedicated credential. The second appears
+on an authentication rejection before the route runs. The Control UI can try a
+saved credential after that rejection. A missing receipt leaves a failed write's
+outcome uncertain, so the Control UI reports the failure without replaying it.
+Older Gateways retain ordinary Bearer authentication and its existing recovery
+behavior. Keep their authentication responses intact, and use the same auth
+configuration across backends during a rolling deployment.
+
+These receipts prevent authentication fallback from replaying an accepted write.
+They do not guarantee exactly-once execution if a browser or network transport
+retries a request after losing its response. Operations that need that guarantee
+must provide their own idempotency contract.
+
+The authenticated Gateway connection advertises whether it supports the separate
+header. The Control UI uses that capability for its actual reads and writes,
+including the first request after reconnect. It sends no preliminary transport
+qualification request. Older Gateways retain ordinary Bearer authentication.
+Before the connection finishes, safe reads may try both transports.
+
+A write retries another saved credential only when the response confirms rejection
+before execution. On older Gateways, an ambiguous authentication failure may
+require signing in or reconnecting before trying the action again. In a mixed-version
+backend pool, a request routed to an older backend can fail visibly until reconnect
+selects that backend's transport. Keep backend versions and forwarding rules
+consistent; missing response receipts never establish that a write did not run.
+
+Requests carrying the dedicated Gateway credential do not follow redirects.
+Use the final Gateway-owned HTTP route; a proxy sign-in redirect must not send
+the Gateway credential to its destination. If that redirect blocks a request,
+the browser sign-in recovery flow checks the proxy without a Gateway credential.
+
+This does not change the configured Gateway auth mode, operator scopes, origin checks, rate
+limits, or [trusted-proxy identity rules](/gateway/trusted-proxy-auth). Proxy
+login alone does not establish a Gateway user identity. Upload endpoints that
+require an upload ticket still require that ticket, rather than a Gateway token.
+
+Current mobile clients use the accepted WebSocket hello to detect this feature.
+They preserve working connections to older Gateways. An older Gateway behind
+independent Basic and Gateway authentication may still connect chat while HTTP
+images or source previews fail; update the Gateway to enable those resources.
+No credential migration or re-pairing is required.
 
 ### Disable file and image uploads
 

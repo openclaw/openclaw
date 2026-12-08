@@ -393,6 +393,8 @@ not suppress a run. Disable the job when it should stop regardless of scratch.
 
 Command payloads run scripts inside the Gateway scheduler without starting a model-backed turn. They execute on the Gateway host, capture stdout/stderr, record the run in the job's run history, and reuse the same `announce`, `webhook`, and `none` delivery modes as agent-turn jobs.
 
+When a command retains its authenticated requester, each new run checks that requester's current access. OpenClaw refuses the run if their role requires a sandbox. Use an `agentTurn` automation for work that needs a restricted environment.
+
 <Note>
 When an agent-turn automation's exec needs approval, the card is delivered to connected approval surfaces and the run waits for the decision; answering **Always allow** mints a scoped standing grant so later occurrences run without prompting. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations) for lifetime, listing, and revocation.
 
@@ -420,6 +422,8 @@ When the run deadline stops a command, run history retains its captured output a
 ### Script payloads
 
 Script payloads run headlessly in the same code-mode executor as trigger scripts, without starting a conversational agent turn. They are available by default; setting `cron.triggers.enabled: false` disables creation and execution of script payloads together with condition-trigger scripts and stream schedules. Script jobs support only `main` and `isolated` session targets.
+
+Scripts and condition checks created through an authenticated Gateway connection, including the CLI, retain their requester. They require `operator.write` to authorize or start arbitrary tools. A script limited to `sessions_list`, `sessions_history`, and `sessions_search` can use `operator.sessions.read` instead; a script with no tools needs no additional tool scope. Each start uses the saved requester's current access. Older person-owned jobs without a saved connection use that person's current role. Changing timing or display settings does not authorize new tools. If an existing job is refused, ask a Gateway administrator to grant its requester write access or narrow the job's tools.
 
 OpenClaw refuses a script or condition check when its requester's role or parent chat requires a restricted environment. Use an `agentTurn` automation for work that needs those restrictions. Agent-configured sandboxes remain supported for other scripts.
 

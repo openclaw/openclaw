@@ -62,7 +62,7 @@ function generate(overrides: Partial<VideoGenerationRequest> = {}) {
   });
 }
 const model15 = "grok-imagine-video-1.5";
-const models15 = [model15, `${model15}-preview`, `${model15}-2026-05-30`];
+const models15 = [model15, `${model15}-preview`, `${model15}-2026-05-30`, `${model15}-lite`];
 
 it("releases submission before polling, waits on pending, then downloads", async () => {
   vi.useFakeTimers();
@@ -150,11 +150,11 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
   }
 });
 
-it("generates prompt-only Video 1.5 at 1080p", async () => {
+it.each(models15)("generates prompt-only %s at 1080p", async (model) => {
   complete();
-  const result = await generate({ model: model15, resolution: "1080P", aspectRatio: "21:9" });
+  const result = await generate({ model, resolution: "1080P", aspectRatio: "21:9" });
   expect(request().body).toEqual({
-    model: model15,
+    model,
     prompt: "a lobster",
     duration: 8,
     aspect_ratio: "21:9",

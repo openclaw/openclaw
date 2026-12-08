@@ -31,6 +31,7 @@ import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
@@ -313,7 +314,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
-        throw new Error(`exec denied: host=${host} security=deny`);
+        throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
       const hostPolicyAllowsFullBypass =
         (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
@@ -346,7 +347,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       if (!params.command) {
         throw new Error("Provide a command to start.");
       }
-      await rejectUnsafeExecControlShellCommand(params.command);
+      await rejectUnsafeExecControlShellCommand(params.command, host);
       let workdir: string | undefined;
       let containerWorkdir = sandbox?.containerWorkdir;
       let discardPreparedSandboxWorkdir: (() => void) | null = null;
@@ -495,6 +496,12 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              // Suppress only the source's extra review. The node still prepares
+              // the command and enforces its own policy; no approval is forged.
+              strictInlineEval:
+                defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
+                  ? false
+                  : defaults?.strictInlineEval,
               pty: params.pty,
               workdir,
               executionContext,
@@ -614,6 +621,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           ...processOwnership(params.background === true),
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
+          startedByRunId: defaults?.runId,
           // The producing turn's policy key applies only when the notice returns to its own session.
           runtimePolicySessionKey:
             notifySessionKey === (defaults?.runSessionKey ?? defaults?.sessionKey)
@@ -637,7 +645,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           },
         });
         bindShellProcess(run.session, receipt);
-        run.session.startedByRunId = defaults?.runId;
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();

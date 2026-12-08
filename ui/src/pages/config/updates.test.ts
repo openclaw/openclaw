@@ -379,6 +379,96 @@ describe("renderUpdates", () => {
     expect(container.textContent).not.toContain("No updates recorded yet.");
   });
 
+  it.each([
+    { full: false, extra: " Then verify the plugin is enabled." },
+    { full: true, extra: "" },
+    { full: true, extra: " Then verify the plugin is enabled." },
+  ])(
+    "keeps a failed run's requested tag and recovery advice ($full, $extra)",
+    async ({ full, extra }) => {
+      const target = "v2026.12.3-rc.7";
+      const nextAction = "Retry Example Plugin from Settings.";
+      const message = nextAction + extra;
+      const run = createUpdateRunFixture({
+        status: "failed",
+        phase: "finished",
+        target: { tag: target },
+        origin: { nextAction },
+        steps: [
+          {
+            step: "plugins",
+            status: "failed",
+            failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message }],
+          },
+        ],
+      });
+      mountUpdates({
+        ...createProps({
+          update: { updateRun: run },
+          historyClient: { request: async () => ({ runs: [run] }) } as never,
+        }),
+        full,
+      });
+      await waitForSolid(() =>
+        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+      );
+      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      expect.soft(entry.querySelector(".updates-event__title")?.textContent).toContain(target);
+      expect.soft(entry.textContent).toContain(message);
+    },
+  );
+
+  it.each([false, true])(
+    "explains a shared installation blocker in the timeline (full: %s)",
+    async (full) => {
+      const run = createUpdateRunFixture({
+        status: "failed",
+        phase: "finished",
+        reason: "runtime-artifact-publication",
+        origin: { nextAction: "Run openclaw triage to diagnose and repair the failed update." },
+        steps: [
+          {
+            step: "runtime-artifact-publication",
+            status: "failed",
+            detail: "Exit code: 1; Cannot replace [redacted-path]; update-failed",
+            failureFacts: [
+              'Gateway "rescue" still uses this installation.',
+              "Stop that Gateway, retry the update, then start it again.",
+            ].map((message) => ({
+              check: "shared-install-gateway",
+              code: "runtime-artifact-publication",
+              message,
+            })),
+          },
+        ],
+      });
+      mountUpdates({
+        ...createProps({
+          update: { updateRun: run },
+          historyClient: { request: async () => ({ runs: [run] }) } as never,
+        }),
+        full,
+      });
+      await waitForSolid(() =>
+        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
+      );
+      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      const explanation = entry.querySelector(".updates-event__body")!;
+      expect(explanation.textContent).toContain('Gateway "rescue" still uses this installation');
+      expect(explanation.textContent).toMatch(/Stop that Gateway.*retry the update.*start it/);
+      expect(explanation.closest("details")).toBeNull();
+      expect(explanation.textContent).not.toContain("runtime-artifact-publication");
+      const primaryText = [...entry.querySelectorAll("p")]
+        .filter((paragraph) => !paragraph.closest("details"))
+        .map((paragraph) => paragraph.textContent)
+        .join(" ");
+      expect(primaryText).not.toContain("openclaw triage");
+      const details = entry.querySelector("details")!;
+      expect(details.textContent).toContain("Cannot replace [redacted-path]");
+      expect(details.open).toBe(false);
+    },
+  );
+
   it("warns about a follow-up step that failed after core updated", async () => {
     const run = createUpdateRunFixture({
       status: "succeeded",
@@ -387,7 +477,18 @@ describe("renderUpdates", () => {
       origin: { nextAction: "Run openclaw update plugins." },
       steps: [
         { step: "requested", status: "completed" },
-        { step: "plugins", status: "failed", detail: "discord: install failed" },
+        {
+          step: "plugins",
+          status: "failed",
+          detail: "discord: install failed",
+          failureFacts: [
+            {
+              check: "plugins",
+              code: "plugin-maintenance-retry",
+              message: "Run openclaw update plugins.",
+            },
+          ],
+        },
       ],
     });
     renderUpdates({
@@ -402,12 +503,15 @@ describe("renderUpdates", () => {
       "Updated to 2026.9.2, but some plugins need attention",
     );
     expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
+    expect(entry.textContent!.split("Run openclaw update plugins.")).toHaveLength(2);
     expect(entry.textContent).toContain("discord: install failed");
     // One recent attempt: the full history stays one link away.
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
   });
 
-  it("shows a follow-up's retry once and never its code", async () => {
+  it("leads a follow-up with its retry once and never its code", async () => {
+    const retry =
+      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.";
     const run = createUpdateRunFixture({
       status: "succeeded",
       phase: "finished",
@@ -417,14 +521,7 @@ describe("renderUpdates", () => {
         {
           step: "plugins",
           status: "failed",
-          detail: "exited 1",
-          failureFacts: [
-            {
-              check: "plugins",
-              code: "plugin-maintenance-retry",
-              message: "Run `openclaw plugins update linear` to retry.",
-            },
-          ],
+          failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message: retry }],
         },
       ],
     });
@@ -432,9 +529,11 @@ describe("renderUpdates", () => {
     await waitForSolid(() =>
       expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
     );
-    const shown = container.querySelector(`[data-run-id="${run.runId}"]`)!.textContent!;
-    expect(shown.split("Run `openclaw plugins update linear` to retry.")).toHaveLength(2);
-    expect(shown).not.toContain("plugin-maintenance-retry");
+    const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+    expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
+    expect(entry.textContent!.split(retry)).toHaveLength(2);
+    expect(entry.textContent).not.toContain("plugin-maintenance-retry");
+    expect(entry.querySelector(".updates-output")).toBeNull();
   });
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {

@@ -451,7 +451,7 @@ jobs:
           repository: ${{ env.OPENCLAW_REPOSITORY }}
           ref: ${{ inputs.ref }}
           path: source
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
           persist-credentials: false
           submodules: recursive
@@ -900,6 +900,7 @@ jobs:
       candidate_run_id: ${{ needs.prepare.outputs.candidate_artifact_run_id }}
       candidate_sha256: ${{ needs.prepare.outputs.candidate_sha256 }}
       shell_installer_ref: ${{ needs.prepare.outputs.source_sha }}
+      prepublish_plugin_registry_json: ${{ needs.prepare.outputs.prepublish_plugin_registry_json }}
 
   cross_os_release_checks:
     name: "${{ matrix.display_name }} / ${{ matrix.suite_label }}"

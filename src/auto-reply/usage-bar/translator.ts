@@ -6,6 +6,10 @@ import {
   isRecord as isObject,
   parseStrictInteger,
 } from "@openclaw/normalization-core";
+import {
+  formatDurationCompact,
+  formatDurationPrecise,
+} from "../../infra/format-time/format-duration.ts";
 import { formatTokenCount } from "../../utils/token-format.js";
 export type UsageBarTemplate = Record<string, unknown>;
 export type UsageContract = Record<string, unknown>;
@@ -86,6 +90,9 @@ function numeric(format: (value: number) => unknown, preserveInvalid = false): U
 const VERBS: Record<string, UsageVerb> = {
   num: numeric(num),
   dur: numeric(dur),
+  durms: numeric((ms) =>
+    ms < 60_000 ? formatDurationPrecise(ms, { decimals: 1 }) : formatDurationCompact(ms),
+  ),
   pct: numeric((n) => `${Math.round(n)}%`),
   inv: numeric((n) => 100 - Math.max(0, Math.min(100, n)), true),
   fixed(value, args) {

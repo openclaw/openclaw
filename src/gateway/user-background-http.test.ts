@@ -107,7 +107,9 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
       },
     });
     expect(preflight.status).toBe(204);
-    expect(preflight.headers.get("access-control-allow-headers")).toBe("Authorization");
+    expect(preflight.headers.get("access-control-allow-headers")).toBe(
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     await expectStatus(404, { headers: headers("two@example.test", "operator.admin") });
     await expectStatus(403, { headers: headers("one@example.test", "") });
     await expectStatus(401, {

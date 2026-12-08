@@ -486,7 +486,14 @@ public actor GatewayChannelActor {
                 self.logger.error(
                     "gateway connection failed; upgrade HTTP status=\(response.statusCode, privacy: .public)")
             }
-            let wrapped: Error = if let authError = error as? GatewayConnectAuthError {
+            let upgradeError = (connectTask.response as? HTTPURLResponse).flatMap {
+                GatewayProxyLoginError.rejection(
+                    $0, hasLogin: request.value(forHTTPHeaderField: "Authorization")
+                        .flatMap(GatewayBasicProxyLogin.decodeHeader) != nil)
+            }
+            let wrapped: Error = if let upgradeError {
+                upgradeError
+            } else if let authError = error as? GatewayConnectAuthError {
                 authError
             } else {
                 self.wrap(error, context: "connect to gateway @ \(self.url.absoluteString)")
@@ -1356,6 +1363,7 @@ extension GatewayChannelActor {
 
     private func shouldPauseReconnectAfterAuthFailure(_ error: Error) -> Bool {
         if error is GatewayExternalAuthorizationError { return true }
+        if let proxyError = error as? GatewayProxyLoginError { return !proxyError.retryable }
         guard let authError = error as? GatewayConnectAuthError else {
             return false
         }
@@ -1604,6 +1612,7 @@ extension GatewayChannelActor {
             error is OpenClawNativeStateError ||
             error is GatewayConnectAuthError ||
             error is GatewayExternalAuthorizationError ||
+            error is GatewayProxyLoginError ||
             error is GatewayResponseError ||
             error is GatewayDecodingError ||
             error is GatewayTLSValidationError

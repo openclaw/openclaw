@@ -1795,6 +1795,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_after_reconnect_recovers_a_stopped_send_without_resending() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let first = start_send(&state, &fixture, "same draft");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        let original = request["params"].clone();
+        let run = original["idempotencyKey"].as_str().unwrap();
+        drop(reply);
+        assert!(first.await.unwrap().is_err());
+        fixture.reconnect().await;
+
+        let retry = start_send(&state, &fixture, "same draft");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"], original);
+        reply
+            .send(Ok(json!({
+                "runId": run, "status": "timeout", "summary": "aborted",
+            })))
+            .unwrap();
+        fixture
+            .request("chat.history")
+            .await
+            .1
+            .send(Ok(history_page(
+                json!([history_anchor(run, 1)]),
+                "physical",
+                false,
+                None,
+            )))
+            .unwrap();
+        let (request, reply) = fixture.request("agent.wait").await;
+        assert_eq!(request["params"]["runId"], run);
+        reply
+            .send(Ok(json!({
+                "runId": run, "status": "error", "stopReason": "rpc",
+            })))
+            .unwrap();
+        let recovered = retry.await.unwrap().unwrap().recovered_messages.unwrap();
+        assert_eq!(
+            recovered[0]["openclawAbort"],
+            json!({"aborted": true, "runId": run})
+        );
+        fixture.no_request().await;
+        assert_eq!(fixture.chat_frames().len(), 2);
+    }
+
+    #[tokio::test]
     async fn first_sends_other_rejections_and_stop_retries_do_not_send_again() {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);

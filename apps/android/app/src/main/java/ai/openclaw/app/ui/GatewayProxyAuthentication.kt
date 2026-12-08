@@ -106,6 +106,7 @@ internal fun GatewayProxyAuthentication(
     }
   }
   if (basicSelected) {
+    Text(nativeString("If chat works but images do not load, update the Gateway and ask the administrator to forward X-OpenClaw-Gateway-Authorization."), style = ClawTheme.type.caption)
     TextButton(onClick = { editing = true }, enabled = enabled && destinationSupported) {
       Text(if (!configured) nativeString("Configure") else nativeString("Edit"))
     }
