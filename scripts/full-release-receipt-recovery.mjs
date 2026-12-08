@@ -1090,6 +1090,12 @@ async function main() {
       }),
     );
     const source = receiptRecoverySourceRequest(verified.admission, producer);
+    // Admission reads the authenticated candidate tree as Git objects, not as executable code.
+    execFileSync(
+      "git",
+      ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", source.candidateSha],
+      { cwd: env.GITHUB_WORKSPACE, stdio: "inherit", timeout: 180_000 },
+    );
     writeFileSync(join(directory, "source-request.json"), JSON.stringify(source));
     const result = execFileSync(
       process.execPath,
