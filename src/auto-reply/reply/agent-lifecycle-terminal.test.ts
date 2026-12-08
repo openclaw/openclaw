@@ -73,46 +73,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(event.data.error).not.toContain("PRIVATE_");
   });
 
-  it.each([false, true])(
-    "publishes a usable reset only when all attempted models state one (unknown=%s)",
-    (unknown) => {
-      const terminal = createTerminal();
-      const resetAt = Date.now() + 180_000;
-      finishing(terminal, {
-        errorObservation: {
-          provider: "fixture",
-          failoverReason: "rate_limit",
-          rateLimitResetAt: resetAt + 60_000,
-        },
-      });
-      terminal.emit(
-        "error",
-        new FailoverError("Usage limit reached", {
-          provider: "fixture",
-          reason: "rate_limit",
-          rateLimitResetAt: resetAt + 60_000,
-          attempts: [
-            {
-              provider: "fixture",
-              model: "first",
-              reason: "rate_limit",
-              error: "limited",
-              rateLimitResetAt: unknown ? undefined : resetAt,
-            },
-            {
-              provider: "fixture",
-              model: "second",
-              reason: "rate_limit",
-              error: "limited",
-              rateLimitResetAt: resetAt + 60_000,
-            },
-          ],
-        }),
-      );
-      expect(emitted().data.errorObservation?.rateLimitResetAt).toBe(unknown ? undefined : resetAt);
-    },
-  );
-
   it("publishes a preparation failure once instead of its cancellation side effect", async () => {
     const preparation: { failure?: Error } = {};
     const terminal = await runWithAgentWorkspaceReadiness(

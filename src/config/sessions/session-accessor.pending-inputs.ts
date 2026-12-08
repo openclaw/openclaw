@@ -281,13 +281,8 @@ export function stageSessionPendingInput(
       acceptedTarget = { agentId: target.agentId, sessionKey: target.sessionKey };
     }
   };
-  const finish = async (staging: Promise<SessionPendingInputReceipt | undefined>) => {
-    const receipt = await staging;
-    if (acceptedTarget) {
-      await cancelRetries([acceptedTarget]);
-    }
-    return receipt;
-  };
+  const finish = (staging: Promise<SessionPendingInputReceipt | undefined>) =>
+    staging.finally(() => (acceptedTarget ? cancelRetries([acceptedTarget]) : undefined));
   const preparedRequest = preparePendingInputRequest(options);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   if (
@@ -296,55 +291,53 @@ export function stageSessionPendingInput(
       authorize: options.assertCurrent,
     })
   ) {
-    return finish(
-      preparePendingInputStore(
+    const staging = preparePendingInputStore(
+      captured,
+      options.authority?.assertLifetimeCurrent ?? options.assertCurrent,
+    ).then((store) => {
+      const binding = store.sessionActor;
+      if (!binding) {
+        throw new Error("Incognito pending input omitted its actor");
+      }
+      return runWithSessionActorStorage(binding, () =>
+        stagePreparedPendingInput(
+          { ...captured, sessionActor: binding },
+          options,
+          preparedRequest,
+          lifecycleGeneration,
+          store,
+          onAccepted,
+        ),
+      );
+    });
+    return finish(staging);
+  }
+  const staging = getSessionInputActor(captured).then((inputActor) => {
+    const admission = inputActor ? undefined : resolveSqliteWriteAdmissionScope(captured);
+    const stage = async () => {
+      const store = await preparePendingInputStore(
         captured,
         options.authority?.assertLifetimeCurrent ?? options.assertCurrent,
-      ).then((store) => {
-        const binding = store.sessionActor;
-        if (!binding) {
-          throw new Error("Incognito pending input omitted its actor");
-        }
-        return runWithSessionActorStorage(binding, () =>
-          stagePreparedPendingInput(
-            { ...captured, sessionActor: binding },
-            options,
-            preparedRequest,
-            lifecycleGeneration,
-            store,
-            onAccepted,
-          ),
-        );
-      }),
-    );
-  }
-  return finish(
-    getSessionInputActor(captured).then((inputActor) => {
-      const admission = inputActor ? undefined : resolveSqliteWriteAdmissionScope(captured);
-      const stage = async () => {
-        const store = await preparePendingInputStore(
+        options.lifecycleAdmission,
+      );
+      const accept = () =>
+        stagePreparedPendingInput(
           captured,
-          options.authority?.assertLifetimeCurrent ?? options.assertCurrent,
-          options.lifecycleAdmission,
+          options,
+          preparedRequest,
+          lifecycleGeneration,
+          store,
+          onAccepted,
         );
-        const accept = () =>
-          stagePreparedPendingInput(
-            captured,
-            options,
-            preparedRequest,
-            lifecycleGeneration,
-            store,
-            onAccepted,
-          );
-        // Actor commands own the physical FIFO and check the admitted input's identity.
-        // Holding the legacy reservation here would make native acceptance queue behind itself.
-        return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
-      };
-      return admission
-        ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
-        : stage();
-    }),
-  );
+      // Actor commands own the physical FIFO and check the admitted input's identity.
+      // Holding the legacy reservation here would make native acceptance queue behind itself.
+      return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
+    };
+    return admission
+      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+      : stage();
+  });
+  return finish(staging);
 }
 
 async function stagePreparedPendingInput(

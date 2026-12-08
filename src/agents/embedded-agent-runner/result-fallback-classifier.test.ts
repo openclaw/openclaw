@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
-import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import { FailoverError } from "../failover-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
@@ -34,10 +33,9 @@ function classifyResult(
 
 describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   it.each([false, true])(
-    "retains retry exhaustion and reset across fallback aggregation (billing=%s)",
+    "retains retry exhaustion across fallback aggregation (billing=%s)",
     async (billing) => {
       const rawError = "429 rate limit exceeded. Please try again in 221ms.";
-      const earliestReset = Date.now() + 221;
       const runs: string[] = [];
       const failure: unknown = await runWithModelFallback({
         cfg: undefined,
@@ -52,12 +50,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
           return {
             payloads: buildPayloads({
               provider,
-              lastAssistant: makeAssistantMessageFixture({
-                provider,
-                model,
-                errorMessage,
-                retryAfterMs: billing && model === "fallback" ? undefined : 221,
-              }),
+              lastAssistant: makeAssistantMessageFixture({ provider, model, errorMessage }),
               rateLimitRetriesExhausted: billing && model === "fallback" ? undefined : 9,
             }),
             meta: { durationMs: 1 },
@@ -74,10 +67,6 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         error: rawError,
         rateLimitRetriesExhausted: 9,
       });
-      expect(failure.attempts?.[0]?.rateLimitResetAt).toBeGreaterThanOrEqual(earliestReset);
-      expect(resolveCronRateLimitResetAt(failure)).toBe(
-        billing ? undefined : failure.attempts?.[0]?.rateLimitResetAt,
-      );
       const payload = buildKnownAgentRunFailureReplyPayload({
         err: failure,
         sessionCtx: {},

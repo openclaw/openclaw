@@ -1174,7 +1174,7 @@ src/gateway/worker-environments/worker-turn-failure.ts	4
 src/gateway/worker-environments/worker-turn-launcher.ts	10
 src/gateway/worker-environments/worker-turn-payload.ts	1
 src/gateway/worker-environments/worker-turn-retained.ts	1
-src/gateway/worker-environments/worker-turn-rpc.ts	11
+src/gateway/worker-environments/worker-turn-rpc.ts	9
 src/gateway/worker-environments/worker-turn-run-owner.ts	6
 src/gateway/worker-environments/worker-turn-transcript-target.ts	23
 src/gateway/worker-environments/worker-turn-user-message.ts	2
@@ -1541,6 +1541,6 @@ src/worker/node-supervisor-protocol.ts	4
 src/worker/worker-command.runtime.ts	3
 src/worker/worker-connection-admission.ts	2
 src/worker/worker-connection-frames.ts	2
-src/worker/worker-connection.ts	10
+src/worker/worker-connection.ts	8
 src/worker/worker-rpc-inference-client.ts	4
 src/worker/worker-rpc-live-event-client.ts	2

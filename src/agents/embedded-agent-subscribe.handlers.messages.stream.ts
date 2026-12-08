@@ -177,6 +177,7 @@ function createCommentaryStream(projectDirectives = true): CommentaryStream {
   let prefixSettled = false;
   let source = "";
   let previousIndex: number | undefined;
+  let previousResult: ReturnType<CommentaryStream> | undefined;
   return (parts, index, append, breaks = []) => {
     const last = parts.length - 1;
     const raw = parts[last]!.text;
@@ -221,29 +222,31 @@ function createCommentaryStream(projectDirectives = true): CommentaryStream {
     }
     source = raw;
     previousIndex = index;
+    if (delta === "" && previousResult) {
+      return previousResult;
+    }
     const update = (projection: typeof rawProjection, text: string, suffix: string | null) =>
       (suffix === null ? projection.replace(text) : projection.append(suffix, text)).text;
     const visible = update(rawProjection, raw, delta);
-    if (!projectDirectives || last > 0) {
+    let text: string | undefined = visible;
+    if (projectDirectives && last > 0) {
       // Once earlier blocks settle the protocol, every byte in the last part is
       // literal source. An unresolved head can still move across part boundaries.
-      return {
-        visible,
-        text:
-          !projectDirectives || prefixSettled
-            ? preparedProjection
-              ? update(preparedProjection, raw, delta)
-              : visible
-            : undefined,
-      };
+      if (!prefixSettled) {
+        text = undefined;
+      } else if (preparedProjection) {
+        text = update(preparedProjection, raw, delta);
+      }
+    } else if (projectDirectives) {
+      const preparedDelta = protocol.consumeSnapshot(raw, { append: delta ?? undefined });
+      if (protocol.sourceText === raw) {
+        preparedProjection = undefined;
+      } else {
+        preparedProjection ??= createAssistantCommentaryProjection();
+        text = update(preparedProjection, protocol.sourceText, preparedDelta);
+      }
     }
-    const preparedDelta = protocol.consumeSnapshot(raw, { append: delta ?? undefined });
-    if (protocol.sourceText === raw) {
-      preparedProjection = undefined;
-      return { visible, text: visible };
-    }
-    preparedProjection ??= createAssistantCommentaryProjection();
-    return { visible, text: update(preparedProjection, protocol.sourceText, preparedDelta) };
+    return (previousResult = { visible, text });
   };
 }
 
@@ -270,6 +273,15 @@ export function emitAssistantCommentaryStreamData(
     ? scopeAssistantMessageToStreamBlock(message, streamIndex, itemId)
     : message;
   const blocks = readAssistantTextBlocksForPhase(scoped, "commentary");
+  const content: readonly unknown[] | undefined = Array.isArray(message.content)
+    ? message.content
+    : undefined;
+  const streams: NonNullable<EmbeddedAgentSubscribeState["commentaryStreams"]> = ctx.state
+    .commentaryStreams ?? { groups: new Map() };
+  const canProject = Boolean(content) && !finalMessage && message.stopReason !== "error";
+  if (canProject) {
+    ctx.state.commentaryStreams = streams;
+  }
   const extract = (source: Parameters<typeof extractAssistantCommentaryText>[0]) => {
     const accumulator = createStreamingDirectiveAccumulator();
     return extractAssistantCommentaryText(source, (part, final) => {
@@ -278,28 +290,51 @@ export function emitAssistantCommentaryStreamData(
       return accumulator.sourceText.slice(preparedStart);
     });
   };
-  const reportVisible = (readText: () => string) => {
+  const reportVisible = (block?: (typeof blocks)[number], projected?: string) => {
     if (!onVisible) {
       return true;
     }
-    const text = readText();
+    let text: string;
+    if (!canProject || !content) {
+      text = extractAssistantCommentaryText(message);
+    } else {
+      // Responses can scope the emitted item to one block. Visibility still
+      // belongs to the entire snapshot, including commentary across tool gaps.
+      const parts =
+        scoped === message ? blocks : readAssistantTextBlocksForPhase(message, "commentary");
+      if (!parts.length) {
+        return false;
+      }
+      if (parts.length === 1 && parts[0] === block && projected !== undefined) {
+        text = projected;
+      } else {
+        const breaks: number[] = [];
+        let index = -1;
+        for (const [at, part] of parts.entries()) {
+          const next = content.indexOf(part, index + 1);
+          if (at > 0 && next !== index + 1) {
+            breaks.push(at);
+          }
+          index = next;
+        }
+        text = (streams.raw ??= createCommentaryStream(false))(
+          parts,
+          index,
+          append,
+          breaks,
+        ).visible;
+      }
+    }
     if (text) {
       onVisible(text);
     }
     return Boolean(text);
   };
-  if (!Array.isArray(message.content) || (isResponsesCommentary && blocks.length !== 1)) {
-    if (reportVisible(() => extractAssistantCommentaryText(message))) {
+  if (!content || (isResponsesCommentary && blocks.length !== 1)) {
+    if (reportVisible()) {
       emit(extract(scoped), isResponsesCommentary ? itemId : undefined);
     }
     return;
-  }
-  const content: readonly unknown[] = message.content;
-  const streams: NonNullable<EmbeddedAgentSubscribeState["commentaryStreams"]> = ctx.state
-    .commentaryStreams ?? { groups: new Map() };
-  const canProject = !finalMessage && message.stopReason !== "error";
-  if (canProject) {
-    ctx.state.commentaryStreams = streams;
   }
   const project = (id: string | undefined, parts: typeof blocks, index: number) => {
     const stream = streams.groups.get(id) ?? createCommentaryStream();
@@ -317,11 +352,7 @@ export function emitAssistantCommentaryStreamData(
       }
     }
     const { visible, text } = project(id, blocks, content.indexOf(only));
-    if (
-      reportVisible(() =>
-        isResponsesCommentary ? extractAssistantCommentaryText(message) : visible,
-      )
-    ) {
+    if (reportVisible(only, visible)) {
       emit(text ?? "", isResponsesCommentary ? itemId : id || undefined);
     }
     return;
@@ -331,13 +362,9 @@ export function emitAssistantCommentaryStreamData(
     return;
   }
   const byId = new Map<string | undefined, { parts: typeof blocks; index: number }>();
-  const breaks: number[] = [];
   let lastIndex = -1;
-  for (const [at, block] of blocks.entries()) {
+  for (const block of blocks) {
     const index = content.indexOf(block, lastIndex + 1);
-    if (at > 0 && index !== lastIndex + 1) {
-      breaks.push(at);
-    }
     lastIndex = index;
     const id = parseAssistantTextSignature(block)?.id;
     let group = byId.get(id);
@@ -350,18 +377,11 @@ export function emitAssistantCommentaryStreamData(
       group.index = index;
     }
   }
-  if (onVisible) {
-    if (blocks.length === 0) {
-      return;
-    }
-    const visible = canProject
-      ? (streams.raw ??= createCommentaryStream(false))(blocks, lastIndex, append, breaks).visible
-      : extractAssistantCommentaryText(message);
-    if (!visible) {
+  if (!reportVisible()) {
+    if (blocks.length) {
       streams.groups.clear();
-      return;
     }
-    onVisible(visible);
+    return;
   }
   for (const [id, { parts, index }] of byId) {
     if (parts.length) {

@@ -106,6 +106,8 @@ export function createWorkerProviderLifecycle(
     ...options,
     commitReady,
     failBootstrap,
+    inspectLease: (record, provider, leaseId, signal) =>
+      dedicatedLeases.inspect(record, provider, lifecycleLease(record, leaseId), signal),
   });
 
   const runtimeRefresher = createWorkerRuntimeRefresher({

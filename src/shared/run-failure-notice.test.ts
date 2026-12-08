@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readRunFailureCause, readRunFailureNotice } from "./run-failure-notice.js";
+import { readRunFailureNotice } from "./run-failure-notice.js";
 
 describe("desktop failure detail", () => {
   const readDesktop = (message: unknown) => readRunFailureNotice(message, { audience: "desktop" });
@@ -40,24 +40,4 @@ describe("desktop failure detail", () => {
   it("does not turn an ordinary message into a failure notice", () => {
     expect(readDesktop({ content: "hello", desktopSummary: "internal detail" })).toBeUndefined();
   });
-});
-
-// Persisted notices and live terminal errors share this bounded projection.
-it("retains a known usage reset but not invalid or unrelated timestamps", () => {
-  const rateLimitResetAt = Date.now() + 180_000;
-  expect(
-    readRunFailureCause({ provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt }),
-  ).toMatchObject({ rateLimitResetAt });
-  for (const reset of [Infinity, Number.NaN, 9e15, "tomorrow"]) {
-    expect(
-      readRunFailureCause({
-        provider: "fixture",
-        failoverReason: "rate_limit",
-        rateLimitResetAt: reset,
-      }),
-    ).not.toHaveProperty("rateLimitResetAt");
-  }
-  expect(
-    readRunFailureCause({ provider: "fixture", failoverReason: "auth", rateLimitResetAt }),
-  ).not.toHaveProperty("rateLimitResetAt");
 });

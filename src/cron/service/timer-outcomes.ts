@@ -293,7 +293,7 @@ export function applyJobResult(
       // The parent conversation is gone; pause until someone re-enables the job.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
-      if (!opts.replay) {
+      if (!opts.replay && !isChatRetryJob(job)) {
         // The gone conversation cannot accept the notice; its owning agent gets it instead.
         const notice = cronNotificationJob(job);
         const { agentId, sessionKey } = resolveCronNotificationQueueOwner(notice, "auto-disabled");

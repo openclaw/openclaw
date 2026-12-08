@@ -43,6 +43,7 @@ import {
   type CronNotificationIntent,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
+import { isChatRetryJob } from "./one-shot-schedule.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
 const DEFAULT_FAILURE_ALERT_AFTER = 1;
@@ -571,7 +572,10 @@ function maybeEmitFailureAlert(
         route.threadId !== undefined ||
         route.accountId !== undefined),
   );
-  const plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  // A scheduled chat retry gets one turn, not an automatic repair or fallback wake.
+  const plainOnly =
+    isChatRetryJob(params.job) ||
+    params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
@@ -750,6 +754,7 @@ export function finalizeCronFailureNotifications(
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
+      ...(isChatRetryJob(params.job) ? { plainOnly: true as const } : {}),
       job,
       payload,
       runAtMs: params.result.startedAt,

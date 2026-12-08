@@ -18,12 +18,11 @@ export function createChatGatewayInstance(options: {
   defaults?: Record<string, unknown>;
   config?: Record<string, unknown>;
   entrypoint?: string[];
-  env?: NodeJS.ProcessEnv;
 }) {
   return createOpenClawTestInstance({
     name: options.name,
     entrypoint: options.entrypoint,
-    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined, ...options.env },
+    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
     config: {
       gateway: { controlUi: { enabled: true } },
       cron: { enabled: false },
