@@ -35,7 +35,6 @@ import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harn
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
   appendFailedCandidateAttempt,
-  hasDifferentLiveSessionRuntimeSelection,
   isTranscriptNotContinuableError,
   type ModelFallbackAuthRuntime,
   type ModelFallbackClassifiedResult,
@@ -624,19 +623,12 @@ async function runWithModelFallbackInternal<T>(
     // Jump to later live selections; stale targets remain classified failures.
     if (err instanceof LiveSessionModelSwitchError) {
       selectionChanged = true;
-      // The outer owner must apply runtime changes before selecting another model.
-      if (
-        hasDifferentLiveSessionRuntimeSelection({
-          error: err,
-          currentAgentHarnessRuntimeOverride: candidateHarnessAuth.agentHarnessRuntimeOverride,
-        })
-      ) {
-        throw err;
-      }
       const liveSwitchTargetIndex = resolveLiveSessionModelSwitchRedirectIndex({
         error: err,
         candidates,
         currentIndex: i,
+        currentAgentHarnessRuntimeOverride: candidateHarnessAuth.agentHarnessRuntimeOverride,
+        currentUserLockedAuthProfileId: userLockedAuthProfileId,
       });
       if (liveSwitchTargetIndex !== null) {
         i = liveSwitchTargetIndex - 1;

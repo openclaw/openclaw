@@ -10,6 +10,7 @@ import type { SessionEntryBookkeepingReducer } from "../config/sessions/session-
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
 import type { LiveSessionModelSelection } from "./live-model-switch-error.js";
@@ -19,6 +20,7 @@ import {
   resolvePersistedSelectedModelRef,
 } from "./model-selection.js";
 import { resolveSessionRuntimeOverrideForProvider } from "./session-runtime-compat.js";
+import { resolveEffectiveAgentRuntime } from "./thinking-runtime.js";
 export {
   LiveSessionModelSwitchError,
   type LiveSessionModelSelection,
@@ -142,21 +144,71 @@ export function prepareLiveModelSwitchAfterRun(params: {
   };
 }
 
-function hasDifferentLiveSessionModelSelection(
-  current: Omit<LiveSessionModelSelection, "authProfileIdSource"> & {
-    authProfileIdSource?: string;
+/** A queued clear must retain any newer selection, even if it runs on the same route. */
+function matchesPersistedLiveSessionModelSelection(
+  current: LiveSessionModelSelection,
+  next: LiveSessionModelSelection,
+): boolean {
+  return (
+    current.provider === next.provider &&
+    current.model === next.model &&
+    normalizeOptionalString(current.agentRuntimeOverride) === next.agentRuntimeOverride &&
+    normalizeOptionalString(current.authProfileId) === next.authProfileId &&
+    (normalizeOptionalString(current.authProfileId) ? current.authProfileIdSource : undefined) ===
+      next.authProfileIdSource
+  );
+}
+
+function hasDifferentActiveSelection(
+  params: Parameters<typeof shouldSwitchToLiveModel>[0] & {
+    cfg: OpenClawConfig;
+    sessionKey: string;
   },
   next: LiveSessionModelSelection,
 ): boolean {
-  const modelSelectionDiffers =
+  const current = { provider: params.currentProvider, model: params.currentModel };
+  if (
     (current.provider !== next.provider || current.model !== next.model) &&
-    !isAlreadyAppliedOpenAICodexRuntimePromotion(current, next);
+    !isAlreadyAppliedOpenAICodexRuntimePromotion(current, next)
+  ) {
+    return true;
+  }
+
+  const normalizeRuntime = (runtime?: string) => {
+    const id = normalizeOptionalAgentRuntimeId(runtime);
+    return isDefaultAgentRuntimeId(id) ? undefined : id;
+  };
+  const currentOverride = normalizeRuntime(params.currentAgentRuntimeOverride);
+  const nextOverride = normalizeRuntime(next.agentRuntimeOverride);
+  if (currentOverride !== nextOverride) {
+    if (currentOverride && nextOverride) {
+      return true;
+    }
+    const effective = normalizeRuntime(params.currentAgentRuntime) ?? currentOverride;
+    const configured =
+      effective && nextOverride
+        ? undefined
+        : resolveEffectiveAgentRuntime({
+            cfg: params.cfg,
+            provider: next.provider,
+            modelId: next.model,
+            agentId: params.agentId,
+            sessionKey: params.sessionKey,
+            mode: "execution",
+          });
+    if ((effective ?? configured) !== (nextOverride ?? configured)) {
+      return true;
+    }
+  }
+
+  // Automatic profile rotation is not a user selection. Compare the active
+  // credential only when either side locks it to a specific account.
+  const currentProfile = normalizeOptionalString(params.currentAuthProfileId);
+  const currentSource = params.currentAuthProfileIdSource;
   return (
-    modelSelectionDiffers ||
-    normalizeOptionalString(current.agentRuntimeOverride) !== next.agentRuntimeOverride ||
-    normalizeOptionalString(current.authProfileId) !== next.authProfileId ||
-    (normalizeOptionalString(current.authProfileId) ? current.authProfileIdSource : undefined) !==
-      next.authProfileIdSource
+    currentProfile !== next.authProfileId &&
+    (next.authProfileIdSource === "user" ||
+      (currentProfile !== undefined && (currentSource === "user" || currentSource === "user-link")))
   );
 }
 
@@ -175,6 +227,7 @@ export async function shouldSwitchToLiveModel(params: {
   currentProvider: string;
   currentModel: string;
   currentAgentRuntimeOverride?: string;
+  currentAgentRuntime?: string;
   currentAuthProfileId?: string;
   currentAuthProfileIdSource?: string;
 }): Promise<LiveSessionModelSelection | undefined> {
@@ -204,18 +257,7 @@ export async function shouldSwitchToLiveModel(params: {
     defaultProvider: params.defaultProvider,
     defaultModel: params.defaultModel,
   });
-  if (
-    !hasDifferentLiveSessionModelSelection(
-      {
-        provider: params.currentProvider,
-        model: params.currentModel,
-        agentRuntimeOverride: params.currentAgentRuntimeOverride,
-        authProfileId: params.currentAuthProfileId,
-        authProfileIdSource: params.currentAuthProfileIdSource,
-      },
-      persisted,
-    )
-  ) {
+  if (!hasDifferentActiveSelection({ ...params, cfg, sessionKey }, persisted)) {
     // Current model already matches the persisted selection — the switch has
     // effectively been applied.  Clear the stale flag so subsequent fallback
     // iterations don't re-evaluate it.
@@ -254,7 +296,7 @@ export async function clearLiveModelSwitchPending(params: {
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   await clearMatchingLiveModelSwitch(
     { ...params, cfg, sessionKey, storePath, agentId },
-    (persisted) => !hasDifferentLiveSessionModelSelection(params.expectedSelection, persisted),
+    (persisted) => matchesPersistedLiveSessionModelSelection(params.expectedSelection, persisted),
   );
 }
 

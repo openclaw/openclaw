@@ -620,7 +620,8 @@ Live model switching follows these rules:
 - `/status` shows the selected model and, when fallback state differs, the active fallback model and reason.
 - Live-session reconciliation prefers persisted session overrides over stale runtime model fields.
 - If a live-switch error points at a later candidate in the active fallback chain, OpenClaw jumps directly to that selected model. It does not walk unrelated candidates first.
-- A live switch can select a model outside the active fallback chain. OpenClaw then returns the original switch to the agent, reply, or isolated-cron retry owner. The selected model can complete the same turn.
+- Selecting the already-active model and effective runtime does not restart a turn just because the stored runtime override or automatically selected auth profile differs. A different effective runtime or user-selected auth profile can still trigger a switch at a safe retry point.
+- A live switch outside the active fallback chain, or one that changes the runtime or pinned auth profile, returns to the existing agent, reply, or isolated-cron retry owner. The selected route can complete the same turn.
 
 The active run carries its chosen candidate directly. Live reconciliation changes that candidate only for an explicit pending user switch, so no temporary fallback override or rollback is needed.
 

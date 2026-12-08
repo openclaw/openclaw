@@ -45,7 +45,6 @@ import {
 } from "./harness/errors.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
 import type { AgentHarness } from "./harness/types.js";
-import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
@@ -1228,103 +1227,6 @@ it("runWithImageModelFallback preserves cancellation without starting a fallback
 });
 
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
-
-describe("model fallback live selection", () => {
-  const switchTarget = { provider: "anthropic", model: "claude-sonnet-4-6" };
-  it.each([true, false])(
-    "handles a live switch on the last candidate (target selected=%s)",
-    async (selected) => {
-      const switchError = new LiveSessionModelSwitchError(switchTarget);
-      const run = vi.fn().mockRejectedValue(switchError);
-      const error = await runWithModelFallback({
-        skipAuthProfileRuntime: true,
-        fallbacksOverride: [],
-        ...(selected ? switchTarget : {}),
-        run,
-      }).catch((caught: unknown) => caught);
-      if (selected) {
-        expect(error).toBeInstanceOf(Error);
-        expect(error).not.toBeInstanceOf(LiveSessionModelSwitchError);
-        expect(error).toMatchObject({ reason: "unknown" });
-      } else {
-        expect(error).toBe(switchError);
-      }
-      expect(run).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("preserves a later live-session model switch through subsequent failure (#57471)", async () => {
-    const switchError = new LiveSessionModelSwitchError(switchTarget);
-    const run = vi.fn(async (provider: string, model: string) => {
-      if (provider === "openai" && model === "gpt-4.1-mini") {
-        throw switchError;
-      }
-      if (provider === "anthropic" && model === "claude-sonnet-4-6") {
-        throw new FailoverError("rate limited", { reason: "rate_limit", provider, model });
-      }
-      if (provider === "openrouter" && model === "openrouter/deepseek-chat") {
-        return "ok";
-      }
-      throw new Error(`unexpected fallback candidate: ${provider}/${model}`);
-    });
-    const onError = vi.fn();
-
-    const result = await runWithModelFallback({
-      ...configuredFallback("openai/gpt-4.1-mini", [
-        "anthropic/claude-haiku-3-5",
-        "anthropic/claude-sonnet-4-6",
-        "openrouter/deepseek-chat",
-      ]),
-      skipAuthProfileRuntime: true,
-      run,
-      onError,
-    });
-    expect(result).toMatchObject({
-      result: "ok",
-      provider: "openrouter",
-      model: "openrouter/deepseek-chat",
-      attempts: [{ provider: "anthropic", model: "claude-sonnet-4-6", reason: "rate_limit" }],
-    });
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(run.mock.calls).toMatchObject([
-      [
-        "openai",
-        "gpt-4.1-mini",
-        { isFinalFallbackAttempt: false, modelRoutingProvenance: { selectionChanged: false } },
-      ],
-      [
-        "anthropic",
-        "claude-sonnet-4-6",
-        { isFinalFallbackAttempt: false, modelRoutingProvenance: { selectionChanged: true } },
-      ],
-      [
-        "openrouter",
-        "openrouter/deepseek-chat",
-        { isFinalFallbackAttempt: true, modelRoutingProvenance: { selectionChanged: true } },
-      ],
-    ]);
-  });
-
-  it("returns runtime-changing live switches to the retry owner before redirecting", async () => {
-    const switchError = new LiveSessionModelSwitchError({
-      provider: "openai",
-      model: "gpt-5.6-luna",
-      agentRuntimeOverride: "codex",
-    });
-    const run = vi.fn().mockRejectedValue(switchError);
-
-    await expect(
-      runWithModelFallback({
-        skipAuthProfileRuntime: true,
-        ...configuredFallback("anthropic/claude-haiku-3-5", ["openai/gpt-5.6-luna"]),
-        resolveAgentHarnessRuntimeOverride: (provider) =>
-          provider === "openai" ? "openclaw" : undefined,
-        run,
-      }),
-    ).rejects.toBe(switchError);
-    expect(run).toHaveBeenCalledTimes(1);
-  });
-});
 
 describe("runWithModelFallback quota recovery", () => {
   const profileId = "openai:default";

@@ -570,7 +570,25 @@ export function resolveLiveSessionModelSwitchRedirectIndex(params: {
   error: LiveSessionModelSwitchError;
   candidates: ModelCandidate[];
   currentIndex: number;
+  currentAgentHarnessRuntimeOverride?: string;
+  currentUserLockedAuthProfileId?: string;
 }): number | null {
+  const normalizeRuntime = (runtime: string | undefined) => {
+    const normalized = normalizeOptionalAgentRuntimeId(runtime);
+    return normalized && !isDefaultAgentRuntimeId(normalized) ? normalized : undefined;
+  };
+  const requestedLock =
+    params.error.authProfileIdSource === "user"
+      ? normalizeOptionalString(params.error.authProfileId)
+      : undefined;
+  // Return changes that require a new route to the existing retry owner, even at the same index.
+  if (
+    normalizeRuntime(params.currentAgentHarnessRuntimeOverride) !==
+      normalizeRuntime(params.error.agentRuntimeOverride) ||
+    requestedLock !== params.currentUserLockedAuthProfileId
+  ) {
+    throw params.error;
+  }
   const targetKey = modelKey(params.error.provider, params.error.model);
   const targetIndex = params.candidates.findIndex(
     (candidate) => modelKey(candidate.provider, candidate.model) === targetKey,
@@ -579,20 +597,6 @@ export function resolveLiveSessionModelSwitchRedirectIndex(params: {
     throw params.error;
   }
   return targetIndex > params.currentIndex ? targetIndex : null;
-}
-
-export function hasDifferentLiveSessionRuntimeSelection(params: {
-  error: LiveSessionModelSwitchError;
-  currentAgentHarnessRuntimeOverride?: string;
-}): boolean {
-  const normalizeRuntime = (runtime: string | undefined) => {
-    const normalized = normalizeOptionalAgentRuntimeId(runtime);
-    return normalized && !isDefaultAgentRuntimeId(normalized) ? normalized : undefined;
-  };
-  return (
-    normalizeRuntime(params.currentAgentHarnessRuntimeOverride) !==
-    normalizeRuntime(params.error.agentRuntimeOverride)
-  );
 }
 
 export function throwFallbackFailureSummary(params: {

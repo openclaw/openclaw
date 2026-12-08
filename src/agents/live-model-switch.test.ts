@@ -138,6 +138,55 @@ it("treats auth-profile-source changes as no-op when no auth profile is selected
   ).toBeUndefined();
 });
 
+it.each([
+  { runtime: "openclaw", profile: "auto-b", source: "auto", shouldSwitch: false },
+  { runtime: "codex", profile: "auto-b", source: "auto", shouldSwitch: true },
+  { runtime: "openclaw", profile: "user-b", source: "user", shouldSwitch: true },
+])("checks effective runtime and auth for $runtime/$profile", async (testCase) => {
+  const selection = await resolvePendingSelection(
+    {
+      providerOverride: "openai",
+      modelOverride: "gpt-5.4",
+      agentRuntimeOverride: testCase.runtime,
+      authProfileOverride: testCase.profile,
+      authProfileOverrideSource: testCase.source,
+    },
+    {
+      currentProvider: "openai",
+      currentModel: "gpt-5.4",
+      currentAgentRuntime: "openclaw",
+      currentAuthProfileId: "auto-a",
+      currentAuthProfileIdSource: "auto",
+    },
+  );
+  if (testCase.shouldSwitch) {
+    expect(selection).toMatchObject({
+      agentRuntimeOverride: testCase.runtime,
+      authProfileId: testCase.profile,
+    });
+  } else {
+    expect(selection).toBeUndefined();
+  }
+});
+
+it("keeps a runtime-switch request when removing the override changes the effective harness", async () => {
+  expect(
+    await resolvePendingSelection(
+      { providerOverride: "openai", modelOverride: "gpt-5.4" },
+      {
+        cfg: {
+          agents: {
+            defaults: { models: { "openai/gpt-5.4": { agentRuntime: { id: "openclaw" } } } },
+          },
+        },
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAgentRuntimeOverride: "codex",
+      },
+    ),
+  ).toMatchObject({ provider: "openai", model: "gpt-5.4" });
+});
+
 it("returns undefined when sessionKey is missing", async () => {
   expect(
     await mod.shouldSwitchToLiveModel(makeShouldSwitchParams({ sessionKey: undefined })),
