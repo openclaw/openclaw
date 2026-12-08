@@ -203,7 +203,9 @@ function ActivitySection(props: ConnectionProps) {
   );
 }
 
-function ConnectionActions(props: ConnectionProps & { connected: boolean }) {
+function ConnectionActions(
+  props: ConnectionProps & { connected: boolean; focusGatewayUrl: () => void },
+) {
   const busy = () => ["connecting", "starting", "reconnecting"].includes(props.phase);
   const submitting = () => busy() && !props.dirty;
   const reloadRequired = () => props.phase === "reload-required";
@@ -235,7 +237,15 @@ function ConnectionActions(props: ConnectionProps & { connected: boolean }) {
       </div>
       <div class="settings-row__control connection-actions__buttons">
         <Show when={props.dirty && !reloadRequired()}>
-          <button class="btn" onClick={() => props.onDiscardConnection()}>
+          <button
+            class="btn"
+            onClick={(event) => {
+              if (event.detail === 0) {
+                props.focusGatewayUrl();
+              }
+              props.onDiscardConnection();
+            }}
+          >
             {t("connection.access.discard")}
           </button>
         </Show>
@@ -255,6 +265,13 @@ function ConnectionActions(props: ConnectionProps & { connected: boolean }) {
 }
 
 function BrowserSection(props: ConnectionProps) {
+  let sessionInput: HTMLInputElement | undefined;
+  const completeSessionEdit = (event: MouseEvent, complete: () => void) => {
+    if (event.detail === 0) {
+      sessionInput?.focus();
+    }
+    complete();
+  };
   const saved = () => props.sessionSaved && !props.sessionDirty;
   return (
     <SettingsSection title={t("connection.browser.title")}>
@@ -265,6 +282,7 @@ function BrowserSection(props: ConnectionProps) {
         control={
           <div class="connection-session-field">
             <input
+              ref={sessionInput}
               class="settings-input"
               aria-label={t("connection.access.sessionKey")}
               value={props.settings.sessionKey}
@@ -279,7 +297,7 @@ function BrowserSection(props: ConnectionProps) {
                   class="btn connection-session-field__discard"
                   aria-label={t("connection.access.discard")}
                   title={t("connection.access.discard")}
-                  onClick={() => props.onDiscardSession()}
+                  onClick={(event) => completeSessionEdit(event, props.onDiscardSession)}
                 >
                   <Icon name="x" />
                   <span>{t("connection.access.discard")}</span>
@@ -287,7 +305,7 @@ function BrowserSection(props: ConnectionProps) {
                 <button
                   class="btn primary"
                   disabled={!props.settings.sessionKey.trim()}
-                  onClick={() => props.onSaveSession()}
+                  onClick={(event) => completeSessionEdit(event, props.onSaveSession)}
                 >
                   {t("common.save")}
                 </button>
@@ -313,6 +331,7 @@ function BrowserSection(props: ConnectionProps) {
 }
 
 export function ConnectionView(props: ConnectionProps) {
+  let gatewayUrlInput: HTMLInputElement | undefined;
   const remoteIngress = isRemoteControlUiIngress();
   const connected = () => props.phase === "connected";
   const busy = () => ["connecting", "starting", "reconnecting"].includes(props.phase);
@@ -362,6 +381,7 @@ export function ConnectionView(props: ConnectionProps) {
             description={t("connection.access.gatewayUrlHint")}
             control={
               <input
+                ref={gatewayUrlInput}
                 class="settings-input"
                 aria-label={t("connection.access.gatewayUrl")}
                 title={props.settings.gatewayUrl}
@@ -392,7 +412,11 @@ export function ConnectionView(props: ConnectionProps) {
             />
           </Show>
         </Show>
-        <ConnectionActions {...props} connected={connected()} />
+        <ConnectionActions
+          {...props}
+          connected={connected()}
+          focusGatewayUrl={() => gatewayUrlInput?.focus()}
+        />
       </SettingsSection>
       <BrowserSection {...props} />
       <ActivitySection {...props} />
