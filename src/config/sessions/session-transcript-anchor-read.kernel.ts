@@ -1,10 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { jsonPathValue, jsonType } from "../../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -41,6 +43,7 @@ import type {
   SessionTranscriptAnchorEntry,
   SessionTranscriptAnchorFacts,
 } from "./session-transcript-anchor-read.types.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
@@ -73,6 +76,32 @@ export type SessionTranscriptAnchorSelection = {
 };
 
 type AnchorMessageReader = (projection: CurrentTranscriptProjection, entryId: string) => unknown;
+
+function readInheritedImageHeader(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  sessionId: string,
+): unknown {
+  try {
+    return readTranscriptHeaderFromDatabase(database, sessionId);
+  } catch (error) {
+    if (!(error instanceof SessionTranscriptColdError) || error.sessionId !== sessionId) {
+      throw error;
+    }
+  }
+  try {
+    const readPayload = createSessionColdPayloadReader(database, sessionId);
+    return readPayload && JSON.parse(readPayload(0));
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw error;
+    }
+    createSubsystemLogger("sessions/history-worker").warn(
+      "Could not verify the archive for an inherited image. Check the session archive and restore it from a verified backup if necessary.",
+      { sessionId },
+    );
+    return undefined;
+  }
+}
 
 export function readSessionEntryTranscriptFacts(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
@@ -289,12 +318,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         readInheritedTranscriptEntrySource(
           readExactSessionEntryRow(database, resolved.sessionKey, "full", "canonical")?.entry,
           inheritedMessage,
-          () => {
-            const readColdPayload = createSessionColdPayloadReader(database, resolved.sessionId);
-            return readColdPayload
-              ? JSON.parse(readColdPayload(0))
-              : readTranscriptHeaderFromDatabase(database, resolved.sessionId);
-          },
+          () => readInheritedImageHeader(database, resolved.sessionId),
           readAnchor,
           (tips) => {
             const identities = readTranscriptAppendIdentities(

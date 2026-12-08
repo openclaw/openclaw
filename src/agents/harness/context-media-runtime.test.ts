@@ -164,6 +164,16 @@ describe("prepareHarnessContextMedia", () => {
       expect((await runSessionColdStorageMaintenance({ config })).archivedTranscripts).toBe(1);
       expect((await bind(nested)(request)).images).toEqual(restored.images);
       expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
+      const coldDir = state.statePath("cold");
+      await fs.rename(coldDir, `${coldDir}.offline`);
+      try {
+        expect(await bind(nested)(request)).toMatchObject({
+          text: "[1 referenced image not included in this context]",
+          images: [],
+        });
+      } finally {
+        await fs.rename(`${coldDir}.offline`, coldDir);
+      }
       for (const overrides of [
         { sessionId: "different-physical-session" },
         { sessionKey: "agent:main:other" },
