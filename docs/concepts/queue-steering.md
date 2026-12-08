@@ -18,7 +18,7 @@ An older followup does not disable steering for later input. OpenClaw tries each
 
 ## Runtime boundary
 
-Steering ends a running wait, not the work behind it: a steer that arrives while the agent waits on a background command (`exec` waiting for its result, a `process` poll, an `agents_wait` wait, or a computer `wait`) ends that wait at once. The tool result says `Interrupted by a new message.`, the command or child keeps running and still reports when it finishes, and the steer reaches the model in the same turn. Other running tool calls are not interrupted. An assistant message's tool calls are a committed plan until one of them starts executing:
+Steering ends a running wait, not the work behind it: a steer that arrives while the agent waits on a background command (`exec` waiting for its result, a `process` poll, an `agents_wait` wait, or a computer `wait`) ends that wait at once. The tool result says `Interrupted by a new message.`, the command or child keeps running and still reports when it finishes, and the steer reaches the model in the same turn. Other running tool calls are not interrupted. A background command's result handed to the run that started it does not end any wait; it reaches the model at the next request. An assistant message's tool calls are a committed plan until one of them starts executing:
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.

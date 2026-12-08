@@ -18,7 +18,7 @@ import {
   getInternalToolTurnCompletion,
   setInternalBeforeRequest,
 } from "./internal-hooks.js";
-import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
+import { isOpenClawExecResultInput, isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import { PendingMessageQueue } from "./pending-message-queue.js";
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import { type AgentCoreStreamRuntimeDeps, resolveAgentCoreStreamFn } from "./runtime-deps.js";
@@ -217,7 +217,12 @@ export class Agent {
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
     // New input ends running waits now instead of after them; the work they wait on keeps running.
     this.steeringQueue.subscribe(() => {
-      if (this.steeringQueue.hasPending((message) => !isOpenClawSystemUpdateMessage(message))) {
+      if (
+        this.steeringQueue.hasPending(
+          (message) =>
+            !isOpenClawSystemUpdateMessage(message) && !isOpenClawExecResultInput(message),
+        )
+      ) {
         this.toolInterruptions.interrupt();
       }
     });
