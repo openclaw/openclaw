@@ -1143,6 +1143,12 @@ async function runWorker() {
           const decoded: Decoded[] = [];
           const methods = new Map<string, string>();
           const errors: string[] = [];
+          const consoleMessages: Array<{ type: string; text: string }> = [];
+          page.on("console", (message) => {
+            if (["warning", "error"].includes(message.type())) {
+              consoleMessages.push({ type: message.type(), text: message.text() });
+            }
+          });
           const upgradeRequests = new Map<
             string,
             { startedAtMs: number; browserStartedAtMs: number }
@@ -1411,11 +1417,29 @@ async function runWorker() {
                 traceEvents.push(...value),
               );
               await performanceSession.send("Tracing.start", {
-                categories:
-                  "toplevel,loading,blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack,v8,disabled-by-default-v8.compile",
+                categories: "toplevel,loading,blink.user_timing,devtools.timeline,v8",
                 transferMode: "ReportEvents",
               });
             }
+            let traceFinished = false;
+            const finishTrace = async () => {
+              if (!trace || traceFinished) return;
+              traceFinished = true;
+              const { profile } = await performanceSession.send("Profiler.stop");
+              await writeFile(
+                path.join(sampleOutput, `${name}.cpuprofile`),
+                JSON.stringify(profile),
+              );
+              const completed = new Promise<void>((resolve) => {
+                performanceSession.once("Tracing.tracingComplete", () => resolve());
+              });
+              await performanceSession.send("Tracing.end");
+              await completed;
+              await writeFile(
+                path.join(sampleOutput, `${name}-trace.json`),
+                JSON.stringify({ traceEvents }),
+              );
+            };
             try {
               const gatewayCpuBefore = process.cpuUsage();
               const startedAtMs = performance.now();
@@ -1487,22 +1511,7 @@ async function runWorker() {
                 );
               const settledCpu = (await performanceSession.send("Performance.getMetrics")).metrics;
               const settledElapsedMs = performance.now() - startedAtMs;
-              if (trace) {
-                const { profile } = await performanceSession.send("Profiler.stop");
-                await writeFile(
-                  path.join(sampleOutput, `${name}.cpuprofile`),
-                  JSON.stringify(profile),
-                );
-                const completed = new Promise<void>((resolve) => {
-                  performanceSession.once("Tracing.tracingComplete", () => resolve());
-                });
-                await performanceSession.send("Tracing.end");
-                await completed;
-                await writeFile(
-                  path.join(sampleOutput, `${name}-trace.json`),
-                  JSON.stringify({ traceEvents }),
-                );
-              }
+              await finishTrace();
               const observed = decoded.slice(decodedStart);
               const arrivals = new Map<WireFrame, (typeof observed)[number]>();
               for (const event of observed) {
@@ -1780,7 +1789,11 @@ async function runWorker() {
                 await page.screenshot({ path: path.join(sampleOutput, `${name}.png`) });
               }
             } finally {
-              await performanceSession.detach();
+              try {
+                await finishTrace();
+              } finally {
+                await performanceSession.detach();
+              }
             }
           }
           const saveSample = async () => {
@@ -1812,6 +1825,7 @@ async function runWorker() {
                   samples,
                   negotiations,
                   errors,
+                  consoleMessages,
                 },
                 null,
                 2,
@@ -2134,6 +2148,8 @@ async function runWorker() {
                 {
                   error: String(error),
                   url: page.url(),
+                  consoleMessages,
+                  http: [...requests.values()],
                   samples,
                   errors,
                   text: (await page.locator("body").textContent())?.slice(0, 6000),
