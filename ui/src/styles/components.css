@@ -2783,6 +2783,12 @@ openclaw-tooltip:last-child > .refresh-button,
   white-space: nowrap;
 }
 
+.agent-select--workspace-target .agent-select__option-label,
+.agent-select--workspace-target .agent-select__option-description {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .provider-brand-icon {
   display: inline-flex;
   align-items: center;
