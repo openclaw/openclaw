@@ -507,6 +507,25 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
       ).trim();
       const { text, textParts, completedText } = appendCliResultText(output, nextText);
+      const accepted =
+        completedText && preToolText.length
+          ? [...(output?.preToolText ?? [])]
+          : (output?.preToolText ?? []);
+      if (completedText && preToolText.length) {
+        const streamEnd = assistantText.trimEnd().length;
+        const start = streamEnd - completedText.length;
+        if (start >= segmentStart && assistantText.startsWith(completedText, start)) {
+          const partStart = text.length + textParts.length - 1 - completedText.length;
+          for (const part of preToolText) {
+            const relative = Math.max(0, part.offset - start);
+            const visible = part.text.slice(Math.max(0, start - part.offset));
+            if (visible && completedText.startsWith(visible, relative)) {
+              accepted.push({ ...part, offset: partStart + relative, text: visible });
+            }
+          }
+        }
+      }
+      preToolText.length = 0;
       const syntheticNoResponse =
         sawClaudeSyntheticNoResponse &&
         parsed.subtype === "success" &&
@@ -530,6 +549,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       output = {
         ...result,
         text,
+        ...(accepted.length && { preToolText: accepted }),
         ...((textParts.length > 1 ||
           output?.textParts ||
           parsed.openclaw_interim_result === true) &&
@@ -787,8 +807,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     hasTerminalResult() {
       return sawTerminalResult;
     },
-    getOutput: () => {
-      const settled = resolveCliStreamOutput({
+    getOutput: () =>
+      resolveCliStreamOutput({
         params,
         output,
         parseErrorText,
@@ -805,25 +825,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         sawGeminiStructuredOutput,
         claudeStreamJson,
         finalStreamedMessageText,
-      });
-      if (!settled || !preToolText.length) {
-        return settled;
-      }
-      const delivery = settled.textParts?.join("\n\n") ?? settled.text;
-      if (!delivery) {
-        return settled;
-      }
-      const streamed = assistantText.endsWith(delivery) ? assistantText : assistantText.trimEnd();
-      const start = streamed.length - delivery.length;
-      if (start <= 0 || !streamed.endsWith(delivery)) {
-        return { ...settled, preToolText };
-      }
-      const retained = preToolText.flatMap((part) => {
-        const offset = Math.max(0, part.offset - start);
-        const text = part.text.slice(Math.max(0, start - part.offset));
-        return text && delivery.startsWith(text, offset) ? [{ ...part, offset, text }] : [];
-      });
-      return retained.length ? { ...settled, preToolText: retained } : settled;
-    },
+      }),
   };
 }

@@ -108,6 +108,13 @@ it("saves missing narration outside model context and gives transcript hooks eac
     text: "Found it.",
     timestamp: 20,
   };
+  const draft = {
+    ...first,
+    externalId: "draft",
+    messageId: "draft-message",
+    text: "Draft.",
+    timestamp: 5,
+  };
   const last = { ...first, externalId: "answer", text: "Two private colors.", timestamp: 40 };
   const intro = first.text;
   const before = "Reading the private file.";
@@ -124,7 +131,7 @@ it("saves missing narration outside model context and gives transcript hooks eac
     deliveryText: delivered,
     finalMessageText: last.text,
     cliSessionId: "session",
-    nativeReplies: [first, last],
+    nativeReplies: [draft, first, last],
     sourceReplyWasDelivered: false,
   });
   await persist(rows);
@@ -134,6 +141,7 @@ it("saves missing narration outside model context and gives transcript hooks eac
     nativeIdentity: last,
   });
   expect(await transcriptMessages(target)).toMatchObject([
+    { content: [{ text: draft.text }] },
     { content: [{ text: intro }], timestamp: 10, endTurn: false, excludeFromContext: true },
     { content: [{ text: first.text }] },
     {
@@ -145,6 +153,7 @@ it("saves missing narration outside model context and gives transcript hooks eac
     { content: [{ text: "Two colors." }] },
   ]);
   expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
+    { content: [{ text: draft.text }] },
     { content: [{ text: first.text }] },
     { content: [{ text: "Two colors." }] },
   ]);

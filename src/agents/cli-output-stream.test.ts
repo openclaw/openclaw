@@ -10,6 +10,7 @@ import {
   claudeTextDelta,
   localCliBackend,
 } from "./cli-output.test-helpers.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 
 type ParserOptions = Cli.CliJsonlStreamingParserOptions;
 type ExpectedOutput = Pick<Cli.CliOutput, "text"> & Partial<Cli.CliOutput>;
@@ -455,7 +456,7 @@ it.each<
   },
 );
 
-it("preserves indentation across streamed and native replies", () => {
+it("preserves indentation and narration positions after a held reply and a discarded draft", () => {
   const answer = "    The file names two colors.";
   const chunks: string[] = [];
   const native: string[] = [];
@@ -466,6 +467,8 @@ it("preserves indentation across streamed and native replies", () => {
   finishFrames(
     parser,
     init("indented-reply"),
+    ...message("Interim."),
+    result("Interim.", { openclaw_interim_result: true }),
     ...draftMessage,
     ...message("Reading the file."),
     toolStart("read", 1),
@@ -475,11 +478,13 @@ it("preserves indentation across streamed and native replies", () => {
     { ...assistant([{ type: "text", text: answer }]), uuid: "native-answer" },
     result(answer),
   );
-  expect(chunks.join("")).toBe("Draft.\n\nReading the file.\n\n    The file names two colors.");
+  expect(chunks.join("")).toBe(
+    "Interim.\n\nDraft.\n\nReading the file.\n\n    The file names two colors.",
+  );
   expect(parser.getOutput()).toMatchObject({
-    text: "Reading the file.\n\n    The file names two colors.",
+    text: "Interim.\nReading the file.\n\n    The file names two colors.",
     rawFinalText: answer,
-    preToolText: [{ offset: 0, text: "Reading the file." }],
+    preToolText: [{ offset: "Interim.\n\n".length, text: "Reading the file." }],
   });
   expect(native).toEqual([answer]);
 });
@@ -487,12 +492,26 @@ it("preserves indentation across streamed and native replies", () => {
 it("maps a narration span through the same non-global replacement as the delivered reply", () => {
   const output = transformCliResultText(
     {
-      text: "red one\n\nred two\n\nDone.",
+      text: "red one\n\nred two\n\nDone. red two and red two",
       preToolText: [{ text: "red two", offset: 9, timestamp: 1 }],
     },
     [{ from: "red", to: "blue" }],
   );
-  expect(output.preToolText).toEqual([{ text: "red two", offset: 10, timestamp: 1 }]);
+  const final = {
+    cliSessionId: "native",
+    externalId: "last",
+    text: "Done. blue two and red two",
+    timestamp: 2,
+  };
+  const rows = resolveCliAssistantRows({
+    output,
+    deliveryText: output.text,
+    finalMessageText: final.text,
+    cliSessionId: "native",
+    sourceReplyWasDelivered: false,
+    nativeReplies: [final],
+  });
+  expect(rows.nativeReplies).toContainEqual({ text: "red two", offset: 10, timestamp: 1 });
 });
 
 const checkingMessage = [...message("Checking now."), toolStart("toolu_1", 1), messageStop];

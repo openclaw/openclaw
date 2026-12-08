@@ -11,12 +11,16 @@ export function cliUsageItemId(runId: string): string {
   return `cli-usage:${runId}`;
 }
 
+function cliNativeReplyKey(reply: Pick<CliNativeReply, "cliSessionId" | "externalId">): string {
+  return `${reply.cliSessionId}:${reply.externalId}`;
+}
+
 /** Completed native answers retain the same key for deduplication and transcript retries. */
 export function cliInterimAssistantItemId(
   runId: string,
   nativeIdentity: { cliSessionId: string; externalId: string },
 ): string {
-  return `${cliAssistantItemId(runId)}:interim:${nativeIdentity.cliSessionId}:${nativeIdentity.externalId}`;
+  return `${cliAssistantItemId(runId)}:interim:${cliNativeReplyKey(nativeIdentity)}`;
 }
 
 function includeStreamedNarration(
@@ -25,57 +29,52 @@ function includeStreamedNarration(
   delivery: string,
   observations: CliPreToolText[],
 ): (CliNativeReply | CliPreToolText)[] {
-  const atOffset = new Map(observations.map((part) => [part.offset, part]));
-  const rows: (CliNativeReply | CliPreToolText)[] = [];
-  let offset = 0;
-  const consume = (text: string, final: boolean) => {
-    const separator = missingMessageBoundarySeparator(
-      delivery.slice(Math.max(0, offset - 2), offset),
-      text,
-    );
-    const next = offset + separator.length + text.length;
+  if (!terminal.text || delivery === terminal.text) {
+    return replies;
+  }
+  const terminalKey = cliNativeReplyKey(terminal);
+  const textByMessage = new Map<string, string>();
+  const unkeyed = new Set<string>();
+  const nativeTexts = new Set<string>();
+  for (const reply of replies) {
+    if (cliNativeReplyKey(reply) === terminalKey) {
+      continue;
+    }
+    nativeTexts.add(reply.text);
+    if (reply.messageId) {
+      textByMessage.set(reply.messageId, (textByMessage.get(reply.messageId) ?? "") + reply.text);
+    } else {
+      unkeyed.add(reply.text);
+    }
+  }
+  const missing = observations.filter(({ messageId, offset, text }) => {
+    const end = offset + text.length;
     if (
-      !delivery.startsWith(separator + text, offset) ||
-      (final
-        ? next !== delivery.length
-        : next < delivery.length && delivery[next] !== "\n" && !text.endsWith("\n\n"))
+      !text ||
+      end >= delivery.length ||
+      !delivery.startsWith(text, offset) ||
+      missingMessageBoundarySeparator(delivery.slice(Math.max(0, offset - 2), offset), text) ||
+      missingMessageBoundarySeparator(text, delivery.slice(end, end + 2))
     ) {
       return false;
     }
-    offset = next;
-    return true;
-  };
-  const earlier = replies.filter(
-    (reply) =>
-      reply.cliSessionId !== terminal.cliSessionId || reply.externalId !== terminal.externalId,
-  );
-  for (let index = 0; index <= earlier.length; index++) {
-    const native = earlier[index];
-    const text = native?.text ?? terminal.text;
-    for (;;) {
-      const observed = atOffset.get(offset) ?? atOffset.get(offset + 1) ?? atOffset.get(offset + 2);
-      const differentOccurrence =
-        observed?.messageId &&
-        native?.messageId &&
-        observed.messageId !== native.messageId &&
-        observed.text === native.text;
-      if (!differentOccurrence && consume(text, !native)) {
-        break;
-      }
-      if (
-        !observed?.text ||
-        !consume(observed.text, false) ||
-        offset !== observed.offset + observed.text.length
-      ) {
-        return replies;
-      }
-      rows.push(observed);
+    if (!messageId) {
+      return !nativeTexts.has(text);
     }
-    if (native) {
-      rows.push(native);
-    }
+    return !textByMessage.get(messageId)?.includes(text) && !unkeyed.has(text);
+  });
+  if (!missing.length) {
+    return replies;
   }
-  return rows;
+  const rows: (CliNativeReply | CliPreToolText)[] = [];
+  let index = 0;
+  for (const observed of missing) {
+    while (index < replies.length && replies[index]!.timestamp < observed.timestamp) {
+      rows.push(replies[index++]!);
+    }
+    rows.push(observed);
+  }
+  return rows.concat(replies.slice(index));
 }
 
 /**
