@@ -389,9 +389,7 @@ it("asks for a new connection when the Gateway says the request is gone", async 
   response.reject(
     Object.assign(new Error("Internal relay response"), { details: { code: "not_found" } }),
   );
-  await shows(
-    "This connection request is no longer available. Start a new connection from the app.",
-  );
+  await shows("This connection request isn’t available. Start a new connection from the app.");
   expect(body()).not.toContain("Internal relay response");
   expect(button("Allow")).toBeUndefined();
 });

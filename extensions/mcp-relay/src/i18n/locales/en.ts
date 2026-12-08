@@ -61,7 +61,7 @@ export default {
       load: "Couldn’t load connected apps. Select Refresh to update the list.",
       loadRequest: "Couldn’t load the connection request. Select Refresh to try again.",
       requestMissing:
-        "This connection request is no longer available. Start a new connection from the app.",
+        "This connection request isn’t available. Start a new connection from the app.",
       approve: "OpenClaw couldn’t confirm that it approved {app}’s connection request.",
       deny: "OpenClaw couldn’t confirm that it denied {app}’s connection request.",
       revoke:
