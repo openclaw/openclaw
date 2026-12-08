@@ -77,7 +77,7 @@ function createChatSteerHandler(method: "chat.steer" | "chat.steerNow"): Gateway
   };
 }
 
-export const chatSteerHandlers: GatewayRequestHandlers = {
+export const chatSteerNowHandlers: GatewayRequestHandlers = {
   "chat.steer": createChatSteerHandler("chat.steer"),
   "chat.steerNow": createChatSteerHandler("chat.steerNow"),
 };

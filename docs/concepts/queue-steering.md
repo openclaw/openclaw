@@ -84,7 +84,7 @@ Messages in the queue above the composer also offer **Steer** while a reply is
 active. This asks the Gateway to steer the original queued message into the
 current reply, even if a different turn is now running. It does not resend the
 message or abort the active turn. If the current reply cannot accept it, the message
-keeps its queue position and the row explains the refusal.
+keeps its queue position and the chat explains the refusal.
 
 Queued follow-ups show **Queued behind the current turn** in the Control UI,
 including messages whose steering attempt fell back to the queue. Use **Stop**

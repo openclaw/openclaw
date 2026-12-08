@@ -6,8 +6,10 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
+import { setChatError } from "./chat-history-state.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
@@ -28,6 +30,8 @@ import {
   removeDeliveredQueuedChatSendForRun,
 } from "./chat-queue.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+
+registerChatComposerEnglish();
 
 export async function executePendingInputAction(
   {
@@ -52,21 +56,25 @@ export async function executePendingInputAction(
     const input = view.queuedInputs.find(
       (item) => item.id === action.inputId && item.queued && item.state === "queued",
     );
-    if (!input?.runId) {
+    if (!input?.runId || view.cancelling?.has(action.inputId)) {
       return;
     }
-    const result = await client.request<ChatSteerResult>("chat.steer", {
-      ...scope,
-      sessionId,
-      runId: input.runId,
-    });
-    if (current()) {
-      if (result.status === "queued") {
-        view.steering?.set(action.inputId, {
-          pending: true,
-          error: t("chat.queue.steerRefused." + (result.reason ?? "unavailable")),
-        });
+    setChatError(state, null);
+    try {
+      const result = await client.request<ChatSteerResult>("chat.steer", {
+        ...scope,
+        sessionId,
+        runId: input.runId,
+      });
+      if (current() && result.status === "queued") {
+        setChatError(state, t("chat.queue.steerRefused." + result.reason));
       }
+    } catch {
+      if (current()) {
+        setChatError(state, t("chat.queue.steerUnconfirmed"));
+      }
+    }
+    if (current()) {
       await requestPendingInputPage(state, view.before, "refresh");
     }
     return;

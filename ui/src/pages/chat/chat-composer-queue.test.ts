@@ -166,7 +166,7 @@ describe("chat composer steering queue", () => {
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
 
-  it("steers the original server input once and preserves its queue on refusal", async () => {
+  it("steers the original server input and preserves its queue on refusal", async () => {
     const queued = { ...input, state: "queued" as const, queued: true as const };
     const page = { items: [queued], total: 1, queuedCount: 1 };
     const result = Promise.withResolvers<{ status: "queued"; reason: "incompatible" }>();
@@ -187,16 +187,12 @@ describe("chat composer steering queue", () => {
       queue: [],
       canAbort: true,
       connected: true,
-      displayQueue: buildPendingInputQueueItems(view.queuedInputs, view.cancelling, view.steering),
+      displayQueue: buildPendingInputQueueItems(view.queuedInputs, view.cancelling),
       onQueueSteer: host.steerQueuedChatMessage,
     });
     const container = renderQueue(props());
     find(container, "steer")!.click();
     await waitForSolid(() => expect(steer).toHaveBeenCalledOnce());
-    renderQueue(props(), container);
-    expect(find(container, "steer")!.hasAttribute("disabled")).toBe(true);
-    await host.steerQueuedChatMessage("pending-input:" + input.id);
-    expect(steer).toHaveBeenCalledOnce();
     expect(steer).toHaveBeenCalledWith({
       sessionKey,
       agentId: "main",
@@ -204,10 +200,9 @@ describe("chat composer steering queue", () => {
       runId: input.runId,
     });
     result.resolve({ status: "queued", reason: "incompatible" });
-    await waitForSolid(() => expect(view.steering?.get(input.id)?.pending).toBe(false));
+    await waitForSolid(() => expect(host.chatError).toContain("It will stay queued."));
     renderQueue(props(), container);
     expect(view.queuedInputs).toEqual([queued]);
-    expect(text(container, "error-text")).toContain("It will stay queued.");
     expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
     expect(host.chatMessage).toBe("Unsent draft");
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);

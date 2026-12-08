@@ -16,7 +16,7 @@ import { chatMessageGetHandlers } from "./chat-message-get-handler.js";
 import { chatPendingInputsDismissHandlers } from "./chat-pending-inputs-dismiss-handler.js";
 import { chatPendingInputsOwnHandlers } from "./chat-pending-inputs-own-handler.js";
 import { chatPredictionHandlers } from "./chat-prediction-handler.js";
-import { chatSteerHandlers } from "./chat-steer-now-handler.js";
+import { chatSteerNowHandlers } from "./chat-steer-now-handler.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -69,7 +69,7 @@ export const chatHandlers: GatewayRequestHandlers = {
   ...chatPredictionHandlers,
   ...chatPendingInputsDismissHandlers,
   ...chatPendingInputsOwnHandlers,
-  ...chatSteerHandlers,
+  ...chatSteerNowHandlers,
   "chat.toolTitles": async ({ params, respond }) => {
     if (!assertValidParams(params, validateChatToolTitlesParams, "chat.toolTitles", respond)) {
       return;

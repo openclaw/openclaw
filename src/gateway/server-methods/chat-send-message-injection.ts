@@ -133,14 +133,13 @@ export function createChatSendMessageInjectionStarter(params: {
     params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
   params.sourceRef.input.steer = {
-    retry: (target, assertCurrent) => start(assertCurrent, target, true),
+    retry: (target, assertCurrent) => start(assertCurrent, target),
   };
   return start;
 
   async function start(
     assertRetryCurrent?: () => void,
     target = params.target,
-    retryQueuedSteer = false,
   ): Promise<ReplyMessageInjectionAttempt | undefined> {
     const assertCurrent = () => {
       params.abortSignal.throwIfAborted();
@@ -321,11 +320,7 @@ export function createChatSendMessageInjectionStarter(params: {
       const attempt = await beginSessionControllerSteer({
         input: params.sourceRef.input,
         retry: (assertSendNowCurrent) => start(assertSendNowCurrent, target),
-        retryQueuedSteer: retryQueuedSteer
-          ? "current"
-          : assertRetryCurrent
-            ? "captured"
-            : undefined,
+        retryWithdrawnSteer: assertRetryCurrent !== undefined,
         target,
         text: p.replyToId
           ? buildChatSendReplyInjectionText({ body: text, cfg, ctx, sessionEntry: entry })

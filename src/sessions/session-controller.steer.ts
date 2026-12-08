@@ -40,7 +40,7 @@ type SessionControllerSteerParams = {
   text: string;
   options: ReplyMessageInjectionOptions;
   retry?: NonNullable<SessionControllerInput["steerNow"]>["retry"];
-  retryQueuedSteer?: "captured" | "current";
+  retryWithdrawnSteer?: boolean;
 };
 
 export type SessionControllerSteerResult =
@@ -65,7 +65,7 @@ export async function beginSessionControllerSteer(
   params: SessionControllerSteerParams,
 ): Promise<ReplyMessageInjectionAttempt | undefined> {
   const injection = beginSessionControllerSourceInjection(params.input, {
-    retryQueuedSteer: params.retryQueuedSteer,
+    retryWithdrawnSteer: params.retryWithdrawnSteer,
   });
   if (!(await injection.admit())) {
     return undefined;
@@ -126,7 +126,7 @@ export async function beginSessionControllerSteer(
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
-      params.retryQueuedSteer === "captured"
+      params.retryWithdrawnSteer && params.input.steerNow?.target === params.target
         ? undefined
         : { target: params.target, queueIdentity, retry: params.retry },
     );
@@ -135,7 +135,7 @@ export async function beginSessionControllerSteer(
   void acceptance.catch(() => {});
   const finish = async (consumed: boolean) => {
     try {
-      if (consumed && params.retryQueuedSteer && params.input.source) {
+      if (consumed && params.retryWithdrawnSteer && params.input.source) {
         try {
           await admitFollowupRunLifecycle(params.input.source);
         } finally {
@@ -156,7 +156,7 @@ export async function beginSessionControllerSteer(
         throw error;
       }
       try {
-        if (params.retryQueuedSteer) {
+        if (params.retryWithdrawnSteer) {
           await finalizeReplyMessageInjectionAttempt({
             attempt,
             target: params.target,

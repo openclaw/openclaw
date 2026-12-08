@@ -7,8 +7,6 @@ import type {
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
-import { t } from "../../i18n/index.ts";
-import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -30,8 +28,6 @@ import {
 
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
-
-registerChatComposerEnglish();
 
 export function isPendingInputDismissHidden(view: ChatPendingInputView, id: string): boolean {
   return Boolean(view.dismissing?.has(id) || view.dismissed?.has(id));
@@ -277,18 +273,6 @@ export async function mutateChatPendingInput(
   }
   const connectionIsCurrent = captureChatConnectionOwner(state, false);
   const current = () => connectionIsCurrent() && getChatPendingInputs(state) === view;
-  if (action.kind === "steer-queued") {
-    for (const id of view.steering?.keys() ?? []) {
-      if (!view.queuedInputs.some((input) => input.id === id)) {
-        view.steering?.delete(id);
-      }
-    }
-    if (view.steering?.get(action.inputId)?.pending || view.cancelling?.has(action.inputId)) {
-      return;
-    }
-    (view.steering ??= new Map()).set(action.inputId, { pending: true });
-    chatRunPresentation(state).publish();
-  }
   // Keep dismissal immediate while its mutation implementation loads on demand.
   if (action.kind === "dismiss") {
     (view.dismissing ??= new Map()).set(action.inputId, current);
@@ -307,13 +291,7 @@ export async function mutateChatPendingInput(
     if (!current()) {
       return;
     }
-    if (action.kind === "steer-queued") {
-      view.steering?.set(action.inputId, {
-        pending: false,
-        error: t("chat.queue.steerUnconfirmed"),
-      });
-      void requestPendingInputPage(state, view.before, "refresh");
-    } else if (action.kind === "steer") {
+    if (action.kind === "steer") {
       // A refused Send now is not a user-facing error: the steer stays queued and
       // still reaches the next model turn. Refresh so its row shows current state.
       void requestPendingInputPage(state, view.before, "refresh");
@@ -322,14 +300,6 @@ export async function mutateChatPendingInput(
     }
   } finally {
     if (getChatPendingInputs(state) === view) {
-      if (action.kind === "steer-queued") {
-        const steering = view.steering?.get(action.inputId);
-        if (steering?.error) {
-          steering.pending = false;
-        } else {
-          view.steering?.delete(action.inputId);
-        }
-      }
       if (action.kind === "dismiss" && view.dismissing?.get(action.inputId) === current) {
         view.dismissing.delete(action.inputId);
       }

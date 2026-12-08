@@ -20,6 +20,7 @@ import {
 import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
+import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
@@ -77,6 +78,12 @@ const resetRetryState = (
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
     return;
+  }
+  if (id.startsWith("pending-input:")) {
+    return mutateChatPendingInput(host, {
+      kind: "steer-queued",
+      inputId: id.slice("pending-input:".length),
+    });
   }
   if (readQueuedMessageById(host, id)?.intent) {
     setChatError(host, t("chat.goals.admissionImmutable"));

@@ -32,7 +32,6 @@ import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
-import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
 import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
@@ -366,13 +365,7 @@ export function createPageState(
     }
   };
   state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id);
-  state.steerQueuedChatMessage = (id) =>
-    id.startsWith("pending-input:")
-      ? mutateChatPendingInput(state, {
-          kind: "steer-queued",
-          inputId: id.slice("pending-input:".length),
-        })
-      : steerQueuedChatMessage(state, id);
+  state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
     moveQueuedChatMessage(state, id, targetId);
   };

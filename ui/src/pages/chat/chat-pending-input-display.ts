@@ -9,7 +9,6 @@ import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-id
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
-import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import { buildMessageItems } from "./chat-thread-item-identity.ts";
 import type { PendingInputStatus } from "./system-notice-kinds.ts";
 
@@ -53,7 +52,6 @@ export function preparePendingInputQueueItems(
   inputs: ChatPendingInputsPage["items"],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
-  steering?: ChatPendingInputView["steering"],
 ): ChatQueueDisplayItem[] {
   return inputs
     .filter(
@@ -78,8 +76,6 @@ export function preparePendingInputQueueItems(
         pendingRunId: input.runId,
         serverQueued: true,
         removing: cancelling?.has(input.id),
-        steering: steering?.get(input.id)?.pending,
-        sendError: steering?.get(input.id)?.error,
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,
       };

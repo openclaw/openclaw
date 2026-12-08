@@ -66,19 +66,16 @@ export function settleSessionControllerSourceInjectionOrder(
 /** Retains an early source through the exact native outcome, not just its ACK. */
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
-  options: {
-    keepOrderOnDecline?: boolean;
-    retryQueuedSteer?: "captured" | "current";
-  } = {},
+  options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
 ): SessionControllerSourceInjection {
   if (
     input.source?.operatorAuthority?.participationCeiling !== undefined ||
     (input.phase !== "preparing" && input.phase !== "waiting") ||
     (input.injectionAttempted &&
       !(
-        input.custody.enqueued &&
-        ((options.retryQueuedSteer === "captured" && input.steerNow) ||
-          (options.retryQueuedSteer === "current" && input.steer))
+        options.retryWithdrawnSteer &&
+        (input.steerNow || input.steer) &&
+        input.custody.enqueued
       )) ||
     input.injection ||
     input.claim ||
