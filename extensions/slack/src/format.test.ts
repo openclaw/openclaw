@@ -471,6 +471,30 @@ describe("Slack Markdown message lists", () => {
     ]);
   });
 
+  it("links a bare URL that follows a colon", () => {
+    expect(markdownToSlackMessages("- Docs:https://a.com", 4000)[0]?.blocks).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "Docs:" },
+                  { type: "link", url: "https://a.com" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
   it("keeps zero-based ordered lists in mrkdwn", () => {
     expect(markdownToSlackMessages("0. Root\n1. Branch", 4000)).toEqual([
       { text: "0. Root\n1. Branch" },

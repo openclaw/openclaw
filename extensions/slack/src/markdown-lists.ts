@@ -5,9 +5,10 @@ import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
 // Match Slack's inline tokens and the bare links Slack linkifies in mrkdwn text.
 // Code and Markdown links already have their own spans and take precedence.
-// Leftmost-first scanning lets a link consume colons that would otherwise look like emoji.
+// Leftmost-first scanning lets a link consume colons that would otherwise look like emoji,
+// and an emoji never ends at a URL scheme separator such as "Docs:https://".
 const SLACK_INLINE_TOKEN =
-  /<([^<>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):/giu;
+  /<([^<>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
 
 /** The plain-text view of native list items, with code-styled ranges marked inert. */
 export type SlackNativeListProjection = {
