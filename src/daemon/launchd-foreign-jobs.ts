@@ -300,7 +300,7 @@ async function inspectJob(
   return {
     label,
     program: sanitizeForLog(program),
-    keepAlive: /(?:^|\s|\|)keepalive(?:\s|\||$)/.test(field("properties") ?? ""),
+    keepAlive: job.propertyTokens?.includes("keepalive") ?? false,
     gatewayActions: actions,
     safeToRemove: actions.length > 0 && (field("type") === "Submitted" || Boolean(plist)),
     ...(plistPath ? { plistPath } : {}),

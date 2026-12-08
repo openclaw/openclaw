@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { SKILL_RESOURCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
+import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -7,9 +8,11 @@ import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
+import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
@@ -17,6 +20,7 @@ import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js"
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
 import { createWorkerPlacementTools } from "../../worker/worker-placement-tools.js";
+import { prepareAgentRuntimeIdentityTokenSigner } from "../agent-runtime-identity-token.js";
 import { readGitHubPublicationFact } from "../github-publication-discovery.js";
 import { requireCurrentWorkerTurnEnvironment, StaleWorkerBuildError } from "./admission.js";
 import { workerInferencePlacement } from "./inference-placement.js";
@@ -34,6 +38,7 @@ import { createWorkerGatewayToolRuntime } from "./worker-gateway-tool-runtime.js
 import { bindWorkerGitHubTurn } from "./worker-github-binding.js";
 import { createWorkerModelObserver } from "./worker-model-observer.js";
 import { createWorkerReplyMedia } from "./worker-reply-media.js";
+import { bindWorkerTurnPlacementToolAdmission } from "./worker-tool-admission.js";
 import { resolveWorkerToolAuthority } from "./worker-tool-authority.js";
 import { releaseClaimIfOwned, waitForTurnOperation } from "./worker-turn-admission.js";
 import {
@@ -61,7 +66,6 @@ import {
   filterWorkerPlacementTools,
   prepareWorkerLaunchTools,
   retainWorkerTurnTools,
-  resolveLocalMcpNodeId,
 } from "./worker-turn-tool-surface.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
 import {
@@ -215,10 +219,17 @@ export async function executeWorkerTurn(
       )) === true;
     // The receipt identifies the installed bundle, while the reconnect-scoped
     // declaration identifies the process supervisor actually parsing this plan.
-    const supervisorSupportsRequesterProcessStop =
-      !tunnel.supportsRequesterProcessStop || (await tunnel.supportsRequesterProcessStop());
-    const launchToolNames = await tunnel.readLaunchToolNames();
-    const localMcpNodeId = await resolveLocalMcpNodeId(environment, bootstrapReceipt, tunnel);
+    const {
+      requesterProcessStop: supervisorSupportsRequesterProcessStop,
+      toolNames: launchToolNames,
+      localMcp,
+    } = await tunnel.readLaunchCapabilities();
+    const localMcpNodeId =
+      environment.nodeDeviceId &&
+      bootstrapReceipt.protocolFeatures.includes(WORKER_LOCAL_MCP_PROTOCOL_FEATURE) &&
+      localMcp
+        ? environment.nodeDeviceId
+        : undefined;
     const desktop = await prepareWorkerDesktopLaunchPlan({
       desktop: environment.desktop,
       protocolFeatures: bootstrapReceipt.protocolFeatures,
@@ -309,6 +320,22 @@ export async function executeWorkerTurn(
           return false;
         }
       };
+      // These turn-local inputs do not depend on tools or prompt assembly. Keep fresh
+      // resource reads and credential preparation off the end of the serial launch path.
+      const identityTokenSigner = prepareAgentRuntimeIdentityTokenSigner();
+      const skillResourcePreparation = prepareSkillResourceDelivery(
+        turn.skillsSnapshot,
+        () => {
+          if (!isAuthorized()) {
+            throw new Error("Worker turn lost authority before skill resource delivery.");
+          }
+        },
+        turn.explicitSkillSelections,
+        turn.workspaceDir,
+      );
+      // Preserve the original error if another preparation fails before these are consumed.
+      void identityTokenSigner.catch(() => {});
+      void skillResourcePreparation.catch(() => {});
       // Worker turns author only the personal library, never Workshop.
       const skillLibraryAuthoring = turn.skillLibraryAuthoring && {
         ...turn.skillLibraryAuthoring,
@@ -377,8 +404,11 @@ export async function executeWorkerTurn(
                   additionalInheritedToolNamesRef.length = 0;
                   return [];
                 }
+                // A session lists one tool set; the turn allowlist refuses calls instead.
                 return filterWorkerPlacementTools(
-                  applyEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow),
+                  listsFixedToolSet(turn.sandboxSessionKey ?? placement.sessionKey)
+                    ? gateEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow)
+                    : applyEmbeddedAttemptToolsAllow(prepared, turn.toolsAllow),
                   new Set(placementTools.map((tool) => tool.name)),
                   launchToolNames,
                 );
@@ -395,7 +425,6 @@ export async function executeWorkerTurn(
                 ? undefined
                 : localMcpNodeId,
             config: turn.config,
-            agentId: placement.agentId,
             runPrepared,
           });
           callableToolNames = new Set(
@@ -466,12 +495,20 @@ export async function executeWorkerTurn(
           contextEngineAdmission.contextEngineLogicalTurnLease.effectiveEnginePluginId,
         assertCurrent: assertActive,
       };
+      // Stale-worker recovery may retry preparation. Check compatibility before running prompt
+      // hooks, even when a later prompt restriction could remove the last matching tool.
+      bindWorkerTurnPlacementToolAdmission(params, promptPreparation, runPrepared, signal);
       const promptContext = await runPrepared(() => prepareWorkerTurnPrompt(promptPreparation));
       using mcpQuestions = new DisposableStack();
+      // Prompt hooks may refuse more tools after construction; launch only what stays callable.
+      const launchRuntime = toolRuntime;
+      const launchCallableNames = new Set(
+        [...callableToolNames].filter((name) => launchRuntime.isToolCallable(name)),
+      );
       const { allowedToolNames, issueAuthority, bindAuthority } = await prepareWorkerLaunchTools({
         ...turnOwner,
         surface,
-        callableToolNames,
+        callableToolNames: launchCallableNames,
         localMcpNodeId,
         exec,
         memoryBoundary: params.environments.resolveExecMemoryBoundary?.(placement.environmentId),
@@ -504,16 +541,7 @@ export async function executeWorkerTurn(
         await releaseClaimIfOwned(params.placements, params.turnClaim);
         return blockedResult;
       }
-      const skillResources = await prepareSkillResourceDelivery(
-        turn.skillsSnapshot,
-        () => {
-          if (!isAuthorized()) {
-            throw new Error("Worker turn lost authority before skill resource delivery.");
-          }
-        },
-        turn.explicitSkillSelections,
-        turn.workspaceDir,
-      );
+      const skillResources = await skillResourcePreparation;
       if (
         skillResources &&
         !bootstrapReceipt.protocolFeatures.includes(SKILL_RESOURCE_PROTOCOL_FEATURE)
@@ -572,6 +600,7 @@ export async function executeWorkerTurn(
       const lastLiveEventAck = placement.lastLiveEventAckCursor ?? 0;
       const launchPlan = await fitLaunchDescriptorWithRuntimeIdentity({
         runtimeIdentity,
+        mintToken: async (identity) => (await identityTokenSigner)(identity),
         measure: (plan) => tunnel.measureLaunchTurn(plan, params.turnClaim),
         messages: initialMessagePlan.messages,
         build: (agentRuntimeIdentityToken, windowedMessages) =>
@@ -608,8 +637,6 @@ export async function executeWorkerTurn(
               inferenceOptions: reasoning ? { reasoning } : {},
               systemPrompt: promptContext.systemPromptText,
               runtimeContext: promptContext.runtimeContext,
-              inHistorySystemUpdates: promptContext.inHistorySystemUpdates,
-              includeEmptySnapshots: promptContext.includeEmptySnapshots,
               initialMessages: windowedMessages,
               transcript: {
                 baseLeafId,

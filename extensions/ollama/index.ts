@@ -85,6 +85,7 @@ import {
   createConfiguredOllamaCompatStreamWrapper,
   resolveConfiguredOllamaProviderConfig,
   resolveOllamaConfiguredNumCtx,
+  resolveOllamaProviderBaseUrlForRun,
 } from "./src/stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./src/stream-contract.js";
 import { createLazyConfiguredOllamaStreamFn } from "./src/stream-registration.js";
@@ -585,13 +586,16 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       const { acquireLocalService } = api.runtime.llm;
       const configuredProviderId =
         findNormalizedProviderKey(config?.models?.providers, provider) ?? provider;
+      const providerBaseUrl = resolveOllamaProviderBaseUrlForRun({
+        config,
+        providerId: configuredProviderId,
+        modelId: model.id,
+      });
       return createLazyConfiguredOllamaStreamFn({
         model,
         localService: { providerId: configuredProviderId, acquire: acquireLocalService },
-        providerBaseUrl:
-          readProviderBaseUrl(
-            resolveConfiguredOllamaProviderConfig({ config, providerId: configuredProviderId }),
-          ) ?? (provider === OLLAMA_CLOUD_PROVIDER_ID ? OLLAMA_CLOUD_BASE_URL : undefined),
+        providerBaseUrl,
+        allowCloudProviderHint: providerBaseUrl !== undefined,
       });
     },
     buildReplayPolicy: ({ modelApi }) =>

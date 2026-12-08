@@ -2,12 +2,37 @@ import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
+import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
 } from "../types.js";
+
+function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
+  const prefixes = ["telegram", "tg"];
+  const from = stripPrefixes(before, prefixes);
+  const to = stripPrefixes(after, prefixes);
+  if (channel === "telegram" || from !== before || to !== after) {
+    const conversation = (rawId: string) =>
+      resolveSessionConversation({
+        channel: "telegram",
+        kind: "group",
+        rawId: stripPrefixes(rawId, ["group"]),
+      });
+    const previous = conversation(from);
+    const next = conversation(to);
+    return (
+      previous?.baseConversationId === next?.baseConversationId &&
+      (!next?.threadId || previous?.threadId === next.threadId)
+    );
+  }
+  return channel
+    ? stripPrefixes(before, [channel]) === stripPrefixes(after, [channel])
+    : before === after;
+}
 
 export function mergeCronDelivery(
   existing: CronDelivery | undefined,
@@ -61,6 +86,15 @@ export function mergeCronDelivery(
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
+  } else if (
+    next.threadId != null &&
+    next.to &&
+    next.to !== existing?.to &&
+    (!existing?.to ||
+      next.channel !== existing.channel ||
+      !canKeepRecipientThread(existing.to, next.to, next.channel))
+  ) {
+    delete next.threadId;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);

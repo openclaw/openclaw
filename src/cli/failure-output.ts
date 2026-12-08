@@ -343,6 +343,8 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
         isPluginUpdateCommand ||
         (options.error instanceof Error && options.error.name === "GatewayClientRequestError") ||
         isNodeRunCommand ||
+        ((commandPath[0] === "gateway" || commandPath[0] === "daemon") &&
+          commandPath[1] === "start") ||
         commandPath[0] === "connect" ||
         isForegroundGatewayRunArgv(argv);
     return [

@@ -11,6 +11,18 @@ import { OPENCLAW_AGENT_SCHEMA_V21_SQL } from "./openclaw-agent-schema-v21.test-
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 
+export function stampAgentSchemaForTest(
+  database: DatabaseSync,
+  agentId: string,
+  schemaVersion: number,
+  minReader = schemaVersion,
+): void {
+  runSqliteImmediateTransactionSync(database, () => {
+    database.exec(`PRAGMA user_version = ${schemaVersion}`);
+    persistAgentSchemaMetadata(database, agentId, schemaVersion, minReader);
+  });
+}
+
 export function createCurrentOpenClawAgentDatabaseFixtures(
   templatePath: string,
   fixtures: ReadonlyArray<{ path: string; agentId: string }>,

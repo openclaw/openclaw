@@ -3,28 +3,13 @@ import {
   type AssistantMessage,
   type Message,
 } from "@openclaw/llm-core/types";
-import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../types.js";
-import { createToolCallOccurrenceQueue } from "../session/tool-result-pairing.js";
-import { copyString } from "../utils/truncate.js";
-import {
-  ELISION_MARKER_RESERVE_CHARS,
-  ENTRY_SEPARATOR,
-  renderConversationEntriesWithinBudget,
-  type BoundedConversation,
-  type ConversationEntryDescriptor,
-  type ConversationEntryText,
-  type ConversationTextVariant,
-} from "./conversation-serialization.js";
 
-export {
-  MAX_SUMMARY_INPUT_CHARS,
-  type BoundedConversation,
-  type ConversationEntryDescriptor,
-  type ConversationTextVariant,
-} from "./conversation-serialization.js";
+const ENTRY_SEPARATOR = "\n\n";
+// Room kept for the elision marker inside a truncated tool result.
+const ELISION_MARKER_RESERVE_CHARS = 64;
 
 export type { FileOperations } from "../types.js";
 
@@ -49,9 +34,6 @@ export function extractSummaryText(response: AssistantMessage): string | undefin
 }
 
 const TOOL_RESULT_MAX_CHARS = 2000;
-// Tool output fills most of a long history; when the summary input is sampled,
-// results older than the newest entries keep this much of their head and tail.
-const SAMPLED_TOOL_RESULT_MAX_CHARS = 500;
 const IMPORTANT_TOOL_RESULT_TAIL =
   /(error|exception|failed|fatal|traceback|panic|stack trace|errno|exit code)/i;
 
@@ -107,11 +89,10 @@ function truncateForSummary(text: string, maxChars: number): string {
 }
 
 /** One block projection shared by payload serialization and detached token facts. */
-export function projectCompactionContentBlock(block: {
-  type: string;
-  content?: unknown;
-  text?: string;
-}): { text: string; omission?: string } {
+function projectCompactionContentBlock(block: { type: string; content?: unknown; text?: string }): {
+  text: string;
+  omission?: string;
+} {
   let text = "";
   if (
     (block.type === "text" || block.type === "toolResult" || block.type === "tool_result") &&
@@ -195,7 +176,8 @@ function formatPersistedSenderSuffix(message: PersistedSenderCarrier): string {
   return sender.id ? ` sender=${JSON.stringify(sender)}` : "";
 }
 
-function compactionUserRole(message: PersistedSenderCarrier): string {
+/** Origin label of a user-role message; compaction indexes and labels share it. */
+export function compactionUserRole(message: PersistedSenderCarrier): string {
   if (hasRuntimeContextMarker(message)) {
     return "Runtime context";
   }
@@ -265,26 +247,17 @@ export function extractCompactionMessageText(message: AgentMessage): string {
   const content = Reflect.get(message, "content");
   const text =
     typeof content === "string"
-      ? content.trim()
+      ? content
       : Array.isArray(content)
         ? content
             .flatMap((block) => {
               const value =
                 block && typeof block === "object" ? Reflect.get(block, "text") : undefined;
-              return typeof value === "string" && value.trim() ? [value.trim()] : [];
+              return typeof value === "string" ? [value] : [];
             })
             .join("\n")
         : "";
   return CREDENTIAL_PATTERNS.reduce((value, pattern) => value.replace(pattern, "[redacted]"), text);
-}
-
-/** Legacy producers cannot search past an independent input for a pending ask. */
-export function extractCurrentCompactionUserRequest(
-  messages: readonly AgentMessage[],
-  getText: (message: Extract<AgentMessage, { role: "user" }>) => string,
-): string | null {
-  const message = messages.findLast((item) => item.role === "user");
-  return message && isCompactionUserRequest(message) ? getText(message) : null;
 }
 
 /** Shared by summary input, preserved excerpts, and their token accounting. */
@@ -292,378 +265,62 @@ export function formatCompactionUserLabel(message: PersistedSenderCarrier): stri
   return `${compactionUserRole(message)}${formatPersistedSenderSuffix(message)}`;
 }
 
-export function removeGeneratedCompactionSection(
-  summary: string | undefined,
-  section: string,
-): string | undefined {
-  if (!summary) {
-    return summary;
-  }
-  if (summary.startsWith(section)) {
-    return summary.slice(section.length);
-  }
-  const delimitedSection = `\n\n${section}`;
-  const sectionIndex = summary.indexOf(delimitedSection);
-  return sectionIndex < 0
-    ? summary
-    : `${summary.slice(0, sectionIndex)}\n\n${summary.slice(sectionIndex + delimitedSection.length)}`;
-}
-
-/** Authoritative request owners clear stale model-written asks without rewriting other sections. */
-export function clearCompactionPendingAskSection(summary: string): string {
-  const heading = /^## Pending user asks[ \t]*$/mu.exec(summary);
-  if (!heading) {
-    return summary;
-  }
-  const contentStart = heading.index + heading[0].length;
-  const remaining = summary.slice(contentStart + 1);
-  const nextHeading = /^##[ \t]+\S.*$/mu.exec(remaining);
-  return `${summary.slice(0, contentStart)}\nNone.${
-    nextHeading ? `\n${remaining.slice(nextHeading.index)}` : ""
-  }`;
-}
-
 /** Serialize LLM messages to plain text for summarization prompts. */
 export function serializeConversation(messages: Message[]): string {
-  const project = createConversationProjector();
   const parts: string[] = [];
-  for (const message of messages) {
-    for (const text of project(message).parts) {
-      parts.push(text.full);
+  let omissionMessages = 0;
+  for (const msg of messages) {
+    // Carriers remain in replay for thinking-prefix binding, never in summaries.
+    if (hasRuntimeContextMarker(msg)) {
+      continue;
+    }
+    if (msg.role === "user" || msg.role === "toolResult") {
+      const { text, omissionText } = getCompactionContent(msg.content);
+      // At most eight per-message omission notes and one aggregate overflow note.
+      const phase = omissionPhase(omissionMessages);
+      if (omissionText) {
+        omissionMessages += 1;
+      }
+      if (omissionText && phase === 1) {
+        parts.push(OMISSION_OVERFLOW);
+      }
+      const content = [
+        phase === 0 ? omissionText : "",
+        msg.role === "toolResult" ? truncateForSummary(text, TOOL_RESULT_MAX_CHARS) : text,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      if (content) {
+        parts.push(
+          msg.role === "toolResult"
+            ? `[Tool result]: ${content}`
+            : `[${formatCompactionUserLabel(msg)}]: ${content}`,
+        );
+      }
+    } else if (msg.role === "assistant") {
+      const textParts: string[] = [];
+      const toolCalls: string[] = [];
+      for (const block of msg.content) {
+        if (block.type === "text") {
+          textParts.push(block.text);
+        } else if (block.type === "toolCall") {
+          const argsStr = Object.entries(block.arguments)
+            .map(([key, value]) => `${key}=${stringifyCompactionValue(value)}`)
+            .join(", ");
+          toolCalls.push(`${block.name}(${argsStr})`);
+        }
+      }
+      if (textParts.length > 0) {
+        parts.push(`[Assistant]: ${textParts.join("\n")}`);
+      }
+      if (toolCalls.length > 0) {
+        parts.push(`[Assistant tool calls]: ${toolCalls.join("; ")}`);
+      }
     }
   }
   return parts.join(ENTRY_SEPARATOR);
 }
 
-// A sampled tool result names its call; long arguments keep their start.
-const MAX_CALL_LABEL_ARGUMENT_CHARS = 120;
-const MAX_CALL_LABEL_CHARS = 300;
-
-function formatCallLabel(name: string, args: ReadonlyArray<readonly [string, string]>): string {
-  const label = `${name}(${args
-    .map(
-      ([key, text]) =>
-        `${key}=${text.length > MAX_CALL_LABEL_ARGUMENT_CHARS ? `${truncateUtf16Safe(text, MAX_CALL_LABEL_ARGUMENT_CHARS)}...` : text}`,
-    )
-    .join(", ")})`;
-  const bounded =
-    label.length > MAX_CALL_LABEL_CHARS
-      ? `${truncateUtf16Safe(label, MAX_CALL_LABEL_CHARS)}...)`
-      : label;
-  // Detach bounded labels from potentially enormous argument strings, preserving UTF-16.
-  return copyString(bounded);
-}
-
-type ConversationProjectionState = { omissionMessages: number; callLabel?: string };
-
 function omissionPhase(count: number): 0 | 1 | 2 {
   return count < MAX_OMISSION_MESSAGES ? 0 : count === MAX_OMISSION_MESSAGES ? 1 : 2;
-}
-
-type ConversationPart = ConversationEntryText & {
-  user?: boolean;
-  toolResult?: true;
-  screen?: true;
-};
-
-/** Project one actual source row, sharing exactly the same text rules on collection and reads. */
-function projectConversationMessage(
-  msg: Message,
-  state: ConversationProjectionState,
-  registerCall?: (id: string, label: string) => void,
-): ConversationPart[] {
-  const parts: ConversationPart[] = [];
-  const add = (
-    full: string,
-    labeled = full,
-    short = labeled,
-    user = false,
-    toolResult?: true,
-    screen?: true,
-  ) => {
-    parts.push({ full, labeled, short, user, toolResult, screen });
-  };
-  // Carriers remain in replay for thinking-prefix binding, never in summaries.
-  if (hasRuntimeContextMarker(msg)) {
-    return parts;
-  }
-  if (msg.role === "user" || msg.role === "toolResult") {
-    const { text, omissionText } = getCompactionContent(msg.content);
-    // At most eight per-message omission notes and one aggregate overflow note.
-    const phase = omissionPhase(state.omissionMessages);
-    if (omissionText) {
-      state.omissionMessages += 1;
-    }
-    if (omissionText && phase === 1) {
-      add(OMISSION_OVERFLOW);
-    }
-    const omission = phase === 0 ? omissionText : "";
-    const project = (maxChars: number) =>
-      [omission, msg.role === "toolResult" ? truncateForSummary(text, maxChars) : text]
-        .filter(Boolean)
-        .join("\n");
-    const content = project(TOOL_RESULT_MAX_CHARS);
-    if (content) {
-      if (msg.role === "toolResult") {
-        const label = state.callLabel ?? `${msg.toolName}(...)`;
-        add(
-          `[Tool result]: ${content}`,
-          `[Tool result of ${label}]: ${content}`,
-          `[Tool result of ${label}]: ${project(SAMPLED_TOOL_RESULT_MAX_CHARS)}`,
-          false,
-          true,
-          true,
-        );
-      } else {
-        const full = `[${formatCompactionUserLabel(msg)}]: ${content}`;
-        const provenance = asRecord(Reflect.get(msg, "provenance"));
-        const sender = asRecord(Reflect.get(msg, "__openclaw"));
-        const userRequest = isCompactionUserRequest(msg);
-        const senderIdentity = asRecord(sender?.senderIdentity);
-        const outsideUser =
-          userRequest &&
-          sender?.senderIsOwner === false &&
-          (provenance?.kind === "external_user" ||
-            Boolean(sender.senderId) ||
-            (senderIdentity !== undefined && senderIdentity.type !== "profile"));
-        add(full, full, full, userRequest, undefined, outsideUser || undefined);
-      }
-    }
-  } else if (msg.role === "assistant") {
-    const textParts: string[] = [];
-    const toolCalls: string[] = [];
-    for (const block of msg.content) {
-      if (block.type === "text") {
-        textParts.push(block.text);
-      } else if (block.type === "toolCall") {
-        const args = Object.entries(block.arguments).map(
-          ([key, value]) => [key, stringifyCompactionValue(value)] as const,
-        );
-        const argsStr = args.map(([key, text]) => `${key}=${text}`).join(", ");
-        toolCalls.push(`${block.name}(${argsStr})`);
-        registerCall?.(block.id, formatCallLabel(block.name, args));
-      }
-    }
-    if (textParts.length > 0) {
-      add(`[Assistant]: ${textParts.join("\n")}`);
-    }
-    if (toolCalls.length > 0) {
-      add(`[Assistant tool calls]: ${toolCalls.join("; ")}`);
-    }
-  }
-  return parts;
-}
-
-/** Carry occurrence and omission state across rows, never source messages or full text. */
-function createConversationSequenceState() {
-  const callLabels = createToolCallOccurrenceQueue<string>();
-  let omissionMessages = 0;
-  return {
-    begin(role: Message["role"], resultId?: string): ConversationProjectionState {
-      if (role === "assistant") {
-        // Results answer the latest assistant turn, not an earlier aborted one.
-        callLabels.clear();
-      }
-      return {
-        omissionMessages,
-        // Empty results still claim their occurrence. Intervening users do not clear it.
-        callLabel:
-          role === "toolResult" && resultId !== undefined ? callLabels.claim(resultId) : undefined,
-      };
-    },
-    finish(state: ConversationProjectionState) {
-      omissionMessages = state.omissionMessages;
-    },
-    add: callLabels.add,
-  };
-}
-
-function createConversationProjector() {
-  const sequence = createConversationSequenceState();
-  return (message: Message) => {
-    if (hasRuntimeContextMarker(message)) {
-      return { parts: [], omissionMessages: 0, callLabel: undefined };
-    }
-    const state = sequence.begin(
-      message.role,
-      message.role === "toolResult" ? message.toolCallId : undefined,
-    );
-    const before = state.omissionMessages;
-    const parts = projectConversationMessage(message, state, sequence.add);
-    sequence.finish(state);
-    return { parts, omissionMessages: before, callLabel: state.callLabel };
-  };
-}
-
-function describeConversationParts<TSource>(
-  parts: ConversationPart[],
-  source: TSource,
-  state: ConversationProjectionState,
-) {
-  return parts.map((text, partIndex) => {
-    const fullChars = estimateStringChars(text.full);
-    const labeledChars = text.labeled === text.full ? fullChars : estimateStringChars(text.labeled);
-    const shortChars = text.short === text.labeled ? labeledChars : estimateStringChars(text.short);
-    return {
-      descriptor: {
-        source,
-        partIndex,
-        fullChars,
-        labeledChars,
-        shortChars,
-        fullLength: text.full.length,
-        labeledLength: text.labeled.length,
-        shortLength: text.short.length,
-        user: text.user === true,
-        toolResult: text.toolResult,
-        screen: text.screen,
-        ...state,
-      },
-      text,
-    };
-  });
-}
-
-export type ConversationMessageFact<TSource = number> = {
-  role: Message["role"];
-  skipped: boolean;
-  resultId?: string;
-  resultLabelChars: number;
-  resultLabelLength: number;
-  calls: Array<{ id: string; label: string }>;
-  omission: boolean;
-  variants: [
-    ConversationEntryDescriptor<TSource>[],
-    ConversationEntryDescriptor<TSource>[],
-    ConversationEntryDescriptor<TSource>[],
-  ];
-};
-
-/** Retain range-independent descriptors, never the source row or its serialized text. */
-export function collectConversationMessageFact<TSource>(
-  message: Message,
-  source: TSource,
-): ConversationMessageFact<TSource> {
-  const calls: ConversationMessageFact<TSource>["calls"] = [];
-  const state = { omissionMessages: 0 };
-  const parts = projectConversationMessage(message, state, (id, label) =>
-    calls.push({ id, label }),
-  );
-  const normal = describeConversationParts(parts, source, { omissionMessages: 0 }).map(
-    ({ descriptor }) => descriptor,
-  );
-  const omission = state.omissionMessages > 0;
-  const variant = (omissionMessages: number) =>
-    omission
-      ? describeConversationParts(
-          projectConversationMessage(message, { omissionMessages }),
-          source,
-          { omissionMessages },
-        ).map(({ descriptor }) => descriptor)
-      : normal;
-  const resultLabel = message.role === "toolResult" ? `${message.toolName}(...)` : "";
-  // Only media-bearing rows need all three omission states. This makes arbitrary
-  // selected ranges exact without another full-window payload decode.
-  return {
-    role: message.role,
-    skipped: hasRuntimeContextMarker(message),
-    resultId: message.role === "toolResult" ? message.toolCallId : undefined,
-    resultLabelChars: estimateStringChars(resultLabel),
-    resultLabelLength: resultLabel.length,
-    calls,
-    omission,
-    variants: [normal, variant(MAX_OMISSION_MESSAGES), variant(MAX_OMISSION_MESSAGES + 1)],
-  };
-}
-
-/** Rebase call occurrences and omission state over the exact selected sequence. */
-export function collectConversationRangeDescriptors<TSource>(
-  facts: Iterable<ConversationMessageFact<TSource>>,
-): ConversationEntryDescriptor<TSource>[] {
-  const sequence = createConversationSequenceState();
-  const descriptors: ConversationEntryDescriptor<TSource>[] = [];
-  for (const fact of facts) {
-    if (fact.skipped) {
-      continue;
-    }
-    const state = sequence.begin(fact.role, fact.resultId);
-    for (const descriptor of fact.variants[omissionPhase(state.omissionMessages)]) {
-      const label = descriptor.toolResult ? state.callLabel : undefined;
-      const chars = label === undefined ? 0 : estimateStringChars(label) - fact.resultLabelChars;
-      const length = label === undefined ? 0 : label.length - fact.resultLabelLength;
-      descriptors.push({
-        ...descriptor,
-        omissionMessages: state.omissionMessages,
-        callLabel: label,
-        labeledChars: descriptor.labeledChars + chars,
-        shortChars: descriptor.shortChars + chars,
-        labeledLength: descriptor.labeledLength + length,
-        shortLength: descriptor.shortLength + length,
-      });
-    }
-    state.omissionMessages += Number(fact.omission);
-    sequence.finish(state);
-    for (const call of fact.calls) {
-      sequence.add(call.id, call.label);
-    }
-  }
-  return descriptors;
-}
-
-/**
- * Collect one sequence in a single row-at-a-time pass. Retain only `descriptor`
- * for a lazy source; `text` is transient and lets array callers avoid reserialization.
- * A fresh collector defines a fresh summary sequence, including omission and call state.
- */
-function createConversationEntryCollector<TSource = number>(): (
-  message: Message,
-  source: TSource,
-) => Array<{ descriptor: ConversationEntryDescriptor<TSource>; text: ConversationEntryText }> {
-  const project = createConversationProjector();
-  return (message, source) => {
-    const { parts, omissionMessages, callLabel } = project(message);
-    return describeConversationParts(parts, source, { omissionMessages, callLabel });
-  };
-}
-
-/** Reconstruct a candidate part from its original message, without replaying preceding rows. */
-export function serializeConversationEntry<TSource>(
-  message: Message,
-  descriptor: ConversationEntryDescriptor<TSource>,
-  variant: ConversationTextVariant,
-): string {
-  const parts = projectConversationMessage(message, {
-    omissionMessages: descriptor.omissionMessages,
-    callLabel: descriptor.callLabel,
-  });
-  const part = parts[descriptor.partIndex];
-  if (!part) {
-    throw new Error("Compaction serialization source no longer contains the selected part");
-  }
-  return part[variant];
-}
-
-function collectConversationEntries(messages: Message[]) {
-  const collect = createConversationEntryCollector();
-  const entries: ReturnType<typeof collect> = [];
-  for (const [index, message] of messages.entries()) {
-    entries.push(...collect(message, index));
-  }
-  return entries;
-}
-
-/** Array callers use the same descriptor-driven selection kernel as lazy transcript readers. */
-export function serializeConversationWithinBudget(
-  messages: Message[],
-  maxChars: number,
-): BoundedConversation {
-  // Only this eager array adapter retains text alongside its newly collected descriptors.
-  const entries = collectConversationEntries(messages).map(({ descriptor, text }) =>
-    Object.assign(descriptor, { text }),
-  );
-  return renderConversationEntriesWithinBudget(
-    entries,
-    maxChars,
-    (entry, variant) => entry.text[variant],
-  );
 }

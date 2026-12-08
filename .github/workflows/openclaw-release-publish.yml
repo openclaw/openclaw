@@ -526,14 +526,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Recheck stable picks at publication
-        if: ${{ !contains(inputs.tag, '-beta.') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ steps.ref.outputs.sha }}
-        run: |
-          node .release-validation-tooling/scripts/release-backport-companions.mjs --candidate "$SOURCE_SHA" --scan-end refs/heads/main --fetch-history --check
-
       - name: Setup qualification verifier dependencies
         uses: ./.release-validation-tooling/.github/actions/setup-pnpm-store-cache
         with:
@@ -2774,6 +2766,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+    outputs:
+      newly_published: ${{ steps.finalize.outputs.newly_published }}
     steps: &finalize_github_release_steps
       - name: Checkout trusted updater publication tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2790,6 +2784,7 @@ jobs:
           package-manager-cache: false
 
       - name: Publish the verified draft release
+        id: finalize
         env:
           GH_TOKEN: ${{ github.token }}
           PARENT_WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -2849,6 +2844,9 @@ jobs:
             --release-publish-run-id "$GITHUB_RUN_ID" --release-publish-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --release-publish-ref "$GITHUB_REF_NAME" --release-publish-full-ref "$GITHUB_REF" \
             | tee "$RUNNER_TEMP/core-finalization.json"
+          if jq -e '.isDraft == true' <<< "$release_json" >/dev/null; then
+            echo "newly_published=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Retain Linux updater continuity evidence
         if: ${{ always() }}
@@ -2915,7 +2913,39 @@ jobs:
     permissions:
       actions: read
       contents: write
+    outputs:
+      newly_published: ${{ steps.finalize.outputs.newly_published }}
     steps: *finalize_github_release_steps
+
+  notify_extended_stable_publication:
+    name: Notify Security of extended-stable publication
+    needs: [finalize_github_release, finalize_github_release_before_docker]
+    if: ${{ !cancelled() && github.repository == 'openclaw/openclaw' && inputs.npm_dist_tag == 'extended-stable' && ((needs.finalize_github_release.result == 'success' && needs.finalize_github_release.outputs.newly_published == 'true') || (needs.finalize_github_release_before_docker.result == 'success' && needs.finalize_github_release_before_docker.outputs.newly_published == 'true')) }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Send Discord notification
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          TOKEN: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${TOKEN:?Set the TIDECLAW_DISCORD_BOT_TOKEN secret}"
+          version="${RELEASE_TAG#v}"
+          digest=$(printf '%s' "$version" | sha256sum)
+          jq -n --arg content "Hello security team, extended stable release $version was just published. It may be a good time to review and publish GHSAs" \
+            --arg nonce "ext-${digest:0:20}" \
+            '{content: $content, allowed_mentions: {parse: []}, nonce: $nonce, enforce_nonce: true}' |
+            curl -fsS --retry 3 -o /dev/null -X POST --data @- \
+              -H "Authorization: Bot $TOKEN" -H "Content-Type: application/json" \
+              "https://discord.com/api/v10/channels/1481442108337553629/messages"
+      - name: Record notification failure
+        if: ${{ failure() }}
+        run: |
+          echo "::warning::Extended-stable Discord notification failed or is unconfirmed. GitHub publication remains complete."
+          echo "- Extended-stable Discord notification: failed or unconfirmed. Check Tideclaw's Discord channel permissions before retrying the notification." >> "$GITHUB_STEP_SUMMARY"
 
   dispatch_linux_mirror:
     name: Dispatch legacy Linux mirror after publication

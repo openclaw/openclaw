@@ -18,6 +18,17 @@ const GATEWAY_TLS_CERT_GENERATION_TIMEOUT_MS = 30_000;
 // Leaf material may include a certificate chain; CA bundles retain their separate contract.
 const MAX_TLS_LEAF_FILE_BYTES = 64 * 1024;
 
+// OpenSSL's TLS server purpose accepts serverAuth and the two legacy SGC purposes.
+const SERVER_AUTH_USAGES = new Set([
+  "1.3.6.1.5.5.7.3.1",
+  "1.3.6.1.4.1.311.10.3.3",
+  "2.16.840.1.113730.4.1",
+]);
+
+function permitsServerAuth(cert: X509Certificate): boolean {
+  return cert.keyUsage?.some((oid) => SERVER_AUTH_USAGES.has(oid)) ?? true;
+}
+
 function splitCertificateBundle(bundle: string): string[] {
   const [, ...blocks] = bundle
     .replace(/^\uFEFF/u, "")
@@ -212,7 +223,13 @@ export async function inspectGatewayTlsCertificate(
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
-): Promise<GatewayTlsRuntime & ({ enabled: false } | { enabled: true; validFrom: Date })> {
+): Promise<
+  GatewayTlsRuntime &
+    (
+      | { enabled: false }
+      | { enabled: true; validFrom: Date; validTo: Date; permitsServerAuth: boolean }
+    )
+> {
   if (!cfg || cfg.enabled !== true) {
     return { enabled: false };
   }
@@ -272,12 +289,18 @@ export async function loadGatewayTlsServerRuntime(
       throw new Error("server certificate bundle contains no certificates");
     }
     const x509 = new X509Certificate(leaf);
+    let validFromMs = x509.validFromDate.getTime();
+    let validToMs = x509.validToDate.getTime();
+    let chainPermitsServerAuth = permitsServerAuth(x509);
     let child = x509;
     for (const pem of issuers) {
       const issuer = new X509Certificate(pem);
       if (!issuer.ca || !child.checkIssued(issuer) || !child.verify(issuer.publicKey)) {
         throw new Error("server certificate chain: next certificate is not the issuing CA");
       }
+      validFromMs = Math.max(validFromMs, issuer.validFromDate.getTime());
+      validToMs = Math.min(validToMs, issuer.validToDate.getTime());
+      chainPermitsServerAuth &&= permitsServerAuth(issuer);
       child = issuer;
     }
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
@@ -298,7 +321,9 @@ export async function loadGatewayTlsServerRuntime(
       enabled: true,
       caPath,
       fingerprintSha256,
-      validFrom: x509.validFromDate,
+      permitsServerAuth: chainPermitsServerAuth,
+      validFrom: new Date(validFromMs),
+      validTo: new Date(validToMs),
       tlsOptions,
     };
   } catch (error) {

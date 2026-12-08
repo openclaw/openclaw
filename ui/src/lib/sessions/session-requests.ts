@@ -122,6 +122,9 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
       params[key] = value;
     }
   }
+  if (options.subagentView) {
+    params.subagentView = options.subagentView;
+  }
   if (options.boardFace) {
     params.boardFace = options.boardFace;
   }

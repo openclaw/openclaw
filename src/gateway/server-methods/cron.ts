@@ -6,6 +6,7 @@ import {
   validateCronStatusParams,
   validateCronUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
 import {
@@ -17,9 +18,11 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
+import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
+  canRetainCronRecipientSource,
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
@@ -36,7 +39,6 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
-import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -60,17 +62,14 @@ import {
   assertHumanCronExecutionAccess,
   prepareHumanCronTargetAccess,
   canHumanManageCronJob,
+  cronTransferRecipient,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
-  captureCronUpdatedInferenceBinding,
-  resolveCronReminderAccountEdit,
-} from "./cron-inference-account.js";
-import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
-  captureCronPromptInference,
   normalizeCronUpdateRequest,
+  prepareCronModelSelectionGuard,
 } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -175,14 +174,39 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    if (!canHumanManageCronJob(client, currentJob)) {
+    // Acceptance is one explicit, revision-bound operation by the offered person. An
+    // invitation alone must never authorize a different patch, tool call, or manual run.
+    const acceptingOwner =
+      p.expectedConfigRevision &&
+      Object.keys(patch).length === 1 &&
+      patch.ownerProfileId &&
+      patch.ownerProfileId === cronTransferRecipient(client, currentJob)
+        ? patch.ownerProfileId
+        : undefined;
+    if (!canHumanManageCronJob(client, currentJob, acceptingOwner)) {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    const { accountOnly, convertsUnboundReminder } = resolveCronReminderAccountEdit(
-      currentJob,
-      patch,
-    );
+    // Released clients choose a reminder's account with a model-only agent-turn patch. A system
+    // event uses its main session's model and account, so that patch only removes an older pin.
+    const accountOnly =
+      currentJob.payload.kind === "systemEvent" &&
+      patch.payload?.kind === "agentTurn" &&
+      typeof patch.payload.model === "string" &&
+      Object.keys(patch).length === 1 &&
+      Object.keys(patch.payload).length === 2;
+    if (
+      accountOnly &&
+      patch.payload?.kind === "agentTurn" &&
+      splitTrailingAuthProfile(patch.payload.model ?? "").profile
+    ) {
+      respondInvalidCronParams(
+        respond,
+        "cron.update",
+        "A system event uses its main session’s model and account. Choose the account in that session with /model <provider/model>@<account>.",
+      );
+      return;
+    }
     const transferredCreator =
       personalEdit &&
       Boolean(
@@ -193,15 +217,45 @@ export const cronHandlers: GatewayRequestHandlers = {
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       p.expectedConfigRevision ??
-      (personalEdit || accountOnly || convertsUnboundReminder
-        ? resolveCronJobConfigRevision(currentJob)
-        : undefined);
+      (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
-      assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, currentJob, patch);
+      assertOwnerSelectionCurrent = await prepareCronOwnerChange(
+        client,
+        currentJob,
+        patch,
+        acceptingOwner,
+      );
     } catch (error) {
       respondInvalidCronParams(respond, "cron.update", formatErrorMessage(error));
       return;
+    }
+    let offerOwnerProfileId: string | null | undefined;
+    const transferTo = patch.ownerProfileId;
+    const takingOwnership = Boolean(
+      transferTo &&
+      transferTo !== currentJob.ownerProfileId &&
+      (currentJob.enabled || Boolean(acceptingOwner)) &&
+      (acceptingOwner ||
+        (client?.authenticatedUserProfile?.profileId === transferTo && !callerScope)),
+    );
+    if (transferTo) {
+      definitionPatch.ownerProfileId = transferTo;
+      if (transferTo !== currentJob.ownerProfileId) {
+        delete definitionPatch.enabled;
+      }
+      if (
+        !takingOwnership &&
+        currentJob.enabled &&
+        transferTo !== currentJob.ownerProfileId &&
+        !(Object.keys(patch).length === 1 && canRetainCronRecipientSource(currentJob, transferTo))
+      ) {
+        // Keep the existing owner, credentials and schedule until a runnable handoff can commit.
+        offerOwnerProfileId = transferTo;
+        delete definitionPatch.ownerProfileId;
+      } else if (currentJob.pendingOwnerProfileId) {
+        offerOwnerProfileId = null;
+      }
     }
     const creatorScope =
       callerScope?.manageAll &&
@@ -211,14 +265,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         ? undefined
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
-    let inference: Awaited<ReturnType<typeof captureCronUpdatedInferenceBinding>>;
+    let assertPersonalModelSelectionCurrent: (() => void) | undefined;
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
         })
       | undefined;
     // The native process is authorized by whoever approves it now; the payload keeps its requester.
-    let processSource: OperatorRunRecoverySnapshot | undefined;
+    let processSource: CronStoredJob["streamOperatorSource"];
     let operatorSourceExecutionRevision: string | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
@@ -277,8 +331,8 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     let targetAccess: Awaited<ReturnType<typeof prepareHumanCronTargetAccess>>;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
-      assertHumanCronJobAccess(client, jobToUpdate);
-      assertHumanCronExecutionAccess(client, jobToUpdate, patch);
+      assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
+      assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
       const nextJob = await assertValidCronUpdatePatch({
@@ -291,6 +345,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         // the ownership checks below before the store may apply their requested policy.
         toolOptions: personalEdit ? toolOptions : undefined,
       });
+      if (
+        jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
+        !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
+      ) {
+        clearCronOwnerAccountPins(nextJob);
+      }
       targetAccess?.release();
       targetAccess = undefined;
       targetAccess = await prepareHumanCronTargetAccess(
@@ -299,6 +359,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         jobToUpdate,
         nextJob,
         context.cron.getDefaultAgentId(),
+        takingOwnership,
       );
       if (
         callerScope?.manageAll &&
@@ -333,6 +394,20 @@ export const cronHandlers: GatewayRequestHandlers = {
       return nextJob;
     };
     try {
+      if (
+        (takingOwnership || Boolean(offerOwnerProfileId)) &&
+        (currentJob.requiresOperatorSource ||
+          currentJob.runtimeAuthority ||
+          currentJob.streamOperatorSource ||
+          currentJob.streamSandbox ||
+          currentJob.payload.kind === "command" ||
+          currentJob.schedule.kind === "stream" ||
+          currentJob.schedule.kind === "on-exit")
+      ) {
+        throw new TypeError(
+          "This automation has a separate script, app, or process authorization. The current owner and schedule have not changed.",
+        );
+      }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
       capture = currentJob.requiresOperatorSource
         ? undefined
@@ -387,21 +462,30 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
-      const captureSource = currentJob.requiresOperatorSource
-        ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-          resolveCronOperatorExecutionRevision(currentJob)
-        : creatorScope ||
-          // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-          // The capture owner still validates the live direct-device authority.
-          (!sealed &&
-            patch.enabled === true &&
-            client?.internal?.authenticatedControlUi === true) ||
-          (sourceBound &&
-            (requiresStreamExec ||
-              patch.enabled === true ||
-              sealed?.executionRevision !== operatorSourceExecutionRevision ||
-              accountOnly));
-      if (captureSource && !transferredCreator && !keepExecutionSource) {
+      const captureSource =
+        requiresStreamExec ||
+        takingOwnership ||
+        (currentJob.requiresOperatorSource
+          ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+            resolveCronOperatorExecutionRevision(currentJob)
+          : creatorScope ||
+            // Explicit UI enable also reauthorizes historical jobs that predate source capture.
+            // The capture owner still validates the live direct-device authority.
+            (!sealed &&
+              patch.enabled === true &&
+              client?.internal?.authenticatedControlUi === true) ||
+            (sourceBound &&
+              (requiresStreamExec ||
+                patch.enabled === true ||
+                sealed?.executionRevision !== operatorSourceExecutionRevision ||
+                accountOnly)));
+      const captureNativeStreamSource =
+        requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
+      if (
+        captureSource &&
+        !transferredCreator &&
+        (!keepExecutionSource || captureNativeStreamSource)
+      ) {
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -410,43 +494,42 @@ export const cronHandlers: GatewayRequestHandlers = {
             context,
             signal,
             hasCurrentClientAuthority,
+            captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
+            retainExecutionSource: keepExecutionSource ? true : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             // A legacy dashboard job need not borrow the editor’s conversation to retain
             // the verified human’s own bounded Gateway source.
             captureIndependentOperatorSource:
-              personalEdit &&
-              !currentJob.owner?.sessionKey &&
-              client?.internal?.operatorRunAuthority?.recoverySnapshot
+              takingOwnership ||
+              (personalEdit &&
+                !currentJob.owner?.sessionKey &&
+                client?.internal?.operatorRunAuthority?.recoverySnapshot)
                 ? true
                 : undefined,
           },
           cfg,
-          true,
         );
-        processSource = operatorCapture.operatorSource?.snapshot;
-        operatorCapture = retainCronControlSource({
-          job: currentJob,
-          patch,
-          capture: operatorCapture,
-          context,
-        });
+        processSource = operatorCapture.streamOperatorSource;
+        if (takingOwnership) {
+          if (
+            operatorCapture.operatorSource?.kind !== "gateway" ||
+            operatorCapture.operatorSource.snapshot.profileId !== transferTo
+          ) {
+            throw new TypeError("Accept the transfer from the new owner’s signed-in account.");
+          }
+        } else {
+          operatorCapture = retainCronControlSource({
+            job: currentJob,
+            patch,
+            capture: operatorCapture,
+            context,
+          });
+        }
       }
-      if (
-        accountOnly &&
-        (runtimeAuthority || nextJob.runtimeAuthority || nextJob.runtimeAuthorityRecoveryRequired)
-      ) {
-        throw new TypeError(
-          "This automation’s runtime owns its account; a host account cannot replace it.",
-        );
-      }
-      if (!runtimeAuthority && !transferredCreator && !keepExecutionSource) {
-        const caller = { client, context, signal };
-        inference = convertsUnboundReminder
-          ? await captureCronPromptInference(nextJob, cfg, caller, {
-              editingScope: creatorScope,
-            })
-          : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
-      }
+      assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
+        { client, context, signal },
+        patch.payload,
+      );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();
@@ -456,14 +539,14 @@ export const cronHandlers: GatewayRequestHandlers = {
     const commitGuard = resolveCronMutationCommitGuard(
       client,
       context,
-      { callerScope, jobId, allowPersonalEdit: true },
+      { callerScope, jobId, allowPersonalEdit: true, acceptingOwner },
       {
         sessionMutationCommitGuard: () => {
           sessionMutationCommitGuard?.();
           assertOwnerSelectionCurrent?.();
           targetAccess?.assertCurrent();
           capture?.assertCurrent();
-          inference?.assertInferenceSelectionCurrent();
+          assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
         hasCurrentClientAuthority,
@@ -473,27 +556,26 @@ export const cronHandlers: GatewayRequestHandlers = {
     const operatorSource = keepExecutionSource
       ? currentJob.operatorSource?.source
       : operatorCapture?.operatorSource;
+    // A timing edit by another requester retains the stored source; that is not a fresh capture.
+    const operatorSourceCaptured =
+      operatorCapture?.operatorSource !== undefined &&
+      operatorCapture.operatorSource !== currentJob.operatorSource?.source;
     const updateOptions: CronUpdateOptions = {
+      ...(offerOwnerProfileId !== undefined ? { offerOwnerProfileId } : {}),
+      ...(acceptingOwner ? { expectedOfferedOwner: acceptingOwner } : {}),
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
+      // Only a source captured by this request reauthorizes a transferred job.
+      ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),
       ...toolOptions,
-      ...(inference?.inferenceBinding !== undefined
-        ? { inferenceBinding: inference.inferenceBinding }
-        : {}),
+      ...(accountOnly ? { inferenceBinding: null } : {}),
       commitGuard,
       ...(capture ? { captureRuntimeAuthority: capture.captureRuntimeAuthority } : {}),
     };
     let job: Awaited<ReturnType<typeof context.cron.update>>;
     try {
-      if (
-        requiresStreamExec &&
-        !currentJob.streamSandbox &&
-        !streamExecPolicy?.sandboxContext &&
-        (currentJob.streamOperatorSource ||
-          currentJob.operatorSource?.source.snapshot.openclawIdPrincipal ||
-          processSource?.openclawIdPrincipal)
-      ) {
+      if (requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext) {
         if (!processSource) {
           throw new TypeError(
             "Reauthorize this stream from a current authenticated Gateway operator.",
@@ -631,7 +713,6 @@ export const cronHandlers: GatewayRequestHandlers = {
     } finally {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();
-      inference?.disposeInferenceAuthorization();
     }
     context.logGateway.info("cron: job updated", { jobId });
     respond(

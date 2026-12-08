@@ -514,7 +514,10 @@ async function runSubagentAnnounceFlowBound(
           completionDirectOrigin,
           directOrigin,
           sourceSessionKey: params.childSessionKey,
+          sourceAgentId: params.childAgentId,
           sourceRunId: params.childRunId,
+          oneShotSourceRevision:
+            params.spawnMode === "run" ? params.childSessionIdentity?.lifecycleRevision : undefined,
           sourceTool: "subagent_announce",
           isSourceSessionEffectsAllowed: () =>
             isRequesterCurrent?.() !== false && completionDeliveryAllowed(),

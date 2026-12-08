@@ -44,11 +44,6 @@ import {
   renderBitmapTextPngBase64,
   renderSolidColorPngBase64,
 } from "../../test/helpers/live-image-probe.js";
-import {
-  buildLongOutputPrompt,
-  validateLongOutput,
-  type LongOutputMarkers,
-} from "../../test/helpers/openai-long-context-live.js";
 import { isLiveTestEnabled } from "../agents/live-test-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
@@ -84,6 +79,7 @@ import {
   runOpenClawCliJson,
   type CronListJob,
 } from "./live-agent-probes.js";
+import { runExecHistoryProbe } from "./live-exec-history-probe.test-helpers.js";
 // Codex harness live gateway tests exercise real CLI backend sessions, cron probes, media probes, and command surfaces.
 import { liveOpenAiApiKeyModels } from "./live-openai-models.test-support.js";
 
@@ -437,7 +433,7 @@ async function assertCodexHarnessTranscriptModelIdentity(params: {
 }
 
 async function writeLiveGatewayConfig(params: {
-  requireCodexFileApprovals?: boolean;
+  readOnlyNativeSandbox?: boolean;
   codexAppServerMode?: "guardian" | "yolo";
   codeModeOnly?: boolean;
   compactionMode: CodexCompactionStressMode;
@@ -478,8 +474,7 @@ async function writeLiveGatewayConfig(params: {
                 ? { command: params.nativeSupervision.command, homeScope: "user" as const }
                 : {}),
               mode: params.codexAppServerMode ?? "yolo",
-              // Writable roots would let on-request patches bypass the approval-cache proof.
-              ...(params.requireCodexFileApprovals
+              ...(params.readOnlyNativeSandbox
                 ? { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "read-only" }
                 : {}),
               ...(appServerArgs ? { args: appServerArgs } : {}),
@@ -2340,8 +2335,11 @@ describeLive("gateway live (Codex harness)", () => {
     CODEX_HARNESS_TIMEOUT_MS,
   );
 
+  const execHistory = isTruthyEnvValue(process.env.OPENCLAW_LIVE_CODEX_HARNESS_EXEC_HISTORY);
   it(
-    "runs gateway agent turns through the plugin-owned Codex app-server harness",
+    execHistory
+      ? "recalls a failed command through compact session history"
+      : "runs gateway agent turns through the plugin-owned Codex app-server harness",
     async () => {
       const modelKey = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL;
       const token = `test-${randomUUID()}`;
@@ -2416,8 +2414,10 @@ describeLive("gateway live (Codex harness)", () => {
           token,
           workspace,
           codexAppServerMode:
-            CODEX_HARNESS_GUARDIAN_PROBE || CODEX_HARNESS_MULTI_SESSION_PROBE ? "guardian" : "yolo",
-          requireCodexFileApprovals: CODEX_HARNESS_MULTI_SESSION_PROBE,
+            execHistory || CODEX_HARNESS_GUARDIAN_PROBE || CODEX_HARNESS_MULTI_SESSION_PROBE
+              ? "guardian"
+              : "yolo",
+          readOnlyNativeSandbox: execHistory || CODEX_HARNESS_MULTI_SESSION_PROBE,
           codeModeOnly: CODEX_HARNESS_CODE_MODE_ONLY,
           compactionMode: CODEX_HARNESS_COMPACTION_MODE,
         });
@@ -2440,6 +2440,35 @@ describeLive("gateway live (Codex harness)", () => {
         logCodexLiveStep("client-connected");
         await assertGatewayAgentsAdmitted(client, ["dev"]);
         const activeClient = client;
+        if (execHistory) {
+          const sessionKey = `agent:dev:exec-history-${randomUUID()}`;
+          await runExecHistoryProbe({
+            sessionKey,
+            shellTool: "bash",
+            async runTurn(message) {
+              const { text, events, runId } = await requestAgentTextWithEvents({
+                client: activeClient,
+                sessionKey,
+                message,
+                eventPrefix: "codex_app_server.",
+              });
+              recordCodexAttemptIdentity({ events, runId, sessionKey });
+              return text;
+            },
+            async readMessages() {
+              const limit = 200;
+              const { messages } = await activeClient.request<{ messages: unknown[] }>(
+                "sessions.get",
+                { key: sessionKey, limit },
+              );
+              expect(messages.length, "expected the entire two-turn transcript").toBeLessThan(
+                limit,
+              );
+              return messages;
+            },
+          });
+          return;
+        }
 
         const maxAttempts = CODEX_HARNESS_SUBAGENT_PROBE ? 1 : 2;
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -2931,3 +2960,61 @@ describeDisabled("gateway live (Codex harness disabled)", () => {
     expect(CODEX_HARNESS_LIVE).toBe(false);
   });
 });
+
+type LongOutputMarkers = { begin: string; middle: string; end: string };
+
+function expectedOutputLine(index: number, total: number, markers: LongOutputMarkers): string {
+  const number = String(index).padStart(4, "0");
+  if (index === 1) {
+    return `${number}|BEGIN|${markers.begin}`;
+  }
+  if (index === Math.ceil(total / 2)) {
+    return `${number}|MIDDLE|${markers.middle}`;
+  }
+  if (index === total) {
+    return `${number}|END|${markers.end}`;
+  }
+  return `${number}|BODY|red orange yellow green blue indigo violet`;
+}
+
+function buildLongOutputPrompt(markers: LongOutputMarkers, totalLines = 384): string {
+  return [
+    `Return exactly ${totalLines} plain-text lines with no Markdown fence and no commentary.`,
+    `Line 1 must be: ${expectedOutputLine(1, totalLines, markers)}`,
+    `Line ${Math.ceil(totalLines / 2)} must be: ${expectedOutputLine(Math.ceil(totalLines / 2), totalLines, markers)}`,
+    `Line ${totalLines} must be: ${expectedOutputLine(totalLines, totalLines, markers)}`,
+    "Every other line must use NNNN|BODY|red orange yellow green blue indigo violet with contiguous four-digit numbering.",
+  ].join("\n");
+}
+
+function validateLongOutput(params: {
+  text: string;
+  markers: LongOutputMarkers;
+  totalLines?: number;
+  outputTokens: number;
+  stopReason: string | undefined;
+}): { lineCount: number; chars: number } {
+  const totalLines = params.totalLines ?? 384;
+  const normalized = params.text.replaceAll("\r\n", "\n").replace(/\n$/u, "");
+  const lines = normalized.split("\n");
+  if (lines.length !== totalLines) {
+    throw new Error(`long output must contain exactly ${totalLines} lines; got ${lines.length}`);
+  }
+  for (let index = 1; index <= totalLines; index += 1) {
+    const expected = expectedOutputLine(index, totalLines, params.markers);
+    if (lines[index - 1] !== expected) {
+      throw new Error(`long output line ${index} did not match the mechanical contract`);
+    }
+  }
+  if (params.stopReason !== "stop") {
+    throw new Error(`long output stopReason must be stop; got ${String(params.stopReason)}`);
+  }
+  if (
+    !Number.isSafeInteger(params.outputTokens) ||
+    params.outputTokens < 4_096 ||
+    params.outputTokens > 8_192
+  ) {
+    throw new Error(`long output tokens must be between 4096 and 8192; got ${params.outputTokens}`);
+  }
+  return { lineCount: lines.length, chars: normalized.length };
+}

@@ -28,7 +28,10 @@ export const LAUNCH_AGENT_POLICY = {
 } as const;
 export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 
-type LaunchAgentCommand = GatewayServiceCommandConfig & { program?: string };
+type LaunchAgentCommand = GatewayServiceCommandConfig & {
+  program?: string;
+  preservePolicy?: string[];
+};
 
 type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
   forRewrite?: boolean;
@@ -234,6 +237,44 @@ export function normalizeLaunchdPlistXml(contents: Uint8Array, timeoutMs = 5_000
   return convertPlist(normalizePlist(contents), timeoutMs);
 }
 
+/** Edit the saved job in memory so arbitrary launchd policy, including data/date values, survives. */
+export async function retargetLaunchAgentPlist(
+  contents: Uint8Array,
+  argv: string[],
+  sqliteLibrary?: string,
+  migrateInlineEnvironment = false,
+): Promise<string> {
+  const { DOMParser } = await import("linkedom");
+  const xml = await normalizeLaunchdPlistXml(contents);
+  const doc = new DOMParser().parseFromString(xml, "text/xml");
+  const dict = doc.querySelector("plist > dict")!;
+  const key = (name: string) =>
+    [...dict.children].find((node) => node.localName === "key" && node.textContent === name);
+  const element = (tag: string, value: string) => {
+    const node = doc.createElement(tag);
+    node.textContent = value;
+    return node;
+  };
+  key("ProgramArguments")!.nextElementSibling!.replaceChildren(
+    ...argv.map((arg) => element("string", arg)),
+  );
+  const envKey = key("EnvironmentVariables");
+  if (migrateInlineEnvironment) {
+    // The native writer has moved these values into the private environment file.
+    for (const field of [envKey, key("Program")]) {
+      field?.nextElementSibling?.remove();
+      field?.remove();
+    }
+  } else if (sqliteLibrary) {
+    const environment = envKey?.nextElementSibling ?? doc.createElement("dict");
+    if (!envKey) {
+      dict.append(element("key", "EnvironmentVariables"), environment);
+    }
+    environment.append(element("key", "OPENCLAW_SQLITE_LIBRARY"), element("string", sqliteLibrary));
+  }
+  return xml.slice(0, xml.indexOf("<plist")) + doc.documentElement.outerHTML + "\n";
+}
+
 // Shutdown needs synchronous inspection. Both runners execute the same native decoder.
 function* launchdPlistMetadata(
   source: string | Uint8Array,
@@ -333,6 +374,12 @@ export function readLaunchAgentCommandFields(plist: Record<string, unknown> | un
   return { args, workingDirectory, inlineEnvironment };
 }
 
+export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | undefined): string[] {
+  return ["RunAtLoad", "KeepAlive"].filter(
+    (key) => plist?.[key] !== undefined && plist[key] !== true,
+  );
+}
+
 /** Resolve captured plist metadata through the same generated environment owner as file reads. */
 export async function resolveLaunchAgentProgramArguments(
   plist: Awaited<ReturnType<typeof decodeLaunchdPlistMetadata>>,
@@ -370,7 +417,9 @@ export async function resolveLaunchAgentProgramArguments(
       options?.onEffectiveExecutable?.(executable);
     }
   }
+  const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
   return {
+    ...(preservePolicy.length ? { preservePolicy } : {}),
     ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
     ...(workingDirectory ? { workingDirectory } : {}),

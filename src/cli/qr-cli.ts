@@ -152,7 +152,7 @@ async function printQrSetup(
     if (resolved.accessDowngraded) {
       defaultRuntime.error(theme.warn(LIMITED_TRANSPORT_WARNING));
     }
-    defaultRuntime.log(setupCode);
+    defaultRuntime.writeStdout(setupCode);
     return;
   }
 
@@ -181,7 +181,7 @@ async function printQrSetup(
     `  ${theme.command(formatCliCommand("openclaw devices approve <requestId>"))}`,
   );
 
-  defaultRuntime.log(lines.join("\n"));
+  defaultRuntime.writeStdout(lines.join("\n"));
 }
 
 export function registerQrCli(program: Command) {
@@ -250,6 +250,13 @@ export function registerQrCli(program: Command) {
             },
           },
         };
+        if (!wantsRemote && !explicitUrl) {
+          const { readActiveGatewayLockPort } = await import("../infra/gateway-lock.js");
+          const listenerPort = await readActiveGatewayLockPort();
+          if (listenerPort !== undefined) {
+            cfg.gateway.port = listenerPort;
+          }
+        }
         const toStderr = opts.json === true || opts.setupCodeOnly === true;
         for (const entry of remoteDiagnostics) {
           const message = theme.warn(`[secrets] ${entry}`);
@@ -285,6 +292,7 @@ export function registerQrCli(program: Command) {
             env: process.env,
             value: cfg.gateway.auth.password,
             path: "gateway.auth.password",
+            unresolvedReasonStyle: "detailed",
           });
           if (resolvedPassword) {
             cfg.gateway.auth.password = resolvedPassword;

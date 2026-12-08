@@ -199,6 +199,84 @@ suite.define(() => {
   );
 
   it.each([1440, 390])(
+    "collapses incoming messages like the user's own long message at %ipx",
+    async (width) => {
+      const key = "agent:main:reader";
+      const source = "agent:main:review";
+      const provenance = { kind: "inter_session", sourceTool: "sessions_send" };
+      const long = [
+        "Review the update.",
+        "Check the desktop layout.",
+        "Check the mobile layout.",
+        "Verify keyboard access.",
+        "Record the outcome.",
+        "Share the results.",
+      ].join("\n");
+      await suite.withPage(
+        {
+          viewport: { width, height: 844 },
+          hasTouch: width === 390,
+          locale: "en-US",
+          colorScheme: "light",
+          serviceWorkers: "block",
+        },
+        async ({ page }) => {
+          const { thread } = await openActivity(
+            page,
+            key,
+            [row(key, "Reader"), row(source, "Review session")],
+            [
+              delivery(source, long, 1, provenance),
+              delivery(source, "All checks passed.\nReady for review.", 2, provenance),
+              turn("assistant", "I will review the results.", 2000),
+            ],
+          );
+          const group = thread.locator(".chat-group--inter-session");
+          const bubbles = group.locator(".chat-bubble");
+          const first = bubbles.first();
+          await first.getByText("Review the update.", { exact: false }).first().waitFor();
+          await page.evaluate(() => document.fonts.ready);
+          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+            await group.screenshot({
+              path: path.join(
+                createControlUiE2eArtifactDir("inter-session-preview"),
+                width + "-preview.png",
+              ),
+            });
+          }
+          const more = first.getByRole("button", { name: "Show more" });
+          expect(await more.isVisible()).toBe(true);
+          const content = first.locator(".chat-message-disclosure__content");
+          const heightInLines = () =>
+            content.evaluate(
+              (node) =>
+                node.getBoundingClientRect().height /
+                Number.parseFloat(getComputedStyle(node.querySelector(".chat-text")!).lineHeight),
+            );
+          // The user's own preview: five lines, the last one under the fade.
+          expect(await heightInLines()).toBeGreaterThan(4.6);
+          expect(await heightInLines()).toBeLessThan(5);
+          expect(await content.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
+            "linear-gradient",
+          );
+          expect(await bubbles.nth(1).getByRole("button", { name: "Show more" }).count()).toBe(0);
+          if (width === 390) {
+            await more.tap();
+            await expect
+              .poll(() => first.locator(disclosure).evaluate((button) => button.matches(":active")))
+              .toBe(false);
+          } else {
+            await more.press("Enter");
+          }
+          expect(await heightInLines()).toBeGreaterThanOrEqual(5.9);
+          await first.getByRole("button", { name: "Show less" }).press("Space");
+          await expect.poll(heightInLines).toBeLessThan(5);
+        },
+      );
+    },
+  );
+
+  it.each([1440, 390])(
     "keeps incoming source messages left-aligned and navigable at %ipx",
     async (width) => {
       const key = "agent:main:activity-reader";
@@ -218,6 +296,7 @@ suite.define(() => {
             key,
             [row(key, "Reader"), row(sourceKey, label)],
             [
+              turn("user", "Verify the migration receipts.", 500),
               ...[
                 "The verification receipt covers the original install and the saved-session replay. " +
                   "The team confirmed that all three migration checks completed without retrying any step. " +
@@ -289,8 +368,23 @@ suite.define(() => {
               };
             });
           const collapsed = await geometry();
-          expect(collapsed.avatarWidth).toBeGreaterThan(0);
+          // Narrow rows identify the source in text, like other participants.
+          if (width === 390) {
+            expect(collapsed.avatarWidth).toBe(0);
+          } else {
+            expect(collapsed.avatarWidth).toBeGreaterThan(0);
+          }
           expect(collapsed.avatarRight).toBeLessThan(collapsed.bubbleLeft);
+          // Incoming messages share the participant bubble's column, not the agent's.
+          const columns = await page.evaluate(() =>
+            [".chat-group--inter-session", ".chat-group.user:not(.chat-group--inter-session)"].map(
+              (selector) =>
+                getComputedStyle(document.querySelector(selector)!).getPropertyValue(
+                  "--chat-message-column-max",
+                ),
+            ),
+          );
+          expect(columns[0]).toBe(columns[1]);
           expect(Math.abs(collapsed.sourceLeft - collapsed.bubbleLeft)).toBeLessThan(1);
           expect(collapsed.sourceBottom).toBeLessThanOrEqual(collapsed.bubbleTop);
           const first = activity.first();
@@ -316,6 +410,16 @@ suite.define(() => {
                 .evaluate((node) => getComputedStyle(node).pointerEvents),
             ).toBe("none");
           }
+          // Like a participant footer, time shows only for the hovered or tapped message.
+          const timeOpacity = (index: number) =>
+            group
+              .locator(".chat-inter-session-message")
+              .nth(index)
+              .locator(".chat-group-timestamp")
+              .evaluate((node) => getComputedStyle(node).opacity);
+          await expect.poll(() => timeOpacity(0)).toBe("1");
+          expect(await timeOpacity(1)).toBe("0");
+          // Descriptions use the participant preview height, so only the phone fades.
           if (width === 390) {
             await preview.and(first.locator("[data-preview-overflow]")).waitFor();
             expect(await preview.evaluate((node) => getComputedStyle(node).maskImage)).toContain(
@@ -491,7 +595,8 @@ suite.define(() => {
               .evaluate((originalLink) => document.activeElement === originalLink),
           ).toBe(true);
           const wide = await widthGeometry();
-          expect(wide.bubbleRight).toBeCloseTo(wide.columnRight, 0);
+          // The open entry sizes to its content inside the participant column, like other participants.
+          expect(wide.bubbleRight).toBeLessThanOrEqual(wide.columnRight + 1);
           expect(wide.bubbleLeft).toBeCloseTo(narrow.bubbleLeft, 0);
           expect(wide.descriptionWidth).toBeCloseTo(wide.originalWidth!, 0);
           expect(wide.descriptionLeft).toBeCloseTo(wide.originalLeft!, 0);
@@ -521,7 +626,7 @@ suite.define(() => {
               entry.closest(".chat-group-messages")!.getBoundingClientRect().right -
               entry.closest(".chat-bubble")!.getBoundingClientRect().right,
           );
-          expect(searchGap).toBeCloseTo(0, 0);
+          expect(searchGap).toBeGreaterThanOrEqual(-1);
           await pane.getByRole("button", { name: "Close search", exact: true }).click();
           await link.click();
           await page.waitForURL((url) => url.pathname.includes("activity-source"));

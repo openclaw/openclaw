@@ -206,6 +206,21 @@ export const vitestDeclaredInputs = [
   ...historicalFixtureInputs.flatMap(([input, tests]) =>
     tests.map((test) => [test, input] as const),
   ),
+  ...[
+    "extensions/llama-cpp/doctor-contract-api.ts",
+    "extensions/llama-cpp/openclaw.plugin.json",
+    "extensions/llama-cpp/src/embedding-config.ts",
+    "extensions/llama-cpp/src/embedding-provider.ts",
+    "extensions/llama-cpp/src/embedding-provider.runtime.ts",
+    "extensions/llama-cpp/src/managed-server.ts",
+    "extensions/memory-core/src/memory/manager-provider-lifecycle.ts",
+    "extensions/openai/embedding-provider.ts",
+    "extensions/openai/memory-embedding-adapter.ts",
+    "extensions/openai/openclaw.plugin.json",
+    "test/fixtures/llama-cpp-upgrade/index-v2026.12.2.sqlite.gz",
+    "test/fixtures/llama-cpp-upgrade/offline.mjs",
+    "test/fixtures/llama-cpp-upgrade/server.mjs",
+  ].map((input) => ["src/entry.memory-json.test.ts", input] as const),
 ] as const;
 
 /** File reads that cannot be expressed as module imports belong to their test. */

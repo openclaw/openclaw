@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, lazy, Loading, Show } from "solid-js";
 import "../../components/resizable-divider.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
@@ -24,6 +24,11 @@ import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { ChatSplitLayout, ChatSplitColumn, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, splitRatio } from "./split-layout.ts";
+
+// The overlay is optional: an unavailable chunk must not interrupt the draft or the drop.
+const ChatDropPreview = lazy(() =>
+  import("./chat-drop-preview.tsx").catch(() => ({ default: () => null })),
+);
 
 type ChatPagePaneRenderOptions = {
   active: boolean;
@@ -224,9 +229,7 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         visuallyPresented={presented()}
         active={active()}
         draft={draft()}
-        routeMessageId={
-          active() && routeData()?.face === "chat" ? routeData()?.messageId : undefined
-        }
+        routeMessageId={active() ? routeData()?.messageId : undefined}
         ownsRouteComposer={active() && routeData() !== undefined}
         focusComposer={props.options.draftFocus.shouldFocusPane(
           active(),
@@ -392,36 +395,20 @@ function SplitLayout(props: { snapshot: ChatPageSnapshot }) {
 }
 
 export function ChatPageBody(props: {
-  context: ApplicationContext;
   snapshot: ChatPageSnapshot | null;
   indicator: DropIndicator | null;
-  containerRef: (element: HTMLDivElement) => void;
 }) {
+  let container!: HTMLDivElement;
   return (
     <Show when={props.snapshot}>
       {(snapshot) => (
-        <div class="chat-split-view__drop-container" ref={props.containerRef}>
+        <div class="chat-split-view__drop-container" ref={(element) => (container = element)}>
           <SplitLayout snapshot={snapshot()} />
           <Show when={props.indicator}>
             {(indicator) => (
-              <div
-                class={[
-                  "chat-split-view__drop-indicator",
-                  { "chat-split-view__drop-indicator--center": indicator().zone.kind === "center" },
-                ]}
-                style={{
-                  left: `${indicator().rect.left}px`,
-                  top: `${indicator().rect.top}px`,
-                  width: `${indicator().rect.width}px`,
-                  height: `${indicator().rect.height}px`,
-                }}
-              >
-                <span class="chat-split-view__drop-indicator-label">
-                  {indicator().zone.kind === "center"
-                    ? t("chat.splitView.dropOpenHere")
-                    : t("chat.splitView.dropSplit")}
-                </span>
-              </div>
+              <Loading>
+                <ChatDropPreview indicator={indicator()} container={container} />
+              </Loading>
             )}
           </Show>
         </div>

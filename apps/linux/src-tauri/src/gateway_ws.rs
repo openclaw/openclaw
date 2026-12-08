@@ -65,6 +65,12 @@ pub enum GatewayOwnership {
     Remote,
 }
 
+#[derive(PartialEq)]
+pub(crate) enum ConfirmedTerminalReply {
+    Silent,
+    Stopped,
+}
+
 #[derive(Clone)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
@@ -149,9 +155,18 @@ struct ChatSendAck {
     run_id: String,
     status: String,
     #[serde(default, skip_serializing)]
+    summary: Option<String>,
+    #[serde(default, skip_serializing)]
     error: Option<Value>,
     #[serde(default, skip_serializing)]
     message: Option<String>,
+}
+
+impl ChatSendAck {
+    fn completed_run(&self) -> bool {
+        self.status == "ok"
+            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -193,7 +208,7 @@ impl ChatSendResult {
     }
 
     pub(crate) fn completed_run(&self) -> bool {
-        matches!(&self.ack, QuickChatAck::Run(run) if run.status == "ok")
+        matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
     }
 }
 
@@ -206,11 +221,18 @@ pub(crate) struct GatewayGeneration(u64);
 pub(crate) struct ChatHistoryPage {
     pub(crate) session_key: String,
     pub(crate) session_id: String,
+    pub(crate) session_info: Option<HistorySessionInfo>,
     pub(crate) messages: Vec<Value>,
     pub(crate) has_more: Option<bool>,
     pub(crate) offset: Option<u64>,
     pub(crate) next_offset: Option<u64>,
     pub(crate) total_messages: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistorySessionInfo {
+    pub(crate) active_run_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -885,7 +907,9 @@ impl GatewayClient {
         let ack: QuickChatAck = self.request(request).await?;
         match &ack {
             QuickChatAck::Run(run) => {
-                classify_chat_ack(run)?;
+                if !run.completed_run() {
+                    classify_chat_ack(run)?;
+                }
                 if run.run_id != idempotency_key {
                     return Err("Gateway acknowledged a different Quick Chat run."
                         .to_string()
@@ -907,20 +931,26 @@ impl GatewayClient {
         })
     }
 
-    pub(crate) async fn confirm_silent_reply(
+    pub(crate) async fn confirm_terminal_reply(
         &self,
         run_id: String,
         generation: GatewayGeneration,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<ConfirmedTerminalReply>, String> {
         let receipt: Value = self
             .request(GatewayRequest::AgentWait {
                 run_id: run_id.clone(),
                 generation,
             })
             .await?;
-        Ok(receipt["runId"] == run_id
-            && receipt["status"] == "ok"
-            && receipt["terminalReply"]["disposition"] == "silent")
+        Ok(if receipt["runId"] != run_id {
+            None
+        } else if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+            Some(ConfirmedTerminalReply::Silent)
+        } else if receipt["status"] == "error" && receipt["stopReason"] == "rpc" {
+            Some(ConfirmedTerminalReply::Stopped)
+        } else {
+            None
+        })
     }
 
     pub(crate) async fn chat_history(
@@ -3907,6 +3937,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                summary: None,
                 error: None,
                 message: None,
             })
@@ -3916,6 +3947,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                summary: None,
                 error: Some(json!({ "message": "not accepted" })),
                 message: None,
             })
@@ -4353,6 +4385,7 @@ esac
             ack: QuickChatAck::Run(ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: "started".to_string(),
+                summary: None,
                 error: None,
                 message: None,
             }),

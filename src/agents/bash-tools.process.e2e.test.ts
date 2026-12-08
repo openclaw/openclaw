@@ -13,7 +13,8 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
+import type { SessionEventReceipt } from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
@@ -52,9 +53,9 @@ await Promise.all([
 ]);
 
 let state: OpenClawTestState;
-const receipts: sessionEvents.SessionEventReceipt[] = [];
-const completions = new Map<string, sessionEvents.SessionEventReceipt>();
-const enqueue = sessionEvents.enqueueSessionEventForHost;
+const receipts: SessionEventReceipt[] = [];
+const completions = new Map<string, SessionEventReceipt>();
+const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
 let observe: MockInstance<typeof enqueue>;
 
 beforeAll(async () => {
@@ -80,7 +81,7 @@ beforeEach(() => {
     return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
   });
   observe = vi
-    .spyOn(sessionEvents, "enqueueSessionEventForHost")
+    .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
     .mockImplementation((text, options) => {
       const receipt = enqueue(text, options);
       receipts.push(receipt);
@@ -453,6 +454,18 @@ test.skipIf(process.platform === "win32").for([
     }
   },
 );
+
+test.each([
+  ["alpha\n\nomega\n", ""],
+  ["", "(no output recorded)"],
+])("distinguishes a blank log line from no output for %j", async (stdout, page) => {
+  const scopeKey = "agent:main:blank-log-line";
+  const source = `process.stdout.write(${JSON.stringify(stdout)})`;
+  const { call } = await startBackground(scopeKey, source, { notifyOnExit: false });
+  await waitForExecScope(scopeKey);
+  const log = await call("log", { offset: 1, limit: 1 });
+  expect(textContent(log)).toBe(`${page}\n\nProcess exited with code 0.`);
+});
 
 test("rejects malformed direct actions before requiring a session id", async () => {
   const result = await createProcessTool().execute("invalid-process-action", {

@@ -46,6 +46,8 @@ export type GatewaySessionTitleModelSelection = Pick<
 >;
 
 export type PreparedGatewaySessionLifecycle = {
+  /** Project whose source the worktree came from, so the child's own children can inherit it. */
+  projectId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
@@ -164,6 +166,8 @@ export type CreateGatewaySessionParams = {
   permissionMode?: SessionEntry["permissionMode"];
   /** Direct profiled operator creation only; never inherited by autonomous callers. */
   applyAgentPermissionDefault?: boolean;
+  /** Authenticated operator explicitly selected this requested mode; never a wire field. */
+  recordFullAccessConsent?: boolean;
   toolOverrides?: SessionToolOverrides;
   communication?: SessionEntry["communication"];
   /** Prepares session-owned resources while the target lifecycle fence is held. */
@@ -267,6 +271,8 @@ export type GatewaySessionResetParams = {
   spawnedCwd?: string;
   sessionRoot?: string;
   permissionMode?: SessionEntry["permissionMode"];
+  /** Fresh authenticated selection forwarded by creation, never inherited from the old row. */
+  recordFullAccessConsent?: boolean;
   /** Existing-row changes stay admin-gated across reset preparation and commit. */
   fastModeSelection?: { value: FastMode; allowExistingChange: boolean };
   /** Prepares session-owned resources while the target lifecycle fence is held. */

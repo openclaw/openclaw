@@ -52,7 +52,6 @@ export const pluginApiDefaultHandlers = {
   onConversationBindingResolved: () => {},
   registerCommand: () => {},
   registerContextEngine: () => {},
-  registerCompactionProvider: () => {},
   registerDecisionProvider: () => {},
   registerAgentHarness: () => {},
   registerAgentToolResultMiddleware: () => {},

@@ -160,6 +160,7 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 }
 
 export class SidebarSessionProjection {
+  private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
   // Record frame admission only; owner.updated can precede child DOM bindings.
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
@@ -414,9 +415,10 @@ export class SidebarSessionProjection {
     lineage: GatewaySessionRow | null,
   ): GatewaySessionRow | null {
     return (
-      (lineage ? [...rows, lineage] : rows).find((row) =>
-        areUiSessionKeysEquivalent(row.key, mainKey),
-      ) ?? null
+      this.mainRowMemo.read(
+        () => [rows, mainKey],
+        () => rows.find((row) => areUiSessionKeysEquivalent(row.key, mainKey)) ?? null,
+      ) ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null)
     );
   }
 
@@ -664,7 +666,11 @@ export class SidebarSessionProjection {
         );
       }
       const visible = collapsed ? [] : section.rows;
-      needsListButton &&= collapsed || (!canReadRoster && visible.length === totalRowCount);
+      const flatOther = !input.sections && grouping === "none" && section.id === "ungrouped";
+      // Closing the flat list must not bring its older-page button into view.
+      needsListButton &&= collapsed
+        ? !flatOther || input.sortMode === "people"
+        : !canReadRoster && visible.length === totalRowCount;
       visibleRows.push(...visible);
       this.#stickySections.set(section.id, new Set(visible.map((row) => row.key)));
       return Object.assign(section, {
@@ -676,7 +682,7 @@ export class SidebarSessionProjection {
         canReadRoster,
         reading: scan?.pending ? scan.readers.has(section.id) : undefined,
         revealOnOpen,
-        continuesOnScroll: !input.sections && grouping === "none" && section.id === "ungrouped",
+        continuesOnScroll: flatOther,
       });
     });
     return {

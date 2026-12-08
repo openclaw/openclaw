@@ -24,6 +24,7 @@ import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
+  preserveComposerActionTarget,
   syncComposerInput,
 } from "../../lib/composer-input.ts";
 import {
@@ -654,7 +655,11 @@ export function NewSessionComposer(props: {
             </span>
           </div>
         </div>
-        <div class="agent-chat__composer-footer" ref={(element) => (footer = element)}>
+        <div
+          class="agent-chat__composer-footer"
+          onMouseDown={preserveComposerActionTarget}
+          ref={(element) => (footer = element)}
+        >
           <div
             class="agent-chat__composer-lead"
             ref={(element) => {

@@ -18,7 +18,7 @@ const run = (script: string, args: string[], cwd?: string) =>
   });
 
 const b64 = (text: string) => Buffer.from(text).toString("base64url");
-// A thread as Composio returns it: Ann asks, the owner answers above the quoted ask, a draft.
+// A thread as Composio returns it: Ann asks, the owner answers in ISO-8859-1 above the quoted ask.
 const contract = {
   threadId: "18c0ffee0001",
   historyId: "900",
@@ -37,10 +37,12 @@ const contract = {
         parts: [
           {
             mimeType: "text/plain",
+            headers: [{ name: "Content-Type", value: "text/plain; charset=ISO-8859-1" }],
             body: {
-              data: b64(
-                "Will do, I'll send it Thursday.\n\nOn Thu, Nov 20, 2026 at 9:00 AM Ann Lee <ann@acme.example>\nwrote:\n> Can you send the signed pilot contract by Friday?\n",
-              ),
+              data: Buffer.from(
+                "Ja, ich schicke den Vertrag Donnerstag. Grüße\n\nOn Thu, Nov 20, 2026 at 9:00 AM Ann Lee <ann@acme.example>\nwrote:\n> Can you send the signed pilot contract by Friday?\n",
+                "latin1",
+              ).toString("base64url"),
             },
           },
           { mimeType: "application/pdf", filename: "pilot.pdf", body: {} },
@@ -73,6 +75,19 @@ const contract = {
     },
   ],
 };
+// A message body whose declared charset cannot be decoded at all.
+const undecodable = {
+  messageText: undefined,
+  payload: {
+    parts: [
+      {
+        mimeType: "text/plain",
+        headers: [{ name: "Content-Type", value: "text/plain; charset=x-made-up" }],
+        body: { data: b64("hi") },
+      },
+    ],
+  },
+};
 const mail = (id: string, message: Record<string, unknown>) => ({
   threadId: id,
   messages: [
@@ -86,6 +101,108 @@ const mail = (id: string, message: Record<string, unknown>) => ({
       ...message,
     },
   ],
+});
+
+const htmlPart = (text: string) => ({ mimeType: "text/html", body: { data: b64(text) } });
+const badPlain = undecodable.payload.parts[0]!;
+const badHtml = { ...badPlain, mimeType: "text/html" };
+const alternative = (...parts: unknown[]) => ({ mimeType: "multipart/alternative", parts });
+
+it.each([
+  {
+    name: "supplied full text",
+    supplied: "Complete supplied body",
+    payload: alternative(badPlain, htmlPart("Other complete body")),
+    expected: "Complete supplied body",
+  },
+  {
+    name: "whole HTML alternative",
+    payload: alternative(badPlain, htmlPart("<p>Complete HTML</p>")),
+    expected: "Complete HTML",
+  },
+  {
+    name: "HTML after an HTML-first failure with damaged supplied text",
+    supplied: "Total: ��",
+    payload: alternative(htmlPart("<p>Readable HTML</p>"), badHtml),
+    expected: "Readable HTML",
+  },
+  {
+    name: "skip supplied text containing embedded NULs",
+    supplied: "H\0i\0",
+    payload: alternative(badPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "reject preview and unreadable supplied text",
+    supplied: "Total: ��",
+    payload: alternative(badPlain, htmlPart("<style>ignored</style>")),
+    expected: undefined,
+  },
+  {
+    name: "reject a separate mixed HTML section",
+    payload: {
+      mimeType: "multipart/mixed",
+      parts: [badPlain, alternative(htmlPart("<p>Separate section</p>"))],
+    },
+    expected: undefined,
+  },
+  {
+    name: "reject unsupported wrapper after decode failure",
+    payload: {
+      mimeType: "multipart/signed",
+      parts: [
+        alternative(badPlain, htmlPart("<p>Wrapped body</p>")),
+        { mimeType: "application/pgp-signature" },
+      ],
+    },
+    expected: undefined,
+  },
+])("normalizes Gmail decode failures: $name", async ({ supplied, payload, expected }) => {
+  const dir = tempDirs.make("gmail-body-fallback-");
+  const input = path.join(dir, "thread.json");
+  const output = path.join(dir, "messages.jsonl");
+  await writeFile(
+    input,
+    JSON.stringify(
+      mail("18c0ffee00c4", {
+        sender: "Ann Lee <ann@acme.example>",
+        messageText: supplied,
+        payload,
+        preview: { body: "Incomplete preview" },
+        snippet: "Incomplete snippet",
+      }),
+    ),
+  );
+  const invoke = (command: string, args: string[] = []) =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(scripts, "gmail-normalize.mjs"),
+        command,
+        "--account",
+        "owner@example.com",
+        "--input",
+        input,
+        ...args,
+      ],
+      { encoding: "utf8" },
+    );
+  const triage = invoke("triage");
+  const messages = invoke("messages", ["--output", output]);
+  if (expected === undefined) {
+    expect(triage.status).toBe(1);
+    expect(JSON.parse(triage.stdout)).toMatchObject({
+      thread_id: "18c0ffee00c4",
+      error: expect.stringMatching(/x-made-up/),
+    });
+    expect(messages.status).toBe(1);
+    await expect(readFile(output, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    return;
+  }
+  expect(triage.status).toBe(0);
+  expect(JSON.parse(triage.stdout).decision.state.value.messages[0].text).toBe(expected);
+  expect(messages.status).toBe(0);
+  expect(JSON.parse(await readFile(output, "utf8")).payload.content).toBe(expected);
 });
 
 it("prefilters Gmail threads and asks the decision model about the rest", async () => {
@@ -188,6 +305,50 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
   };
   expect(await digest(opened)).toBe(rows[0].messages_digest);
   expect(await digest(pruned)).not.toBe(rows[0].messages_digest);
+  // One undecodable thread does not hide the readable threads beside it: it gets an error row
+  // naming it and the batch exits non-zero, while the readable thread still triages.
+  const good = mail("18c0ffee00c1", { sender: "Ann Lee <ann@acme.example>" });
+  const bad = mail("18c0ffee00c2", { sender: "Ann Lee <ann@acme.example>", ...undecodable });
+  await writeFile(path.join(dir, "good.json"), JSON.stringify(good));
+  await writeFile(path.join(dir, "bad.json"), JSON.stringify(bad));
+  const batch = (files: string[]) => {
+    const args = ["triage", "--account", "owner@example.com"];
+    for (const file of files) {
+      args.push("--input", path.join(dir, file));
+    }
+    try {
+      return { status: 0, stdout: run("gmail-normalize.mjs", args) };
+    } catch (error) {
+      return {
+        status: (error as { status: number }).status,
+        stdout: (error as { stdout: string }).stdout,
+      };
+    }
+  };
+  const parseRows = (stdout: string) =>
+    stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const mixed = batch(["good.json", "bad.json"]);
+  expect(mixed.status).toBe(1);
+  const batchRows = parseRows(mixed.stdout);
+  expect(batchRows.map((row) => row.thread_id)).toStrictEqual(["18c0ffee00c1", "18c0ffee00c2"]);
+  expect(batchRows[0]).toMatchObject({ prefilter: null });
+  expect(batchRows[0].error).toBeUndefined();
+  expect(Object.keys(batchRows[1])).toStrictEqual(["thread_id", "error"]);
+  expect(batchRows[1].error).toMatch(/x-made-up/);
+  // A failed second read of a thread an earlier read merged is still a failed thread: the error
+  // row replaces the success row, so a half-merged thread never triages as complete.
+  await writeFile(
+    path.join(dir, "half.json"),
+    JSON.stringify(mail("18c0ffee00c1", { sender: "Ann Lee <ann@acme.example>", ...undecodable })),
+  );
+  const half = batch(["good.json", "half.json"]);
+  expect(half.status).toBe(1);
+  const halfRows = parseRows(half.stdout);
+  expect(halfRows.map((row) => row.thread_id)).toStrictEqual(["18c0ffee00c1"]);
+  expect(Object.keys(halfRows[0])).toStrictEqual(["thread_id", "error"]);
   const { decision } = rows[0];
   expect(Object.keys(decision)).toStrictEqual(["contractVersion", "state", "questions"]);
   expect(decision.contractVersion).toBe(2);
@@ -213,7 +374,7 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
           by_owner: true,
           owner_in_to: false,
           date: "2026-11-21",
-          text: "Will do, I'll send it Thursday.",
+          text: "Ja, ich schicke den Vertrag Donnerstag. Grüße",
         },
       ],
     },
@@ -263,7 +424,7 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   });
   expect(rows[1].payload).toMatchObject({
     by_owner: 1,
-    content: "Will do, I'll send it Thursday.",
+    content: "Ja, ich schicke den Vertrag Donnerstag. Grüße",
     quoted_lines_removed: 3,
     reply_to_message_id: "18c0ffee0001/18c0ffee0001",
     attachments: "pilot.pdf",
@@ -292,7 +453,7 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   ]);
   const day = await readFile(path.join(file("transcript"), "2026-11-21.txt"), "utf8");
   expect(day).toContain("09:00 Owner ↩ Ann Lee 2026-11-20 17:00");
-  expect(day).toContain(": Will do, I'll send it Thursday. [attachment]");
+  expect(day).toContain(": Ja, ich schicke den Vertrag Donnerstag. Grüße [attachment]");
   run("source-manifest.mjs", [
     "snapshot",
     "--provider",
@@ -315,6 +476,29 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   expect(JSON.parse(await readFile(file("snapshot.json"), "utf8"))).toMatchObject({
     item_count: 2,
   });
+
+  // A failed second input for the same thread must not publish the half-merged export: an
+  // incomplete JSONL under a complete manifest would reconcile the missing messages as deleted.
+  await writeFile(file("bad.json"), JSON.stringify(mail("18c0ffee0001", undecodable)));
+  const half = spawnSync(
+    process.execPath,
+    [
+      path.join(scripts, "gmail-normalize.mjs"),
+      "messages",
+      "--account",
+      "owner@example.com",
+      "--input",
+      file("thread.json"),
+      "--input",
+      file("bad.json"),
+      "--output",
+      file("half.jsonl"),
+    ],
+    { encoding: "utf8" },
+  );
+  expect(half.status).toBe(1);
+  expect(half.stderr).toMatch(/18c0ffee0001/);
+  await expect(readFile(file("half.jsonl"), "utf8")).rejects.toThrow();
 });
 
 // A stand-in Composio CLI that records each call and answers from a scripted mailbox. It is
