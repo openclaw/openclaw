@@ -57,7 +57,7 @@ async function prepareEmbeddingServer(
     download: true,
   });
   const sha256 =
-    preset && /^https:\/\//iu.test(embeddingSource)
+    preset && !/^(?:hf|huggingface):/iu.test(embeddingSource)
       ? await sha256File(embeddingModelPath)
       : undefined;
   const server = await prepareManagedLlamaServer({

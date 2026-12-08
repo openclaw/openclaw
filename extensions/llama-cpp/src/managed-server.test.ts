@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -88,14 +89,13 @@ async function createPresetFixture(label: string) {
   return { tempRoot, presetPath, asset };
 }
 
-const prepareEmbedding = (port: number, reconcileBaseUrl?: string, embeddingSha256?: string) =>
+const prepareEmbedding = (port: number, reconcileBaseUrl?: string) =>
   prepareManagedLlamaServer({
     chatModel: { mode: "remove" },
     configuredChatModelIds: [],
     embeddingModelPath: "/models/embedding.gguf",
     port,
     reconcileBaseUrl,
-    embeddingSha256,
   });
 
 function chatModel(id: string, modelPath: string, contextSize: number, maxTokens: number) {
@@ -367,18 +367,35 @@ it("retains a failed reload revision for the next reconciliation", async () => {
   expect(state.reloads).toBe(2);
 });
 
-it("unloads replaced embedding weights once and rejects a retired selection", async () => {
-  await createPresetFixture("embedding-refill");
-  const origin = await createReloadServer();
-  const prepare = async (digest: string) =>
-    (await prepareEmbedding(origin.port, origin.baseUrl, digest)).embeddingWeightsChanged;
-  const old = await prepare("A");
-  await reconcileManagedLlamaServer(origin, old);
-  const next = await prepare("B");
-  await expect(reconcileManagedLlamaServer(origin, old)).rejects.toThrow();
-  await reconcileManagedLlamaServer(origin, next);
-  await reconcileManagedLlamaServer(origin, await prepare("B"));
-  expect(origin.state.unloads).toBe(2);
+it("retires shared embedding weights when their file is replaced", async () => {
+  const { presetPath } = await createPresetFixture("embedding-refill");
+  const { port, baseUrl, state } = await createReloadServer();
+  const file = path.join(path.dirname(presetPath), "embedding.gguf");
+  const prepare = async () => {
+    const server = await prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: file,
+      embeddingSha256: await llamaServerInstall.sha256File(file),
+      reconcileBaseUrl: baseUrl,
+      port,
+    });
+    assert.ok(server.embeddingWeightsChanged);
+    return server.embeddingWeightsChanged;
+  };
+  await fs.writeFile(file, "GGUF-A");
+  const old = await prepare();
+  expect(await prepare()).toBe(old);
+  await reconcileManagedLlamaServer({ baseUrl }, old);
+  await fs.writeFile(file + ".new", "GGUF-B");
+  await fs.rename(file + ".new", file);
+  await vi.waitFor(() => expect(old.aborted).toBe(true));
+  await expect(reconcileManagedLlamaServer({ baseUrl }, old)).rejects.toThrow();
+  const next = await prepare();
+  await reconcileManagedLlamaServer({ baseUrl }, next);
+  await reconcileManagedLlamaServer({ baseUrl }, await prepare());
+  expect(state.unloads).toBe(2);
+  await fs.rm(file);
+  await vi.waitFor(() => expect(next.aborted).toBe(true));
 });
 
 it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ signal }) => {

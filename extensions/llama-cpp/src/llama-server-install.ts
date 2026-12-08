@@ -209,6 +209,33 @@ function fileIdentity(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
+export async function watchVerifiedLlamaFile(filePath: string, digest: string) {
+  const changed = new AbortController();
+  const invalidate = () => changed.abort();
+  const identity = fileIdentity(await fsp.stat(filePath, { bigint: true }));
+  try {
+    fs.watch(filePath, { persistent: false, signal: changed.signal }, (event) => {
+      if (event === "rename") {
+        invalidate();
+      } else {
+        void fsp.stat(filePath, { bigint: true }).then((stat) => {
+          if (fileIdentity(stat) !== identity) {
+            invalidate();
+          }
+        }, invalidate);
+      }
+    }).once("error", invalidate);
+    if ((await sha256File(filePath)) !== digest) {
+      throw new Error(`File changed during integrity verification: ${filePath}. Retry setup.`);
+    }
+    changed.signal.throwIfAborted();
+    return changed;
+  } catch (error) {
+    invalidate();
+    throw error;
+  }
+}
+
 function rememberVerifiedFile(filePath: string, stat: BigIntStats, sha256: string): void {
   verifiedFiles.delete(filePath);
   verifiedFiles.set(filePath, { identity: fileIdentity(stat), sha256 });

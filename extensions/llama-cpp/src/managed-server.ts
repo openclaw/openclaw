@@ -37,6 +37,7 @@ import {
   downloadVerifiedFile,
   ensureLlamaServerInstalled,
   sha256File,
+  watchVerifiedLlamaFile,
   type LlamaDownloadProgress,
 } from "./llama-server-install.js";
 import {
@@ -418,11 +419,13 @@ async function updatePreset(
     const digest = params.embeddingSha256;
     if (
       file &&
-      (revision.weights?.file !== file || (digest && revision.weights?.digest !== digest))
+      (revision.weights?.file !== file ||
+        revision.weights?.changed.signal.aborted ||
+        (digest && revision.weights?.digest !== digest))
     ) {
       revision.weights?.changed.abort();
       revision.weights = digest
-        ? { file, digest, changed: new AbortController(), pending: true }
+        ? { file, digest, changed: await watchVerifiedLlamaFile(file, digest), pending: true }
         : undefined;
     }
     presetRevisions.set(params.reconcileOrigin, revision);
