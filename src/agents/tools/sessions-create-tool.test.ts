@@ -152,7 +152,8 @@ describe("sessions_create", () => {
         expect(creation).toMatchObject({
           via: "spawn",
           createdIndependently: true,
-          requesterSessionKey: parentSessionKey,
+          requesterSessionKey: channelKey,
+          sessionOpeningParentSessionKey: parentSessionKey,
           inheritedToolPolicy: { version: 1 },
         });
         expect(

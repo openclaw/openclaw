@@ -523,6 +523,7 @@ export function resolveSessionOpeningReceipt(
 export async function runSessionOpeningCreationOnce<T>(
   params: MessageActionTurnCapabilityLookup & { messageId: string },
   create: () => Promise<T>,
+  retain: (result: T) => boolean = () => true,
 ): Promise<T> {
   const capability = resolveStoredMessageActionTurnCapability(params);
   const messageId = params.messageId.trim();
@@ -537,7 +538,11 @@ export async function runSessionOpeningCreationOnce<T>(
   const pending = Promise.resolve().then(create);
   creations.set(messageId, pending);
   try {
-    return await pending;
+    const result = await pending;
+    if (!retain(result) && creations.get(messageId) === pending) {
+      creations.delete(messageId);
+    }
+    return result;
   } catch (error) {
     if (creations.get(messageId) === pending) {
       creations.delete(messageId);

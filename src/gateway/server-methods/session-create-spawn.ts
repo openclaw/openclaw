@@ -157,7 +157,15 @@ export function validateSessionCreateSpawnRequest(
   const parent = normalizeOptionalString(params.parentSessionKey);
   const requester =
     creation.via === "spawn" ? normalizeOptionalString(creation.requesterSessionKey) : undefined;
-  if (creation.inheritedToolPolicy && parent !== requester) {
+  const confirmedOpeningParent =
+    creation.createdIndependently === true
+      ? normalizeOptionalString(creation.sessionOpeningParentSessionKey)
+      : undefined;
+  if (
+    creation.inheritedToolPolicy &&
+    parent !== requester &&
+    (!confirmedOpeningParent || parent !== confirmedOpeningParent)
+  ) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,
       "spawn parent must match the trusted agent caller",
@@ -232,10 +240,17 @@ export function resolveSessionCreateSpawnContext(params: {
         }
       : undefined;
   const requesterSessionKey = normalizeOptionalString(params.creation.requesterSessionKey);
+  const confirmedOpeningParent =
+    params.creation.createdIndependently === true
+      ? normalizeOptionalString(params.creation.sessionOpeningParentSessionKey)
+      : undefined;
+  const parentMatchesRequester =
+    requesterSessionKey === params.parentSessionKey ||
+    (confirmedOpeningParent !== undefined && confirmedOpeningParent === params.parentSessionKey);
   if (
     !requester ||
     requester.sessionKey !== requesterSessionKey ||
-    requesterSessionKey !== params.parentSessionKey ||
+    !parentMatchesRequester ||
     normalizeAgentId(params.creation.actor.id) !== requester.agentId
   ) {
     if (params.creation.inheritedPermissionMode) {

@@ -521,6 +521,9 @@ async function callInProcessGatewayToolBound<T>(
               ? { completionOwnerSessionKey: creation.completionOwnerSessionKey }
               : {}),
             ...(creation.createdIndependently ? { createdIndependently: true } : {}),
+            ...(creation.sessionOpeningParentSessionKey
+              ? { sessionOpeningParentSessionKey: creation.sessionOpeningParentSessionKey }
+              : {}),
             requesterSenderIsOwner: creation.requesterSenderIsOwner,
             inheritedToolPolicy: creation.inheritedToolPolicy,
             ...(creation.inheritedPermissionMode

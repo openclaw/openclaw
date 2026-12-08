@@ -571,7 +571,7 @@ describe("hosted visible spawn permission inheritance", () => {
 
 describe("independent session creation tool", () => {
   it("creates once through the real Gateway for a confirmed unlinked-channel root", () =>
-    withHostedCreation(async ({ bindTool, seedThreadRoot, read, handler }) => {
+    withHostedCreation(async ({ bindTool, seedThreadRoot, read, handler, workspaceDir }) => {
       const runId = "scope-parent-run";
       const messageId = "171.222";
       const title = "2026-12-08, Atomic opener #1, continue";
@@ -601,8 +601,10 @@ describe("independent session creation tool", () => {
         record?.({ kind: "reply", threadId: messageId });
         const { toolCreate } = await bindTool({
           messageActionTurnCapability: token,
+          requesterModel: { provider: "test-provider", model: "scope-model" },
           requesterTurnRunId: runId,
           senderIsOwner: true,
+          sessionPermissionPolicy: { mode: "read-only", root: workspaceDir },
         });
 
         const args = { label: title, parentMessageId: messageId };
@@ -619,6 +621,7 @@ describe("independent session creation tool", () => {
           spawnedBy: rootKey,
           spawnDepth: 1,
           createdIndependently: true,
+          permissionMode: "read-only",
         });
       } finally {
         revokeMessageActionTurnCapability(token);

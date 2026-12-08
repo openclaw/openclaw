@@ -166,11 +166,18 @@ describe("runMessageAction plugin dispatch", () => {
       vi.mocked(resolveOutboundSessionRoute)
         .mockResolvedValueOnce(sourceRoute)
         .mockResolvedValueOnce(rootRoute)
+        .mockResolvedValueOnce(rootRoute)
         .mockResolvedValueOnce(rootRoute);
       registerGatewayChat(vi.fn());
       mocks.callGatewayLeastPrivilege
         .mockResolvedValueOnce({ ok: true, messageId: "root-1" })
-        .mockResolvedValueOnce({ ok: true, messageId: "reply-1" });
+        .mockResolvedValueOnce({ ok: true, messageId: "reply-1" })
+        .mockResolvedValueOnce({
+          ok: false,
+          error: "second part failed",
+          sentBeforeError: true,
+          messageId: "partial-reply",
+        });
       const authorization = { recordSessionOpeningDelivery };
 
       await sendTo(
@@ -193,6 +200,16 @@ describe("runMessageAction plugin dispatch", () => {
           messageActionAuthorization: authorization,
         },
       );
+      await sendTo(
+        "gatewaychat",
+        "room-1",
+        { message: "Incomplete retry", threadId: "root-1" },
+        {
+          agentId: "main",
+          sourceReplySessionKey: sourceRoute.sessionKey,
+          messageActionAuthorization: authorization,
+        },
+      );
 
       expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(1, {
         kind: "root",
@@ -205,6 +222,7 @@ describe("runMessageAction plugin dispatch", () => {
         kind: "reply",
         threadId: "root-1",
       });
+      expect(recordSessionOpeningDelivery).toHaveBeenCalledTimes(2);
       expect(bindOutboundSessionEntry).toHaveBeenCalledWith(
         expect.objectContaining({ route: rootRoute }),
       );

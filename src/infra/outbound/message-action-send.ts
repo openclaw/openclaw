@@ -50,6 +50,7 @@ import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
+  resolveMessageActionOutcome,
   type MessageActionInput,
   type MessageActionResult,
   type ResolvedActionContext,
@@ -486,7 +487,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   const explicitTopLevel = params.topLevel === true || params.threadId === null;
   const recordSessionOpening = async (result: MessageActionResult) => {
     const record = input.messageActionAuthorization?.recordSessionOpeningDelivery;
-    if (!record || !hasAcceptedMessageActionResult(result)) {
+    if (
+      !record ||
+      !resolveMessageActionOutcome(result).ok ||
+      !hasAcceptedMessageActionResult(result)
+    ) {
       return;
     }
     try {

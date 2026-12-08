@@ -146,6 +146,7 @@ const sessionSpawnContextSchema = z
     requesterSenderIsOwner: z.boolean().optional(),
     completionOwnerSessionKey: normalizedRequiredStringSchema.optional(),
     createdIndependently: z.literal(true).optional(),
+    sessionOpeningParentSessionKey: normalizedRequiredStringSchema.optional(),
     inheritedPermissionMode: z.enum(["read-only", "guarded", "workspace", "full"]).optional(),
     resolvedModel: z
       .object({
@@ -189,6 +190,9 @@ const sessionSpawnContextSchema = z
       ? { requesterSenderIsOwner: context.requesterSenderIsOwner }
       : {}),
     ...(context.createdIndependently ? { createdIndependently: true } : {}),
+    ...(context.sessionOpeningParentSessionKey
+      ? { sessionOpeningParentSessionKey: context.sessionOpeningParentSessionKey }
+      : {}),
     inheritedToolPolicy: context.inheritedToolPolicy,
     ...(context.inheritedPermissionMode
       ? { inheritedPermissionMode: context.inheritedPermissionMode }

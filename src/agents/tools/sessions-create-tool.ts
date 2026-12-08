@@ -1,11 +1,13 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import {
   resolveSessionOpeningReceipt,
   runSessionOpeningCreationOnce,
 } from "../../gateway/message-action-turn-capability.js";
 import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import { runWithScopedSessionAccess } from "./scoped-session-access.js";
 import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
@@ -112,23 +114,25 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       }
       const spawn = createSessionsSpawnTool({
         ...opts,
-        // The provider-confirmed root is already a canonical session entry. Make it
-        // the trusted spawn requester instead of overriding only the wire parent;
-        // Gateway inheritance and parent validation then remain the same authority.
-        ...(opening
-          ? {
-              agentSessionKey: opening.parentSessionKey,
-              expectedParentSessionId: opening.parentSessionId,
-            }
-          : {}),
+        ...(opening ? { independentParentSessionKey: opening.parentSessionKey } : {}),
         independent: true,
       });
-      const create = () =>
+      const dispatch = () =>
         spawn.execute(
           toolCallId,
           { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
           signal,
         );
+      const create = opening
+        ? () =>
+            runWithScopedSessionAccess({
+              cfg: opts?.config ?? getRuntimeConfig(),
+              expectedSessionId: opening.parentSessionId,
+              signal,
+              targetSessionKey: opening.parentSessionKey,
+              run: dispatch,
+            })
+        : dispatch;
       const result = opening
         ? await runSessionOpeningCreationOnce(
             {
@@ -140,6 +144,10 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
               messageId: opening.messageId,
             },
             create,
+            (createdResult) => {
+              const details = asOptionalRecord(createdResult.details);
+              return details?.status !== "error" && details?.status !== "forbidden";
+            },
           )
         : await create();
       const created = asOptionalRecord(result.details);

@@ -155,6 +155,24 @@ describe("message action turn capability", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  it("releases a definite pre-creation failure for a corrected retry", async () => {
+    const lookup = issue({});
+    const create = vi
+      .fn<() => Promise<{ details: { status: string } }>>()
+      .mockResolvedValueOnce({ details: { status: "error" } })
+      .mockResolvedValueOnce({ details: { status: "created" } });
+    const retain = (result: { details: { status: string } }) =>
+      result.details.status !== "error" && result.details.status !== "forbidden";
+
+    await expect(
+      runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create, retain),
+    ).resolves.toEqual({ details: { status: "error" } });
+    await expect(
+      runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create, retain),
+    ).resolves.toEqual({ details: { status: "created" } });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("preserves reply-to-first state across capability resolutions", () => {
     const hasRepliedRef = { value: false };
     const lookup = issue({
