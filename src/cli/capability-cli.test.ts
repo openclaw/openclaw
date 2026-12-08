@@ -1101,6 +1101,33 @@ describe("capability cli", () => {
     }
   });
 
+  it.each([
+    { args: [], expected: "Name both colors." },
+    { args: ["--prompt", "Name one color."], expected: "Name one color." },
+  ])(
+    "uses the description prompt $expected with a pinned image model",
+    async ({ args, expected }) => {
+      mocks.loadConfig.mockReturnValue({
+        tools: { media: { image: { prompt: "Name both colors." } } },
+      });
+      await runCapability(
+        "image",
+        "describe",
+        "--file",
+        "photo.jpg",
+        "--model",
+        "ollama/vision",
+        ...args,
+        "--json",
+      );
+      expect(firstImageDescribeWithModelCall()).toMatchObject({
+        provider: "ollama",
+        model: "vision",
+        prompt: expected,
+      });
+    },
+  );
+
   it("prepares input once before retrying explicit image models", async () => {
     primeImageFallback();
     mocks.describePreparedImageWithModel

@@ -338,7 +338,10 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
                             agentDir,
                             provider,
                             model,
-                            prompt: prompt ?? "Describe the image.",
+                            prompt:
+                              prompt ??
+                              normalizeOptionalString(cfg.tools?.media?.image?.prompt) ??
+                              "Describe the image.",
                             timeoutMs,
                           },
                           execution,
