@@ -8695,8 +8695,7 @@ var External = [
   check_1216 = (value) =>
     Array.isArray(value) &&
     value.every((unique_761, index) => check_1217(unique_761)) &&
-    value.length >= 1 &&
-    value.length <= 16,
+    value.length >= 1,
   check_1217 = (value) =>
     typeof value == "string" &&
     (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)) &&
