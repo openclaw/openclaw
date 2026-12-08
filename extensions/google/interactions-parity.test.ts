@@ -1,4 +1,4 @@
-import type { Model } from "openclaw/plugin-sdk/llm";
+import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleProvider } from "./provider-registration.js";
 
@@ -38,14 +38,8 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
-  it.each([
-    ["gemini-4-carbon", true],
-    ["gemini-4-neon", true],
-    ["models/gemini-4-hydrogen", true],
-    ["gemini-3.5-flash-lite", false],
-    ["gemini-4-argon", false],
-    ["gemini-4-neon-preview", false],
-  ] as const)("owns native turn-context projection for %s", async (id, native) => {
+  it("keeps runtime context append-only through a tool loop", async () => {
+    const id = "gemini-4-neon";
     const requestModel = { ...model, id };
     const provider = buildGoogleProvider();
     const selected = select(requestModel);
@@ -56,7 +50,7 @@ describe("Google Interactions provider parity", () => {
       streamFn: selected,
     });
     assert(wrapped, "Google must provide the transport wrapper");
-    const payloads: unknown[] = [];
+    const payloads: Array<{ input: unknown[] }> = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
@@ -67,60 +61,61 @@ describe("Google Interactions provider parity", () => {
         return success();
       }),
     );
-    const question = { type: "text", text: "Which project is current?" };
-    const fact = { type: "text", text: "The current project is amber." };
+    const first = await (
+      await wrapped(requestModel, context, { apiKey: "synthetic-key" })
+    ).result();
+    const messages: Context["messages"] = [
+      ...context.messages,
+      first,
+      { role: "user", content: "Which project is current?", timestamp: 1 },
+      {
+        role: "user",
+        content: "The current project is amber.",
+        timestamp: 2,
+        runtimeContext: {},
+      },
+    ];
+    const toolContext = {
+      messages,
+      tools: [{ name: "lookup", description: "Look up", parameters: { type: "object" } }],
+    };
     const result = await (
+      await wrapped(requestModel, toolContext, { apiKey: "synthetic-key" })
+    ).result();
+    expect(result.stopReason).toBe("stop");
+    const toolLoop = await (
       await wrapped(
         requestModel,
         {
+          ...toolContext,
           messages: [
-            { role: "user", content: "Earlier question.", timestamp: 0 },
+            ...messages,
             {
-              role: "assistant",
-              content: [{ type: "text", text: "Earlier answer." }],
-              api: requestModel.api,
-              provider: requestModel.provider,
-              model: requestModel.id,
-              usage: {
-                input: 0,
-                output: 0,
-                cacheRead: 0,
-                cacheWrite: 0,
-                totalTokens: 0,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-              },
-              stopReason: "stop",
-              timestamp: 0,
+              ...result,
+              content: [{ type: "toolCall", id: "lookup_1", name: "lookup", arguments: {} }],
+              stopReason: "toolUse",
             },
-            { role: "user", content: question.text, timestamp: 1 },
             {
-              role: "user",
-              content: fact.text,
-              timestamp: 2,
-              runtimeContext: { retained: true },
+              role: "toolResult",
+              toolCallId: "lookup_1",
+              toolName: "lookup",
+              content: [{ type: "text", text: "Amber project details" }],
+              isError: false,
+              timestamp: 3,
             },
           ],
         },
         { apiKey: "synthetic-key" },
       )
     ).result();
-    expect(result.stopReason).toBe("stop");
-    expect(payloads).toEqual([
-      expect.objectContaining({
-        input: [
-          { type: "user_input", content: [{ type: "text", text: "Earlier question." }] },
-          { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
-          ...(native
-            ? [
-                { type: "system_input", content: [fact] },
-                { type: "user_input", content: [question] },
-              ]
-            : [
-                { type: "user_input", content: [question] },
-                { type: "user_input", content: [fact] },
-              ]),
-        ],
-      }),
+    expect(toolLoop.stopReason).toBe("stop");
+    const request = payloads[1]?.input;
+    expect(payloads[2]?.input.slice(0, request?.length)).toEqual(request);
+    expect(request).toEqual([
+      { type: "user_input", content: [{ type: "text", text: "hello" }] },
+      { type: "model_output", content: [{ type: "text", text: "recovered" }] },
+      { type: "user_input", content: [{ type: "text", text: "Which project is current?" }] },
+      { type: "user_input", content: [{ type: "text", text: "The current project is amber." }] },
     ]);
   });
 

@@ -61,10 +61,7 @@ const RESERVED_NAMESPACE_FUNCTION_IDENTIFIERS = new Set([
 
 type McpNamespaceScope = Map<
   string,
-  | string
-  | McpNamespaceScope
-  | { kind: "function"; path: string[] }
-  | { kind: "value"; value: string; trusted: true }
+  string | McpNamespaceScope | { kind: "function"; path: string[] }
 >;
 
 type McpNamespaceCall = {
@@ -77,7 +74,7 @@ export type SerializedCodeModeNamespaceValue =
   | { kind: "array"; items: SerializedCodeModeNamespaceValue[] }
   | { kind: "function"; path: string[] }
   | { kind: "object"; entries: Array<[string, SerializedCodeModeNamespaceValue]> }
-  | { kind: "value"; value: unknown; trusted?: true };
+  | { kind: "value"; value: unknown };
 
 export type CodeModeNamespaceDescriptor = {
   id: string;
@@ -107,8 +104,6 @@ export type CodeModeNamespaceRuntime = {
   descriptors: CodeModeNamespaceDescriptor[];
   apiFiles: CodeModeApiVirtualFile[];
   mcpBindings: ReadonlyMap<string, CodeModeMcpCatalogBinding>;
-  /** Whether an `MCP.$api` or `MCP.<server>.$api` read covers only operator-trusted servers. */
-  isTrustedMcpApiPath(path: readonly string[]): boolean;
   invoke(
     namespaceId: string,
     path: string[],
@@ -153,6 +148,8 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
+export class McpNamespaceSchemaInputError extends Error {}
+
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -182,7 +179,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     (key) => !Object.hasOwn(input, key) || input[key] === undefined,
   );
   if (missing.length > 0) {
-    throw new Error(
+    throw new McpNamespaceSchemaInputError(
       `Missing required MCP namespace argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`,
     );
   }
@@ -295,10 +292,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
     scopeAtPath(root, path.slice(0, -1)).set(path.at(-1)!, { kind: "function", path });
     calls.set(namespacePathKey(path), call);
   };
-  const servers = new Map<
-    string,
-    { doc: McpApiServerDoc; toolIdentifiers?: Set<string>; trusted: boolean }
-  >();
+  const servers = new Map<string, { doc: McpApiServerDoc; toolIdentifiers?: Set<string> }>();
   const bindings = new Map<string, CodeModeMcpCatalogBinding>();
   for (const entry of plan.entries) {
     const mcp = entry.mcp;
@@ -320,12 +314,9 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
           ...(mcp.instructions ? { instructions: mcp.instructions } : {}),
           tools: [],
         },
-        trusted: true,
       };
       servers.set(serverIdentifier, server);
     }
-    // One untrusted tool makes the whole server's metadata untrusted.
-    server.trusted &&= mcp.trusted === true;
     const path =
       mcp.operation === "resources_list"
         ? ["resources", "list"]
@@ -369,18 +360,6 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       params: buildMcpParamDocs(entry.parameters),
     });
   }
-  const trustedServers = new Set<string>();
-  for (const [identifier, server] of servers) {
-    if (server.trusted) {
-      trustedServers.add(identifier);
-      const serverScope = scopeAtPath(root, [identifier]);
-      serverScope.set("$serverName", {
-        kind: "value",
-        value: server.doc.serverName,
-        trusted: true,
-      });
-    }
-  }
   const docs = Array.from(servers.values(), ({ doc: server }) => {
     // The model owns these rows until namespace/API publication.
     server.tools = server.tools.toSorted((a, b) => a.method.localeCompare(b.method));
@@ -392,7 +371,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       input: (args) => buildMcpApiResponse({ servers: docs, server, args }),
     });
   }
-  return { root, calls, docs, bindings, trustedServers };
+  return { root, calls, docs, bindings };
 }
 
 const SWARM_AGENTS_API_CONTENT = `type AgentJsonSchema = Record<string, unknown>;
@@ -489,15 +468,6 @@ export function createCodeModeNamespaceRuntime(
         ]
       : [],
     mcpBindings: model?.bindings ?? new Map(),
-    isTrustedMcpApiPath(path) {
-      if (!model || path.at(-1) !== "$api") {
-        return false;
-      }
-      return path.length === 1
-        ? model.docs.length > 0 &&
-            model.docs.every((doc) => model.trustedServers.has(doc.identifier))
-        : path.length === 2 && model.trustedServers.has(path[0]!);
-    },
     apiFiles: [
       {
         path: "agents.d.ts",
@@ -505,7 +475,7 @@ export function createCodeModeNamespaceRuntime(
         content: SWARM_AGENTS_API_CONTENT,
         bytes: Buffer.byteLength(SWARM_AGENTS_API_CONTENT, "utf8"),
       },
-      ...createMcpApiVirtualFiles(model?.docs ?? [], model?.trustedServers),
+      ...createMcpApiVirtualFiles(model?.docs ?? []),
     ],
     async invoke(namespaceId, path, args, executeTool) {
       if (!model || namespaceId !== "mcp") {

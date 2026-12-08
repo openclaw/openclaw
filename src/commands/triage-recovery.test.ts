@@ -190,7 +190,7 @@ it.skipIf(process.platform === "win32")(
                 : command === "grok"
                   ? 'test "$1" = --prompt-file && cat "$2"\n'
                   : command === "kimi" || command === "agy"
-                    ? 'case "$1" in --prompt|--prompt-interactive) ;; *) exit 1 ;; esac && prompt_path=${2#Read the debugging prompt at } && prompt_path=${prompt_path% and follow its repair and verification instructions.} && cat "$prompt_path"\n'
+                    ? 'case "$1" in --prompt|--prompt-interactive) ;; *) exit 1 ;; esac && case "$2" in *"$FIXTURE_PROMPT_PATH"*) cat "$FIXTURE_PROMPT_PATH" ;; *) exit 1 ;; esac\n'
                     : "cat\n";
           await fs.writeFile(
             path.join(bin, command),
@@ -206,7 +206,11 @@ it.skipIf(process.platform === "win32")(
         const prompt = await fs.readFile(report.promptPath, "utf8");
         for (const [index, command] of report.suggestedCommands.entries()) {
           const { stdout } = await promisify(execFile)("/bin/sh", ["-c", command], {
-            env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+            env: {
+              HOME: home,
+              PATH: `${bin}:/usr/bin:/bin`,
+              FIXTURE_PROMPT_PATH: report.promptPath,
+            },
             timeout: 10_000,
           });
           expect(stdout).toBe(

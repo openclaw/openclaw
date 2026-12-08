@@ -17,7 +17,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatExternalSupervisorActionRequired } from "../infra/gateway-supervision.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import type { RuntimeEnv } from "../runtime.js";
+import { writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
 import { shortenHomePath } from "../utils.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { GatewayServiceSetupOutcome } from "../wizard/setup.finalize.js";
@@ -73,7 +73,7 @@ type SystemAgentSetupApplyHooks = {
   beforePersistentApply?: () => void;
 };
 
-/** Prompter for quickstart-only flows: notes go to the log, prompts fail loud. */
+/** Prompter for quickstart-only flows: notes go to stdout, prompts fail loud. */
 export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompter {
   const unexpected = (kind: string) => {
     throw new Error(`openclaw setup hit an interactive ${kind} prompt; quickstart must not ask`);
@@ -82,7 +82,7 @@ export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompte
     intro: async () => {},
     outro: async () => {},
     note: async (message, title) => {
-      runtime.log(title ? `${title}: ${message}` : message);
+      writeRuntimeStdout(runtime, title ? `${title}: ${message}` : message);
     },
     select: async (params) => {
       // Quickstart paths never select interactively; honor defaults if a

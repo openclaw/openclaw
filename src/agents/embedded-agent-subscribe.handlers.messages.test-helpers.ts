@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { vi, type Mock } from "vitest";
-import { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
+import { createStreamingDirectiveSnapshotAccumulator } from "../auto-reply/reply/streaming-directives.js";
 import { EmbeddedBlockChunker } from "./embedded-agent-block-chunker.js";
 import { handleMessageEnd } from "./embedded-agent-subscribe.handlers.messages.lifecycle.js";
 import { handleMessageUpdate } from "./embedded-agent-subscribe.handlers.messages.update.js";
@@ -50,7 +50,7 @@ export function createMessageUpdateContext(
     emitReasoningStream?: Mock;
   } = {},
 ) {
-  const directives = createStreamingDirectiveAccumulator();
+  const directives = createStreamingDirectiveSnapshotAccumulator();
   const { onAgentEvent, onPartialReply } = params;
   const base = baseContext(params);
   const ctx = {
@@ -61,6 +61,7 @@ export function createMessageUpdateContext(
     consumePartialReplyDirectives: vi.fn((text: string, options?: { final?: boolean }) =>
       directives.consume(text, options),
     ),
+    consumePartialReplyDirectiveSnapshot: directives.consumeSnapshot.bind(directives),
     getPartialReplySourceText: () => directives.sourceText,
     emitReasoningStream: params.emitReasoningStream ?? vi.fn(),
     flushBlockReplyBuffer: params.flushBlockReplyBuffer ?? vi.fn(),

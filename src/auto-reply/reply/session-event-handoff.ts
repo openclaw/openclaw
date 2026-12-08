@@ -521,15 +521,43 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          execSourceRunId:
+            options.source === "exec" && options.execResultStored !== undefined
+              ? options.sourceRunId
+              : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
-          prepareInput: async (recorder) => {
-            inputRecorder = recorder;
-            await stageSessionEventInput(recorder, occurrenceId, assertCurrent, retry.attempt);
+          prepareInput: async (recorder, sourceSignal) => {
+            let stagingSignal = sourceSignal;
+            const assertInputCurrent = () => {
+              stagingSignal?.throwIfAborted();
+              assertCurrent();
+            };
+            try {
+              await stageSessionEventInput(
+                recorder,
+                occurrenceId,
+                assertInputCurrent,
+                retry.attempt,
+              );
+              assertInputCurrent();
+              inputRecorder = recorder;
+            } catch (error) {
+              // Stop can race native commit. Raw preparation owns the receipt until handoff.
+              await settleUserTurnPendingInput(
+                recorder,
+                sourceSignal?.aborted ? sourceSignal : signal,
+                error,
+                isDeletionBlocked?.(),
+              );
+              throw error;
+            } finally {
+              stagingSignal = undefined;
+            }
           },
           execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
@@ -613,6 +641,21 @@ export function enqueueSessionEventForHost(
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            if (
+              conversationResultCommitted &&
+              delivery.channelRoute &&
+              !sourceDeliveryOutcome?.satisfiesSourceDelivery
+            ) {
+              options.scheduledAutomation?.onReplyCommitted?.({
+                ...automationResult,
+                status: "ok",
+                executionStarted: started,
+                sessionId: preparedBinding?.sessionId ?? target?.sessionId,
+                sessionKey,
+                summary: delivery.summary,
+                ...(nextCheckMs !== undefined ? { nextCheck: { delayMs: nextCheckMs } } : {}),
+              });
+            }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
           },
         },

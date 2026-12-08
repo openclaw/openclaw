@@ -8,6 +8,7 @@ type MockIngressInput = {
   sessionKey?: string;
   runId?: string;
   runContext?: {
+    channelContext?: { chat?: { voiceChannelId?: string } };
     senderId?: string;
     senderName?: string;
     senderUsername?: string;
@@ -210,6 +211,7 @@ describe("Discord voice ingress execution correlation", () => {
         groupChannel: "#target",
       };
       mocks.agentCommandFromIngress.mockImplementationOnce(async (input) => {
+        expect(input.runContext?.channelContext?.chat).toEqual({ voiceChannelId: entry.channelId });
         const policy = resolveDiscordGroupToolPolicy({ cfg, ...input.runContext });
         return { payloads: [{ text: policy?.deny?.includes("exec") ? "denied" : "allowed" }] };
       });

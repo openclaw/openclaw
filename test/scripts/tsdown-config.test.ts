@@ -340,6 +340,94 @@ function findWorkerBuildConfig(target: string) {
   return selected && configs.find((config) => hasWorkerEntry(config, selected[1], selected[2]));
 }
 
+it("keeps independent SQLite worker owners in separate sealed chunks", async () => {
+  const selected = findWorkerBuildConfig("sqlite-store");
+  expect(selected).toBeDefined();
+  const { bundles } = await build({
+    ...selected,
+    config: false,
+    outDir: createTempDir("openclaw-sqlite-chunks-"),
+    logLevel: "silent",
+  });
+  try {
+    const chunks = bundles.flatMap((bundle) =>
+      bundle.chunks.filter((chunk) => chunk.type === "chunk"),
+    );
+    const owners = [
+      "src/state/openclaw-state.worker.ts",
+      "src/state/openclaw-state-db.ts",
+      "src/cron/store/dispatch.worker.ts",
+      "src/infra/update-run-dispatch.worker.ts",
+      "src/plugin-state/plugin-state.worker.ts",
+      "src/proxy-capture/store.worker.ts",
+    ].map((owner) => {
+      const ownerChunk = chunks.find((chunk) =>
+        Object.entries(chunk.modules).some(
+          ([id, module]) => path.normalize(id) === path.resolve(owner) && module.renderedLength > 0,
+        ),
+      );
+      expect(ownerChunk, owner).toBeDefined();
+      return ownerChunk!.fileName;
+    });
+    expect(new Set(owners).size).toBe(owners.length);
+    expect(
+      chunks.find((chunk) => chunk.fileName === "worker/sqlite-store.worker.mjs")?.exports,
+    ).toEqual(
+      expect.arrayContaining(["createSqliteWorkerBackend", "openExistingSqliteWorkerBackend"]),
+    );
+    for (const chunk of chunks) {
+      expect(chunk.fileName.startsWith("worker/")).toBe(true);
+      expect(
+        chunk.fileName === "worker/sqlite-store.worker.mjs" ||
+          WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(chunk.fileName.slice(7)),
+      ).toBe(true);
+    }
+  } finally {
+    for (const bundle of bundles) {
+      await bundle[Symbol.asyncDispose]();
+    }
+  }
+});
+
+it("rewrites only the changed backend inside the sealed SQLite graph", async () => {
+  const root = createTempDir("openclaw-sqlite-delta-");
+  const entry = path.join(root, "entry.ts");
+  const backend = path.join(root, "backend.ts");
+  fs.writeFileSync(entry, 'export const load = () => import("./backend.ts");\n');
+  const outputs: Array<Map<string, string>> = [];
+  for (const value of [41, 42]) {
+    fs.writeFileSync(backend, `export const value = ${value};\n`);
+    const { bundles } = await build({
+      ...findWorkerBuildConfig("sqlite-store"),
+      config: false,
+      entry: { "worker/sqlite-store.worker": entry },
+      outDir: path.join(root, `output-${value}`),
+      logLevel: "silent",
+    });
+    try {
+      outputs.push(
+        new Map(
+          bundles.flatMap((bundle) =>
+            bundle.chunks
+              .filter((chunk) => chunk.type === "chunk")
+              .map((chunk) => [chunk.fileName, chunk.code] as const),
+          ),
+        ),
+      );
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  }
+  const [before, after] = outputs;
+  expect(after!.get("worker/sqlite-store.worker.mjs")).toBe(
+    before!.get("worker/sqlite-store.worker.mjs"),
+  );
+  expect([...after!.keys()].toSorted()).toEqual([...before!.keys()].toSorted());
+  expect([...after!].filter(([name, code]) => before!.get(name) !== code)).toHaveLength(1);
+});
+
 function listBindinglessPackageImports(source: string): string[] {
   const specifiers: string[] = [];
   visitJavaScriptStatements(source, { sourceType: "module", allowHashBang: true }, (statements) => {
@@ -619,26 +707,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       const root = fs.realpathSync(createTempDir("openclaw-tsdown-setup-"));
       const sdkSpecifier = "openclaw/plugin-sdk/ssrf-runtime-internal";
       fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-      for (const [name, exports, source] of [
-        [
-          "openclaw",
-          { "./plugin-sdk/ssrf-runtime-internal": "./index.js" },
-          "export const identity = Symbol();",
-        ],
-        [
-          "setup-private-dependency",
-          { ".": "./index.js" },
-          'export const value = "bundled plugin dependency";',
-        ],
-      ] as const) {
-        const packageRoot = path.join(root, "node_modules", name);
-        fs.mkdirSync(packageRoot, { recursive: true });
-        fs.writeFileSync(
-          path.join(packageRoot, "package.json"),
-          JSON.stringify({ name, type: "module", exports }),
-        );
-        fs.writeFileSync(path.join(packageRoot, "index.js"), source);
-      }
+      const dependency = path.join(root, "node_modules/setup-private-dependency");
+      fs.mkdirSync(dependency, { recursive: true });
+      fs.writeFileSync(path.join(dependency, "package.json"), '{"exports":"./index.js"}');
+      fs.writeFileSync(
+        path.join(dependency, "index.js"),
+        'export const value = "bundled plugin dependency";',
+      );
       const entry = path.join(root, "setup-api.ts");
       fs.writeFileSync(
         entry,
@@ -676,10 +751,14 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             chunk.fileName.startsWith(`${path.dirname(entryName)}/.setup/`),
           ),
         ).toBe(true);
-        fs.rmSync(path.join(root, "node_modules/setup-private-dependency"), { recursive: true });
+        fs.rmSync(dependency, { recursive: true });
+        // No node_modules/openclaw: an installed release has none above it.
+        const sdkEntry = "./dist/plugin-sdk/ssrf-runtime-internal.js";
+        fs.mkdirSync(path.join(root, "dist/plugin-sdk"), { recursive: true });
+        fs.writeFileSync(path.join(root, sdkEntry), "export const identity = Symbol();");
         const script = `
         import assert from "node:assert/strict";
-        import { identity } from ${JSON.stringify(sdkSpecifier)};
+        import { identity } from ${JSON.stringify(sdkEntry)};
         import { probe } from "./dist/${entryName}.js";
         const [direct, lazy, value] = await probe();
         assert.equal(direct, identity);
@@ -1012,6 +1091,24 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       outDir: root,
       dts: false,
       logLevel: "silent",
+      plugins: [
+        selected?.plugins,
+        {
+          name: "test:retained-doctor-gateway-config-boundary",
+          moduleParsed({ id, importedIds, dynamicallyImportedIds }) {
+            if (id.replaceAll("\\", "/").endsWith("/src/plugin-sdk/gateway-config-runtime.ts")) {
+              // Check before tree-shaking and pruning can hide the runtime edge.
+              const sessionRun = [...importedIds, ...dynamicallyImportedIds].find((dependency) =>
+                dependency.replaceAll("\\", "/").endsWith("/src/gateway/operator-session-run.ts"),
+              );
+              expect(
+                sessionRun,
+                "Gateway config facade must not import session execution",
+              ).toBeUndefined();
+            }
+          },
+        },
+      ],
     });
     try {
       const chunks = new Map(
@@ -2044,7 +2141,8 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       expect.arrayContaining([expect.objectContaining({ name: "openclaw:worker-deploy" })]),
     );
     expect(workerConfig?.outputOptions).toMatchObject({
-      codeSplitting: true,
+      codeSplitting: expect.any(Object),
+      strictExecutionOrder: true,
       chunkFileNames: "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
     });

@@ -17,7 +17,10 @@ import {
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { formatModelTransportContext } from "../llm/model-transport-context.js";
-import { claimTargetedProbeFetch } from "../llm/provider-rate-limit.js";
+import {
+  claimTargetedProbeFetch,
+  waitForOrdinaryProviderSend,
+} from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
@@ -242,6 +245,7 @@ function buildManagedResponse(
   }
   const wrappedBody = wrapGuardedBodyStream({
     body: response.body,
+    task: "http:provider:body",
     // Lease release must survive a failed guard release so local services do not leak.
     cleanup: () => release().finally(finalizeLocalServiceLease),
     refreshTimeout,
@@ -392,6 +396,15 @@ export function buildGuardedModelFetch(
         rawHeaders,
         localServiceSignal,
       );
+      const wait = waitForOrdinaryProviderSend(
+        model,
+        rawHeaders,
+        localServiceSignal,
+        requestTimeoutMs,
+      );
+      if (wait) {
+        await wait;
+      }
       result = await fetchWithProviderHttpGuard(
         useEnvProxy
           ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)

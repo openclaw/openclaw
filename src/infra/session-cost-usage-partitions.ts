@@ -124,7 +124,22 @@ export function decodeUsageCostPartition(
   }
 }
 
-export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
+/** A rollup bucket moved onto its quarter-hour, keeping its activity span. */
+export function quarterUsageBucket(
+  bucket: SessionUsageRollupData["buckets"][string],
+): SessionUsageRollupData["buckets"][string] {
+  return {
+    ...structuredClone(bucket),
+    timestampMs: Math.floor(bucket.timestampMs / USAGE_COST_QUARTER_MS) * USAGE_COST_QUARTER_MS,
+    firstTimestampMs: bucket.firstTimestampMs ?? bucket.timestampMs,
+    lastTimestampMs: bucket.lastTimestampMs ?? bucket.timestampMs,
+  };
+}
+
+export function partitionUsageCostRollup(
+  entry: UsageCostRollupEntry,
+  checkProgress?: () => void,
+): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
   partitions: Array<UsageCostPartition & { blob: Uint8Array<ArrayBuffer>; rows: SessionUsageRows }>;
@@ -134,7 +149,10 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   const buckets = Object.values(entry.rollup.buckets).toSorted(
     (left, right) => left.timestampMs - right.timestampMs,
   );
-  for (const bucket of buckets) {
+  for (const [index, bucket] of buckets.entries()) {
+    if (index % 1024 === 0) {
+      checkProgress?.();
+    }
     const quarter = Math.floor(bucket.timestampMs / USAGE_COST_QUARTER_MS) * USAGE_COST_QUARTER_MS;
     // Pack sparse quarters together so small daily rows do not defeat compression.
     const date = `${new Date(quarter).toISOString().slice(0, 7)}-01`;
@@ -147,12 +165,7 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
     if (current) {
       mergeSessionUsageRollupBucket(current, bucket);
     } else {
-      month.buckets[String(quarter)] = {
-        ...structuredClone(bucket),
-        timestampMs: quarter,
-        firstTimestampMs: bucket.firstTimestampMs ?? bucket.timestampMs,
-        lastTimestampMs: bucket.lastTimestampMs ?? bucket.timestampMs,
-      };
+      month.buckets[String(quarter)] = quarterUsageBucket(bucket);
     }
   }
   const checkpoint = {
@@ -163,6 +176,7 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
       untimestamped: entry.rollup.untimestamped,
     },
   };
+  checkProgress?.();
   const encoded = encodeUsageCostRollup(checkpoint);
   const envelope: UsageCostRollupEnvelope = JSON.parse(encoded.valueJson);
   // Keep the existing envelope shape; report readers accept aggregate rounding.
@@ -170,12 +184,13 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   return {
     valueJson: JSON.stringify(envelope),
     blob: encoded.blob,
-    partitions: [...months].map(([date, rollup]) =>
-      Object.assign(encodeUsageCostPartition(date, rollup), {
+    partitions: [...months].map(([date, rollup]) => {
+      checkProgress?.();
+      return Object.assign(encodeUsageCostPartition(date, rollup), {
         quarters: encodeUsageCostQuarters(date, rollup),
         rows: sessionUsageRowsFromMonth(rollup),
-      }),
-    ),
+      });
+    }),
     untimestampedRows: sessionUsageRowsFromUntimestamped(entry.rollup.untimestamped),
   };
 }

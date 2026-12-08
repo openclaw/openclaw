@@ -32,12 +32,11 @@ import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon, ToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
-import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
+import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-model.ts";
 import {
   formatSessionLaunchLimit,
-  resolveToolOperationLabel,
   resolveToolRowVerb,
   SESSION_LAUNCH_LIMIT_STYLE,
 } from "./chat-tool-row-presentation.ts";

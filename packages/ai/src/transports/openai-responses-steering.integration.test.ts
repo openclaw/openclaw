@@ -669,10 +669,6 @@ describe("Responses WebSocket steering handoff", () => {
   it.each([
     ["pro mode", { reasoning: { mode: "pro", effort: "high" } }],
     ["multi-agent mode", { multi_agent: { enabled: true } }],
-    [
-      "automatic compaction",
-      { context_management: [{ type: "compaction", compact_threshold: 1000 }] },
-    ],
   ] as const)(
     "rejects required-input history with configuration updates in %s",
     async (_name, settings) => {

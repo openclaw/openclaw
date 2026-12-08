@@ -187,6 +187,13 @@ describe("createReasoningTagTextPartitioner", () => {
     ]);
     expect(partitioner.flush()).toEqual([]);
   });
+  it("streams prose after successive code spans without losing later tag ownership", () => {
+    for (const chunk of ["- Use `one` and `two`. ", "Ordinary prose.\n\n", "  More prose. "]) {
+      expect(collect(partitioner.pushVisible(chunk))).toEqual({ text: chunk, thinking: "" });
+    }
+    const rest = pushChunks(["`<th", "ink>literal</think>` <internal>private</internal>Done"]);
+    expect(collect(rest)).toEqual({ text: "`<think>literal</think>` Done", thinking: "" });
+  });
   it("retains unresolved link context after releasing a stable code span", () => {
     expect(
       collect(pushChunks(["Use `code` now [label](", "url`x) <think>private</think> (y`) after"])),

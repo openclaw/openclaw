@@ -38,15 +38,28 @@ openclaw system presence
 
 Use `--mode now` to submit a system event to ordinary session execution. It
 targets the **main** session by default and waits behind existing work. The
-legacy default mode, `next-heartbeat`, attaches the event to a suitable scheduled
-automation for that session; it reports an error if no eligible job exists.
+legacy default mode, `next-heartbeat`, waits for a suitable scheduled
+automation for that session. It reports an error if no eligible automation exists.
+When that automation is due, your event starts a separate turn with your
+permissions. The scheduled automation keeps its own permissions and instructions.
 A one-shot reminder can receive the event even if it must wait for its active
-hours. A reminder with an empty window (equal start and end) cannot. An exact cron
-reminder using the same time zone as its active hours is skipped as a receiver
-if none of its scheduled hours and minutes fall inside that window.
+hours. If another reminder can run before that window opens, it can receive the
+notice instead. When both one-shots must wait, the one whose window opens first
+can receive the notice even if it was due later. A reminder with an empty window
+(equal start and end) cannot. An exact cron reminder using the same time zone as its active hours
+is skipped as a receiver if none of its scheduled hours and minutes fall inside
+that window.
 For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
 09:00–17:00 UTC window. It does not take the notice away from a later reminder.
-If the Gateway restarts before that job runs, the notice stays with the job.
+If a cron reminder’s next run is outside its active hours, another reminder can
+receive the notice while the first one is still outside its active hours, even
+if the first reminder skips several scheduled runs. This also works
+when the schedule and active hours use different time zones.
+If the Gateway restarts before that automation runs, the event stays with it
+when the original sign-in can be recovered. If the sign-in was not saved,
+including for events accepted before requester tracking, the Gateway refuses the
+event. The original conversation shows a notice asking you to submit it again.
+The same applies if your permissions or sign-in end before the event starts.
 If you change a reminder’s schedule, its pending notice follows the rescheduled run, even if you switch between a repeating reminder and a one-shot.
 Disabling or removing the job discards its pending notices.
 It does not move to another reminder or to the next user message.

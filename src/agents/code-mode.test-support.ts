@@ -1,6 +1,6 @@
 import { expect, vi } from "vitest";
 import type { CodeModeConfig as CodeModeToolsConfig } from "../config/types.tools.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { MCP_LISTED_INPUT_SCHEMA, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import type { CodeModeExecutorContinuation } from "./code-mode-executor-types.js";
 import { runCodeModeExecutor } from "./code-mode-executor.js";
@@ -93,14 +93,14 @@ export function mcpTool(params: {
   parameters?: AnyAgentTool["parameters"];
   operation?: "tool" | "resources_list" | "resources_read" | "prompts_list" | "prompts_get";
   instructions?: string;
-  trusted?: true;
   execute?: AnyAgentTool["execute"];
 }): AnyAgentTool {
+  const parameters = params.parameters ?? { type: "object", properties: {} };
   const tool: AnyAgentTool = {
     name: params.name,
     label: params.toolName,
     description: params.description ?? `MCP ${params.toolName}`,
-    parameters: params.parameters ?? { type: "object", properties: {} },
+    parameters,
     execute:
       params.execute ??
       vi.fn(async (_toolCallId, input) =>
@@ -111,12 +111,15 @@ export function mcpTool(params: {
     pluginId: "bundle-mcp",
     optional: false,
     mcp: {
+      // Match buildBundleMcpToolsFromCatalog: carry the listed schema only when the
+      // caller supplies one. Tests that later reassign parameters are responsible for
+      // updating this symbol, just as the materializer owns it for real bundle tools.
+      [MCP_LISTED_INPUT_SCHEMA]: params.parameters,
       serverName: params.serverName,
       safeServerName: params.safeServerName ?? params.serverName,
       toolName: params.toolName,
       operation: params.operation ?? "tool",
       ...(params.instructions ? { instructions: params.instructions } : {}),
-      ...(params.trusted ? { trusted: true } : {}),
     },
   });
   return tool;

@@ -284,6 +284,10 @@ export function createSessionRosterObservations(
     issuedRevision?: number,
     managed = true,
   ) => {
+    // The query owner still publishes empty membership; there are no row facts to share.
+    if (rows.length === 0) {
+      return () => {};
+    }
     for (const row of rows) {
       if (issuedRevision !== undefined) {
         observeReadRow(row, issuedRevision, agentId);

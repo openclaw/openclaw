@@ -5,6 +5,7 @@ import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
+import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
@@ -26,7 +27,10 @@ import { ChatAttachmentInputs } from "./chat-attachment-inputs.tsx";
 import { AttachmentPreview, AttachmentReadStatus } from "./chat-attachments.tsx";
 import { ComposerContent } from "./chat-composer-content.tsx";
 import { ContextNotice } from "./chat-composer-context.tsx";
-import { renderChatPrimaryActionsSolid as ChatPrimaryActions } from "./chat-composer-controls.tsx";
+import {
+  microphonePickerWithTalk,
+  renderChatPrimaryActionsSolid as ChatPrimaryActions,
+} from "./chat-composer-controls.tsx";
 import "../../../styles/chat/emoji-menu.css";
 import "../../../styles/chat/mention-menu.css";
 import { ChatComposerDisabledBanner } from "./chat-composer-disabled-banner.tsx";
@@ -111,6 +115,12 @@ export function renderChatComposerView(
       capabilityAvailable();
       return "root";
     },
+  );
+
+  const mobileMicrophoneOptions = createMemo(() =>
+    props.mobileComposer && context().canCompose && !props.suggestionComposer
+      ? microphonePickerWithTalk(context().runControlsProps)
+      : undefined,
   );
 
   const resumeRecovery = createMemo(() => {
@@ -600,7 +610,7 @@ export function renderChatComposerView(
               </div>
             </div>
 
-            <div class="agent-chat__composer-footer">
+            <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
               <div class="agent-chat__composer-lead agent-chat__composer-meta">
                 <ChatComposerPlusMenu
                   menu={{
@@ -610,6 +620,7 @@ export function renderChatComposerView(
                     resourceCatalog:
                       props.composerPresented === false ? undefined : threadCatalog(),
                     capabilityMenu: props.capabilityMenu,
+                    microphoneOptions: mobileMicrophoneOptions(),
                     disabled: !context().canCompose || props.suggestionComposer === true,
                     open: capabilityOpen(),
                     view: capabilityView(),

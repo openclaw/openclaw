@@ -117,6 +117,9 @@ reject arbitrary model overrides, so the broker must enforce allowed selectors
 on every request. Disable native session discovery with
 `sessionCatalog.enabled: false` when no native history should be imported.
 
+A model missing from the catalog keeps the normal native tool settings. If a specific
+Responses endpoint rejects grammar-format tools, see [Direct tools for a strict endpoint](/plugins/codex-harness-reference/dynamic-tools#direct-tools-for-a-strict-endpoint).
+
 A custom endpoint is not automatically a supported Codex route. Explicit
 `agentRuntime.id: "codex"` does not bypass prepared-route compatibility or the
 trusted-endpoint requirement for model-backed approval review. A workload API

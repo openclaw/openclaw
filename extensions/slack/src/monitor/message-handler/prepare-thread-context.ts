@@ -203,13 +203,13 @@ export async function resolveSlackThreadContextData(params: {
     if (
       shouldSeedInitialThreadContext &&
       !params.effectiveDirectMedia &&
-      starter.files &&
-      starter.files.length > 0
+      (starter.files?.length || starter.attachments?.length)
     ) {
       const { resolveSlackAttachmentContent } = await loadSlackMediaModule();
       params.assertHistoryCurrent?.();
       const attachmentContent = await resolveSlackAttachmentContent({
         files: starter.files,
+        attachments: starter.attachments,
         client: params.eventScope?.client ?? params.ctx.app.client,
         token: params.ctx.botToken,
         maxBytes: params.ctx.mediaMaxBytes,

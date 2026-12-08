@@ -384,7 +384,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     } catch (error) {
       if (isCurrent()) {
         if (older) {
-          this.history.olderError = formatUiError(error);
+          this.history.olderError = { message: formatUiError(error) };
         } else {
           this.clearCatalogPreviewImage();
           state.lastError = formatUiError(error);

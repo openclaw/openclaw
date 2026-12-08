@@ -62,7 +62,7 @@ export async function fetchSessionLineage(params: {
   client: GatewayBrowserClient;
   sessions: Pick<SessionCapability, "describe">;
   sessionKey: string;
-  knownRows: Map<string, GatewaySessionRow>;
+  knownRows: () => Map<string, GatewaySessionRow>;
   isCurrent: () => boolean;
   captureReconcile: SessionCapability["captureReconcile"];
   publishSelected?: (
@@ -83,6 +83,8 @@ export async function fetchSessionLineage(params: {
   let lookupFailed = false;
   let selectedObservation: SessionLineageObservation | undefined;
   const visited = new Set<string>();
+  let knownRows: Map<string, GatewaySessionRow> | undefined;
+  const known = () => (knownRows ??= params.knownRows());
   try {
     // Session ancestry is untrusted persisted state. Bound traversal so a
     // malformed cycle cannot leave direct child routes spinning forever.
@@ -95,7 +97,7 @@ export async function fetchSessionLineage(params: {
       const observedSelected = depth === 0 && params.readSelected;
       let row = observedSelected
         ? await observedSelected()
-        : [...params.knownRows.values()].find((candidate) =>
+        : [...known().values()].find((candidate) =>
             matchesExistingSession(candidate, currentKey, currentAgentId),
           );
       if (!params.isCurrent()) {
@@ -139,7 +141,7 @@ export async function fetchSessionLineage(params: {
             }
           }
         }
-        params.knownRows.set(lineageRowCacheKey(row), row);
+        known().set(lineageRowCacheKey(row), row);
       }
       topmostRow = row;
       const parentKey = resolveUiSessionNavigationParentKey(row);
@@ -165,20 +167,21 @@ export async function fetchSessionLineage(params: {
 function mergeChildSessionRows(
   current: Readonly<Record<string, readonly GatewaySessionRow[]>>,
   additions: Readonly<Record<string, readonly GatewaySessionRow[]>>,
-): Record<string, GatewaySessionRow[]> {
-  const merged = Object.fromEntries(
-    Object.entries(current).map(([parentKey, rows]) => [parentKey, [...rows]]),
-  );
+): Readonly<Record<string, readonly GatewaySessionRow[]>> {
+  let merged: Record<string, readonly GatewaySessionRow[]> | undefined;
   for (const [parentKey, rows] of Object.entries(additions)) {
-    const children = merged[parentKey] ?? [];
+    const existing = current[parentKey] ?? [];
+    let children: GatewaySessionRow[] | undefined;
     for (const row of rows) {
-      if (!children.some((candidate) => candidate.key === row.key)) {
-        children.push(row);
+      if (!(children ?? existing).some((candidate) => candidate.key === row.key)) {
+        (children ??= [...existing]).push(row);
       }
     }
-    merged[parentKey] = children;
+    if (children) {
+      (merged ??= { ...current })[parentKey] = children;
+    }
   }
-  return merged;
+  return merged ?? current;
 }
 
 /** Retain only the routed ancestry when a refreshed child list omits it (archived or filtered). */

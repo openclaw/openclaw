@@ -643,8 +643,6 @@ export function createSidebarMenus(deps: {
         options?.rail && routeId === "cron" ? useApplication().sidebarAttention : undefined;
       const failure =
         attention && projectOwner(attention, (store) => store.hasFailedAutomation, Object.is);
-      const newResults =
-        attention && projectOwner(attention, (store) => store.newAutomationResults.size, Object.is);
       const sessionTarget = createMemo(() => {
         const routeSessionKey = isSessionRouteId(routeId) ? view.getRouteSessionKey() : "";
         const context = view.sessionDataContext;
@@ -663,14 +661,6 @@ export function createSidebarMenus(deps: {
         <SidebarNavLink
           ref={triggerRef}
           indicator={failure?.read() ? t("nav.automationFailure") : undefined}
-          count={
-            newResults?.read()
-              ? {
-                  value: newResults.read(),
-                  label: t("nav.unreadAutomations", { count: String(newResults.read()) }),
-                }
-              : undefined
-          }
           icon={<Icon name={navigationIconForRoute(routeId)} filled={active()} />}
           label={titleForRoute(routeId, t)}
           href={sessionTarget()?.href ?? pathForRoute(routeId, view.basePath)}
