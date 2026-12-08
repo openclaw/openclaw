@@ -495,6 +495,19 @@ describe("Slack Markdown message lists", () => {
     ]);
   });
 
+  it.each([
+    ["a quoted list", "> - Quoted item", "> • Quoted item"],
+    ["a quote inside an item", "- a\n\n  > nested quote", "• a\n\n> nested quote"],
+    ["a heading inside an item", "- # Heading item", "• *Heading item*"],
+    [
+      "a Slack date token",
+      "- Due <!date^1700000000^{date_short}|Nov 14, 2023>",
+      "• Due <!date^1700000000^{date_short}|Nov 14, 2023>",
+    ],
+  ])("keeps %s in mrkdwn", (_name, markdown, text) => {
+    expect(markdownToSlackMessages(markdown, 4000)).toEqual([{ text }]);
+  });
+
   it("keeps zero-based ordered lists in mrkdwn", () => {
     expect(markdownToSlackMessages("0. Root\n1. Branch", 4000)).toEqual([
       { text: "0. Root\n1. Branch" },

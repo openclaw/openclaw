@@ -14,25 +14,12 @@ import {
   renderMarkdownWithMarkers,
   sliceMarkdownIR,
 } from "openclaw/plugin-sdk/text-chunking";
+import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import { projectSlackNativeListText, renderSlackMarkdownLists } from "./markdown-lists.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
 const SLACK_ANGLE_TOKEN_RE = /<[^>\n]+>/g;
 type SlackMentionPolicy = "escape" | "escape-controls";
-
-function isAllowedSlackAngleToken(token: string): boolean {
-  const inner = token.slice(1, -1);
-  return (
-    inner.startsWith("@") ||
-    inner.startsWith("#") ||
-    inner.startsWith("!") ||
-    inner.startsWith("mailto:") ||
-    inner.startsWith("tel:") ||
-    inner.startsWith("http://") ||
-    inner.startsWith("https://") ||
-    inner.startsWith("slack://")
-  );
-}
 
 function escapeSlackMrkdwnContent(text: string, mentions?: SlackMentionPolicy): string {
   if (mentions === "escape") {

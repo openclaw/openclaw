@@ -1,5 +1,6 @@
 import type { KnownBlock, RichTextBlock, RichTextElement, RichTextList } from "@slack/types";
 import type { MarkdownIR } from "openclaw/plugin-sdk/text-chunking";
+import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
@@ -74,11 +75,12 @@ function slackInlineToken(
   return undefined;
 }
 
+// Returns false when the text holds a Slack token that native elements cannot carry.
 function pushInlineText(
   elements: RichTextElement[],
   text: string,
   style: RichTextElement["style"],
-): void {
+): boolean {
   let cursor = 0;
   for (const match of text.matchAll(SLACK_INLINE_TOKEN)) {
     let tokenText = match[0];
@@ -90,6 +92,10 @@ function pushInlineText(
       token = bareLinkElement(tokenText, style);
     } else {
       token = slackInlineToken(match[1] ?? "", style);
+      // Slack renders tokens such as <!date^...> in mrkdwn; plain native text would show raw syntax.
+      if (!token && isAllowedSlackAngleToken(match[0])) {
+        return false;
+      }
     }
     if (!token) {
       continue;
@@ -103,9 +109,14 @@ function pushInlineText(
   if (cursor < text.length) {
     elements.push({ type: "text", text: text.slice(cursor), style });
   }
+  return true;
 }
 
-function renderListItem(ir: MarkdownIR, itemStart: number, itemEnd: number): RichTextElement[] {
+function renderListItem(
+  ir: MarkdownIR,
+  itemStart: number,
+  itemEnd: number,
+): RichTextElement[] | undefined {
   const styles = ir.styles.filter(({ start, end }) => start < itemEnd && end > itemStart);
   const links = ir.links.filter(({ start, end }) => start < itemEnd && end > itemStart);
   const boundaries = new Set([itemStart, itemEnd]);
@@ -153,12 +164,15 @@ function renderListItem(ir: MarkdownIR, itemStart: number, itemEnd: number): Ric
       );
     } else if (style.code) {
       elements.push({ type: "text", text, style });
-    } else {
-      pushInlineText(elements, text, elementStyle);
+    } else if (!pushInlineText(elements, text, elementStyle)) {
+      return undefined;
     }
   }
   return elements;
 }
+
+// Inline styles a native rich_text element can carry; any other style keeps the mrkdwn path.
+const NATIVE_LIST_STYLES = new Set(["bold", "italic", "strikethrough", "underline", "code"]);
 
 function isCodeStyle(style: string): boolean {
   return style === "code" || style === "code_block";
@@ -269,10 +283,12 @@ export function renderSlackMarkdownLists(
       continue;
     }
     const contentEnd = resolveItemContentEnd(ir, markerEnd, end);
-    // A native list item holds inline text only; fenced code keeps the mrkdwn layout.
+    // A native list item holds inline text only. Quotes, headings, spoilers, and fenced
+    // code inside or around it keep the mrkdwn layout.
     if (
       ir.styles.some(
-        (span) => span.style === "code_block" && span.start < contentEnd && span.end > markerEnd,
+        (span) =>
+          !NATIVE_LIST_STYLES.has(span.style) && span.start < contentEnd && span.end > start,
       )
     ) {
       return undefined;
@@ -304,6 +320,9 @@ export function renderSlackMarkdownLists(
       richText.elements.push(list);
     }
     const elements = renderListItem(ir, markerEnd, contentEnd);
+    if (!elements) {
+      return undefined;
+    }
     list.elements.push({
       type: "rich_text_section",
       elements: elements.length ? elements : [{ type: "text", text: " " }],
