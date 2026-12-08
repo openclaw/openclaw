@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isToolResultError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createSessionVisibilityChecker } from "openclaw/plugin-sdk/session-visibility";
 import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
@@ -305,6 +306,69 @@ describe("workboard tools", () => {
       expect((await store.listSessionPlacements("sessions")).map((pin) => pin.sessionKey)).toEqual(
         expected.includes(move.sessionKey) ? [move.sessionKey] : [],
       );
+    },
+  );
+
+  it.each([
+    ["matching share", "session-shared", true],
+    ["replacement transcript", "replacement-incarnation", false],
+  ] as const)(
+    "binds registered board reads and moves to the %s",
+    async (_name, sessionId, allowed) => {
+      const store = createWorkboardSqliteTestStore();
+      const requester = "agent:main:requester";
+      const target = "agent:main:shared";
+      const rows = [facts("shared", { sessionId, lastActivityAt: Date.now() })];
+      await startEmptySessionsBoardService(store, {
+        withSessionFacts: async (_selection, run) =>
+          run({ scope: "scoped", revision: "scoped", sessions: rows }),
+        readSessionFacts: async ({ sessionKeys }) => ({
+          sessions: rows.filter(({ key }) => sessionKeys.includes(key)),
+        }),
+      });
+      await store.upsertBoard({ id: "sessions", kind: "sessions" });
+      using openStore = vi.spyOn(WorkboardStore, "openSqlite");
+      openStore.mockReturnValue(store);
+      const unregister = createSessionVisibilityChecker.registerScopedAccessProvider((request) =>
+        request.requesterSessionKey === requester && request.targetSessionKey === target
+          ? { expectedSessionId: "session-shared" }
+          : undefined,
+      );
+      try {
+        const [factory] = registeredSessionsFactory("workboard_sessions_board_read");
+        if (typeof factory === "function" || !("create" in factory)) {
+          throw new Error("Expected the registered version-2 Sessions board factory.");
+        }
+        const created = factory.create({
+          assertInvocationCurrent() {},
+          config: { tools: { sessions: { visibility: "self" } } },
+          agentId: "main",
+          sessionKey: requester,
+        });
+        if (!Array.isArray(created)) {
+          throw new Error("Expected Sessions board tools.");
+        }
+        const tools = toolsByName(created);
+        const read = await runTool(tools, "sessions_board_read", {});
+        expect((read.sessions as Array<{ key: string }>).map(({ key }) => key)).toEqual(
+          allowed ? [target] : [],
+        );
+        const move = { sessionKey: target, columnId: "working" };
+        if (allowed) {
+          expect((await runTool(tools, "sessions_board_move", move)).sessions).toMatchObject([
+            { key: target, source: "operator" },
+          ]);
+        } else {
+          await expect(executeTool(tools, "sessions_board_move", move)).rejects.toThrow(
+            "Session is not available in this board's scope.",
+          );
+        }
+        expect(
+          (await store.listSessionPlacements("sessions")).map((pin) => pin.sessionKey),
+        ).toEqual(allowed ? [target] : []);
+      } finally {
+        unregister();
+      }
     },
   );
 

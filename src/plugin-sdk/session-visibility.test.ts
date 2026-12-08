@@ -75,6 +75,61 @@ describe("scoped session access providers", () => {
     }
   });
 
+  it("resolves row grants without changing the direct-key contract", async () => {
+    registerProvider(() => grantFor("shared-incarnation"));
+    const guard = await createSessionVisibilityGuard({ ...defaults, ...scopedRequest });
+    expect(guard.check(scopedRequest.targetSessionKey)).toEqual({
+      allowed: true,
+      expectedSessionId: "shared-incarnation",
+    });
+    expect(
+      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "shared-incarnation" }),
+    ).toEqual({ allowed: true });
+    expect(
+      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "replacement-incarnation" }),
+    ).toEqual(denied("Session is outside the granted transcript scope."));
+  });
+
+  it("keeps the first scoped provider authoritative for row reads", async () => {
+    registerProvider(() => grantFor("first-incarnation"));
+    registerProvider(() => grantFor("second-incarnation"));
+    const guard = await createSessionVisibilityGuard({
+      ...defaults,
+      ...scopedRequest,
+      visibility: "agent",
+    });
+    expect(
+      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "first-incarnation" }),
+    ).toEqual({ allowed: true });
+    expect(
+      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "second-incarnation" }),
+    ).toEqual(denied("Session is outside the granted transcript scope."));
+  });
+
+  it("preserves ordinary, list, and incognito decisions for row reads", async () => {
+    const guard = await createSessionVisibilityGuard({ ...defaults, ...scopedRequest });
+    expect(
+      guard.checkRow({ key: scopedRequest.requesterSessionKey, sessionId: "own-incarnation" }),
+    ).toEqual({ allowed: true });
+    expect(
+      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "private-incarnation" }),
+    ).toEqual(guard.check(scopedRequest.targetSessionKey));
+    registerProvider(() => grantFor("shared-incarnation"));
+    const listing = await createSessionVisibilityGuard({
+      ...defaults,
+      ...scopedRequest,
+      action: "list",
+    });
+    expect(
+      listing.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "shared-incarnation" }),
+    ).toEqual(listing.check(scopedRequest.targetSessionKey));
+    expect(listing.check(scopedRequest.targetSessionKey).allowed).toBe(false);
+    const hidden = "agent:main:dashboard:incognito-private";
+    expect(guard.checkRow({ key: hidden, sessionId: "shared-incarnation" })).toEqual(
+      denied(`Session not visible from session tools: ${hidden}`),
+    );
+  });
+
   it("discards an awaited grant after unregister-and-replace of the same callback", async () => {
     const pending = createDeferred<{ expectedSessionId: string }>();
     const provider = () => grantFor("sync-incarnation");

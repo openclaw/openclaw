@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
 import { listAgentEntries } from "../agents/agent-roster.js";
+import { sessionEntryMatchesScopedAccess } from "../config/sessions/session-entry-view.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../gateway/call.js";
 import { matchesStarSegments } from "../shared/star-pattern.js";
@@ -352,6 +353,8 @@ export async function createSessionVisibilityGuard(
   params: SessionVisibilityCheckerParams & { callGateway?: GatewayCaller },
 ): Promise<{
   check: (targetSessionKey: string) => SessionAccessResult;
+  /** Resolve scoped transcript grants against a row already selected by its reader. */
+  checkRow: (row: { key: string; sessionId: string }) => SessionAccessResult;
 }> {
   // Listing already has row ownership metadata; direct key actions still need
   // this lookup until every caller can pass a normalized session row.
@@ -362,5 +365,21 @@ export async function createSessionVisibilityGuard(
           callGateway: params.callGateway,
         })
       : null;
-  return createSessionVisibilityCheckerWithResult({ ...params, spawnedKeys });
+  const checker = createSessionVisibilityCheckerWithResult({ ...params, spawnedKeys });
+  return {
+    check: checker.check,
+    checkRow: (row) => {
+      const access = checker.check(row.key);
+      if (!access.allowed) {
+        return access;
+      }
+      return sessionEntryMatchesScopedAccess(row, access)
+        ? { allowed: true }
+        : {
+            allowed: false,
+            status: "forbidden",
+            error: "Session is outside the granted transcript scope.",
+          };
+    },
+  };
 }

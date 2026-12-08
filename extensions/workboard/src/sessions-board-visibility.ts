@@ -47,9 +47,6 @@ export async function resolveSessionsBoardToolReader(
       row.agentId !== requesterAgentId && !parseAgentSessionKey(row.key)
         ? `agent:${row.agentId}:${row.key}`
         : row.key;
-    const access = guard.check(key);
-    return (
-      access.allowed && (!access.expectedSessionId || access.expectedSessionId === row.sessionId)
-    );
+    return guard.checkRow({ key, sessionId: row.sessionId }).allowed;
   };
 }

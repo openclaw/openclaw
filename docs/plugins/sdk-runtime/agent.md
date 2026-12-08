@@ -83,6 +83,24 @@ callback preserves existing behavior. Set `allowProfileFallback: false` when
 the selected profile represents an account boundary that must not rotate to a
 different configured profile.
 
+## Session visibility
+
+Use `createSessionVisibilityGuard` from
+`openclaw/plugin-sdk/session-visibility` when a plugin exposes sessions to an
+agent. Build the guard with the admitted requester and the existing session
+visibility and agent-to-agent policy helpers.
+
+For rows already selected by a trusted session reader, call
+`guard.checkRow({ key: row.key, sessionId: row.sessionId })` and inspect
+`allowed`. The session-store owner matches any explicit scoped share to that
+row's transcript. A share does not authorize a replacement transcript with the
+same session key. Filter denied rows before creating previews or caching a
+projection shared with other callers.
+
+`guard.check(sessionKey)` keeps its existing direct-key contract for callers
+that carry scoped access into a session-store operation. The row method does
+not replace that operation's existing lifetime or mutation checks.
+
 ## Session transcript hydration
 
 Use `await SessionManager.openAsync(target, cwd?, contextLimits?, signal?)` from
