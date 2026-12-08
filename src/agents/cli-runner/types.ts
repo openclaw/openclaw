@@ -34,6 +34,7 @@ import type { FailoverReason } from "../failover/signal.js";
 import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "../harness/types.js";
 import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.js";
+import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
@@ -230,6 +231,7 @@ export function captureCliRunStartTime() {
 }
 
 export type PreparedCliRunContext = {
+  memoryScribe?: MemoryScribeWork;
   params: RunCliAgentParams & { admittedRunContext: AdmittedRunContext };
   /** Original host policy, retained before native tool translation consumes runtime caps. */
   sessionEventSourcePolicy?: SessionEventSourcePolicy;

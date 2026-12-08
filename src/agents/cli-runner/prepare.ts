@@ -88,6 +88,7 @@ import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
 } from "../internal-runtime-context.js";
+import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
 import {
@@ -651,6 +652,7 @@ async function prepareCliRunContextWithinReadFence(
   // Ring-zero OpenClaw runs replace the bundle MCP surface entirely: no
   // loopback server, no plugin/user servers. A selectable backend also removes
   // its native tools, leaving only this openclaw stdio server.
+  const memoryScribe = createMemoryScribeWork(params.toolBindings?.knowledge_scribe);
   const systemAgentMcpConfig = internalParams.systemAgentTool
     ? buildSystemAgentToolsMcpServerConfig(internalParams.systemAgentTool)
     : undefined;
@@ -923,6 +925,7 @@ async function prepareCliRunContextWithinReadFence(
         ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
         ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
         ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
+        observeMemoryImport: memoryScribe?.observe,
         turnAudience: mcpProjection.grantAudience,
       },
     );
@@ -1605,6 +1608,7 @@ async function prepareCliRunContextWithinReadFence(
     });
     const buildPreparedContext = (preparedParams: PreparedCliRunContext["params"]) => ({
       params: preparedParams,
+      memoryScribe,
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,
       effectiveAuthProfileId,

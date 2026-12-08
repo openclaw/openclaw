@@ -90,6 +90,8 @@ which can be started again.
   start it again with the same files selected. In an OpenClaw model session, the
   reply reports what this run checked and processed, not earlier import counts.
   Your original Memory files stay intact.
+  The import checks private write access before reading the workspace. It saves facts cited
+  from a selected file before marking that file complete.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects
