@@ -239,7 +239,8 @@ call to any other tool, including the CLI's native tools, returns a normal
 result such as `exec is not available in this background run.` If Claude cannot
 find the native conversation or rejects the saved checkpoint, the fork can retry
 in a fresh CLI session on the same account using its copy of the conversation
-through the requested reply, within the original timeout.
+through the requested reply, within the original timeout. On the Gateway host,
+the retry can include saved screenshots from user messages in the recovered history.
 When a native fork is unavailable at startup, the CLI starts a fresh session
 with the conversation as context. On the Gateway host, a Claude CLI fork through
 a user message includes its saved images when the source session's

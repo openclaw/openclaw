@@ -13,6 +13,13 @@ awaits operations, retains owner-published facts, and checks current authority
 before effects. Moving a query to a worker is not enough: reuse those facts and
 batch related work so ordinary requests do not repeat database calls.
 
+Session entry inventories advance by persisted session key. The transcript
+worker checks the row and byte budgets before decoding a page. Lifecycle
+maintenance selects only the metadata needed for discovery. Plugin retirement
+selects session keys with owned state and checks that state again when clearing
+it. If the discovery worker becomes unavailable, cleanup retries once. Gateway
+logs identify the agent store when retirement still leaves cleanup incomplete.
+
 Session discovery settlement compares prepared physical paths directly. Exact
 targets already retained by the lane need no worker cleanup request. Family
 discovery still closes unretained siblings; revocation, native-close qualification,

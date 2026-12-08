@@ -80,16 +80,12 @@ those tool calls through the same cleanup path. The queued message keeps its
 place and is delivered once when the run can accept it or the next turn starts.
 The action never targets a later run. Unsupported tools keep the wait explanation.
 
-Messages in the queue above the composer also offer **Steer** while a reply is
-active. This asks the Gateway to steer the original queued message into the
-current reply, even if a different turn is now running. It does not resend the
-message or abort the active turn. If the current reply cannot accept it, the message
-keeps its queue position and the chat explains the refusal.
-
 Queued follow-ups show **Queued behind the current turn** in the Control UI,
-including messages whose steering attempt fell back to the queue. Use **Stop**
-to stop the current turn, or the available **Steer** / **Send now** action to
-redirect it. Slow-send logs distinguish admission waits with
+including messages whose steering attempt fell back to the queue. While a reply
+is active, **Steer** retries the original queued message into it, even in a later
+turn, without resending the message or aborting the reply. Refusal keeps its queue
+position and explains why. **Stop** ends the current turn; **Send now** keeps its
+original target. Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,
 `followup_barrier_wait`, and `successor_barrier_wait` timings under the same prefix.
 

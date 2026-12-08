@@ -285,167 +285,14 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
 });
 
 describe("createChatSendMessageInjectionStarter admission fence", () => {
-  it("steers the original queued input once without interrupting or moving refused input", async ({
-    signal,
-  }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const entry = { sessionId: "session-1", updatedAt: 1 };
-      const sessionKey = "agent:main:dashboard:queued-steer";
-      const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
-      await upsertSessionEntryCore({ agentId: "main", sessionKey, storePath }, entry);
-      const operation = createReplyOperation({
-        sessionKey,
-        sessionId: entry.sessionId,
-        target: captureSessionTarget({
-          storeScope: storePath,
-          agentId: "main",
-          sessionKey,
-          incarnation: entry.sessionId,
-        }),
-        resetTriggered: false,
-      });
-      operation.setPhase("running");
-      const params = makeStarterParams({ entry, sessionKey, storePath });
-      params.target = undefined;
-      params.turn.ctx.media = [{ kind: "audio" }];
-      const input = params.sourceRef.input;
-      const release = createDeferred();
-      onTestFinished(() => {
-        release.resolve();
-        operation.complete();
-      });
-      expect(await createChatSendMessageInjectionStarter(params)()).toBeUndefined();
-      const adopted = vi.fn();
-      const dispatch = vi.fn();
-      const successor = reserveTestSource(sessionKey, entry.sessionId, storePath).input;
-      for (const [pending, prompt] of [
-        [input, "steer"],
-        [successor, "later input"],
-      ] as const) {
-        const followup = createQueueTestRun(
-          { prompt, turnAdoptionLifecycle: { onAdopted: adopted } },
-          { agentId: "main", sessionKey, sessionId: entry.sessionId },
-        );
-        bindSessionControllerSource(pending, followup);
-        expect(
-          enqueueFollowupRun(
-            sessionKey,
-            followup,
-            { mode: "followup", debounceMs: 0 },
-            "none",
-            dispatch,
-            false,
-            { storePath },
-          ),
-        ).toBe(true);
-      }
-      expect(await sendSessionControllerSteer(input, () => {})).toEqual({
-        status: "queued",
-        reason: "unavailable",
-      });
-      expect(input.mailbox.entries).toEqual([input, successor]);
-      Object.assign(params.turn.ctx, {
-        SessionKey: sessionKey,
-        SenderId: "owner",
-        ChatId: "owner-chat",
-      });
-      bindRequesterProfile(params.turn.ctx, {
-        id: "queued-steer-owner",
-        displayName: null,
-        isCurrent: () => true,
-      });
-      const activeRun = createQueueTestRun(
-        { prompt: "original work" },
-        {
-          agentId: "main",
-          agentDir: state.agentDir(),
-          workspaceDir: state.workspaceDir,
-          sessionKey,
-          sessionId: entry.sessionId,
-          messageProvider: "dashboard",
-          model: "test-model",
-          conversationId: "owner-chat",
-          senderId: "owner",
-          senderIsOwner: true,
-          gitContributorProfileId: "queued-steer-owner",
-        },
-      );
-      transferRequesterProfile(params.turn.ctx, activeRun);
-      bindReplyInputChannel(activeRun.run, activeRun.run.messageProvider);
-      await operation.bindToolAuthoritySnapshotAsync(
-        actualToolAuthority.prepareReplyRunToolAuthority(activeRun, entry),
-      );
-      const fingerprint = await operation.bindToolAuthorityRouteAsync(activeRun.run);
-      vi.mocked(resolveInboundReplyToolAuthorityOverlay).mockImplementationOnce(
-        actualToolAuthority.resolveInboundReplyToolAuthorityOverlay,
-      );
-      const messages: string[] = [];
-      const cancel = vi.fn();
-      const interrupt = vi.fn();
-      operation.attachBackend({
-        kind: "embedded",
-        runId: "current-run",
-        toolAuthorityFingerprint: fingerprint,
-        cancel,
-        messageInjectionV2: {
-          version: 2,
-          isAvailable: () => true,
-          steerNow: {
-            read: () => ({ status: "available", tools: ["held_tool"] }),
-            send: interrupt,
-          },
-          queueMessage: async (text, options, assertCurrent) => {
-            assertCurrent();
-            expect(options?.queueIdentity).toBe(input.instance.id);
-            expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
-            messages.push(text);
-            options?.onQueueAccepted?.(true);
-            await withinTest(release.promise, signal);
-          },
-        },
-      });
-      vi.mocked(beginReplyMessageInjectionTarget).mockImplementation(
-        beginActualReplyMessageInjectionTarget,
-      );
-      vi.mocked(finalizeReplyMessageInjectionAttempt).mockImplementationOnce(
-        finalizeActualReplyMessageInjectionAttempt,
-      );
-      operation.markSourceReplyDelivered();
-      expect(
-        await withinTest(
-          Promise.all([
-            sendSessionControllerSteer(input, () => {}),
-            sendSessionControllerSteer(input, () => {}),
-          ]),
-          signal,
-        ),
-      ).toEqual([{ status: "accepted" }, { status: "accepted" }]);
-      expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
-      expect(messages).toEqual(["steer"]);
-      expect(cancel).not.toHaveBeenCalled();
-      expect(interrupt).not.toHaveBeenCalled();
-      expect(operation.abortSignal.aborted).toBe(false);
-      expect(operation.sourceReplyDelivered).toBe(true);
-      release.resolve();
-      await withinTest(input.settlement.promise, signal);
-      expect(operation.acceptedSteeredInboundAudio, "queued audio must reach final delivery").toBe(
-        true,
-      );
-      expect(operation.sourceReplyDelivered).toBe(false);
-      expect(adopted).toHaveBeenCalledOnce();
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(input.mailbox.entries).toEqual([successor]);
-      expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "settled" });
-    });
-  });
-
-  it.each([
-    { mode: "gateway", legacy: false },
-    { mode: undefined, legacy: false },
-    { mode: "gateway", legacy: true },
+  it.for([
+    { mode: "gateway", legacy: false, queued: false },
+    { mode: undefined, legacy: false, queued: false },
+    { mode: "gateway", legacy: true, queued: false },
+    { mode: "gateway", legacy: false, queued: true },
   ] as const)(
-    "retains the incumbent task surface ($mode, legacy=$legacy)",
-    async ({ mode, legacy }) => {
+    "retains the incumbent task surface ($mode, legacy=$legacy, queued=$queued)",
+    async ({ mode, legacy, queued }, { signal }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const entry = { sessionId: "session-1", updatedAt: 1 };
         const sessionKey = "agent:main:dashboard:task-surface";
@@ -501,11 +348,64 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             : actualToolAuthority.prepareReplyRunToolAuthority(run, entry),
         );
         const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
+        params.session.resolvedSessionModel = { provider: run.run.provider, model: run.run.model };
         const requester = operation.requesterPrincipalKey;
+        const input = params.sourceRef.input;
+        const pending = queued
+          ? {
+              successor: reserveTestSource(sessionKey, entry.sessionId, storePath).input,
+              release: createDeferred(),
+              adopted: vi.fn(),
+              dispatch: vi.fn(),
+            }
+          : undefined;
+        if (pending) {
+          onTestFinished(() => pending.release.resolve());
+          operation.setPhase("running");
+          params.target = undefined;
+          params.turn.ctx.media = [{ kind: "audio" }];
+          expect(await createChatSendMessageInjectionStarter(params)()).toBeUndefined();
+          for (const [source, prompt] of [
+            [input, "steer"],
+            [pending.successor, "later input"],
+          ] as const) {
+            const followup = createQueueTestRun(
+              { prompt, turnAdoptionLifecycle: { onAdopted: pending.adopted } },
+              { agentId: "main", sessionKey, sessionId: entry.sessionId },
+            );
+            bindSessionControllerSource(source, followup);
+            expect(
+              enqueueFollowupRun(
+                sessionKey,
+                followup,
+                { mode: "followup", debounceMs: 0 },
+                "none",
+                pending.dispatch,
+                false,
+                { storePath },
+              ),
+            ).toBe(true);
+          }
+          expect(await sendSessionControllerSteer(input, () => {})).toEqual({
+            status: "queued",
+            reason: "unavailable",
+          });
+          expect(input.mailbox.entries).toEqual([input, pending.successor]);
+        }
+        const cancel = vi.fn();
+        const interrupt = vi.fn();
         const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
-          async (_text, options, assertCurrent) => {
+          async (text, options, assertCurrent) => {
             assertCurrent();
+            if (pending) {
+              expect(text).toBe("steer");
+              expect(options?.queueIdentity).toBe(input.instance.id);
+              expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
+            }
             options?.onQueueAccepted?.(true);
+            if (pending) {
+              await withinTest(pending.release.promise, signal);
+            }
           },
         );
         operation.attachBackend({
@@ -514,11 +414,18 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           toolAuthorityFingerprint: fingerprint,
           taskSuggestionDeliveryMode: mode,
           supportsTranscriptCommitWait: true,
-          cancel() {},
-          messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage },
+          cancel,
+          messageInjectionV2: {
+            version: 2,
+            isAvailable: () => true,
+            queueMessage,
+            steerNow: {
+              read: () => ({ status: "available", tools: ["held_tool"] }),
+              send: interrupt,
+            },
+          },
         });
         operation.setPhase("running");
-        params.session.resolvedSessionModel = { provider: run.run.provider, model: run.run.model };
         params.target = expectDefined(
           captureReplyMessageInjectionTarget(operation),
           "active target",
@@ -537,6 +444,41 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
           beginActualReplyMessageInjectionTarget,
         );
+        if (pending) {
+          vi.mocked(finalizeReplyMessageInjectionAttempt).mockImplementationOnce(
+            finalizeActualReplyMessageInjectionAttempt,
+          );
+          operation.markSourceReplyDelivered();
+          await expect(
+            withinTest(
+              Promise.all([
+                sendSessionControllerSteer(input, () => {}),
+                sendSessionControllerSteer(input, () => {}),
+              ]),
+              signal,
+            ),
+          ).resolves.toEqual([{ status: "accepted" }, { status: "accepted" }]);
+          expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(cancel).not.toHaveBeenCalled();
+          expect(interrupt).not.toHaveBeenCalled();
+          expect(operation.abortSignal.aborted).toBe(false);
+          expect(operation.sourceReplyDelivered).toBe(true);
+          pending.release.resolve();
+          await withinTest(input.settlement.promise, signal);
+          expect(
+            operation.acceptedSteeredInboundAudio,
+            "queued audio must reach final delivery",
+          ).toBe(true);
+          expect(operation.sourceReplyDelivered).toBe(false);
+          expect(pending.adopted).toHaveBeenCalledOnce();
+          expect(pending.dispatch).not.toHaveBeenCalled();
+          expect(input.mailbox.entries).toEqual([pending.successor]);
+          expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "settled" });
+          expect(operation.requesterPrincipalKey).toBe(requester);
+          expect(operation.toolAuthorityFingerprint).toBe(fingerprint);
+          return;
+        }
         const attempt = expectDefined(
           await createChatSendMessageInjectionStarter(params)(),
           "attempt",

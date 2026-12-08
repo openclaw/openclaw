@@ -215,7 +215,7 @@ export async function sendSessionControllerSteer(
   if (!target) {
     return { status: "queued", reason: active ? "unavailable" : "no_active_run" };
   }
-  const sending = (async (): Promise<ChatSteerResult> => {
+  steer.result = (async (): Promise<ChatSteerResult> => {
     const attempt = await steer.retry(target, assertCurrent);
     if (!attempt) {
       return { status: "queued", reason: "incompatible" };
@@ -239,12 +239,9 @@ export async function sendSessionControllerSteer(
         }
       : { status: "accepted" };
   })().finally(() => {
-    if (steer.result === sending) {
-      steer.result = undefined;
-    }
+    steer.result = undefined;
   });
-  steer.result = sending;
-  return sending;
+  return steer.result;
 }
 
 function resolvePendingSteerControl(input: SessionControllerInput) {

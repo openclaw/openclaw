@@ -169,8 +169,7 @@ describe("chat composer steering queue", () => {
   it("steers the original server input and preserves its queue on refusal", async () => {
     const queued = { ...input, state: "queued" as const, queued: true as const };
     const page = { items: [queued], total: 1, queuedCount: 1 };
-    const result = Promise.withResolvers<{ status: "queued"; reason: "incompatible" }>();
-    const steer = vi.fn(() => result.promise);
+    const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
     const host = makeChatPageHost({
       sessionKey,
       currentSessionId: sessionId,
@@ -200,7 +199,6 @@ describe("chat composer steering queue", () => {
       runId: input.runId,
       retryQueued: true,
     });
-    result.resolve({ status: "queued", reason: "incompatible" });
     await waitForSolid(() => expect(host.chatError).toContain("It will stay queued."));
     renderQueue(props(), container);
     expect(view.queuedInputs).toEqual([queued]);
