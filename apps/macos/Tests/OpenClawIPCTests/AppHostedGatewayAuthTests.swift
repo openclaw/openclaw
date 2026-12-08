@@ -198,7 +198,10 @@ struct AppHostedGatewayAuthTests {
     }
 
     @MainActor
-    @Test func `missing config is initialized but invalid and unreadable configs are preserved`() async throws {
+    @Test(arguments: [false, true])
+    func `missing config uses the hosting mode and preserves invalid and unreadable configs`(
+        initializeLocalGatewayMode: Bool) async throws
+    {
         let directory = try makeFirstRunTempDirForTests()
         defer { try? FileManager.default.removeItem(at: directory) }
         let config = directory.appendingPathComponent("openclaw.json")
@@ -208,9 +211,20 @@ struct AppHostedGatewayAuthTests {
             "OPENCLAW_STATE_DIR": directory.path,
         ]) {
             #expect(OpenClawConfigFile.loadDictIfReadable()?.isEmpty == true)
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+            try OpenClawConfigFile.ensureAppHostedGatewayAuth(
+                environment: environment, initializeLocalGatewayMode: initializeLocalGatewayMode)
+            let root = OpenClawConfigFile.loadDict()
+            let gateway = try #require(root["gateway"] as? [String: Any])
+            #expect(gateway["mode"] as? String == (initializeLocalGatewayMode ? "local" : nil))
             #expect(GatewayEndpointStore.resolveGatewayCredential(
-                .token, isRemote: false, root: OpenClawConfigFile.loadDict(), env: [:])?.count == 48)
+                .token, isRemote: false, root: root, env: [:])?.count == 48)
+
+            try Data(#"{"gateway":{"bind":"loopback"}}"#.utf8).write(to: config)
+            try OpenClawConfigFile.ensureAppHostedGatewayAuth(
+                environment: environment, initializeLocalGatewayMode: initializeLocalGatewayMode)
+            let existing = try #require(OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])
+            #expect(existing["mode"] == nil)
+            #expect(existing["bind"] as? String == "loopback")
             let invalid = Data("invalid JSON".utf8)
             try invalid.write(to: config)
             #expect(OpenClawConfigFile.loadDictIfReadable() == nil)

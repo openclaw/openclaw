@@ -72,7 +72,10 @@ enum OpenClawConfigFile {
         }
     }
 
-    static func ensureAppHostedGatewayAuth(environment: [String: String]) throws {
+    static func ensureAppHostedGatewayAuth(
+        environment: [String: String],
+        initializeLocalGatewayMode: Bool = false) throws
+    {
         try self.fileLock.withLock {
             let root = self.loadDictIfReadable()
             let files = AppHostedGatewayAuth.trustedDotEnvURLs(environment: environment)
@@ -82,7 +85,12 @@ enum OpenClawConfigFile {
             guard decision == .persist else { return }
             let token = try AppHostedGatewayAuth.generateToken()
             let output = AppHostedGatewayAuth.persisting(token: token, in: root ?? [:])
-            guard self.saveDict(output, preserveExistingKeys: true, allowGatewayAuthMutation: true) else {
+            guard self.saveDict(
+                output,
+                preserveExistingKeys: true,
+                allowGatewayAuthMutation: true,
+                initializeLocalGatewayMode: initializeLocalGatewayMode)
+            else {
                 throw GatewayHostingError(message: "Could not save the local Gateway authentication token. " +
                     "Check that \(OpenClawPaths.configURL.path) is writable, then retry setup.")
             }
@@ -112,7 +120,8 @@ enum OpenClawConfigFile {
         _ dict: [String: Any],
         preserveExistingKeys: Bool = false,
         allowGatewayAuthMutation: Bool = false,
-        allowGatewayModeRemoval: Bool = false)
+        allowGatewayModeRemoval: Bool = false,
+        initializeLocalGatewayMode: Bool = false)
         -> Bool
     {
         self.fileLock.withLock {
@@ -160,6 +169,11 @@ enum OpenClawConfigFile {
                 allowGatewayAuthMutation: allowGatewayAuthMutation)
             // Existing files retain their authored or legacy catalog preferences.
             if configMissing {
+                if initializeLocalGatewayMode {
+                    var gateway = output["gateway"] as? [String: Any] ?? [:]
+                    gateway["mode"] = "local"
+                    output["gateway"] = gateway
+                }
                 guard self.initializeNativeSessionCatalogPreferences(&output) else { return false }
             }
             self.stampMeta(&output)

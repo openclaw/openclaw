@@ -352,7 +352,9 @@ extension GatewayProcessManager {
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
             let environment = try self.bundledGatewayEnvironment(runtime: runtime, hosting: .app)
-            try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
+            try OpenClawConfigFile.ensureAppHostedGatewayAuth(
+                environment: environment,
+                initializeLocalGatewayMode: AppStateStore.shared.connectionMode == .local)
             let pid = try await self.childSupervisor.start(configuration: .init(
                 bun: runtime.bun,
                 packageRoot: runtime.packageRoot,
