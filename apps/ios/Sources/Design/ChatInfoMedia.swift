@@ -1,3 +1,4 @@
+import ImageIO
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
@@ -249,9 +250,7 @@ struct ChatInfoMediaButton: View {
                 cached: ChatInfoThumbnails.image(for: key))
             {
                 let data = try await self.visit.readArtifact(self.item, thumbnail: true, in: self.app)
-                guard let image = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
-                ChatInfoThumbnails.store(image, for: key)
-                return image
+                return try await ChatInfoThumbnails.store(data, for: key)
             }
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: self.item.title))
             .accessibilityIdentifier("chat-info-media-" + self.item.id)
@@ -310,9 +309,24 @@ enum ChatInfoThumbnails {
         self.images.object(forKey: key as NSString)
     }
 
-    static func store(_ image: UIImage, for key: String) {
+    static func store(_ data: Data, for key: String) async throws -> UIImage {
+        let width = IOSMediaArtifactLoader.tilePreviewWidth
+        let image = try await Task.detached(priority: .userInitiated) {
+            try autoreleasepool {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                          kCGImageSourceCreateThumbnailFromImageAlways: true,
+                          kCGImageSourceCreateThumbnailWithTransform: true,
+                          kCGImageSourceThumbnailMaxPixelSize: width,
+                          kCGImageSourceShouldCacheImmediately: true,
+                      ] as CFDictionary)
+                else { throw URLError(.cannotDecodeContentData) }
+                return UIImage(cgImage: thumbnail)
+            }
+        }.value
         let pixels = image.size.width * image.scale * image.size.height * image.scale
         self.images.setObject(image, forKey: key as NSString, cost: Int(pixels) * 4)
+        return image
     }
 }
 
