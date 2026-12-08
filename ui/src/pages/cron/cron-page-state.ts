@@ -587,7 +587,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const selectedJobId = selectedJob.id;
     const selectedJobRevision = selectedJob.updatedAtMs;
     const confirmed = await showConfirmDialog({
-      title: t("cron.actions.removeConfirmTitle", { name: selectedJob.name }),
+      title: t("cron.actions.removeConfirmTitle", {
+        name: selectedJob.displayName ?? selectedJob.name,
+      }),
       message: t("cron.actions.removeConfirmMessage"),
       confirmLabel: t("cron.actions.remove"),
       danger: true,

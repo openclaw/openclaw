@@ -244,7 +244,14 @@ describe("runCapability provider options", () => {
     await runAudio({
       cfg: mediaConfig({
         audio: {
-          providerOptions: { deepgram: { model: "nova-2", language: "fr", detectLanguage: true } },
+          providerOptions: {
+            deepgram: {
+              model: "nova-2",
+              language: "fr",
+              language_hint: "en",
+              detectLanguage: true,
+            },
+          },
         },
         models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
       }),

@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Gateway Manual",
     "native.android.e79f32b0af7b8ab2": "Gateway publik memerlukan wss:// atau Tailscale Serve. ws:// diizinkan untuk localhost, host .local, emulator Android, dan IP LAN privat.",
     "native.android.e7e32633960b9a05": "Mentah",
+    "native.android.e7eaeee76840b1ea": "Pilih percakapan awal dan masukkan kembali balasan Anda.",
     "native.android.e811d66091630de4": "Jeda audio",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Daftar bacaan",

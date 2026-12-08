@@ -69,7 +69,7 @@ case "$1" in
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
       config) echo "$HOME/.openclaw/openclaw.json" ;;
-      daemon) printf '{"service":{"command":%s,"loaded":%s,"runtime":{"status":"%s","state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_COMMAND:-null}" "\${SERVICE_LOADED:-false}" "\${SERVICE_STATUS:-unknown}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
+      daemon) printf '{"service":{"command":%s,"loaded":%s,"targetRole":"%s","runtime":{"status":"%s","state":"%s","subState":"%s"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_COMMAND:-null}" "\${SERVICE_LOADED:-false}" "\${SERVICE_ROLE:-target}" "\${SERVICE_STATUS:-unknown}" "\${SERVICE_STATE:-active}" "\${SERVICE_SUBSTATE:-running}" ;;
       onboard) mkdir -p "$HOME/.openclaw"; echo '{}' > "$HOME/.openclaw/openclaw.json" ;;
       gateway)
         case "$*" in
@@ -352,11 +352,16 @@ describe("install.sh Bun runtime", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
-    "offers setup without probing or activating an unconfigured restart loop",
-    () => {
+  it.each(process.platform === "linux" ? ["target", "diagnostic-only"] : ["diagnostic-only"])(
+    "offers setup without probing or activating a %s service in a restart loop",
+    (role) => {
       const f = fixture("home with spaces");
       const result = f.run(["--runtime", "bun", "--verify"], {
+        OSTYPE: role === "diagnostic-only" ? "darwin" : "linux-gnu",
+        OPENCLAW_SQLITE_LIBRARY: join(f.root, "bun.zip"),
+        SERVICE_COMMAND: '{"programArguments":["node"]}',
+        SERVICE_LOADED: String(role === "diagnostic-only"),
+        SERVICE_ROLE: role,
         SERVICE_STATE: "activating",
         SERVICE_SUBSTATE: "auto-restart",
       });
