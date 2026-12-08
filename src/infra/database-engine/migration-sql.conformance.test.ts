@@ -343,9 +343,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
                   if (property === "prepare") {
                     return (sql: string) => {
                       const statement = prepare(sql);
-                      if (sql.startsWith("PRAGMA table_info")) {
-                        return statement;
-                      }
                       return new Proxy(statement, {
                         get(inner, key) {
                           if (key === "all") {
@@ -402,7 +399,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
               .prepare("SELECT count(*) AS count FROM capture_events WHERE session_id = ?")
               .get(sessionId),
           ).toEqual({ count: 2053 });
-
           const retried = migrateLegacyDebugProxyCaptureSidecar({ stateDir: pair.root });
           expect(retried.warnings).toEqual([]);
           expect(fs.existsSync(sourcePath)).toBe(false);
@@ -414,7 +410,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           ).toEqual({ count: 2053 });
           const migratedBlob = database.db
             .prepare(
-              "SELECT size_bytes AS sizeBytes, sha256, data FROM capture_blobs WHERE blob_id = ?",
+              'SELECT size_bytes AS "sizeBytes", sha256, data FROM capture_blobs WHERE blob_id = ?',
             )
             .get(blobId) as { sizeBytes: number; sha256: string; data: Uint8Array };
           expect(migratedBlob).toMatchObject({ sizeBytes: raw.byteLength, sha256 });

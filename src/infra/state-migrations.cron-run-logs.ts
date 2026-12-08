@@ -1,11 +1,15 @@
 /** One-shot import of legacy Cron history into the released task_runs table. */
 import type { DatabaseSync } from "node:sqlite";
 import { safeParseJson } from "@openclaw/normalization-core";
+import { sql } from "kysely";
 import {
   cronRunLogEntryToDetail,
   cronRunStorageStatus,
   parseCronRunLogEntryObject,
 } from "../cron/run-history-detail.js";
+import type { DB } from "../state/openclaw-state-db.generated.js";
+import { jsonPathValue, jsonType, jsonValid } from "./database-engine/json-values.js";
+import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
 import { coerceRequiredSqliteNumber, normalizeSqliteNumber } from "./sqlite-number.js";
 import { hasLegacyCronRunLogs } from "./state-legacy-cron-presence.js";
 
@@ -55,18 +59,25 @@ type CronRunLogTaskImportResult = {
 };
 
 function collectMirroredTasks(db: DatabaseSync): Map<string, MirroredIdentity[]> {
-  const rows = db
-    .prepare(`
-    SELECT source_id, ended_at, json_extract(valid_detail_json, '$.runId') AS run_id
-    FROM (
-      SELECT source_id, ended_at,
-        CASE WHEN json_valid(detail_json) THEN detail_json END AS valid_detail_json
-      FROM task_runs
-      WHERE runtime = 'cron' AND source_id IS NOT NULL AND detail_json IS NOT NULL
-    )
-    WHERE json_extract(valid_detail_json, '$.kind') = 'cron-run'
-  `)
-    .iterate() as Iterable<MirroredTask>;
+  const query = getNodeSqliteKysely<Pick<DB, "task_runs">>(db);
+  const detailJson = sql<
+    string | null
+  >`CASE WHEN ${jsonValid(db, sql.ref("detail_json"))} THEN ${sql.ref("detail_json")} END`;
+  const rows = iterateSqliteQuerySync<MirroredTask>(
+    db,
+    query
+      .selectFrom("task_runs")
+      .select([
+        "source_id",
+        "ended_at",
+        jsonPathValue(db, detailJson, sql.lit("$.runId")).as("run_id"),
+      ])
+      .where("runtime", "=", "cron")
+      .where("source_id", "is not", null)
+      .where("detail_json", "is not", null)
+      .where(jsonType(db, detailJson, sql.lit("$.kind")), "=", "text")
+      .where(jsonPathValue(db, detailJson, sql.lit("$.kind")), "=", "cron-run"),
+  );
   const bySource = new Map<string, MirroredIdentity[]>();
   for (const row of rows) {
     if (!row.source_id) {

@@ -37,6 +37,7 @@ type LegacyCaptureEventRow = Omit<
   ts: number | bigint;
   status: number | bigint | null;
   close_code: number | bigint | null;
+  source_occurrence: number | bigint;
 };
 
 const CAPTURE_EVENT_COLUMNS = [
@@ -114,8 +115,9 @@ export function detectLegacyDebugProxyCaptureSidecar(
 }
 
 function listSqliteColumns(db: DatabaseSync, table: string): Set<string> {
-  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: unknown }>;
-  return new Set(rows.flatMap((row) => (typeof row.name === "string" ? [row.name] : [])));
+  const escapedTable = table.replaceAll('"', '""');
+  const columns = db.prepare("SELECT * FROM " + escapedTable + " LIMIT 0").columns();
+  return new Set(columns.map((column) => column.name));
 }
 
 function assertTableColumns(db: DatabaseSync, table: string, expected: readonly string[]): void {
@@ -170,12 +172,7 @@ type LegacyDebugProxyCapture = {
   events: Iterable<LegacyCaptureEventRow>;
   blobs: Iterable<LegacyCaptureBlobRow>;
   blobDirs: Set<string>;
-  eventCounts: {
-    get(identity: string): { seenCount: number; existingCount: number } | undefined;
-    insert(identity: string, seenCount: number, existingCount: number): void;
-    update(identity: string, seenCount: number): void;
-    close(): void;
-  };
+  close(): void;
   sessionCount: number;
   eventCount: number;
   blobCount: number;
@@ -233,8 +230,13 @@ function readLegacyDebugProxyCapture(detected: {
     "WHERE NOT EXISTS (SELECT 1 FROM capture_sessions WHERE id = event.session_id)",
     "ORDER BY 2, 1",
   ].join(" ");
+  const eventColumns = CAPTURE_EVENT_COLUMNS.join(", ");
   const eventsSql =
-    "SELECT " + CAPTURE_EVENT_COLUMNS.join(", ") + " FROM capture_events ORDER BY ts, id";
+    "SELECT " +
+    eventColumns +
+    ", ROW_NUMBER() OVER (PARTITION BY " +
+    eventColumns +
+    " ORDER BY id) AS source_occurrence FROM capture_events ORDER BY ts, id";
   const blobDirs = new Set<string>();
   const sessionCount = countLegacyRows(
     detected,
@@ -259,16 +261,6 @@ function readLegacyDebugProxyCapture(detected: {
       "blob_dir",
     ]);
     assertTableColumns(counterDb, "capture_events", CAPTURE_EVENT_COLUMNS);
-    counterDb.exec("PRAGMA temp_store = FILE");
-    counterDb.exec(
-      [
-        "CREATE TEMP TABLE legacy_debug_proxy_event_counts (",
-        "identity TEXT PRIMARY KEY,",
-        "seen_count INTEGER NOT NULL,",
-        "existing_count INTEGER NOT NULL",
-        ")",
-      ].join(" "),
-    );
   } catch (error) {
     counterDb.close();
     throw error;
@@ -339,15 +331,6 @@ function readLegacyDebugProxyCapture(detected: {
       yield* finishBlob();
     }
   }
-  const selectEventCounts = counterDb.prepare(
-    "SELECT seen_count AS seenCount, existing_count AS existingCount FROM legacy_debug_proxy_event_counts WHERE identity = ?",
-  );
-  const insertEventCounts = counterDb.prepare(
-    "INSERT INTO legacy_debug_proxy_event_counts (identity, seen_count, existing_count) VALUES (?, ?, ?)",
-  );
-  const updateEventCounts = counterDb.prepare(
-    "UPDATE legacy_debug_proxy_event_counts SET seen_count = ? WHERE identity = ?",
-  );
   return {
     sessions: readLegacyRows<LegacyCaptureSessionRow>(
       { sourcePath: detected.sourcePath },
@@ -357,28 +340,10 @@ function readLegacyDebugProxyCapture(detected: {
     events: readLegacyRows<LegacyCaptureEventRow>({ sourcePath: detected.sourcePath }, eventsSql),
     blobs: blobs(),
     blobDirs,
-    eventCounts: {
-      get(identity) {
-        // SAFETY: SELECT aliases the two INTEGER counters to these property names.
-        return selectEventCounts.get(identity) as
-          | { seenCount: number; existingCount: number }
-          | undefined;
-      },
-      insert(identity, seenCount, existingCount) {
-        insertEventCounts.run(identity, seenCount, existingCount);
-      },
-      update(identity, seenCount) {
-        updateEventCounts.run(seenCount, identity);
-      },
-      close() {
-        if (counterDb.isOpen) {
-          try {
-            counterDb.exec("DROP TABLE legacy_debug_proxy_event_counts");
-          } finally {
-            counterDb.close();
-          }
-        }
-      },
+    close() {
+      if (counterDb.isOpen) {
+        counterDb.close();
+      }
     },
     sessionCount,
     eventCount,
@@ -511,7 +476,7 @@ export function migrateLegacyDebugProxyCaptureSidecar(params: {
     runOpenClawStateWriteTransaction(
       ({ db }) => {
         const selectBlob = db.prepare(
-          `SELECT encoding, size_bytes AS sizeBytes, sha256, data
+          `SELECT encoding, size_bytes AS "sizeBytes", sha256, data
            FROM capture_blobs
            WHERE blob_id = ?`,
         );
@@ -634,28 +599,20 @@ export function migrateLegacyDebugProxyCaptureSidecar(params: {
         );
         for (const event of legacy.events) {
           const values = eventValues(event);
-          const identity = JSON.stringify(values);
-          const counts = legacy.eventCounts.get(identity);
-          const seenCount = (counts?.seenCount ?? 0) + 1;
-          const existingCount = counts?.existingCount ?? existingEventCount(values)?.count ?? 0;
-          if (counts) {
-            legacy.eventCounts.update(identity, seenCount);
-          } else {
-            legacy.eventCounts.insert(identity, seenCount, existingCount);
-          }
-          if (seenCount > existingCount) {
+          const existingCount = existingEventCount(values)?.count ?? 0;
+          if (existingCount < sqliteNumber(event.source_occurrence)) {
             insertEvent.run(...values);
           }
         }
       },
       { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } },
     );
-    legacy.eventCounts.close();
+    legacy.close();
     changes.push(
       `Migrated ${legacy.sessionCount} debug proxy capture ${legacy.sessionCount === 1 ? "session" : "sessions"}, ${legacy.eventCount} ${legacy.eventCount === 1 ? "event" : "events"}, and ${legacy.blobCount} ${legacy.blobCount === 1 ? "blob" : "blobs"} → shared SQLite state`,
     );
   } catch (err) {
-    legacy.eventCounts.close();
+    legacy.close();
     const detail =
       err instanceof LegacyDebugProxyConflictError
         ? `${err.kind} ${err.id} already exists with different data`
