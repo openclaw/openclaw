@@ -444,7 +444,9 @@ test("delegated browsers retain profile identity and enforce scopes and current 
           browserOrigin: BROWSER_ORIGIN,
         });
         expect(connected.ok, JSON.stringify(connected.error)).toBe(true);
-        cronIsolatedRun.mockImplementationOnce(runCronIsolatedAgentTurn);
+        cronIsolatedRun.mockImplementationOnce((params) =>
+          runCronIsolatedAgentTurn(params as Parameters<typeof runCronIsolatedAgentTurn>[0]),
+        );
         const attempt = await rpcReq(
           ws,
           "cron.run",

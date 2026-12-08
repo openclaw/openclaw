@@ -3053,6 +3053,7 @@ src/state/state-domain-publication.ts
 src/state/user-model-account-authority.ts
 src/state/user-model-account-id.ts
 src/state/user-profile-authority.ts
+src/state/user-profile-delegation.ts
 src/state/user-profile-events.ts
 src/utils/normalize-secret-input.ts
 packages/gateway-protocol/src/schema/approval-id.ts

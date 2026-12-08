@@ -39,7 +39,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
-import { OperatorRefusalError } from "../operator-refusal.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -532,9 +532,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           operatorCapture.operatorSource?.snapshot.authPolicy?.delegation &&
           !sealed?.source.snapshot.authPolicy?.delegation
         ) {
-          throw new OperatorRefusalError("delegated-recovery-unavailable", {
-            action: "change this automation's execution authority",
-          });
+          throw new TypeError(
+            operatorRefusalText(
+              "delegated-recovery-unavailable",
+              "change this automation's execution authority",
+            ),
+          );
         }
       }
       assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(

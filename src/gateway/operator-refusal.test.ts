@@ -33,6 +33,8 @@ const SENTENCES = {
     "I did not start this request. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.",
   "requester-source-unavailable":
     "I did not start this request. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+  "delegated-recovery-unavailable":
+    "I did not start this request. OpenClaw Enterprise cannot verify the original requester's Agent access outside their browser connection. Ask your Enterprise administrator about support for scheduled runs.",
   "invitation-ended":
     "I did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
   "github-not-linked":
