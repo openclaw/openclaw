@@ -29,6 +29,7 @@ import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import * as nodeCommand from "../node-host/invoke-run-command.js";
 import { handleInvoke } from "../node-host/invoke.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -881,6 +882,63 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(false);
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
+
+it.each(["allowed", "denied"] as const)(
+  "keeps remote absolute-path matching independent of Gateway aliases (%s)",
+  async (policy) => {
+    const command = "/usr/bin/printf";
+    const realpath = fs.realpath;
+    let nodeFilesystem = false;
+    using launches = vi.spyOn(nodeCommand, "runCommand");
+    using gatewayRealpath = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
+      const resolved = await realpath(target, options);
+      return !nodeFilesystem && target === command
+        ? "/synthetic-gateway/bin/printf"
+        : resolved;
+    });
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method !== "node.invoke") {
+        return invoke(method, options, params);
+      }
+      nodeFilesystem = true;
+      try {
+        return await invoke(method, options, params);
+      } finally {
+        nodeFilesystem = false;
+      }
+    });
+    resolveDecision({ decision: "deny" });
+    saveRules(policy === "allowed" ? [{ pattern: command }] : []);
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      security: "full",
+      ask: "off",
+      safeBins: [],
+    });
+    const execution = tool.execute("remote-path-proof", {
+      command: `${quoteCliArg(command)} remote-path-proof`,
+    });
+    if (policy === "allowed") {
+      expect((await execution).details).toMatchObject({
+        status: "completed",
+        aggregated: "remote-path-proof",
+      });
+    } else {
+      await expect(execution).rejects.toThrow(/exec denied/);
+    }
+    expect(calledRpc("exec.approval.request")).toBe(policy === "denied");
+    expect(invokeCount).toBe(policy === "allowed" ? 1 : 0);
+    expect(launches).toHaveBeenCalledTimes(policy === "allowed" ? 1 : 0);
+  },
+);
 
 it.each(["empty", "always", "deny"] as const)(
   "keeps prepared %s policy restrictive without fetching raw settings",

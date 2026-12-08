@@ -194,6 +194,7 @@ type ExecAllowlistContext = {
   skillBins?: readonly SkillBinTrustEntry[];
   autoAllowSkills?: boolean;
   allowShellBuiltins?: boolean;
+  remoteAbsolutePaths?: boolean;
 };
 
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
@@ -445,8 +446,18 @@ async function resolveSegmentAllowlistMatch(params: {
       : { ...params.segment, argv: matchArgv, resolution: matchResolution };
   const executableResolution = resolvePolicyTargetResolution(matchResolution);
   const executionResolution = resolveExecutionTargetResolution(params.segment.resolution);
-  const candidatePath = resolvePolicyTargetCandidatePath(matchResolution, params.context.cwd);
-  const trustPath = await resolvePolicyTargetTrustPath(matchResolution, params.context.cwd);
+  const rawExecutable = executableResolution?.rawExecutable ?? "";
+  const remoteAbsolutePath =
+    params.context.remoteAbsolutePaths &&
+    !isWindowsPlatform(params.context.platform) &&
+    process.platform !== "win32" &&
+    path.posix.isAbsolute(rawExecutable)
+      ? rawExecutable
+      : undefined;
+  const candidatePath =
+    remoteAbsolutePath ?? resolvePolicyTargetCandidatePath(matchResolution, params.context.cwd);
+  const trustPath =
+    remoteAbsolutePath ?? (await resolvePolicyTargetTrustPath(matchResolution, params.context.cwd));
   const candidateResolution =
     candidatePath && executableResolution
       ? { ...executableResolution, resolvedPath: candidatePath, resolvedRealPath: trustPath }
