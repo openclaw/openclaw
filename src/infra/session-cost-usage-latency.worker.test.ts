@@ -1,7 +1,9 @@
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readUsageLatencyInDatabase } from "./session-cost-usage-latency.worker.js";
+import { resolveZstdCodec } from "./zstd-codec.js";
 
 const DAY = 86_400_000;
 const START = Date.UTC(2026, 10, 1);
@@ -116,5 +118,77 @@ it("samples the range p95 from the most recently active sessions; rows stay exac
         rows: [["gone"], ["cold"]],
       }),
     ).toEqual({ kind: "latency", rows: [undefined, undefined] });
+  });
+});
+
+it("never returns a whole compressed body from a SQL function", async () => {
+  await withOpenClawTestState({ label: "usage-latency-compressed" }, async () => {
+    const { db, path } = openOpenClawAgentDatabase({ agentId: "main" });
+    db.prepare(
+      "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES ('agent:main:dashboard:big', 'big', '{}', ?)",
+    ).run(END);
+    db.prepare(
+      "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES ('big', 'agent:main:dashboard:big', ?, ?, ?)",
+    ).run(START, END, END);
+    // A compressed 3.9 MB question, then 100 untimed replies that each read its timestamp.
+    const question = JSON.stringify({
+      type: "message",
+      message: { role: "user", content: "x".repeat(3_900_000), timestamp: START },
+    });
+    const bytes = Buffer.byteLength(question);
+    db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, created_at, message_role, navigation_json) VALUES ('big', 0, ?, ?, ?, 'user', ?)",
+    ).run(
+      resolveZstdCodec().compress(Buffer.from(question)),
+      bytes,
+      START,
+      JSON.stringify({
+        version: 1,
+        report: { kind: "canonical" },
+        navigation: {},
+        reset: {},
+        model: {},
+        modelBytes: bytes,
+        modelWithoutCheckpointBytes: bytes,
+        withoutCustomDataBytes: bytes,
+      }),
+    );
+    const reply = db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES ('big', ?, ?, ?, 'assistant')",
+    );
+    for (let seq = 1; seq <= 100; seq += 1) {
+      const at = START + seq * 1_000;
+      reply.run(
+        seq,
+        JSON.stringify({ type: "message", message: { role: "assistant", timestamp: at } }),
+        at,
+      );
+    }
+    // Node's node:sqlite keeps every function result until the statement step returns, and
+    // this read scans the range in one step: a returned body per reply OOMs the usage worker.
+    const reader = new DatabaseSync(path, { readOnly: true });
+    const longest: number[] = [];
+    const register = reader.function.bind(reader);
+    reader.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
+      register(name, { ...options, varargs: true }, (...args: unknown[]) => {
+        const value = fn(...args);
+        longest.push(typeof value === "string" ? value.length : 0);
+        return value as never;
+      })) as typeof reader.function;
+    try {
+      // Reply n waited n s.
+      expect(
+        readUsageLatencyInDatabase(reader, {
+          kind: "latency",
+          startMs: START,
+          endMs: END,
+          rows: [["big"]],
+        }),
+      ).toEqual({ kind: "latency", range: 95_000, rows: [95_000] });
+    } finally {
+      reader.close();
+    }
+    expect(longest.length).toBeGreaterThan(0);
+    expect(Math.max(...longest)).toBeLessThan(1_024);
   });
 });

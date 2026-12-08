@@ -1,5 +1,6 @@
+import type { DatabaseSync } from "node:sqlite";
 import { expressionBuilder, sql } from "kysely";
-import { transcriptEventJsonSql } from "../config/sessions/transcript-payload.js";
+import { transcriptEventFieldSql } from "../config/sessions/transcript-payload.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { engineUnboundedRowLimit } from "./database-engine/row-limit.js";
 import { engineGreatest } from "./database-engine/scalar.js";
@@ -45,15 +46,13 @@ function hasBody(alias: "event" | "parent") {
 }
 
 // Usage counts message time, which can precede the transcript envelope's created_at.
-function usageTimestamp(db: EngineConnection, alias: "event" | "parent") {
+// Body fields come from `transcriptEventFieldSql`: this walk decodes many bodies in one step.
+function usageTimestamp(db: DatabaseSync, alias: "event" | "parent") {
   const eb = expressionBuilder<Record<typeof alias, DB["transcript_events"]>, typeof alias>();
-  const args = [transcriptEventJsonSql(db, alias), eb.val("$.message.timestamp")];
-  return eb
-    .case()
-    .when(eb.fn<string>("json_type", args), "in", ["integer", "real"])
-    .then(eb.fn<number>("json_extract", args))
-    .else(eb.ref(`${alias}.created_at`))
-    .end();
+  return eb.fn.coalesce(
+    transcriptEventFieldSql<number>(db, alias, "$.message.timestamp", { number: true }),
+    eb.ref(`${alias}.created_at`),
+  );
 }
 
 /**
@@ -62,13 +61,12 @@ function usageTimestamp(db: EngineConnection, alias: "event" | "parent") {
  * Turns billing does not count are left out: rewrite copies and inherited history.
  */
 function readP95(
-  db: EngineConnection,
+  db: DatabaseSync,
   params: { startMs?: number; endMs?: number; sessionIds?: string[]; sample?: number },
 ): number | undefined {
   if (params.sessionIds?.length === 0) {
     return undefined;
   }
-  const payload = transcriptEventJsonSql(db, "event");
   const eventTime = usageTimestamp(db, "event");
   // CROSS JOIN keeps windows outer: the walk follows the window index, never every event.
   const kysely = getNodeSqliteKysely<LatencyDatabase>(db);
@@ -86,12 +84,7 @@ function readP95(
               h
                 .case()
                 .when(hasBody("parent"))
-                .then(
-                  h.fn<string | null>("json_extract", [
-                    transcriptEventJsonSql(db, "parent"),
-                    h.val("$.inheritedThrough[0]"),
-                  ]),
-                )
+                .then(transcriptEventFieldSql<string>(db, "parent", "$.inheritedThrough[0]"))
                 .end()
                 .as("id"),
             )
@@ -104,7 +97,7 @@ function readP95(
     .crossJoin("transcript_events as event")
     .where((eb) => eb("event.seq", ">", eb.fn.coalesce("cut.seq", eb.val(-1))))
     .select((eb) => {
-      const field = (path: string) => eb.fn<number | null>("json_extract", [payload, eb.val(path)]);
+      const field = (path: string) => transcriptEventFieldSql<number>(db, "event", path);
       const previousUser = eb
         .selectFrom("transcript_events as parent")
         .select((p) =>
@@ -133,7 +126,9 @@ function readP95(
     // Cold archival keeps the row but drops its body; such turns are outside p95.
     .where(hasBody("event"))
     // A rewrite copy carries `supersedesEntryId`; the turn it copies is already sampled.
-    .where((eb) => eb(eb.fn("json_extract", [payload, eb.val("$.supersedesEntryId")]), "is", null))
+    .where((eb) =>
+      eb(transcriptEventFieldSql<string>(db, "event", "$.supersedesEntryId"), "is", null),
+    )
     .where(
       /* kysely-allow-raw: the overview's internal-session predicate. */ sql<boolean>`NOT ${internalKey()}`,
     );
