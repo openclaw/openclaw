@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { formatCompactTokenCount, formatCost } from "../../lib/format.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import {
@@ -390,6 +391,168 @@ describe("executeSlashCommand directives", () => {
     expect((await runCommand(request, "usage")).content).toBe(
       usageText(counts[0], counts[1], counts[2], context),
     );
+  });
+
+  const defaultSessionUsage = {
+    input: 600,
+    output: 128,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 728,
+    totalCost: 0.0041,
+    inputCost: 0.0024,
+    outputCost: 0.0017,
+    cacheReadCost: 0,
+    cacheWriteCost: 0,
+    missingCostEntries: 0,
+    cacheUnmeasuredInput: 0,
+  };
+
+  function usageCostRequest(lifetime: Record<string, unknown>, window: Record<string, unknown>) {
+    return vi.fn(async (method: string, params?: unknown) => {
+      if (method === "sessions.describe") {
+        return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+      }
+      if (method === "sessions.usage") {
+        const range = (params as { range?: unknown } | undefined)?.range;
+        return range === "all" ? lifetime : window;
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+  }
+
+  function usageCostWindow(overrides: Record<string, unknown> = {}) {
+    const todayKey = new Date().toLocaleDateString("en-CA");
+    return {
+      updatedAt: 1,
+      startDate: "",
+      endDate: "",
+      sessions: [],
+      totals: { totalCost: 0.05, missingCostEntries: 0 },
+      aggregates: { costDaily: [{ date: todayKey, totalCost: 0.0041, missingCostEntries: 0 }] },
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
+      ...overrides,
+    };
+  }
+
+  it("reports /usage cost with session, today, and last-30-day totals", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toBe(
+      [
+        `**${resultText("usage.costTitle")}**`,
+        resultText("usage.costSession", {
+          cost: `**${formatCost(0.0041)}**${resultText("usage.costSessionTokens", {
+            count: formatCompactTokenCount(728),
+          })}`,
+        }),
+        resultText("usage.costToday", { cost: `**${formatCost(0.0041)}**` }),
+        resultText("usage.costLast30", { cost: `**${formatCost(0.05)}**` }),
+      ].join("\n"),
+    );
+    const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+    expect(usageCalls.map(([, params]) => (params as { range?: string })?.range)).toEqual([
+      "all",
+      "30d",
+    ]);
+    // The aggregates-only window read must use the overview projection: detail reports
+    // reject ranges over 20,000 session instances regardless of the row limit.
+    expect((usageCalls[1]?.[1] as { projection?: string })?.projection).toBe("overview");
+  });
+
+  it("marks a stale session lifetime total instead of presenting it as final", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [{ key: "agent:main:main", usage: { ...defaultSessionUsage, staleSince: 123 } }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toContain(
+      resultText("usage.costSession", {
+        cost: `**${formatCost(0.0041)}**${resultText("usage.costStale")}${resultText(
+          "usage.costSessionTokens",
+          { count: formatCompactTokenCount(728) },
+        )}`,
+      }),
+    );
+    expect(result.content).not.toContain(resultText("usage.costPartial"));
+  });
+
+  it("marks unpriced usage instead of showing a $0 session total", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [
+          {
+            key: "agent:main:main",
+            usage: { ...defaultSessionUsage, totalCost: 0, missingCostEntries: 3 },
+          },
+        ],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toContain(
+      resultText("usage.costSession", {
+        cost: `**${resultText("usage.costUnpriced")}**${resultText("usage.costPartial")}${resultText(
+          "usage.costSessionTokens",
+          { count: formatCompactTokenCount(728) },
+        )}`,
+      }),
+    );
+  });
+
+  it("notes incomplete usage aggregates when the cost cache is stale", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow({
+        cacheStatus: { status: "stale", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+      }),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
+      true,
+    );
+  });
+
+  it("sets the usage footer mode through the session owner", async () => {
+    const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
+    expect(await runCommand(request, "usage", "tokens")).toEqual({
+      content: resultText("usage.footerSet", { mode: "tokens" }),
+      action: "refresh",
+    });
+    expectPatch(request, { responseUsage: "tokens" });
+  });
+
+  it("resets the usage footer override", async () => {
+    const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
+    expect(await runCommand(request, "usage", "reset")).toEqual({
+      content: resultText("usage.footerReset"),
+      action: "refresh",
+    });
+    expectPatch(request, { responseUsage: null });
+  });
+
+  it("shows the usage hint for unknown modes", async () => {
+    const request = mockRequests({});
+    const result = await runCommand(request, "usage", "bogus");
+    expect(result.content).toBe(resultText("usage.hint"));
+    expectNoRequestCall(request, "sessions.patch");
   });
 
   it.each([

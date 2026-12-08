@@ -148,9 +148,11 @@ next exec, and the sandbox behaves close to the Docker backend.
 Tradeoff: upload + download cost on every exec turn.
 
 External editors and other Gateway processes do not participate in that lock.
-After a command, OpenClaw compares the download with what it uploaded. Host-only edits, additions, and deletions survive; sandbox-only changes sync back. If both sides change the same path differently, OpenClaw keeps the host version and reports the conflict. If the sandbox version still exists, the error names a separate local recovery copy. Compare it with your workspace and remove it when you are finished.
+After a command, OpenClaw compares the download with what it uploaded. Host-only edits, additions, and deletions survive; sandbox-only changes sync back. If both sides change the same path differently, OpenClaw keeps the host version and reports the conflict. If the sandbox version is a regular file or directory the mirror can copy, the error names a separate local recovery copy. Compare it with your workspace and remove it when you are finished.
 
 The same conflict rule applies if an editor saves a regular file during copy-back. OpenClaw stages the sandbox file beside its destination. If neither a hard link nor an exclusive rename is available on the host volume, OpenClaw leaves the host file in place and reports the sandbox recovery path.
+
+If copy-back is interrupted, a `.openclaw-mirror-` directory with a six-letter-or-digit suffix can remain beside the destination. New staging directories contain a host-only ownership marker that the sandbox cannot copy back, plus their own `.gitignore`. Workspace sync leaves these directories on the host, and normal Git status omits their contents. Ordinary files and directories with similar names still sync. Leftovers created before the marker existed cannot be identified by name alone; inspect them before the next mirrored command. OpenShell does not delete leftovers because `previous` may be the only copy of the host file. With no mirror command running, compare `previous` and the staged sandbox file (`ready` or `incoming`) with the destination before removing the directory.
 
 Copy-back leaves `.openclaw/sandbox-skills` and the host paths shadowed by nested agent workspace mounts in place. A host save there survives even if it happens while other files are being copied back. If OpenClaw cannot tell whether a filename refers to one of these paths, it reports the filename instead of skipping it. Download any needed sandbox changes with the OpenShell CLI before the next mirrored command.
 
@@ -426,7 +428,8 @@ workspace cannot redirect file access outside the mirrored tree.
 
 Workspace synchronization excludes `.git` files and directories at every depth,
 including nested repositories, and excludes `hooks` and `git-hooks` at the
-workspace root, in both directions. Excluded host entries and their parent
+workspace root, in both directions. This includes alternate filenames that resolve
+to the same entries on the host filesystem. Excluded host entries and their parent
 directories survive sandbox deletions. Repository credentials, history, and
 trusted hook code remain on the OpenClaw Gateway host instead of being copied
 into an untrusted sandbox. A repository created inside a mirrored sandbox loses
@@ -441,7 +444,7 @@ Mirror synchronization never copies entries it cannot represent, such as
 symlinks, FIFOs, or Unix sockets, into either workspace. Existing host entries
 of those types remain intact at every depth, along with their parent directories,
 even if the sandbox deletes those directories or replaces them with files.
-If a sandbox change conflicts directly with a preserved host entry, the host entry stays in place. The exec result reports the conflict and names a recovery copy if the sandbox version still exists.
+If a sandbox change conflicts directly with a preserved host entry, the host entry stays in place. The exec result reports the conflict and names a recovery copy if the sandbox version can be copied. If a sandbox symlink or special file replaces a regular host file, the host file stays in place and the conflict names the path. OpenClaw does not follow the link or save a recovery copy of the unsupported entry.
 Ordinary files and directories still receive remote changes and deletions.
 
 Local filesystem inspection errors, such as permission or I/O failures, stop the

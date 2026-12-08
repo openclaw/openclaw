@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
+import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import { readOwedKind, type OwedKind } from "../config/sessions/session-pending-input-value.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
@@ -15,9 +16,12 @@ import type { ChatRef } from "./chat-ref.js";
 
 /**
  * Who produced the result, saved as data: the requester's recorded source. Restart recovery
- * admits it again; a row without it (written before this field) wakes as the session principal.
+ * admits it again; a row without it can only be retired as display-only output.
  */
-type OwedOriginFacts = Readonly<{ operatorSource?: QueuedOperatorRecoverySource }>;
+type OwedOriginFacts = Readonly<{
+  operatorSource?: QueuedOperatorRecoverySource;
+  sourceRunId?: string;
+}>;
 
 export type Owed = {
   id: string;
@@ -136,6 +140,19 @@ export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   await opened?.store.release();
   const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
   return typeof content === "string" ? { ...item, text: content } : undefined;
+}
+
+/** An adopted pre-custody command may finish live; use the same atomic owner as restart replay. */
+export async function retireOwedOutput(
+  item: Owed,
+  sessionId: string,
+  assertCurrent: () => void,
+): Promise<void> {
+  await retireLegacyOwedOutput(
+    { ...item.to, sessionId },
+    { idempotencyKey: item.id },
+    assertCurrent,
+  );
 }
 
 /**

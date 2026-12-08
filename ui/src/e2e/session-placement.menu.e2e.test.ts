@@ -84,7 +84,8 @@ function localSession() {
     key: sessionKey,
     sessionId: "menu-placement-1",
     kind: "direct",
-    label,
+    label: "", // Exercise the display-name fallback without using the routing key.
+    displayName: label,
     updatedAt: Date.now(),
     status: "done",
     hasActiveRun: false,
@@ -141,7 +142,7 @@ async function openMenu(page: Page, surface: Surface) {
   const row =
     surface === "sidebar"
       ? page.locator('openclaw-app-sidebar [data-session-key="' + sessionKey + '"]')
-      : page.locator("openclaw-sessions-page tr").filter({ hasText: label });
+      : page.locator("openclaw-sessions-page .session-row").filter({ hasText: label });
   await row.click({ button: "right" });
   return page.locator("openclaw-session-menu");
 }
@@ -183,6 +184,7 @@ suite.define(() => {
           await action.click();
           const dialog = page.locator("openclaw-modal-dialog");
           await dialog.locator('[data-value="device:runner"]').waitFor();
+          expect(await dialog.locator(".session-move__description").textContent()).toContain(label);
           expect(await dialog.locator('[data-value="gateway"]').count()).toBe(0);
           expect(await dialog.locator('[data-value="device:offline"]').isDisabled()).toBe(true);
           await gateway.deferNext("sessions.dispatch");

@@ -6,9 +6,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import { t } from "./i18n/index.js";
 import { WizardCancelledError, type WizardPrompter, type WizardSelectParams } from "./prompts.js";
 
 vi.mock("../plugins/manifest-registry.js", () => ({
@@ -18,11 +19,18 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
   loadPluginManifestRegistryForPluginRegistry: () => ({ plugins: [], diagnostics: [] }),
 }));
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorLegacyConfigRules: () => [],
-  applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 vi.mock("./setup.shared.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./setup.shared.js")>();
   return {
@@ -100,17 +108,10 @@ it.each([true, false])("preserves rebased provenance with consent %s", async (ac
     };
     await fs.writeFile(configPath, JSON.stringify(config));
     resetConfigRuntimeState();
-    const securityConfirm = vi.fn<WizardPrompter["confirm"]>(async () => acceptRisk);
-    const memoryConfirm = vi.fn<WizardPrompter["confirm"]>(async () => false);
-    const confirm: WizardPrompter["confirm"] = async (params) => {
-      if (params.message === t("wizard.security.confirm")) {
-        return securityConfirm(params);
-      }
-      if (params.message === "Set up memory embeddings?") {
-        return memoryConfirm(params);
-      }
-      throw new Error(`Unexpected confirmation: ${params.message}`);
-    };
+    const confirm = vi
+      .fn<WizardPrompter["confirm"]>()
+      .mockResolvedValueOnce(acceptRisk)
+      .mockResolvedValueOnce(false);
     const prompter = createWizardPrompter({
       confirm,
       select: async <T>(params: WizardSelectParams<T>): Promise<T> => {
@@ -142,14 +143,9 @@ it.each([true, false])("preserves rebased provenance with consent %s", async (ac
     );
     if (!acceptRisk) {
       await expect(setup).rejects.toBeInstanceOf(WizardCancelledError);
-      expect(securityConfirm).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          message: t("wizard.security.confirm"),
-          initialValue: true,
-          layout: "vertical",
-        }),
-      );
-      expect(memoryConfirm).not.toHaveBeenCalled();
+      expect(confirm.mock.calls).toEqual([
+        [expect.objectContaining({ initialValue: true, layout: "vertical" })],
+      ]);
       expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual(config);
       return;
     }
@@ -165,18 +161,9 @@ it.each([true, false])("preserves rebased provenance with consent %s", async (ac
     expect.soft(saved.memory).toEqual(config.memory);
     expect.soft(saved.agents?.defaults).not.toHaveProperty("maxConcurrent");
     expect.soft(saved.agents?.defaults).not.toHaveProperty("compaction");
-    expect(securityConfirm).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        message: t("wizard.security.confirm"),
-        initialValue: true,
-        layout: "vertical",
-      }),
-    );
-    expect(memoryConfirm).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        message: "Set up memory embeddings?",
-        initialValue: false,
-      }),
-    );
+    expect(confirm.mock.calls).toEqual([
+      [expect.objectContaining({ initialValue: true, layout: "vertical" })],
+      [expect.objectContaining({ initialValue: false })],
+    ]);
   });
 });

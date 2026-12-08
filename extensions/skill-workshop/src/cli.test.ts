@@ -28,10 +28,6 @@ vi.mock("openclaw/plugin-sdk/runtime", async (importOriginal) => ({
 }));
 vi.mock("openclaw/plugin-sdk/skill-workshop-host-cli", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/skill-workshop-host-cli")>()),
-  resolveSkillsRequestTarget: async (agentId?: string) => ({
-    config: mocks.config,
-    agentId: agentId ?? "main",
-  }),
   routeSkillsCliRequest: mocks.routeSkillsCliRequest,
 }));
 vi.mock("./library.js", async (importOriginal) => ({
@@ -68,15 +64,15 @@ describe("skills workshop cli", () => {
     async (method, flags, params) => {
       const mutate = method === "archive" ? mocks.archiveWorkshopSkill : mocks.restoreWorkshopSkill;
       mutate.mockResolvedValue({ agentId: "writer", skillName: "release-notes" });
-      mocks.routeSkillsCliRequest.mockImplementation(
-        (request: { loadLocal: () => Promise<unknown> }) => request.loadLocal(),
+      mocks.routeSkillsCliRequest.mockImplementation((request) =>
+        request.loadLocal({ config: mocks.config, agentId: request.agentId }),
       );
 
       await runCli(`skills workshop ${method} release-notes --agent writer ${flags} --json`);
 
       expect(mocks.routeSkillsCliRequest).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          resolved: expect.objectContaining({ agentId: "writer" }),
+          agentId: "writer",
           method: `skills.workshop.${method}`,
           params,
           mutation: true,

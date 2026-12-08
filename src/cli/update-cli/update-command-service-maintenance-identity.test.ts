@@ -13,12 +13,16 @@ import * as gatewayService from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
-import { UPDATE_PREFLIGHT_DETAILS } from "../../infra/update-preflight-details.js";
+import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
+import {
+  isUpdateRunTerminalNoticeText,
+  renderUpdateRunSummary,
+} from "../../infra/update-run-notice.js";
+import { summarizeUpdateStepFailure } from "../../infra/update-run-record.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import * as nativeExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import { UpdatePreMutationError } from "./shared.js";
 import { updateResult } from "./update-command-maintenance-fixtures.test-support.js";
 import { withUpdateInProgressEnv } from "./update-command-service-env.js";
 import {
@@ -312,6 +316,107 @@ describe("service fingerprint", () => {
     };
   }
 
+  it.each(["command", "state", "loaded launchd label"])(
+    "keeps the blocking Gateway's %s and recovery action through failure normalization",
+    (profileSource) =>
+      withServiceHome(async (home) => {
+        const launchd = profileSource === "loaded launchd label";
+        mockProcessPlatform(launchd ? "darwin" : "linux");
+        const unit = "custom-sibling.service";
+        const env = {
+          HOME: home,
+          OPENCLAW_SYSTEMD_UNIT: unit,
+          OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.discovered",
+        };
+        const service = mockMaintenanceService(home);
+        vi.spyOn(gatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([{ env }]);
+        const state: GatewayServiceState = {
+          installed: true,
+          loadState: { status: "loaded" },
+          running: true,
+          env: { ...env, OPENCLAW_PROFILE: profileSource === "state" ? "rescue" : undefined },
+          command: {
+            ...gatewayCommand(home),
+            environment: {
+              HOME: home,
+              ...(profileSource === "command" ? { OPENCLAW_PROFILE: "rescue" } : {}),
+            },
+          },
+          runtime: { status: "running", pid: fixtureGatewayPid, systemd: { unit } },
+        };
+        const target = "gui/501/ai.openclaw.loaded";
+        const sourcePath = path.join(home, "retained.plist");
+        if (launchd) {
+          vi.spyOn(gatewayBindings, "readManagedGatewayBindingState").mockResolvedValue({
+            ...state,
+            launchAgent: {
+              target,
+              sourcePath,
+              program: "/usr/local/bin/node",
+              programArguments: gatewayCommand(home).programArguments,
+              environment: {},
+            },
+          });
+        } else {
+          vi.spyOn(gatewayService, "readGatewayServiceState").mockResolvedValue(state);
+        }
+        const failure = await publish({ HOME: home, OPENCLAW_PROFILE: "selected" }).then(
+          () => {
+            throw new Error("Expected shared-install refusal");
+          },
+          (error: unknown) => {
+            if (!(error instanceof UpdatePreMutationError)) {
+              throw error;
+            }
+            return error;
+          },
+        );
+        const step = {
+          name: failure.reason,
+          exitCode: 1,
+          failureFacts: failure.failureFacts.map((fact) => createUpdateFailureFact(fact)),
+        };
+        const run = {
+          status: "failed" as const,
+          reason: failure.reason,
+          origin: { nextAction: "Run `openclaw triage` to diagnose and repair the failed update." },
+          steps: [
+            {
+              step: step.name,
+              status: "failed" as const,
+              exitCode: step.exitCode,
+              detail: summarizeUpdateStepFailure(step),
+              failureFacts: step.failureFacts,
+            },
+          ],
+        };
+        const summary = renderUpdateRunSummary(run);
+        expect(failure.reason).toBe("runtime-artifact-publication");
+        expect(summary).toContain(
+          launchd ? 'Gateway "ai.openclaw.loaded" still uses' : 'Gateway "rescue" still uses',
+        );
+        expect(summary).toMatch(/Stop that Gateway.*retry the update.*start it/);
+        for (const diagnostic of [
+          root,
+          unit,
+          target,
+          sourcePath,
+          env.OPENCLAW_LAUNCHD_LABEL,
+          "runtime-artifact-publication",
+          "selected",
+          "openclaw triage",
+        ]) {
+          expect(summary).not.toContain(diagnostic);
+        }
+        const manualCommand = "openclaw --profile selected update";
+        expect(renderUpdateRunSummary(run, { manualCommand })).toContain(
+          `run \`${manualCommand}\` in your terminal`,
+        );
+        expect(isUpdateRunTerminalNoticeText(summary)).toBe(true);
+        expectNoServiceCalls(service.stop, service.start, service.restart, service.install);
+      }),
+  );
+
   it.each([
     ["win32", "publication", "equivalent selected wrapper", true],
     ["win32", "publication", "unlisted wrapper", false],
@@ -419,23 +524,55 @@ describe("service fingerprint", () => {
       } else {
         await expect(admission).rejects.toMatchObject({ reason: "runtime-artifact-publication" });
       }
-      if (scenario === "other native unit") {
-        const error: unknown = await admission.catch((caught: unknown) => caught);
-        // The terminal keeps the service; recorded facts keep the cause past path redaction.
-        expect(error).toBeInstanceOf(UpdatePreMutationError);
-        expect((error as Error).message).toContain('systemd user unit "custom-sibling.service"');
-        expect((error as UpdatePreMutationError).failureFacts).toEqual([
-          {
-            check: "runtime-artifact-publication",
-            code: "shared-installation-gateway-running",
-            message: UPDATE_PREFLIGHT_DETAILS["shared-installation-gateway-running"],
-          },
-        ]);
-        const recorded = JSON.stringify((error as UpdatePreMutationError).failureFacts);
-        expect(recorded).not.toContain(home);
-        expect(recorded).not.toContain("custom-sibling");
-      }
     }),
+  );
+
+  it.each([
+    { scenario: "the selected Gateway", startupPid: 4242, accepted: true },
+    { scenario: "another live Gateway", startupPid: 5151, accepted: false },
+  ])(
+    "treats a leftover Startup entry observing $scenario before the Task stop",
+    ({ startupPid, accepted }) =>
+      withServiceHome(async (home) => {
+        mockProcessPlatform("win32");
+        const taskEnv = { HOME: home, OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway" };
+        const startup =
+          "C:\\Users\\dev\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\OpenClaw Gateway.cmd";
+        const command: Command = {
+          ...gatewayCommand(home),
+          environment: taskEnv,
+          sourcePath: "C:\\Users\\dev\\.openclaw\\gateway.cmd",
+        };
+        const live = (pid: number): GatewayServiceState => ({
+          installed: true,
+          loadState: { status: "loaded" },
+          running: true,
+          env: taskEnv,
+          command,
+          runtime: { status: "running", pid },
+        });
+        vi.spyOn(gatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
+          { env: taskEnv, scope: "system" },
+          { env: { HOME: home }, scope: "user", windowsStartupEntry: startup },
+        ]);
+        vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation(
+          async (_service, args) => live(args?.windowsStartupEntry ? startupPid : 4242),
+        );
+        const admission = publish(taskEnv, {
+          phase: "before-stop",
+          selected: selected(command, false, { servicePid: 4242 }),
+        });
+        if (accepted) {
+          await expect(admission).resolves.toBeUndefined();
+        } else {
+          await expect(admission).rejects.toMatchObject({
+            reason: "runtime-artifact-publication",
+            message: expect.stringContaining(
+              'Gateway "OpenClaw Gateway" still uses this installation',
+            ),
+          });
+        }
+      }),
   );
 
   it.each(["unjoined native read", "authority revoked during read"])(

@@ -506,6 +506,10 @@ Patterns can be resolved binary path globs or bare command-name globs.
 Bare names match only commands invoked through `PATH`, so `rg` can match
 `/opt/homebrew/bin/rg` when the command is `rg`, but **not** `./rg` or
 `/tmp/rg`. Use a path glob to trust one specific binary location.
+For `host=node`, the Gateway checks node allowlists without its own `PATH`, so a
+bare command such as `git push` never matches a node allowlist entry. Have the agent
+invoke the binary by its path, for example `/opt/homebrew/bin/git push`, or
+choose **Always allow here** on the approval card.
 
 Saved policies that still use the legacy `agents.default` key or `commandText`
 fields are not converted on load. OpenClaw refuses them until
@@ -522,6 +526,13 @@ Examples:
 - `~/path/to/**/bin/peekaboo`
 - `~/.local/bin/*`
 - `/opt/homebrew/bin/rg`
+
+Ordinary spaces, tabs, and line feeds remain eligible for automatic allowlist
+matching. Commands with syntax the parser cannot fully analyze cannot satisfy
+automatic allowlist matching, but OpenClaw still checks the commands it recovers
+for protected operations before normal approval handling. Some commands are
+rejected before allowlist matching in every security mode; see
+[Exec tool](/tools/exec#parameters).
 
 ### Restricting arguments with argPattern
 

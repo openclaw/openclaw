@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   collectBaseArrayPaths,
@@ -27,6 +28,7 @@ import type {
 } from "./data.ts";
 import type { ModelProvidersData } from "./load.ts";
 import {
+  configOrderBusyKey,
   showProfileActionError,
   showProfileActionWarning,
   showProfileLogoutSuccess,
@@ -241,8 +243,12 @@ export function createModelProviderProfileActions(options: {
               return;
             }
           }
-          if (clearOptimisticOrder(provider, pending.optimisticOrder) && result.warning) {
-            showProfileActionWarning(result.warning);
+          const cleared = clearOptimisticOrder(provider, pending.optimisticOrder);
+          const warning = [...(result.billingRouteWarnings ?? []), cleared ? result.warning : ""]
+            .filter(Boolean)
+            .join(" ");
+          if (warning) {
+            showProfileActionWarning(warning);
           }
         } catch (error) {
           if (!isCurrent()) {
@@ -302,6 +308,77 @@ export function createModelProviderProfileActions(options: {
         : candidate,
     );
     options.setData({ ...data, authStatus: { ...authStatus, providers } });
+  }
+  /** Removes config `auth.order` for this credential provider; it applies to every agent. */
+  async function clearConfigOrder(cardId: string, provider: string): Promise<void> {
+    const client = options.getClient();
+    const busyKey = configOrderBusyKey(provider);
+    if (!client || !options.canMutate() || options.isBusy(busyKey)) {
+      return;
+    }
+    const { isCurrent } = captureScope(client);
+    // The Gateway matches auth.order by the credential provider or a route provider id.
+    const providerIds = new Set(
+      [
+        provider,
+        ...(options.getData()?.authStatus?.providers ?? [])
+          .filter((candidate) => (candidate.authProvider ?? candidate.provider) === provider)
+          .map((candidate) => candidate.provider),
+      ].map(normalizeProviderId),
+    );
+    const config = options.getConfig();
+    options.setBusy(busyKey, true);
+    options.clearMessage(cardId);
+    try {
+      const patched = await config.patchFromSnapshot((snapshot) => {
+        const order = asNullableRecord(asNullableRecord(snapshot.auth)?.order) ?? {};
+        const keys = Object.keys(order).filter((key) => providerIds.has(normalizeProviderId(key)));
+        if (keys.length === 0) {
+          return { error: t("modelProviders.profiles.clearConfigOrderChanged", { provider }) };
+        }
+        const clearsAll = keys.length === Object.keys(order).length;
+        return {
+          options: {
+            raw: {
+              auth: {
+                order: clearsAll ? null : Object.fromEntries(keys.map((key) => [key, null])),
+              },
+            },
+            note: t("modelProviders.profiles.clearConfigOrderNote", { provider }),
+            replacePaths: keys.map((key) => formatConfigPatchPath("auth.order", key)),
+            canDispatch: () => isCurrent() && options.hasMutationAccess(),
+          },
+        };
+      });
+      if (!isCurrent()) {
+        return;
+      }
+      if (!patched) {
+        showProfileActionError(config.state.lastError ?? t("modelProviders.configUnavailable"));
+      }
+      invalidateModelAuthStatusRequests(client);
+      await options.refresh();
+    } catch (error) {
+      if (isCurrent()) {
+        showProfileActionError(error);
+      }
+    } finally {
+      if (isCurrent()) {
+        options.setBusy(busyKey, false);
+      }
+    }
+  }
+
+  function setOrder(cardId: string, provider: string, profileIds: string[] | null): void {
+    const providerStatus = options
+      .getData()
+      ?.authStatus?.providers.find((candidate) => candidate.provider === provider);
+    const optimisticOrder =
+      profileIds ?? providerStatus?.profiles.map((profile) => profile.profileId) ?? [];
+    options.setOrders({ ...options.getOrders(), [provider]: optimisticOrder });
+    pendingOrders.set(provider, { profileIds, optimisticOrder });
+    options.clearMessage(cardId);
+    void flushOrder(provider);
   }
   return {
     renameProfile: async (profileId: string, displayName: string): Promise<boolean> => {
@@ -394,16 +471,11 @@ export function createModelProviderProfileActions(options: {
       pendingOrders.clear();
       options.setOrders({});
     },
-    setOrder: (cardId: string, provider: string, profileIds: string[] | null): void => {
-      const providerStatus = options
-        .getData()
-        ?.authStatus?.providers.find((candidate) => candidate.provider === provider);
-      const optimisticOrder =
-        profileIds ?? providerStatus?.profiles.map((profile) => profile.profileId) ?? [];
-      options.setOrders({ ...options.getOrders(), [provider]: optimisticOrder });
-      pendingOrders.set(provider, { profileIds, optimisticOrder });
-      options.clearMessage(cardId);
-      void flushOrder(provider);
+    /** View callbacks for account priority. */
+    orderProps: {
+      onProfileOrderChange: setOrder,
+      onClearConfigOrder: (cardId: string, provider: string) =>
+        void clearConfigOrder(cardId, provider),
     },
     flushPendingOrders(): void {
       if (!options.canMutate()) {

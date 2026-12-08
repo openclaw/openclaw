@@ -168,8 +168,11 @@ it.each(cases)("forks %j", async ({ completeParent, rebuilt }) => {
     input: parentInput,
     client_metadata: clientMetadata(binding?.threadId ?? "thread-1", parentGeneration),
   };
-  route.context.prepare({ ...parentRequest, input: [] });
-  const expectedRequest = route.context.prepare(parentRequest).body;
+  const emptyParent = route.context.prepare({ ...parentRequest, input: [] });
+  emptyParent.retain?.(Buffer.byteLength(JSON.stringify(emptyParent.body)));
+  const preparedParent = route.context.prepare(parentRequest);
+  const expectedRequest = preparedParent.body;
+  preparedParent.retain?.(Buffer.byteLength(JSON.stringify(expectedRequest)));
   if (completeParent) {
     await harness.completeTurn({ threadId: binding?.threadId ?? "thread-1", turnId: "turn-1" });
     await parent;

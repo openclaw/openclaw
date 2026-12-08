@@ -263,8 +263,8 @@ it.each([undefined, 1])(
   },
 );
 
-it("keeps hidden child activity off the idle parent row", () => {
-  const { dom } = mountRow(
+it("adds a ring for accepted child waits, not just busy visible descendants", () => {
+  const { dom, session, setCurrent } = mountRow(
     { icon: "book", unread: true },
     {
       runningChildCount: 1,
@@ -276,6 +276,23 @@ it("keeps hidden child activity off the idle parent row", () => {
   expect(dom.query(".sidebar-child-session-toggle .session-run-spinner")).toBeNull();
   expect(dom.all('[aria-label="Unread"]')).toHaveLength(1);
   expect(dom.query(".sidebar-recent-session__link")?.getAttribute("aria-describedby")).toBeNull();
+
+  const ring = () => dom.query(".sidebar-session-indicator .session-glyph__ring");
+  setCurrent({ ...session, yieldWaitReasons: ["children", "background-command"] });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Waiting for subagents");
+  expect(dom.all(".sidebar-session-indicator .session-glyph__ring")).toHaveLength(1);
+  setCurrent({ ...session, yieldWaitReasons: ["background-command"] });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Waiting for a background command");
+  setCurrent({ ...session, yieldWaitReasons: ["message"] });
+  flush();
+  expect(ring()).toBeNull();
+  expect(dom.query('[aria-label="Waiting for a message"]')).not.toBeNull();
+  setCurrent({ ...session, hasActiveRun: true, isRunVisuallyActive: true, status: "running" });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Active run");
+  expect(dom.query('[aria-label="Waiting for a message"]')).toBeNull();
 });
 
 it.each(["owner", "icon"] as const)(
@@ -296,6 +313,8 @@ it.each(["owner", "icon"] as const)(
     const initialGraphic = graphic?.style.maskImage;
     const archive = dom.query("[data-sidebar-session-archive]")!;
     const archiveIcon = archive.querySelector("svg");
+    const pin = dom.query<HTMLButtonElement>("[data-sidebar-session-pin]")!;
+    expect(pin.disabled).toBe(false);
     const row = dom.query(".sidebar-recent-session")!;
     const observer = new MutationObserver(() => {});
     observer.observe(content, { childList: true });
@@ -321,6 +340,7 @@ it.each(["owner", "icon"] as const)(
       owner: { actor: { type: "human", id: "ada", label: "Ada renamed" } },
     });
     flush();
+    expect(pin.disabled).toBe(true);
     expect(archive.getAttribute("aria-label")).toBe("Restore session: Research");
     expect(archive.querySelector("svg")).toBe(archiveIcon);
     expect(content.firstElementChild).toBe(artwork);

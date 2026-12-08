@@ -716,6 +716,7 @@ async function main() {
     const inputs = validateReleaseButtonInputs(readJson(values.inputs));
     const sourceSha = api(`commits/${encodeURIComponent(inputs.tag)}`, ["--jq", "{sha}"]).sha;
     requireValue(SHA.test(sourceSha), "Release tag does not resolve to a commit.");
+    git(["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", sourceSha]);
     const packageJson = JSON.parse(git(["show", `${sourceSha}:package.json`]));
     requireValue(
       inputs.tag === `v${packageJson.version}`,

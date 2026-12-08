@@ -69,6 +69,8 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: Sources
+      # Live Activity type, shared with the widget so the Settings preview matches the island.
+      - path: ActivityWidget/OpenClawActivityTypography.swift
       - path: Resources/Licenses
         type: folder
         buildPhase: resources
@@ -176,6 +178,8 @@ targets:
           - remote-notification
         BGTaskSchedulerPermittedIdentifiers:
           - "$(PRODUCT_BUNDLE_IDENTIFIER).bgrefresh"
+        NSUserActivityTypes:
+          - INSendMessageIntent
         NSLocalNetworkUsageDescription: OpenClaw discovers and connects to your OpenClaw gateway on the local network.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
@@ -222,7 +226,12 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ShareExtension
+      - path: Sources/Chat/IOSShareSuggestion.swift
       - path: Resources/Localizable.xcstrings
+        buildPhase: resources
+      - path: "Sources/Fonts/RedHatDisplay[wght].ttf"
+        buildPhase: resources
+      - path: "Sources/Fonts/Inter[opsz,wght].ttf"
         buildPhase: resources
     dependencies:
       - package: OpenClawKit
@@ -255,16 +264,22 @@ targets:
         CFBundleDisplayName: OpenClaw Share
         CFBundleShortVersionString: "$(OPENCLAW_MARKETING_VERSION)"
         OpenClawAppGroupIdentifier: "$(OPENCLAW_ACTIVE_APP_GROUP_ID)"
+        UIAppFonts:
+          - "RedHatDisplay[wght].ttf"
+          - "Inter[opsz,wght].ttf"
         CFBundleVersion: "$(OPENCLAW_BUILD_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
           NSExtensionAttributes:
+            IntentsSupported:
+              - INSendMessageIntent
             NSExtensionActivationRule:
               NSExtensionActivationSupportsText: true
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               # Match ShareViewController.maxImageAttachments; videos are not sent yet.
               NSExtensionActivationSupportsImageWithMaxCount: 3
+              NSExtensionActivationSupportsFileWithMaxCount: 1
 
   OpenClawActivityWidget:
     type: app-extension
@@ -274,10 +289,13 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ActivityWidget
+      # Shared with the app: the schema, the presentation, the views the Settings preview reuses,
+      # the button intents and the avatar file the app writes into the app group.
       - path: Sources/LiveActivity/OpenClawActivityAttributes.swift
-      # Shared continuous avatar waveform; dependency-free for widget isolation.
-      - path: ../shared/OpenClawKit/Sources/OpenClawChatUI/TalkWaveformView.swift
-        group: Shared
+      - path: Sources/LiveActivity/OpenClawActivityPresentation.swift
+      - path: Sources/LiveActivity/OpenClawActivityViews.swift
+      - path: Sources/LiveActivity/OpenClawActivityIntents.swift
+      - path: Sources/LiveActivity/OpenClawActivityAvatarStore.swift
       - path: Sources/Fonts
         buildPhase: resources
       - path: Resources/Localizable.xcstrings
@@ -285,11 +303,15 @@ targets:
     dependencies:
       - sdk: WidgetKit.framework
       - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
     settings:
       base:
         CODE_SIGN_IDENTITY: "$(OPENCLAW_CODE_SIGN_IDENTITY)"
+        CODE_SIGN_ENTITLEMENTS: ActivityWidget/OpenClawActivityWidget.entitlements
         CODE_SIGN_STYLE: "$(OPENCLAW_CODE_SIGN_STYLE)"
         DEVELOPMENT_TEAM: "$(OPENCLAW_DEVELOPMENT_TEAM)"
+        OPENCLAW_ACTIVE_APP_GROUP_ID: "$(OPENCLAW_APP_GROUP_ID)"
+        OPENCLAW_URL_SCHEME: openclaw
         PRODUCT_BUNDLE_IDENTIFIER: "$(OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID)"
         PROVISIONING_PROFILE_SPECIFIER: "$(OPENCLAW_ACTIVITY_WIDGET_PROFILE)"
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -299,6 +321,8 @@ targets:
       configs:
         Debug:
           CODE_SIGN_STYLE: Automatic
+          OPENCLAW_ACTIVE_APP_GROUP_ID: "$(OPENCLAW_DEBUG_APP_GROUP_ID)"
+          OPENCLAW_URL_SCHEME: openclaw-debug
           PRODUCT_BUNDLE_IDENTIFIER: "$(OPENCLAW_DEBUG_ACTIVITY_WIDGET_BUNDLE_ID)"
           PROVISIONING_PROFILE_SPECIFIER: ""
     info:
@@ -308,6 +332,8 @@ targets:
         CFBundleShortVersionString: "$(OPENCLAW_MARKETING_VERSION)"
         CFBundleVersion: "$(OPENCLAW_BUILD_VERSION)"
         NSSupportsLiveActivities: true
+        OpenClawAppGroupIdentifier: "$(OPENCLAW_ACTIVE_APP_GROUP_ID)"
+        OpenClawURLScheme: "$(OPENCLAW_URL_SCHEME)"
         UIAppFonts:
           - RedHatDisplay[wght].ttf
           - Inter[opsz,wght].ttf
@@ -444,6 +470,8 @@ targets:
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift
         group: Tests
+      - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/GatewayBasicProxyLoginTests.swift
+        group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/DeepLinksSecurityTests.swift
         group: Tests
       - path: ../shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift
@@ -504,9 +532,13 @@ targets:
         group: Shared
       - path: ShareExtension/ShareDraftComposer.swift
         group: ShareExtension
+      - path: ShareExtension/ShareDocument.swift
+        group: ShareExtension
       - path: ShareExtension/ShareContentExtractor.swift
         group: ShareExtension
       - path: ShareExtension/ShareComposeState.swift
+        group: ShareExtension
+      - path: ShareExtension/ShareDestination.swift
         group: ShareExtension
       - path: ShareExtension/ShareAttachmentSummary.swift
         group: ShareExtension

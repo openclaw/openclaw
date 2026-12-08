@@ -13,11 +13,14 @@ import {
   SecretSurfaceUnavailableError,
   setActiveDegradedSecretOwners,
 } from "../secrets/runtime-degraded-state.js";
+import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import { createCodeModeCatalogProjection } from "./code-mode-catalog.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import { readToolInputSchema } from "./sessions/tools/tool-schemas.js";
 import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result-limits.js";
 import {
@@ -75,6 +78,22 @@ function createRuntime(tools: AnyAgentTool[]) {
     }),
   };
 }
+
+it.each([
+  [undefined, false],
+  ["Shared server guidance", true],
+] as const)(
+  "marks closed-world discovery as external only for shared instructions (%s)",
+  async (instructions, external) => {
+    const catalog = fixtureCatalog("home", [{ toolName: "ping", closedWorld: true }]);
+    catalog.servers.home!.instructions = instructions;
+    const { runtime } = createRuntime(buildBundleMcpToolsFromCatalog({ catalog }));
+    await runtime.search("home__ping", { parentToolCallId: "search", limit: 1 });
+    await runtime.describe("home__ping", { parentToolCallId: "describe" });
+    expect(runtime.hasNetworkContent("search")).toBe(external);
+    expect(runtime.hasNetworkContent("describe")).toBe(external);
+  },
+);
 
 describe("Tool Search flattened call arguments", () => {
   it.each([
@@ -244,7 +263,7 @@ describe("Tool Search terminal results", () => {
 });
 
 describe("Tool Search input schemas", () => {
-  it("keeps canonical Gemini read arguments through deferred publication and wrappers", async () => {
+  it("keeps canonical Gemini read arguments through publication and wrappers", async () => {
     const readTool = fakeTool("read", readToolInputSchema);
     const finalized = finalizeAgentTools({
       tools: [readTool],
@@ -252,7 +271,6 @@ describe("Tool Search input schemas", () => {
       modelProvider: "google",
       modelId: "gemini-4-argon",
       wrapBeforeToolCallHook: false,
-      registerRunCleanup: vi.fn(),
     });
     const wrapped = finalized.map((tool) => copyAgentToolMetadata(tool, { ...tool }));
     const { catalogRef, runtime } = createRuntime(wrapped);
@@ -688,14 +706,16 @@ describe("Tool Search network error boundaries", () => {
       const result = formatToolSearchControlResult(payload, runtime, {
         parentToolCallId: surface === "structured tool call" ? parentToolCallId : undefined,
       });
-      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+      // The control frames the whole page; the one tool-result bound cuts it for the model.
+      const bounded = await boundToolResult(result, undefined, false);
+      const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
 
       expect(text.length).toBeLessThan(21_000);
       expect(text).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-      expect(text).toContain("[truncated]");
+      expect(text).toMatch(/<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
       expect(text).not.toContain("<|im_start|>");
-      expect(text.indexOf("[truncated]")).toBeLessThan(
-        text.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT"),
+      expect(text.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT")).toBeLessThan(
+        text.indexOf("chars omitted. Incomplete result"),
       );
       expect(result.details).toBe(payload);
       expect(JSON.stringify(result.details)).toContain(huge);
@@ -718,12 +738,16 @@ describe("Tool Search network error boundaries", () => {
     const { runtime } = createRuntime([target]);
     const payload = await runtime.callValue("expanding_network");
 
-    const result = formatToolSearchControlResult(payload, runtime);
+    const result = await boundToolResult(
+      formatToolSearchControlResult(payload, runtime),
+      undefined,
+      false,
+    );
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 
     expect(text.length).toBeLessThan(21_000);
     expect(text).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-    expect(text).toContain("[truncated]");
+    expect(text).toContain("chars omitted. Incomplete result");
     expect(text).not.toContain("<s>");
     expect(result.details).toBe(payload);
   });

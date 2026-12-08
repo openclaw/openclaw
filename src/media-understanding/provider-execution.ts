@@ -8,10 +8,12 @@ import {
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import {
   mergeModelProviderRequestOverrides,
+  mergeProviderRequestHeaders,
   sanitizeConfiguredModelProviderRequest,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { parseSecretRef, type SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -31,6 +33,29 @@ import { resolveCliModelEntry } from "./resolve.js";
 import type { AudioTranscriptionRequest, MediaUnderstandingCapability } from "./types.js";
 
 type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
+
+export type ResolveModelBearerToken = (
+  token: SecretInput,
+  index: number,
+) => Promise<SecretInput | { localToken: string }>;
+
+export async function resolveAudioModelBearerEntry(
+  entry: MediaUnderstandingModelConfig,
+  index: number | undefined,
+  resolveToken?: ResolveModelBearerToken,
+) {
+  const auth = entry.request?.auth;
+  if (auth?.mode !== "authorization-bearer" || index === undefined || !resolveToken) {
+    return { requestEntry: entry, authEntry: entry };
+  }
+  const resolved = await resolveToken(auth.token, index);
+  const local = typeof resolved === "object" && "localToken" in resolved;
+  const requestEntry = {
+    ...entry,
+    request: { ...entry.request, auth: { ...auth, token: local ? resolved.localToken : resolved } },
+  };
+  return { requestEntry, authEntry: local ? requestEntry : entry };
+}
 
 export function resolveProviderRequestContext(params: {
   cfg: OpenClawConfig;
@@ -147,7 +172,10 @@ export function executeProviderRequest<T>(
 }
 
 /** Availability uses the same hooks, secrets, and credential owner as execution. */
-export async function isAudioModelEntryAvailable(params: {
+export async function isMediaModelEntryAvailable(params: {
+  configuredModelIndex?: number;
+  resolveModelBearerToken?: ResolveModelBearerToken;
+  capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
@@ -155,22 +183,28 @@ export async function isAudioModelEntryAvailable(params: {
   secretOwnerId?: string;
   providerRegistry: ProviderRegistry;
 }): Promise<boolean> {
-  const { entry } = params;
+  const { capability, entry } = params;
   if ((entry.type ?? (entry.command ? "cli" : "provider")) === "cli") {
     const cli = resolveCliModelEntry(entry);
     return cli.ok && Boolean(resolveExecutablePath(cli.value.command));
   }
   const providerId = normalizeMediaProviderId(entry.provider ?? "");
   const provider = getMediaUnderstandingProvider(providerId, params.providerRegistry);
-  if (!provider?.transcribeAudio && !provider?.transcribeAudioWithContext) {
+  const executes =
+    capability === "audio"
+      ? provider?.transcribeAudio || provider?.transcribeAudioWithContext
+      : capability === "video"
+        ? provider?.describeVideo
+        : provider?.describeImage || provider?.describeImages;
+  if (!provider || !executes) {
     return false;
   }
   try {
-    assertRuntimeMediaRequestSecretOwnerAvailable({ capability: "audio", entry });
+    assertRuntimeMediaRequestSecretOwnerAvailable({ capability, entry });
     if (params.secretOwnerId) {
       assertSecretOwnerAvailable("capability", params.secretOwnerId);
     }
-    if (provider.isAudioConfigured) {
+    if (capability === "audio" && provider.isAudioConfigured) {
       return await provider.isAudioConfigured({
         cfg: params.cfg,
         agentDir: params.agentDir,
@@ -185,8 +219,8 @@ export async function isAudioModelEntryAvailable(params: {
         }),
       });
     }
-    if (!provider.transcribeAudioWithContext) {
-      await resolveProviderExecutionAuth({ ...params, capability: "audio", providerId, provider });
+    if (!(capability === "audio" && provider.transcribeAudioWithContext)) {
+      await resolveProviderExecutionAuth({ ...params, providerId, provider });
     }
     return true;
   } catch {
@@ -195,6 +229,8 @@ export async function isAudioModelEntryAvailable(params: {
 }
 
 export async function resolveProviderExecutionAuth(params: {
+  configuredModelIndex?: number;
+  resolveModelBearerToken?: ResolveModelBearerToken;
   capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
@@ -218,7 +254,7 @@ export async function resolveProviderExecutionAuth(params: {
   const literalApiKey = normalizeNullableString(
     params.cfg.models?.providers?.[params.providerId]?.apiKey,
   );
-  if (literalApiKey) {
+  if (literalApiKey && !params.entry.profile) {
     return apiKeyAuth(literalApiKey, `models.providers.${params.providerId}.apiKey`);
   }
   const { isProviderAuthError, requireApiKey, resolveApiKeyForProviderCore } =
@@ -243,6 +279,35 @@ export async function resolveProviderExecutionAuth(params: {
       !isProviderAuthError(err, "missing-api-key")
     ) {
       throw err;
+    }
+    if (
+      params.providerId === "deepgram" &&
+      params.capability === "audio" &&
+      !params.entry.profile &&
+      params.entry.baseUrl?.trim() &&
+      params.entry.request?.auth?.mode === "authorization-bearer"
+    ) {
+      const { authEntry } = await resolveAudioModelBearerEntry(
+        params.entry,
+        params.configuredModelIndex,
+        params.resolveModelBearerToken,
+      );
+      const auth = authEntry.request?.auth;
+      const bearer =
+        auth?.mode === "authorization-bearer" ? normalizeNullableString(auth.token) : null;
+      if (bearer && !parseSecretRef(bearer)) {
+        const { headers } = resolveProviderRequestContext({
+          ...params,
+          entry: authEntry,
+          config: params.cfg.tools?.media?.audio,
+        });
+        const authorization = new Headers(mergeProviderRequestHeaders(headers)).get(
+          "authorization",
+        );
+        if (authorization === null || /^Bearer +(.+)$/i.exec(authorization)?.[1] === bearer) {
+          return { kind: "none", source: "request.auth" };
+        }
+      }
     }
     const context = {
       config: params.cfg,

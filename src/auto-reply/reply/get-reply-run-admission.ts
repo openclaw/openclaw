@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAutoFallbackPrimaryProbeSelection } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { hasResolvedThinkingCatalogEntry } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
@@ -12,8 +13,15 @@ import {
 } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  isMissingCronPinnedProfile,
+  resolveCronLegacyPinnedProfileId,
+} from "../../cron/inference-binding.js";
+import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { logWarn } from "../../logger.js";
 import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -131,6 +139,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: perMessageQueueOptions,
@@ -279,13 +288,26 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionEntryHandle?.replaceCurrent(sessionEntry);
   }
   const skillsSnapshot = skillResult.skillsSnapshot;
+  let preparedModelProfile = params.preparedModelProfile;
+  const initialThinkingCatalog =
+    params.preparedThinkingCatalog ?? modelState.allowedModelCatalog ?? [];
+  let thinkingCatalog = initialThinkingCatalog.length > 0 ? initialThinkingCatalog : undefined;
   if (!resolvedThinkLevel) {
-    resolvedThinkLevel = await traceRunPhase("reply.resolve_default_thinking", () =>
-      modelState.resolveDefaultThinkingLevel({ provider, model, agentRuntime: thinkingRuntime }),
-    );
+    const selection = { provider, model, agentRuntime: thinkingRuntime };
+    const profile = preparedModelProfile;
+    if (profile) {
+      const preparedDefault = await traceRunPhase("reply.resolve_default_thinking", () =>
+        modelState.resolvePreparedThinkingDefault(selection, profile),
+      );
+      resolvedThinkLevel = preparedDefault.level;
+      preparedModelProfile = preparedDefault.preparedModelProfile;
+      thinkingCatalog = preparedDefault.preparedThinkingCatalog ?? thinkingCatalog;
+    } else {
+      resolvedThinkLevel = await traceRunPhase("reply.resolve_default_thinking", () =>
+        modelState.resolveDefaultThinkingLevel(selection),
+      );
+    }
   }
-  const allowedThinkingCatalog = modelState.allowedModelCatalog ?? [];
-  let thinkingCatalog = allowedThinkingCatalog.length > 0 ? allowedThinkingCatalog : undefined;
   const resolveCurrentThinkingSelection = () =>
     resolveThinkingSelectionForModel({
       provider,
@@ -380,13 +402,17 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         )
       : undefined;
   const resolveRuntimeAuthProfile = async () => {
-    const binding = opts?.scheduledAutomation?.job.inferenceBinding;
-    if (binding) {
-      return { authProfileId: binding.profileId, authProfileIdSource: binding.source };
-    }
+    const job = opts?.scheduledAutomation?.job;
+    const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
+    const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
+    // The job's own pin (`model@profile`, or an older explicit selection) outranks a configured
+    // default account, as in an isolated run.
+    const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
+    const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
+    const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
       useFastReplyRuntime &&
-      !params.configuredProfileId &&
+      !configuredProfileId &&
       !modelState.operatorModelOverride &&
       !opts?.scheduledAutomation
     ) {
@@ -399,7 +425,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
     const shouldUseEphemeralSession =
       params.autoFallbackPrimaryProbe !== undefined ||
-      params.configuredProfileId !== undefined ||
+      configuredProfileId !== undefined ||
       opts?.scheduledAutomation !== undefined ||
       modelState.operatorModelOverride === true;
     const authSessionKey = shouldUseEphemeralSession ? (sessionKey ?? sessionIdFinal) : sessionKey;
@@ -416,26 +442,47 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     if (authSessionStore && authSessionEntry && authSessionKey !== undefined) {
       authSessionStore[authSessionKey] = authSessionEntry;
     }
-    const selection = await resolveSessionAuthSelection({
-      cfg,
-      provider,
-      modelId: model,
-      agentId,
-      configuredProfileId: params.configuredProfileId,
-      agentDir,
-      reader:
-        providedReplyOperation?.key === authSessionKey
-          ? getReplyOperationSessionReader(providedReplyOperation)
-          : undefined,
-      sessionEntry: authSessionEntry,
-      sessionStore: authSessionStore,
-      sessionKey: authSessionKey,
-      storePath: shouldUseEphemeralSession ? undefined : storePath,
-      isNewSession,
-      assertCommitAllowed: assertPreparationActive,
-      // Only an authenticated Gateway profile establishes a person-linked pin;
-      // channel senders read as observations and resolve to undefined here.
-      requesterProfileId: readSessionInputProfileId(ctx),
+    const selectAuth = (selectedProfileId: string | undefined) =>
+      resolveSessionAuthSelection({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        configuredProfileId: selectedProfileId,
+        agentDir,
+        reader:
+          providedReplyOperation?.key === authSessionKey
+            ? getReplyOperationSessionReader(providedReplyOperation)
+            : undefined,
+        sessionEntry: authSessionEntry,
+        sessionStore: authSessionStore,
+        sessionKey: authSessionKey,
+        storePath: shouldUseEphemeralSession ? undefined : storePath,
+        isNewSession,
+        assertCommitAllowed: assertPreparationActive,
+        // Only an authenticated Gateway profile establishes a person-linked pin;
+        // channel senders read as observations and resolve to undefined here.
+        requesterProfileId: readSessionInputProfileId(ctx),
+        ...transferredCronAuthContext(
+          job,
+          opts?.operatorAuthority,
+          preparedSessionState.sessionEntry,
+          authSessionKey,
+          selectedProfileId,
+        ),
+      });
+    // A missing `model@profile` profile refuses once. A missing profile that an older release
+    // recorded is dropped for this run, which then selects its account like a chat turn.
+    const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
+      if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+        logWarn(
+          `[cron:${job?.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+        );
+        return selectAuth(params.configuredProfileId);
+      }
+      throw isMissingCronPinnedProfile(error, jobPin)
+        ? refuseMissingCronPinnedAccount(error)
+        : error;
     });
     return {
       authProfileId: selection?.profileId,
@@ -585,6 +632,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     context,
     resolvedThinkLevel,
     thinkLevelOverride,
+    preparedModelProfile,
     thinkingCatalog,
     skillsSnapshot,
     promptBodies,

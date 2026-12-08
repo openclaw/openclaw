@@ -301,9 +301,8 @@ retain statement identity, method, SQL source, and integrity/coverage facts, not
 database objects, catalog snapshots, or queried row values.
 
 - **Platforms:** a Linux systemd user service, a Linux container without a user
-  bus, a macOS LaunchAgent and a Windows Scheduled Task. (#203497 merged with
-  macOS-only package proof; #203735 and #203769 fixed Linux container failures
-  afterwards.)
+  bus, a macOS LaunchAgent and a Windows Scheduled Task. A macOS-only package
+  check previously missed Linux container failures.
 - **Route:** each run records the update run's `trigger` (`control-ui` or `api`),
   the Gateway log line for `update.run`, and the environment of the Gateway and the
   CLI. A run with `OPENCLAW_UPDATE_PACKAGE_SPEC`, `--tag` or `--no-restart` does
@@ -868,15 +867,6 @@ update failures retain the final consistency reason code and attempt count in
 must contain this diagnostic change. Snapshot checks and retry limits are unchanged;
 the reason identifies the failed check, not the writer or underlying cause.
 
-Candidate Doctor preserves same-conversation automation continuations when adopting
-a stored inference account. It carries forward the original authenticated source
-only when its old executable revision still matches, then binds that source and
-existing standing-grant references to the restricted definition. It also records
-a determinable host-managed account and its explicitly selected Codex runtime;
-native-owned and model-locked sessions remain unchanged. Stale captures
-stay stale; runtime authorization, conversation identity and revocation checks
-remain required. The candidate must contain this repair.
-
 An external supervisor's accepted native update (`update migrate`, then
 `update finish`) is recorded in update history as a succeeded run that started
 at migration. A later recorded update therefore lets `openclaw update cleanup`
@@ -939,6 +929,14 @@ that belongs to another update. Update history records rollback, success with
 recovery, or an actionable failure. Lost ownership, named data risk, and
 unverifiable runtime identity still keep the Gateway stopped. The helper that starts the update must contain this
 change; staging a newer candidate cannot repair an older helper.
+
+If an explicit update timeout stops the migrated finalizer, the managed helper
+uses the same interrupted recovery path as it does when the waiting updater or
+worker exits unexpectedly. It waits within the recovery budget for the worker
+to release its lease, then restores and verifies the appropriate installation.
+When authenticated health is required, HTTP readiness alone cannot establish
+recovery: the health RPC must verify the expected version and recorded build.
+A named risk to data still prevents automatic recovery.
 
 During overlapping Gateway restarts, config recovery reads health facts through
 the same isolated read-only transaction used for startup plugin metadata while
@@ -1062,6 +1060,15 @@ waits up to 5 seconds for an outside reader or probe to close before it gives
 up; a tool that keeps the database open for the whole update still stops the
 migration, and the error names the database it could not take over. Close that
 tool, then run `openclaw update repair`.
+
+Some shipped updaters keep their shared state database open while waiting for
+Doctor. After the captured inventory matches, SQLite can admit a writer beside
+that WAL reader. Doctor then uses its normal maintenance transactions and fresh
+migration backups for shared state, while captured companion databases retain
+their own exclusion and write-generation checks. This applies to both older
+physical fingerprints and committed fingerprints returned by a newer backup
+worker. It does not authorize the updater to restore its snapshot over writes
+it could not attribute.
 
 The post-plugin Doctor runs for plugin changes, deferred model retirement, and
 pending deferred plugin migrations. Before each Doctor, the updater observes its
@@ -1480,9 +1487,13 @@ SQLite upgrades default to a whole-database `quick_check`, a full
 existing foreign-key checks. This avoids checking every unrelated index against
 its table during a routine upgrade. An agent database version step checks only the
 schema catalog and the tables it declares, so upgrade downtime does not grow with
-unrelated agent history; the next Gateway start checks the whole database in the
-background. Other structural corruption and corruption in the migration's affected
-tables still refuse the migration; quarantine and rollback behavior are unchanged.
+unrelated agent history. A committed version step keeps an earlier full
+verification of the same file, for example from a clean-close seal, so restarts
+after the update do not rescan it; see
+[version migrations keep full verification](/reference/database-schemas/integrity-and-recovery#version-migrations-keep-full-verification).
+Otherwise the next Gateway start checks the whole database in the background. Other structural
+corruption and corruption in the migration's affected tables still refuse the
+migration; quarantine and rollback behavior are unchanged.
 Historical upgrades use the same default even when recovery requires a full-file
 backup. Automatic original-state captures and disposable update rehearsals also
 honor the requested check, including same-version Doctor repairs. Automatic rollback
@@ -1497,9 +1508,12 @@ openclaw doctor --fix --full-integrity-check
 
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `openclaw update --full-integrity-check` before creating an update run. They do
-not support this selection. Run the Doctor command above separately when you
-need full migration checks, then update without the flag. Doctor does not turn
-an already-current database into a separate verification job.
+not support this selection. On the first forward switch to dev, retry without
+this flag, keeping `--reapply-local-overrides` if you requested it. After the dev
+Gateway starts, run the Doctor command above for any remaining migrations. It
+does not recheck completed migrations or scan an already-current database.
+On other prepared updates, run Doctor separately when you need full checks for
+Doctor migrations, then update without the flag.
 
 The default can miss an index/table mismatch in an untouched table. Use the full
 check when you need that coverage; it can take considerably longer on large

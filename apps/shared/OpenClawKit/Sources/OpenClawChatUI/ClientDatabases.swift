@@ -84,6 +84,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 DELETE FROM cached_session_rosters;
                 DELETE FROM cached_transcripts;
                 DELETE FROM cached_agent_identities;
+                DELETE FROM cached_settings_accounts;
                 """)
                 return .commit
             }
@@ -104,6 +105,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         SELECT EXISTS (SELECT 1 FROM cached_sessions)
             OR EXISTS (SELECT 1 FROM cached_agent_sessions)
             OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM cached_settings_accounts)
         """) ?? false
         let filename = Self.gatewayCacheFilename
         let bytes = try [filename, filename + "-wal", filename + "-shm"].reduce(into: Int64(0)) { total, name in
@@ -258,6 +260,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.execute(
                 sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
                 arguments: [gatewayID])
+            try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
@@ -502,6 +505,7 @@ extension OpenClawClientDatabases {
         self.registerWatchMessageJournalMigration(&migrator)
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
+        self.registerOutboxReplyMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }
@@ -545,6 +549,15 @@ extension OpenClawClientDatabases {
             CREATE TABLE IF NOT EXISTS cache_metadata(
                 id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
                 format_version INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cached_settings_accounts(
+                gateway_id TEXT PRIMARY KEY NOT NULL,
+                credential_binding TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT,
+                avatar_revision INTEGER,
+                avatar BLOB
             );
             CREATE TABLE IF NOT EXISTS cached_sessions(
                 gateway_id TEXT NOT NULL,

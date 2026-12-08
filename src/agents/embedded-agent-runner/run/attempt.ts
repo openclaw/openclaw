@@ -6,6 +6,11 @@ import {
 } from "../../../context-engine/host-compat.js";
 import { resolveContextEngineOwnerPluginId } from "../../../context-engine/registry.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
+import {
+  readRuntimePromptMediaFacts,
+  readPersistedMediaFacts,
+} from "../../../media/media-facts.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { runWithAsyncWorkResources } from "../../../shared/async-work-resources.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
@@ -67,7 +72,12 @@ import { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import { resolveFinalMessageRawText } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { prepareMemoryFlushPrefix } from "./memory-flush-prefix.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
+import {
+  createSuppliedConversationFileReader,
+  type ReadSuppliedFiles,
+} from "./supplied-conversation-files.js";
 import type {
   EmbeddedAttemptExecutionState,
   EmbeddedRunAttemptParams,
@@ -161,8 +171,9 @@ async function runEmbeddedAttemptOwned(
   let toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor | undefined;
   let unsubscribeYieldTurnEnd: (() => void) | undefined;
   const sessionResources = createEmbeddedAttemptSessionResources(runAbortController.signal);
-  const cleanupStep = (step: string, cleanup: () => Promise<void>) =>
-    runOwnedAgentCleanup({
+  const cleanupStep = (step: string, cleanup: () => Promise<void>) => {
+    markReplyRunStep(params.replyOperation, step);
+    return runOwnedAgentCleanup({
       runId: params.runId,
       sessionId: params.sessionId,
       oneShotCliRun: params.oneShotCliRun,
@@ -170,6 +181,7 @@ async function runEmbeddedAttemptOwned(
       cleanup,
       log,
     });
+  };
   const cleanupEmbeddedPrepResourcesAfterEarlyExit = async () => {
     if (toolSearchCatalogApplied) {
       clearToolSearchCatalog({ catalogRef: toolSearchCatalogRef });
@@ -274,10 +286,23 @@ async function runEmbeddedAttemptOwned(
       }
       return toolSearchCatalogExecutor(toolParams);
     };
+    const flush =
+      params.trigger === "memory" && !isRawModelRun
+        ? prepareMemoryFlushPrefix(params, sessionAgentId)
+        : undefined;
+    let readSuppliedFiles: ReadSuppliedFiles | undefined;
     const preparedToolBase = await prepare("attempt.tool-base", () =>
       prepareEmbeddedAttemptToolBase({
         agentDir,
-        attempt: params,
+        attempt: {
+          ...params,
+          ...flush,
+          toolBindings: {
+            ...params.toolBindings,
+            knowledge_read_supplied_files: (...args: Parameters<ReadSuppliedFiles>) =>
+              readSuppliedFiles?.(...args),
+          },
+        },
         setup,
         markCoreToolStage: (name) => corePluginToolStages.mark(name),
         onYield: (message, acknowledgment, messageWaitRegistered, options) => {
@@ -311,10 +336,20 @@ async function runEmbeddedAttemptOwned(
     const {
       codeModeControlsEnabledForRun,
       toolSearchControlsEnabledForRun,
+      toolSearchConfig,
       toolSearchRuntimeConfig,
       toolsEnabled,
       toolsRaw,
     } = preparedToolBase;
+    // A direct-only (or Code Mode) pin must list every surviving flush tool. Check
+    // the built tools: a write-only policy need not have a pinned read declaration.
+    if (
+      flush &&
+      (toolSearchControlsEnabledForRun ||
+        toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
+    ) {
+      params = { ...params, ...flush };
+    }
     releasePreparedTools = preparedToolBase.releaseTools;
     prepStages.mark("core-plugin-tools");
     emitCorePluginToolStageSummary("core-plugin-tools", corePluginToolStages.snapshot());
@@ -382,10 +417,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
+      supportsTurnInstructionReferences: boolean | undefined,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
+          supportsTurnInstructionReferences,
           activeContextEngine,
           attempt: params,
           setup,
@@ -401,6 +438,7 @@ async function runEmbeddedAttemptOwned(
           toolSearchDirectoryEnabled:
             toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
+          toolSearchConfig,
           toolSearchRuntimeConfig,
         }),
       );
@@ -510,6 +548,46 @@ async function runEmbeddedAttemptOwned(
           ...(params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : []),
         ],
       });
+      if (
+        toolSearchRunPlan.capabilityToolNames.has("knowledge_grep") &&
+        params.trigger === "user" &&
+        (!params.inputProvenance || params.inputProvenance.kind === "external_user")
+      ) {
+        readSuppliedFiles = createSuppliedConversationFileReader({
+          workspace: setup.effectiveWorkspace,
+          workspaceInstructions:
+            params.memoryAudience?.kind === "owner-private" ? preparedBootstrap.contextFiles : [],
+          currentInput: () => {
+            const latest = sessionResources.resources.getUserTranscriptContexts?.()?.at(-1);
+            const recorder = latest ? latest.recorder : params.userTurnTranscriptRecorder;
+            const message = recorder?.message;
+            const initial = !latest || (recorder && recorder === params.userTurnTranscriptRecorder);
+            if (message?.provenance && message.provenance.kind !== "external_user") {
+              return undefined;
+            }
+            return {
+              userContent: message?.content,
+              media:
+                (latest && readRuntimePromptMediaFacts(latest.runtimeMessage)) ??
+                (initial ? params.media : undefined) ??
+                (message && readPersistedMediaFacts(message)),
+            };
+          },
+          session: preparedSessionRuntime.agentSession.activeSession,
+          catalog: toolSearchCatalogRef,
+          getExecutor: () =>
+            promptToolPolicy.current.callableToolNames.includes("read")
+              ? toolSearchCatalogExecutor
+              : undefined,
+          context: {
+            runtime: "openclaw",
+            agentId: sessionAgentId,
+            runId: params.runId,
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+          },
+        });
+      }
       const executionResult = await runEmbeddedAttemptExecutionPhase({
         attempt: params,
         ...(activeContextEngine ? { activeContextEngine } : {}),

@@ -78,6 +78,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.orderKey === right.orderKey &&
+    left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
   );
 }
@@ -190,10 +191,11 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
 
   if (entry.intent !== undefined) {
     const intent = entry.intent;
+    const expected = isRecord(intent) ? intent.expectedCompletedGoal : undefined;
     // Never restore a structured admission as ordinary text after losing its intent.
     if (
       !isRecord(intent) ||
-      Object.keys(intent).length !== 3 ||
+      Object.keys(intent).length !== (expected === undefined ? 3 : 4) ||
       intent.kind !== "session-goal-start" ||
       intent.version !== 1 ||
       typeof intent.issuedAtMs !== "number" ||
@@ -203,6 +205,19 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
       return null;
     }
     item.intent = { kind: intent.kind, version: intent.version, issuedAtMs: intent.issuedAtMs };
+    if (expected !== undefined) {
+      if (
+        !isRecord(expected) ||
+        Object.keys(expected).length !== 2 ||
+        typeof expected.id !== "string" ||
+        expected.id.length === 0 ||
+        typeof expected.updatedAt !== "number" ||
+        !Number.isFinite(expected.updatedAt)
+      ) {
+        return null;
+      }
+      item.intent.expectedCompletedGoal = { id: expected.id, updatedAt: expected.updatedAt };
+    }
     if (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string") {
       item.expectedLeafEntryId = entry.expectedLeafEntryId;
     }
@@ -237,6 +252,9 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const replyToId = normalizeOptionalString(entry.replyToId);
   if (replyToId) {
     item.replyToId = replyToId;
+  }
+  if (entry.widgetPrompt === true) {
+    item.widgetPrompt = true;
   }
   if (
     entry.sendState === "executing-command" ||

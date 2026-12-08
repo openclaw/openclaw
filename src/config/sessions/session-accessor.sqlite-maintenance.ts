@@ -3,6 +3,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { captureSessionMaintenanceMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { captureRuntimeWorkerGenerationContext } from "../../infra/runtime-worker-generation.js";
 import { getChildLogger } from "../../logging/logger.js";
+import { emitMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
 import {
   resolveOpenClawAgentSqlitePath,
   type OpenClawAgentDatabase,
@@ -10,6 +11,7 @@ import {
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import type { captureOpenClawDatabaseMaintenanceResource } from "../../state/openclaw-state-db-async-lifecycle.js";
+import { resolveStateDir } from "../state-dir.js";
 import { withSqliteTranscriptArchiveSession } from "./session-accessor.sqlite-archive-session.js";
 import { publishSessionStateArchives } from "./session-accessor.sqlite-archive-store.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
@@ -324,7 +326,7 @@ function captureMaintenanceMcpRetirement(entries: SessionEntryMaintenancePlan["e
 
 /** Finalizes maintenance after its caller releases the per-store writer lane. */
 export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
-  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
+  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path" | "ownerStorePath">,
   plans: readonly SessionEntryMaintenancePlan[],
   options: {
     deletedEntriesBeforeMaintenance?: number;
@@ -336,6 +338,13 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
     ) => Promise<SessionLifecycleArchivedTranscript[]>;
   } = {},
 ): Promise<SessionEntryMaintenanceResult> {
+  if (plans.some((plan) => plan.archivedEntries.some((entry) => entry.hasWorktree))) {
+    await emitMaintenanceWorktreeArchive(resolveStateDir(scope.env), {
+      agentId: scope.agentId,
+      selector: scope.ownerStorePath,
+      databasePath: resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope)),
+    });
+  }
   const isCurrent = options.isCurrent ?? (() => true);
   const committedCounts = {
     archived: plans.reduce((count, plan) => count + plan.archived, 0),

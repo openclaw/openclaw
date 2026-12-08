@@ -14,6 +14,7 @@ import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/int
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
 import type { ScheduledExecutionContext } from "../cron/scheduled-occurrence.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -29,6 +30,7 @@ import { prepareParticipationTestRun } from "./participation-ceiling.test-suppor
 import { settleRequesterRun } from "./requester-run-settlement.js";
 import * as persistence from "./subagents/registry/subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagents/registry/subagent-registry-persistence.js";
+import { readLiveSessionSubagentYieldWait } from "./subagents/registry/subagent-registry-read.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByRunId,
@@ -518,6 +520,103 @@ describe("requester yield ownership", () => {
     },
   );
 
+  it.each(["interactive", "cron run session", "in-session automation"] as const)(
+    "keeps a %s turn going when it yields with nothing pending",
+    async (placement) => {
+      const runSessionKey =
+        placement === "cron run session"
+          ? CRON_RUN_KEY
+          : placement === "in-session automation"
+            ? "agent:main:main"
+            : "agent:main:main";
+      const admission = prepareSystemAgentRunAdmission({}, "run-requester", "main", "cron-yield");
+      onTestFinished(() => admission.close());
+      await admission.admit("embedded");
+      if (placement === "in-session automation") {
+        const context = {
+          placement: "in-session",
+          principal: { kind: "operator" },
+          authority: { basis: "operator-source", owner: true },
+          resources: { boardSessionKey: runSessionKey },
+          toolPolicy: {},
+        } as unknown as ScheduledExecutionContext;
+        onTestFinished(bindScheduledExecutionContext(admission.operationalRunInstance, context));
+      }
+      const onYield = vi.fn();
+      const tools = createTestOpenClawTools({
+        sessionKey:
+          placement === "interactive"
+            ? "agent:main:main"
+            : "agent:main:telegram:default:direct:1234",
+        runSessionKey: placement === "interactive" ? undefined : runSessionKey,
+        sessionId: "cron-requester-session",
+        runId: "run-requester",
+        ...(placement !== "interactive"
+          ? { operationalRunInstance: admission.operationalRunInstance }
+          : {}),
+        onYield,
+      });
+
+      await expectYield(requireTool(tools, "sessions_yield"), "nothing_pending");
+      expect(onYield).not.toHaveBeenCalled();
+    },
+  );
+
+  it("ends an in-session automation turn when a wake-armed command is pending", async () => {
+    const runSessionKey = "agent:main:main";
+    const admission = prepareSystemAgentRunAdmission({}, "run-requester", "main", "cron-yield");
+    onTestFinished(() => admission.close());
+    await admission.admit("embedded");
+    const context = {
+      placement: "in-session",
+      principal: { kind: "operator" },
+      authority: { basis: "operator-source", owner: true },
+      resources: { boardSessionKey: runSessionKey },
+      toolPolicy: {},
+    } as unknown as ScheduledExecutionContext;
+    onTestFinished(bindScheduledExecutionContext(admission.operationalRunInstance, context));
+    Object.assign(backgroundProcess(runSessionKey), {
+      agentId: "main",
+      notifyOnExit: true,
+      notifyOnExitEmptySuccess: true,
+      notifySessionTarget: {} as NonNullable<ProcessSession["notifySessionTarget"]>,
+      exitWakeAfterYield: true as const,
+      processActivity: {
+        deadlineAtMs: Date.now() + 60_000,
+        resultSettled: false,
+        lastOutputAtMs: Date.now(),
+      },
+    });
+    const onYield = vi.fn();
+    const tools = createTestOpenClawTools({
+      sessionKey: "agent:main:telegram:default:direct:1234",
+      runSessionKey,
+      sessionId: "cron-requester-session",
+      runId: "run-requester",
+      operationalRunInstance: admission.operationalRunInstance,
+      onYield,
+    });
+
+    await expectYield(requireTool(tools, "sessions_yield"), "yielded");
+    expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined, {
+      execWakeArmed: true,
+    });
+  });
+
+  it("ends an in-session automation turn when a runtime completion claim is active", async () => {
+    const runSessionKey = "agent:main:main";
+    const onYield = vi.fn();
+    const tool = createYieldToolForTurn({
+      requesterSessionKey: runSessionKey,
+      scheduledToolTargets: { placement: "in-session" },
+      claimYieldCompletion: () => true,
+      onYield,
+    });
+
+    await expectYield(tool, "yielded");
+    expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
+  });
+
   it.each([
     ["agent:main:subagent:watcher", undefined, undefined],
     ["agent:main:main", "agent:main:subagent:watcher", "worker-process-scope"],
@@ -530,6 +629,7 @@ describe("requester yield ownership", () => {
         childSessionKey: sessionKey,
       });
       const process = backgroundProcess(sessionKey, scopeKey);
+      process.agentId = "main";
       const onYield = vi.fn();
       const tools = createTestOpenClawTools({
         sessionKey: controllerKey,
@@ -704,7 +804,18 @@ describe("requester yield ownership", () => {
 
   it("resumes a later turn truthfully after an earlier turn spawned and yielded", async () => {
     const requesterSessionKey = "agent:main:dashboard:coordination";
+    const { storePath } = sessionConfig();
+    const turn2Entry = {
+      sessionId: "requester-session",
+      lifecycleRevision: "requester-revision",
+      lifecycleRunId: "run-turn-2",
+      updatedAt: 4_000,
+      startedAt: 4_000,
+    };
     const child = await seedRequiredChild(requesterSessionKey, {
+      requesterStorePath: storePath,
+      completionRequesterSessionId: turn2Entry.sessionId,
+      completionRequesterLifecycleRevision: turn2Entry.lifecycleRevision,
       childSessionKey: "agent:main:dashboard:work",
       label: "Work session",
       requesterTurnRunId: "run-turn-1",
@@ -770,6 +881,30 @@ describe("requester yield ownership", () => {
     expect(waiting.details).toMatchObject({ status: "yielded", acknowledgment });
     expect(turn2Yield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", acknowledgment, undefined);
     expect(getSubagentRunByRunId(child.runId)).toEqual(settled);
+    const projectWaitAfterEnd = (yielded: boolean) =>
+      readLiveSessionSubagentYieldWait({
+        sessionKey: requesterSessionKey,
+        agentId: "main",
+        storePath,
+        entry: {
+          ...turn2Entry,
+          ...derivePersistedSessionLifecyclePatch({
+            entry: turn2Entry,
+            currentLifecycleGeneration: "current",
+            event: {
+              runId: turn2Entry.lifecycleRunId,
+              ts: 5_000,
+              data: {
+                phase: "end",
+                stopReason: "end_turn",
+                ...(yielded ? { yielded: true, livenessState: "paused" } : {}),
+              },
+            },
+          }),
+        },
+      });
+    expect(projectWaitAfterEnd(false)).toBeUndefined();
+    expect(projectWaitAfterEnd(true)).toBe("children");
     turn2Yield.mockClear();
 
     // The completion owner stays dispatching until its requester continuation returns.

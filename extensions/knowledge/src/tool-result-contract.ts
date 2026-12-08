@@ -1,10 +1,10 @@
 import { Type, type Static } from "typebox";
 import { ConnectionsInput, DirectedRow } from "./connections-contract.js";
 import { RecordInput, RecordOutput } from "./inspection-contract.js";
-import { Definition, Field, text } from "./model.js";
+import { Definition, Evidence, Field, text } from "./model.js";
 import { Receipt } from "./mutation-contract.js";
 import { PageBudget } from "./page-budget.js";
-import { RememberResult } from "./remember-contract.js";
+import { RememberOutput, RememberResult } from "./remember-contract.js";
 import { StoreState } from "./stores-contract.js";
 import { PageRow, Ref, Row } from "./tool-rows.js";
 
@@ -31,6 +31,7 @@ const Issue = Type.Object({ path: text(500), code: text(80), message: text(1000)
 const recordFields = RecordOutput.properties;
 export const LeanEvidence = Type.Object(
   {
+    ...Type.Pick(Evidence, ["source", "size", "mediaType"]).properties,
     path: text(500),
     sha256: text(64),
     filename: Type.Optional(text(500)),
@@ -173,6 +174,21 @@ export type LeanHit = Static<typeof LeanHit>;
 export const LeanSearchOutput = Type.Object(
   {
     queryMode: Type.Optional(Type.Literal("any")),
+    fileMatches: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            path: Type.String(),
+            attachment: Type.Optional(Type.Integer({ minimum: 1 })),
+            line: Type.Integer({ minimum: 1 }),
+            text: text(300),
+          },
+          { additionalProperties: false },
+        ),
+        { maxItems: 3 },
+      ),
+    ),
+    fileSearchIncomplete: Type.Optional(Type.Literal(true)),
     hits: Type.Array(LeanHit, { maxItems: 50 }),
     resultCount: Type.Integer(),
     total: Type.Union([Type.Integer(), Type.Null()]),
@@ -343,9 +359,7 @@ export const LeanReceipt = Type.Object(
     id: text(96),
     revision: Type.Integer(),
     hash: text(64),
-    state: Type.Optional(
-      Type.Union([Type.Literal("accepted"), Type.Literal("conflict"), Type.Literal("rejected")]),
-    ),
+    state: Type.Optional(Receipt.properties.state),
     message: Type.Optional(text(1000)),
     items: Type.Optional(
       Type.Array(
@@ -379,15 +393,18 @@ export const LeanReceipt = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Agent write receipt: id, new revision and full hash, ontologyFingerprint for the next write, state and message only when not published, other changed items, impact and page budget when present. knowledge_mutation returns the complete receipt.",
+      "Agent write receipt with the record ID, revision, hash and ontology fingerprint. Receipt-only, no-change and unsettled outcomes include state and guidance. A published no-change receipt has empty id and hash and revision zero. knowledge_mutation returns the complete receipt.",
   },
 );
 export type LeanReceipt = Static<typeof LeanReceipt>;
 
 export const LeanRememberOutput = Type.Object(
   {
+    error: Type.Optional(text(2000)),
     items: Type.Array(RememberResult, { maxItems: 20 }),
     receipt: Type.Union([LeanReceipt, Type.Null()]),
+    requestId: Type.Optional(Receipt.properties.requestId),
+    message: Type.Optional(RememberOutput.properties.message),
   },
   { additionalProperties: false },
 );

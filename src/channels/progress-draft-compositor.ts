@@ -111,6 +111,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     next?.removed !== lastRenderedDiffStat?.removed;
   const reasoningProgress = createReasoningProgressAccumulator();
   let lastReasoningLine: string | undefined;
+  let lastReasoningSnapshot: { text: string; normalized: string } | undefined;
+  let reasoningBeforeWork: typeof lastReasoningSnapshot;
   // Id-less commentary streams as cumulative snapshots ("Checking" → "Checking
   // the workspace"). Remember the open line so successive snapshots replace in
   // place instead of appending one line per growing prefix.
@@ -221,6 +223,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     lastRenderedDiffStat = null;
     reasoningProgress.reset();
     lastReasoningLine = undefined;
+    lastReasoningSnapshot = undefined;
+    reasoningBeforeWork = undefined;
     lastIdLessCommentaryId = undefined;
     lastIdLessCommentaryBare = "";
     preambleText = "";
@@ -426,6 +430,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     // Hidden work still delimits reasoning bursts so unrelated thoughts do not
     // concatenate; a row that is the reasoning's own projection does not.
     if (!options?.reasoningLine && (quietProgress || (shouldStoreLine && lineChanged))) {
+      reasoningBeforeWork = lastReasoningSnapshot;
       reasoningProgress.reset();
       lastReasoningLine = undefined;
     }
@@ -632,7 +637,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       // interleaved 💬 line; letting the headline also consume it would
       // replace those documented lines with a duplicate status paragraph.
       // Deliberate: the headline itself is default-on presentation of the
-      // typed preamble (owner decision, #105872); `commentary` only picks the
+      // typed preamble; `commentary` only picks the
       // interleaved-lane presentation, it is not a preamble kill switch.
       if (commentaryProgressEnabled) {
         return false;
@@ -694,7 +699,18 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       if (!canUpdateProgress() || !text || !thinkingProgressEnabled) {
         return false;
       }
-      const normalized = reasoningProgress.merge(text, options);
+      let normalized = reasoningProgress.merge(text, options);
+      lastReasoningSnapshot = options?.snapshot ? { text, normalized } : undefined;
+      // Codex joins reasoning items with a blank line. Match the full prior item,
+      // not a shared opening phrase, and slice only text the normalizer admitted.
+      if (
+        options?.snapshot &&
+        reasoningBeforeWork &&
+        (text === reasoningBeforeWork.text || text.startsWith(`${reasoningBeforeWork.text}\n\n`)) &&
+        normalized.startsWith(reasoningBeforeWork.normalized)
+      ) {
+        normalized = normalized.slice(reasoningBeforeWork.normalized.length).trimStart();
+      }
       if (!normalized) {
         return false;
       }

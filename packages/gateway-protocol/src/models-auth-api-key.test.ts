@@ -42,4 +42,18 @@ describe("public models.authSetApiKey contract", () => {
     expect(validateModelsAuthSetApiKeyResult({ provider: "fixture" })).toBe(false);
     expect(validateModelsAuthSetApiKeyResult({ ...result, warning: false })).toBe(false);
   });
+
+  it("carries billing-route notices apart from the apply warning", () => {
+    const result = {
+      provider: "fixture",
+      profileId: "fixture:manual",
+      billingRouteWarnings: ["Billing route changed for fixture/model."],
+    };
+    expectTypeOf(result).toExtend<ModelsAuthSetApiKeyResult>();
+    expect(validateModelsAuthSetApiKeyResult(result)).toBe(true);
+    expect(validateModelsAuthSetApiKeyResult({ ...result, billingRouteWarnings: "text" })).toBe(
+      false,
+    );
+    expect(validateModelsAuthSetApiKeyResult({ ...result, billingRouteWarnings: [1] })).toBe(false);
+  });
 });

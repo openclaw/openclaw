@@ -5,6 +5,7 @@ import type {
   SpeechProviderConfig,
   SpeechProviderPlugin,
   SpeechSynthesisRequest,
+  SpeechVoiceOption,
 } from "openclaw/plugin-sdk/speech";
 import {
   createSpeechDirectiveParser,
@@ -17,6 +18,7 @@ import {
 } from "openclaw/plugin-sdk/speech-provider";
 import {
   asBoolean,
+  asFiniteNumber,
   asFiniteNumberInRange,
   asOptionalRecord,
   asSafeIntegerInRange,
@@ -42,7 +44,6 @@ const ELEVENLABS_TTS_MODELS = [
   "eleven_flash_v2_5",
   "eleven_flash_v2",
   "eleven_turbo_v2_5",
-  "eleven_monolingual_v1",
 ] as const;
 
 type ElevenLabsTtsRequestParams = {
@@ -140,6 +141,8 @@ async function elevenLabsTTS(params: ElevenLabsTtsRequestParams): Promise<Buffer
 
 function normalizeElevenLabsTtsModelId(value: string | undefined): string | undefined {
   switch (value) {
+    case "eleven_monolingual_v1":
+      return DEFAULT_ELEVENLABS_MODEL_ID;
     case "eleven_turbo_v2_5":
       return "eleven_flash_v2_5";
     case "eleven_turbo_v2":
@@ -180,15 +183,20 @@ function definedSettings<T extends Record<string, unknown>>(settings: T): Partia
   return settings;
 }
 
+function clampElevenLabsSpeed(speed: number): number {
+  return Math.min(1.2, Math.max(0.7, speed));
+}
+
 function normalizeVoiceSettings(
   raw: Record<string, unknown> | undefined,
 ): Partial<typeof DEFAULT_ELEVENLABS_VOICE_SETTINGS> {
+  const speed = asFiniteNumber(raw?.speed);
   return definedSettings({
     stability: asFiniteNumberInRange(raw?.stability, { min: 0, max: 1 }),
     similarityBoost: asFiniteNumberInRange(raw?.similarityBoost, { min: 0, max: 1 }),
     style: asFiniteNumberInRange(raw?.style, { min: 0, max: 1 }),
     useSpeakerBoost: asBoolean(raw?.useSpeakerBoost),
-    speed: asFiniteNumberInRange(raw?.speed, { min: 0.5, max: 2 }),
+    speed: speed === undefined ? undefined : clampElevenLabsSpeed(speed),
   });
 }
 
@@ -305,18 +313,15 @@ export function buildElevenLabsSpeechProvider({
               if (value == null) {
                 return { handled: true, warnings: [`invalid ${setting} value`] };
               }
-              requireInRange(
-                value,
-                setting === "speed" ? 0.5 : 0,
-                setting === "speed" ? 2 : 1,
-                setting,
-              );
+              if (setting !== "speed") {
+                requireInRange(value, 0, 1, setting);
+              }
               return {
                 handled: true,
                 overrides: {
                   voiceSettings: {
                     ...asOptionalRecord(ctx.currentOverrides?.voiceSettings),
-                    [setting]: value,
+                    [setting]: setting === "speed" ? clampElevenLabsSpeed(value) : value,
                   },
                 },
               };
@@ -432,39 +437,58 @@ export function buildElevenLabsSpeechProvider({
         await import("openclaw/plugin-sdk/provider-http");
       const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
         await import("openclaw/plugin-sdk/ssrf-runtime");
-      const { response, release } = await fetchWithSsrFGuard({
-        url: `${normalizedBaseUrl}/v1/voices`,
-        init: {
-          headers: {
-            "xi-api-key": apiKey,
+      const voices: SpeechVoiceOption[] = [];
+      const url = new URL(`${normalizedBaseUrl}/v2/voices`);
+      url.searchParams.set("page_size", "100");
+      url.searchParams.set("include_total_count", "false");
+      while (true) {
+        const { response, release } = await fetchWithSsrFGuard({
+          url: url.toString(),
+          init: {
+            headers: {
+              "xi-api-key": apiKey,
+            },
           },
-        },
-        timeoutMs: req.timeoutMs,
-        policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(normalizedBaseUrl),
-        auditContext: "elevenlabs.voices",
-      });
-      try {
-        await assertOkOrThrowProviderError(response, "ElevenLabs voices API error");
-        const json = await readProviderJsonResponse<{
-          voices?: Array<{
-            voice_id?: string;
-            name?: string;
-            category?: string;
-            description?: string;
-          }>;
-        }>(response, "elevenlabs.voices");
-        return Array.isArray(json.voices)
-          ? json.voices
-              .map((voice) => ({
-                id: voice.voice_id?.trim() ?? "",
-                name: trimToUndefined(voice.name),
-                category: trimToUndefined(voice.category),
-                description: trimToUndefined(voice.description),
-              }))
-              .filter((voice) => voice.id.length > 0)
-          : [];
-      } finally {
-        await release();
+          timeoutMs: req.timeoutMs,
+          policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(normalizedBaseUrl),
+          auditContext: "elevenlabs.voices",
+        });
+        try {
+          await assertOkOrThrowProviderError(response, "ElevenLabs voices API error");
+          const json = await readProviderJsonResponse<{
+            voices?: Array<{
+              voice_id?: string;
+              name?: string;
+              category?: string;
+              description?: string;
+            }>;
+            has_more?: boolean;
+            next_page_token?: string | null;
+          }>(response, "elevenlabs.voices");
+          if (Array.isArray(json.voices)) {
+            voices.push(
+              ...json.voices
+                .map((voice) => ({
+                  id: voice.voice_id?.trim() ?? "",
+                  name: trimToUndefined(voice.name),
+                  category: trimToUndefined(voice.category),
+                  description: trimToUndefined(voice.description),
+                }))
+                .filter((voice) => voice.id.length > 0),
+            );
+          }
+          if (!json.has_more) {
+            return voices;
+          }
+          if (!json.next_page_token) {
+            throw new Error(
+              "ElevenLabs returned an incomplete voice list. Try listing voices again.",
+            );
+          }
+          url.searchParams.set("next_page_token", json.next_page_token);
+        } finally {
+          await release();
+        }
       }
     },
     // Retained for synchronous SDK consumers through 2026-12-31.

@@ -16,11 +16,17 @@ export type SessionTranscriptAuthority = SessionTranscriptContextVersion & {
   needsRebuild: number | null;
   /** The projection writer established all rows, including context eligibility. */
   projectionReady?: true;
+  /** Every mutation covered by this receipt extended or kept the searchable projection intact. */
+  forwardSearchAppend?: true;
+  /** The mutation owner deleted or rewrote admitted content, certified without a summary watermark. */
+  destructiveRewrite?: true;
   hasMessages?: boolean;
   /** Absent needs a tail lookup; null is a known empty bounded preview. */
   lastMessagePreview?: string | null;
   lastAssistantMessage?: SessionRowAssistantMessageUpdate;
   terminalModel?: SessionTranscriptTerminalModel | null;
+  /** This committed rewrite changed only raw rows at or after firstChangedSeq. */
+  unchangedPrefix?: { previousGeneration: string; firstChangedSeq: number };
   actorRewrite?: {
     before: SessionTranscriptContextVersion;
     postimage: SessionActorHotState;

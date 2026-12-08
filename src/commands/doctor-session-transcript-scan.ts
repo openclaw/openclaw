@@ -164,17 +164,3 @@ export async function checkDoctorSessionTranscriptsPending(
     );
   });
 }
-
-export function transcriptSnapshotsMatch<
-  Row extends { seq: number; eventJson: string; createdAt?: number },
->(expected: readonly Row[], current: readonly Row[], compareCreatedAt = false): boolean {
-  return (
-    expected.length === current.length &&
-    expected.every(
-      (row, index) =>
-        row.seq === current[index]?.seq &&
-        (!compareCreatedAt || row.createdAt === current[index]?.createdAt) &&
-        row.eventJson === current[index]?.eventJson,
-    )
-  );
-}

@@ -145,6 +145,7 @@ describe("method scope resolution and authorization", () => {
     ["talk.config", { includeSecrets: true }, [READ, SECRETS], READ],
     ["channels.pairing.approve", {}, PAIRING],
     ["channels.pairing.approve", { bootstrapCommandOwner: true }, [PAIRING, ADMIN], PAIRING],
+    ["channels.pairing.approve", { linkProfileId: "person" }, [PAIRING, ADMIN], PAIRING],
     ["agent", { message: "hello" }, WRITE],
     ["agent", { message: "/reset" }, ADMIN, WRITE],
     ["agent", { message: "/new follow up" }, ADMIN],
@@ -162,13 +163,6 @@ describe("method scope resolution and authorization", () => {
     [
       "sessions.create",
       { deviceFolder: { deviceId: "paired-device", path: "~/project" } },
-      WRITE,
-      OWN_WRITE,
-    ],
-    // URL clones reuse or register repositories with the Gateway's GitHub identity.
-    [
-      "sessions.create",
-      { projectGitUrl: "https://github.com/openclaw/openclaworg.git" },
       WRITE,
       OWN_WRITE,
     ],
@@ -363,6 +357,8 @@ describe("session-scoped method admission", () => {
 
   it.each([
     ["chat.send", { ...ownSession, message: "hello" }, WRITE],
+    // The handler opens only registered projects by URL without operator.write.
+    ["sessions.create", { projectGitUrl: "https://github.com/openclaw/openclaworg.git" }, WRITE],
     ["question.resolve", {}, QUESTIONS],
   ] as const)("requires the narrow write grant for %s", (method, params, broad) => {
     admission(method, [OWN_WRITE], params).toEqual({ allowed: true, sessionScope: OWN_WRITE });

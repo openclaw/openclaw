@@ -32,10 +32,12 @@ type EnglishCatalog = TranslationMap & {
       "allowedHosts" | "allowedHostsPlaceholder" | "protectedSecret" | "agentReadable" | "hint",
       string
     >;
-  pluginsPage: TranslationMap & Record<"installed" | "official" | "install", string>;
+  pluginsPage: TranslationMap &
+    Record<"installed" | "official" | "install" | "needsAttention", string>;
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
+  accessPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
   githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
@@ -378,7 +380,6 @@ const startupEnglish = {
     dashboard: "Dashboard",
   },
   common: {
-    reportBug: "Report a bug",
     suggestFeature: "Suggest a feature",
     showDetails: "Show details",
     uploadsDisabled: "File and image uploads are disabled.",
@@ -474,9 +475,7 @@ const startupEnglish = {
     importing: "Importing…",
     unsavedChanges: "You have unsaved changes",
     working: "Working",
-    showQr: "Show QR",
     relink: "Relink",
-    waitForScan: "Wait for scan",
     logout: "Logout",
     skipToMainContent: "Skip to main content",
   },
@@ -576,13 +575,10 @@ const startupEnglish = {
   },
   communityInvite: {
     title: "Pull up a chair.",
-    body: "There’s a place for you in the AI future. Join the Community on Reddit, Discord, and X.",
-    join: "Join",
-    follow: "Follow",
+    body: "There’s a place for you in the AI future. Join the Community on Discord.",
+    joinDiscord: "Join Discord",
     dismissForever: "Dismiss and don't show again",
     dismissFailed: "Invitation dismissed, but your preference couldn't be saved.",
-    joinPlatform: "Join the OpenClaw community on {platform}",
-    followPlatform: "Follow OpenClaw on {platform}",
   },
   updates: {
     campaign: {
@@ -746,6 +742,8 @@ const startupEnglish = {
     provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
+    waitingForBackgroundProcess: "Waiting for a background command",
+    waitingForSubagents: "Waiting for subagents",
     subagentsWorking: "Subagents working",
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
@@ -1015,6 +1013,7 @@ const startupEnglish = {
     portals: "Portals",
     approvals: "Approvals",
     roles: "Roles",
+    access: "Remote access",
     workboard: "Workboard",
     worktrees: "Worktrees",
     projects: "Projects",
@@ -1118,6 +1117,8 @@ const startupEnglish = {
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
     dockRight: "Dock assistant sidebar at right",
+    expand: "Expand assistant sidebar",
+    collapse: "Collapse assistant sidebar",
   },
   custodian: {
     title: {},
@@ -1150,6 +1151,7 @@ const startupEnglish = {
     installed: "Installed",
     official: "Official",
     install: "Install",
+    needsAttention: "Needs attention",
   },
   labsPage: {
     sectionDescription: "Changes save without restarting the Gateway.",
@@ -1216,6 +1218,7 @@ const startupEnglish = {
       loadFailed: "Could not open details. Try again, or open this person’s Activity page.",
       ariaLabel: "Activity for {name}",
       person: "Person",
+      guest: "Guest",
       idleFor: "Idle for",
       localTime: "{time} local time",
       viewingNow: "Viewing now",
@@ -1385,9 +1388,9 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Inbox loader renders before its diagnostics catalog loads.
+  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
-    issues: "Inbox",
+    issues: "Notifications",
   },
   standingGrants: {},
   approvalHistory: {},
@@ -1569,6 +1572,12 @@ const startupEnglish = {
       runningSetup: "Running setup",
       provisioningEnvironment: "Provisioning environment",
       startingFromSnapshot: "Starting from snapshot",
+      allocating: "Allocating cloud device",
+      booting: "Booting cloud device",
+      "preparing-repository": "Preparing repository",
+      enrolling: "Enrolling cloud device",
+      starting: "Starting",
+      saving: "Saving snapshot",
       preparingCloudEnvironment: "Preparing cloud environment",
       savingSnapshot: "Saving snapshot",
       preparingContext: "Preparing reply",
@@ -1722,6 +1731,7 @@ const startupEnglish = {
       panePosition: "Column {column}, row {row} ({pane})",
       dropSplit: "Split",
       dropOpenHere: "Open here",
+      dropReference: "Add to message",
     },
     sidebar: {
       mySessions: "My sessions",
@@ -1945,6 +1955,8 @@ const startupEnglish = {
   },
 
   openclawId: {},
+
+  accessPage: {},
 } satisfies TranslationMap;
 
 export const en: typeof startupEnglish & EnglishCatalog = startupEnglish;

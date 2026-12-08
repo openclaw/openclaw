@@ -4,10 +4,7 @@ import type { AssistantHistoryMessage, Model, ModelRequestHeaders } from "../../
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
-import {
-  getSteeringRuntimeContext,
-  shouldRetainSteeringRuntimeContext,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { getSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type {
   Agent,
   AgentEvent,
@@ -16,6 +13,8 @@ import type {
   AgentTool,
   ThinkingLevel,
 } from "../runtime/index.js";
+import { boundToolOperations } from "../tool-operation-identity.js";
+import { restrictToolOperations } from "../tool-operation-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { persistAgentSessionMessage } from "./agent-session-transcript.js";
 import type {
@@ -26,7 +25,6 @@ import type {
 } from "./agent-session-types.js";
 import { replaceAgentMessageInPlace } from "./agent-session-utils.js";
 import { formatNoApiKeyFoundMessage } from "./auth-guidance.js";
-import type { CompactionRequestBudget } from "./compaction/preparation.types.js";
 import {
   type ExtensionCommandContextActions,
   type ExtensionErrorListener,
@@ -75,8 +73,6 @@ export abstract class AgentSessionBase {
 
   protected compactionAbortController: AbortController | undefined = undefined;
   protected autoCompactionAbortController: AbortController | undefined = undefined;
-  protected overflowRecoveryAttempts = 0;
-  protected contextOverflowRecoveryOwner: "session" | "caller";
   protected resolveCompactionThinkingLevel?: AgentSessionConfig["resolveCompactionThinkingLevel"];
 
   private extensionModifiedToolResultIds = new Set<string>();
@@ -123,7 +119,6 @@ export abstract class AgentSessionBase {
     this.extensionRunnerRef = config.extensionRunnerRef;
     this.allowedToolNames = new Set(config.allowedToolNames);
     this.withExternalSessionWriteSettlement = config.withSessionWriteSettlement;
-    this.contextOverflowRecoveryOwner = config.contextOverflowRecoveryOwner ?? "session";
     this.resolveCompactionThinkingLevel = config.resolveCompactionThinkingLevel;
   }
 
@@ -308,9 +303,9 @@ export abstract class AgentSessionBase {
     if (event.type === "message_end" || this.currentExtensionRunner.hasHandlers(event.type)) {
       return this.runWithSessionWriteSettlement(() =>
         this.handleAgentEventUnlocked(event, prepareToolResult),
-      ).then(() => {
+      ).then(async () => {
         // Supported callbacks can replace the current result.
-        prepareToolResult();
+        await prepareToolResult?.();
       });
     }
     return this.handleAgentEventUnlocked(
@@ -322,7 +317,7 @@ export abstract class AgentSessionBase {
 
   private async handleAgentEventUnlocked(
     event: AgentEvent,
-    prepareToolResult: () => boolean,
+    prepareToolResult: (() => Promise<boolean>) | undefined,
     hasExtensionHandlers?: boolean,
   ): Promise<void> {
     if (event.type === "agent_start") {
@@ -332,7 +327,6 @@ export abstract class AgentSessionBase {
 
     // Retire the exact queued display entry before publishing message_start.
     if (event.type === "message_start" && event.message.role === "user") {
-      this.overflowRecoveryAttempts = 0;
       retireQueuedUserMessage(event.message);
     }
 
@@ -345,8 +339,10 @@ export abstract class AgentSessionBase {
     if (event.type === "turn_end") {
       this.turnIndex++;
     }
-    // Extensions can replace the final result. Apply the size cap before publishing it.
-    messageChanged = prepareToolResult() || messageChanged;
+    // Extensions can replace the final result. Bound it before publishing it.
+    if (prepareToolResult) {
+      messageChanged = (await prepareToolResult()) || messageChanged;
+    }
     const publishAfterPersistence = event.type === "message_end" && event.message.role === "user";
 
     if (event.type === "agent_end") {
@@ -358,8 +354,10 @@ export abstract class AgentSessionBase {
     } else if (!publishAfterPersistence) {
       this.emit(event);
     }
-    // Persist the same prepared bytes after synchronous listener changes.
-    messageChanged = prepareToolResult() || messageChanged;
+    // Persist the same bounded bytes after synchronous listener changes.
+    if (prepareToolResult) {
+      messageChanged = (await prepareToolResult()) || messageChanged;
+    }
 
     if (event.type === "message_end") {
       if (event.message.role === "custom") {
@@ -386,9 +384,7 @@ export abstract class AgentSessionBase {
           this.extensionModifiedToolResultIds.delete(event.message.toolCallId);
         try {
           const retainedSteeringContext =
-            event.message.role === "user" && shouldRetainSteeringRuntimeContext(this)
-              ? getSteeringRuntimeContext(event.message)
-              : undefined;
+            event.message.role === "user" ? getSteeringRuntimeContext(event.message) : undefined;
           if (retainedSteeringContext) {
             // Prefix-bound thinking replays this carrier before its owning user.
             // Persist that append-only prefix before the user can acquire a signed reply.
@@ -427,9 +423,6 @@ export abstract class AgentSessionBase {
     // Async message fragments do not establish a successful provider response.
     if (event.type === "turn_end" && event.message.role === "assistant") {
       const assistantMsg = event.message;
-      if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
-        this.overflowRecoveryAttempts = 0;
-      }
       if (assistantMsg.stopReason !== "error" && this.retryCount > 0) {
         this.emit({ type: "auto_retry_end" });
         this.retryCount = 0;
@@ -445,11 +438,6 @@ export abstract class AgentSessionBase {
 
     const lastAssistant = event.messages.findLast((message) => message.role === "assistant");
     return lastAssistant !== undefined && this.isRetryableError(lastAssistant);
-  }
-
-  /** Find the last assistant message in agent state (including aborted ones) */
-  protected findLastAssistantMessage(): AssistantHistoryMessage | undefined {
-    return this.agent.state.messages.findLast((message) => message.role === "assistant");
   }
 
   private async emitExtensionEvent(event: AgentEvent): Promise<boolean> {
@@ -606,20 +594,32 @@ export abstract class AgentSessionBase {
    * Refreshes extension prompt metadata while preserving the runtime-owned prompt.
    * Changes take effect on the next agent turn.
    */
-  setActiveToolsByName(toolNames: string[], callableToolNames?: readonly string[]): void {
+  setActiveToolsByName(
+    toolNames: string[],
+    callableToolNames?: readonly string[],
+    operationCaps?: ReadonlyMap<string, ReadonlySet<string>>,
+  ): void {
     const tools: AgentTool[] = [];
     const validToolNames: string[] = [];
     const callable = callableToolNames ? new Set(callableToolNames) : undefined;
     for (const name of toolNames) {
       const tool = this.toolRegistry.get(name);
       if (tool) {
-        tools.push(
+        const cap = operationCaps?.get(name);
+        const admitted =
           !callable || callable.has(name)
-            ? tool
-            : gateAgentToolExecution(
-                tool,
-                `${name} is not available in this turn. Do not retry ${name}.`,
-              ),
+            ? cap
+              ? boundToolOperations(tool)
+                ? restrictToolOperations(tool, (id) => cap.has(id))
+                : undefined
+              : tool
+            : undefined;
+        tools.push(
+          admitted ??
+            gateAgentToolExecution(
+              tool,
+              `${name} is not available in this turn. Do not retry ${name}.`,
+            ),
         );
         validToolNames.push(name);
       }
@@ -714,11 +714,6 @@ export abstract class AgentSessionBase {
 
   protected abstract isRetryableError(message: AssistantHistoryMessage): boolean;
   protected abstract prepareRetry(message: AssistantHistoryMessage): Promise<boolean>;
-  protected abstract checkCompaction(
-    assistantMessage: AssistantHistoryMessage,
-    skipAbortedCheck?: boolean,
-    requestBudget?: CompactionRequestBudget,
-  ): Promise<boolean>;
   abstract abortRetry(): void;
   abstract abortCompaction(): void;
 }

@@ -16,8 +16,6 @@ export const rootRuntimeProcessDeclarationEntries = {
 
 export const runtimeProcessDeclarationEntries = {
   ...rootRuntimeProcessDeclarationEntries,
-  // Cold policy readers require this native sibling in every worker preset.
-  "plugin-metadata-readers.runtime": "src/plugins/plugin-metadata-readers.runtime.ts",
   // Codex is package-owned and excluded from the root runtime bundle.
   "extensions/codex/catalog-page-worker-entrypoint":
     "extensions/codex/catalog-page-worker-entrypoint.ts",
@@ -187,6 +185,8 @@ export const vitestWorkerDeclarationEntries = {
     "src/gateway/session-title-retention.test-support.ts",
   "gateway/dashboard-session-title-runtime.test-support":
     "src/gateway/dashboard-session-title-runtime.test-support.ts",
+  "system-agent/setup-inference-detect-entrypoint.test-support":
+    "src/system-agent/setup-inference-detect-entrypoint.test-support.ts",
   "node-host/config-runtime.test-support": "src/node-host/config-runtime.test-support.ts",
   "worker/worker-runtime-background-exec-entrypoints.test-support":
     "src/worker/worker-runtime-background-exec-entrypoints.test-support.ts",

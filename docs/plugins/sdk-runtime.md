@@ -223,11 +223,35 @@ turn's. Plugins cannot supply requester facts.
 
 A session whose model runs on a subscription login that a CLI backend owns (for
 example `claude-cli` with a Claude login or Claude subscription token) forks
-through that CLI, so the fork stays within the plan. The CLI starts a fresh
-session with the conversation as context, so the session's prompt cache is not
-reused, and only the fork's own tools are available to it. A fork that grants
-the plugin's own tools or sets `maxTokens` cannot run on the CLI and uses the
-direct provider route instead. API-key sessions keep the request replay above.
+through that CLI, so the fork stays within the plan. When the fork reads through
+a reply of the session's own CLI session and the backend can branch a session
+(`claude-cli` can), the fork resumes that native session as a branch at that
+reply (`--resume <id> --fork-session --resume-session-at <reply>`) with the
+session's own tool list, so it reads the session's prompt cache like a normal
+turn. While the Gateway retains that reply’s prompt and window selection, a
+local fork on the same model reuses both, including system instructions added
+by prompt hooks. After a Gateway restart or cache eviction, the fork prepares
+its own prompt and window settings. A plugin that selects a different model
+also gets that model’s settings. Forking skips prompt hooks and leaves the
+native source session untouched. As on the built-in
+runtime, every session tool stays listed and only the fork's own tools run; a
+call to any other tool, including the CLI's native tools, returns a normal
+result such as `exec is not available in this background run.` If Claude cannot
+find the native conversation or rejects the saved checkpoint, the fork can retry
+in a fresh CLI session on the same account using its copy of the conversation
+through the requested reply, within the original timeout.
+When a native fork is unavailable at startup, the CLI starts a fresh session
+with the conversation as context. On the Gateway host, a Claude CLI fork through
+a user message includes its saved images when the source session's
+[history account boundary](/gateway/cli-backends#history-account-boundaries) permits replay.
+If the current account cannot read that history, the plugin receives the reason
+in a failed `onSettled` outcome before Claude runs.
+The usual [CLI image limits](/gateway/cli-backends#images) apply.
+That session lists only the fork's own tools and does not reuse the session's
+prompt cache. A fork
+that grants the plugin's own tools or sets `maxTokens` cannot run on the CLI and
+uses the direct provider route instead. API-key sessions keep the request
+replay above.
 
 Sandboxed managed-worktree forks prepare the same private workspace and selected
 working directory as an ordinary turn of the source session. The durable project
@@ -1299,6 +1323,12 @@ attempt-scoped snapshot or cold-start facts. Environment status and session
 placement expose these facts as `startStatus`; the host closes the callback when
 the attempt finishes or loses authority. Report capture progress only when capture
 is claimed. These display facts do not change allocation or enrollment ownership.
+
+Use the optional `startupPhase` field for observed `allocating`, `booting`,
+`preparing-repository`, `enrolling`, `starting`, or `saving` progress. Keep the
+existing `mode`, cold-start `reason`, and `phase` values so clients without detailed
+phase support can still display startup. Emit a phase when its lifecycle owner
+starts that work or observes its provider state, rather than estimating progress.
 
 ## Runtime schema validation
 

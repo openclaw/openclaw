@@ -21,6 +21,7 @@ import {
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createNoisyPngBuffer, createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { completeSessionDelivery } from "../infra/session-delivery-queue-storage.js";
@@ -415,6 +416,36 @@ describe("createManagedOutgoingImageBlocks", () => {
       ...options,
     });
   }
+
+  it("keeps explicit images and drops only their identical automatic inspection copies", async () => {
+    const root = path.join(stateDir, "workspace");
+    const names = ["card.png", "second-explicit.png", "inspection.png", "other.png"] as const;
+    const explicit = names.slice(0, 2).map((name) => path.join(root, name));
+    const inspections = names.slice(2).map((name) => path.join(root, name));
+    for (const name of names) {
+      await writeSource(
+        path.join(root, name),
+        createSolidPngBuffer(2, 2, { r: name === "other.png" ? 1 : 2, g: 3, b: 4 }),
+      );
+    }
+    const reply = mergeAttemptToolMediaPayloads({
+      payloads: [{ mediaUrls: explicit }],
+      toolMediaUrls: inspections,
+      inspectedImageUrls: inspections,
+    })?.[0];
+    expect.assert(reply);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: prepareOutgoingMediaFromReplyPayload(reply),
+    });
+    expect(blocks.map((block) => block.alt)).toEqual([
+      "card.png",
+      "second-explicit.png",
+      "other.png",
+    ]);
+  });
 
   it("prepares deduplicated media with metadata and per-item trust aligned by URL", () => {
     expect(
@@ -1250,4 +1281,3 @@ describe("cleanupManagedOutgoingImageRecords", () => {
     expect(readSessionMessagesMock).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

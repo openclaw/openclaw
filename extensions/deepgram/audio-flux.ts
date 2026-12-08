@@ -10,6 +10,7 @@ import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   openProviderWebSocket,
+  redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
@@ -108,8 +109,13 @@ export async function transcribeDeepgramFluxAudio(params: {
       "-hide_banner",
       "-loglevel",
       "error",
+      // A trailing M4A index needs to seek backward over the supplied bytes.
+      "-protocol_whitelist",
+      "cache,pipe",
+      "-read_ahead_limit",
+      "-1",
       "-i",
-      "pipe:0",
+      "cache:pipe:0",
       "-vn",
       "-sn",
       "-dn",
@@ -209,7 +215,11 @@ export async function transcribeDeepgramFluxAudio(params: {
       clearTimeout(timer);
       timer = undefined;
       if (outcome.error) {
-        reject(outcome.error);
+        const message = redactProviderResponseErrorText(
+          outcome.error.message,
+          params.requestConfig.headers,
+        );
+        reject(message === outcome.error.message ? outcome.error : new Error(message));
       } else {
         resolve(outcome.text ?? "");
       }

@@ -191,20 +191,24 @@ extension OpenClawChatViewModel {
         limits: GatewayAttachmentLimits,
         preparation: UUID? = nil) -> Bool
     {
-        // Every attachment shares one base64-encoded chat.send frame. Subtract
-        // from the decoded budget to include prior selections without sum overflow.
-        var remaining = limits.maxBytes
+        // Original video bytes travel separately. Non-video selections must still fit the chat frame.
+        var remainingInline = limits.maxBytes
+        var remaining = limits.maxVideoUploadBytes ?? limits.maxBytes
         for attachment in candidates {
-            guard attachment.data.count <= remaining else {
+            let separate = limits.maxVideoUploadBytes != nil && attachment.mimeType.hasPrefix("video/")
+            let available = separate ? remaining : min(remaining, remainingInline)
+            let individualLimit = separate ? (limits.maxVideoUploadBytes ?? limits.maxBytes) : limits.maxBytes
+            guard attachment.data.count <= available else {
                 // The chat error keeps the file name; a tile says what a person calls it.
                 let name = preparation == nil ? attachment.fileName : Self.displayName(attachment)
                 // On a tile, say whether the file is too large on its own or only with what is already attached.
-                let message = preparation != nil && attachment.data.count <= limits.maxBytes
+                let message = preparation != nil && attachment.data.count <= individualLimit
                     ? String(format: String(localized: "%@ is too large to send with the other attachments."), name)
                     : Self.tooLargeMessage(name, preparation: preparation)
                 self.reportAttachmentFailure(message, preparation: preparation)
                 return false
             }
+            if !separate { remainingInline -= attachment.data.count }
             remaining -= attachment.data.count
         }
         return true
@@ -240,16 +244,16 @@ extension OpenClawChatViewModel {
         self.attachments = (editorAttachments ?? []).enumerated().compactMap { index, attachment in
             guard let data = Data(base64Encoded: attachment.data),
                   data.count <= Self.maxAttachmentBytes,
-                  let contentType = UTType(mimeType: attachment.mimeType),
-                  contentType.conforms(to: .image)
+                  let contentType = UTType(mimeType: attachment.mimeType)
             else { return nil }
-            let fileExtension = contentType.preferredFilenameExtension ?? "img"
+            let isImage = contentType.conforms(to: .image)
+            let fileExtension = contentType.preferredFilenameExtension ?? (isImage ? "img" : "bin")
             return OpenClawPendingAttachment(
                 url: nil,
                 data: data,
-                fileName: "image-\(index + 1).\(fileExtension)",
+                fileName: attachment.fileName ?? "\(isImage ? "image" : "attachment")-\(index + 1).\(fileExtension)",
                 mimeType: attachment.mimeType,
-                preview: OpenClawPlatformImage(data: data))
+                preview: isImage ? OpenClawPlatformImage(data: data) : nil)
         }
     }
 
@@ -465,6 +469,45 @@ extension OpenClawChatViewModel {
             return .unreadable
         }
 
+        do {
+            guard let image = try await self.processedImageAttachment(
+                data: data,
+                fileName: fileName,
+                url: url,
+                limits: limits,
+                expectedSession: expectedSession,
+                preparation: preparation)
+            else { return nil }
+            return self.stageAttachment(image, limits: limits, preparation: preparation) ? nil : .tooLarge
+        } catch {
+            return error
+        }
+    }
+
+    func imageAttachmentForComment(_ image: OpenClawPendingAttachment, in session: SessionSnapshot)
+        async -> OpenClawPendingAttachment?
+    {
+        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        guard image.data.count > min(limits.maxBytes, limits.maxImageBytes) else { return image }
+        return try? await self.processedImageAttachment(
+            data: image.data,
+            fileName: image.fileName,
+            url: image.url,
+            type: image.type,
+            limits: limits,
+            expectedSession: session)
+    }
+
+    private func processedImageAttachment(
+        data: Data,
+        fileName: String,
+        url: URL?,
+        type: String = "file",
+        limits: GatewayAttachmentLimits,
+        expectedSession: SessionSnapshot?,
+        preparation: UUID? = nil)
+        async throws(ChatAttachmentReadError) -> OpenClawPendingAttachment?
+    {
         let processed: Data
         do {
             processed = try await Task.detached(priority: .userInitiated) {
@@ -480,7 +523,7 @@ extension OpenClawChatViewModel {
                         error.localizedDescription)
                     : Self.imageProcessingMessage(error, fileName: fileName),
                 preparation: preparation)
-            return .unreadable
+            throw .unreadable
         }
 
         // Image processing runs off actor. Revalidate the draft owner before
@@ -490,7 +533,7 @@ extension OpenClawChatViewModel {
             self.reportAttachmentFailure(
                 Self.tooLargeMessage(fileName, preparation: preparation),
                 preparation: preparation)
-            return .tooLarge
+            throw .tooLarge
         }
 
         let outputFileName: String = {
@@ -498,17 +541,14 @@ extension OpenClawChatViewModel {
             return baseName.isEmpty ? "image.jpg" : "\(baseName).jpg"
         }()
 
-        let preview = OpenClawPlatformImage(data: processed)
-        return self.stageAttachment(
-            OpenClawPendingAttachment(
-                url: url,
-                data: processed,
-                fileName: outputFileName,
-                mimeType: "image/jpeg",
-                preview: preview,
-                id: preparation ?? UUID()),
-            limits: limits,
-            preparation: preparation) ? nil : .tooLarge
+        return OpenClawPendingAttachment(
+            url: url,
+            data: processed,
+            fileName: outputFileName,
+            mimeType: "image/jpeg",
+            type: type,
+            preview: OpenClawPlatformImage(data: processed),
+            id: preparation ?? UUID())
     }
 
     func addVideoAttachment(
@@ -519,14 +559,45 @@ extension OpenClawChatViewModel {
         preparation: UUID? = nil) async
     {
         guard self.ownsAttachmentSession(expectedSession) else { return }
-        let advertisedLimits = await self.transport.attachmentLimits()
+        let limits = await transport.attachmentLimits() ?? .legacyClientFallback
+        guard self.ownsAttachmentSession(expectedSession), !self.isAttachmentPreparationRemoved(preparation) else {
+            return
+        }
+        let videoBudget = limits.maxVideoUploadBytes ?? limits.maxBytes
+        let available = attachments.reduce(videoBudget) { max(0, $0 - $1.data.count) }
         do {
+            let copy = try await ChatPickedVideo.compressedCopy(of: url, maxBytes: available)
+            defer {
+                if let copy {
+                    try? FileManager.default.removeItem(at: copy)
+                }
+            }
+            guard !self.isAttachmentPreparationRemoved(preparation) else { return }
             try await self.addFileAttachment(
-                url: url,
-                fileName: fileName,
-                mimeType: mimeType,
-                advertisedLimits: advertisedLimits,
+                url: copy ?? url,
+                fileName: copy == nil ? fileName : (fileName as NSString).deletingPathExtension + ".mp4",
+                mimeType: copy == nil ? mimeType : "video/mp4",
+                advertisedLimits: limits,
                 expectedSession: expectedSession,
+                preparation: preparation)
+        } catch let ChatPickedVideo.PreparationError.tooLarge(bytes) {
+            guard self.ownsAttachmentSession(expectedSession) else { return }
+            let size = ByteCountFormatter()
+            size.countStyle = .file
+            size.allowsNonnumericFormatting = false
+            let format = if available < videoBudget {
+                String(localized: """
+                This video is %1$@ and only %2$@ is left in this message. \
+                Remove other attachments and select it again, or choose a smaller video.
+                """)
+            } else {
+                String(localized: "This video is %1$@, over the %2$@ limit for a message. Choose a smaller video.")
+            }
+            self.reportAttachmentFailure(
+                String(
+                    format: format,
+                    size.string(fromByteCount: Int64(bytes)),
+                    size.string(fromByteCount: Int64(available))),
                 preparation: preparation)
         } catch ChatAttachmentReadError.tooLarge {
             guard self.ownsAttachmentSession(expectedSession) else { return }
@@ -557,7 +628,8 @@ extension OpenClawChatViewModel {
             if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
         }
         let isImage = mimeType.hasPrefix("image/")
-        let maximumSourceBytes = isImage ? Self.maxImageSourceBytes : limits.maxBytes
+        let fileLimit = mimeType.hasPrefix("video/") ? (limits.maxVideoUploadBytes ?? limits.maxBytes) : limits.maxBytes
+        let maximumSourceBytes = isImage ? Self.maxImageSourceBytes : fileLimit
         let data = try await Self.readAttachmentData(from: url, maximumBytes: maximumSourceBytes)
         guard self.ownsAttachmentSession(expectedSession) else { return }
         if isImage {

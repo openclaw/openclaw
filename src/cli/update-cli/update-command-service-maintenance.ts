@@ -440,11 +440,17 @@ async function stopManagedServiceBeforeMutableUpdate(
     });
   // A loaded LaunchAgent can be between KeepAlive respawns. Other supervisors
   // need the handoff marker to distinguish that transition from operator-stopped state.
+  const retainIdleRegistration =
+    params.retainNativeIdentity &&
+    serviceUpdateVerdict.kind === "owned" &&
+    !serviceUpdateVerdict.requiresInstallRootRefresh &&
+    serviceState.runtime?.subState === "idle";
   const supervisorMayRespawn =
     params.shouldRestart &&
     serviceState.loadState.status === "loaded" &&
     (process.platform === "darwin"
-      ? (await service.isEnabled?.({ env: serviceState.env, timeoutMs: params.timeoutMs })) === true
+      ? !retainIdleRegistration &&
+        (await service.isEnabled?.({ env: serviceState.env, timeoutMs: params.timeoutMs })) === true
       : process.env.OPENCLAW_UPDATE_RUN_HANDOFF === "1");
   assertCurrent();
   if (

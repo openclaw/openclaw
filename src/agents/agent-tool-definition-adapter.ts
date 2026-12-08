@@ -1,4 +1,8 @@
-import { formatErrorMessage, readErrorName } from "@openclaw/normalization-core/error-coercion";
+import {
+  extractErrorCode,
+  formatErrorMessage,
+  readErrorName,
+} from "@openclaw/normalization-core/error-coercion";
 import {
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
@@ -30,6 +34,7 @@ import {
   createInternalExecutionPreparer,
   readInternalExecutionControl,
 } from "./agent-tools.execution-preparer.js";
+import { validateToolExecutionParams } from "./agent-tools.execution-validation.js";
 import {
   copyCodeModeControlToolIdentity,
   getCodeModeExecBeforeHookMetadata,
@@ -40,7 +45,9 @@ import { readNodePermissionError } from "./node-permission-error.js";
 import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
+import { isExecLikeToolName } from "./tool-error-summary.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -72,10 +79,13 @@ function buildToolExecutionErrorResult(params: {
   cause?: unknown;
 }): AgentToolResult<unknown> {
   const permissionMissing = readNodePermissionError(params.cause);
+  const execDenied =
+    isExecLikeToolName(params.toolName) && extractErrorCode(params.cause) === "SYSTEM_RUN_DENIED";
   return jsonResult({
     status: "error",
     tool: params.toolName,
     error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
+    ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }
@@ -216,6 +226,7 @@ export function toToolDefinitions(
                 adjustedParams: hookOutcome.params,
                 finalizerMode: "adapter",
               });
+              await validateToolExecutionParams(toolCallId, executeParams);
               const decision = control ? await control.pause(executeParams) : undefined;
               if (decision && !decision.launch) {
                 return { content: [], details: { status: "skipped" } };
@@ -231,6 +242,7 @@ export function toToolDefinitions(
       },
     } satisfies ToolDefinition;
     toolDefinitionSources.set(definition, tool);
+    copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
     copyAgentToolReplaySafety(tool, definition);
     if (!sourcePreparer) {

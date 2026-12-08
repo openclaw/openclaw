@@ -2,10 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { createOverlay, type Overlay } from "../../components/overlay-lifecycle.ts";
-import { registerModalSurface } from "../../components/overlay-registry.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
   disposeSessionViews,
@@ -36,12 +33,6 @@ const renderSettled = async (...args: Parameters<typeof renderView>) => {
   renderView(...args);
   await Promise.resolve();
 };
-const mainSession = (overrides: Partial<SessionRow>): SessionRow =>
-  createRow("agent:main:main", { updatedAt: Date.now(), ...overrides });
-const renderDetails = (
-  row: Partial<SessionRow>,
-  props: Partial<ReturnType<typeof buildProps>> = {},
-) => renderSettled(mainSession(row), { expandedSessionKey: "agent:main:main", ...props });
 
 let container: HTMLDivElement;
 beforeEach(() => {
@@ -55,29 +46,28 @@ const query = (selector: string, root: ParentNode = container) => root.querySele
 const queryAll = <T extends Element = Element>(selector: string, root: ParentNode = container) =>
   root.querySelectorAll<T>(selector);
 const attr = (selector: string, name: string) => query(selector)?.getAttribute(name);
-
 const text = (selector: string, root: ParentNode | null | undefined = container) =>
   root?.querySelector(selector)?.textContent?.trim();
 const texts = (selector: string, root: ParentNode = container) =>
   [...queryAll(selector, root)].map((el) => el.textContent?.trim());
 const expectTexts = (selector: string, expected: string[], root?: ParentNode) =>
   expect(texts(selector, root)).toEqual(expected);
-const optionValues = (select: HTMLSelectElement | undefined | null) =>
-  Array.from(select?.options ?? [], (option) => option.value);
 const getButton = (selector: string) => container.querySelector<HTMLButtonElement>(selector);
 const getInput = (selector: string) => container.querySelector<HTMLInputElement>(selector);
-const getSelect = (selector: string) => container.querySelector<HTMLSelectElement>(selector);
-function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
-  element.value = value;
-  element.dispatchEvent(new Event("change", { bubbles: true }));
+const titles = () => texts(".session-row .session-row__title");
+function choose(select: HTMLSelectElement, value: string) {
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
 }
-function dropOn(row: Element | null, types: string[], data: Record<string, string>) {
+function dropOn(target: Element | null, types: string[], data: Record<string, string>) {
   const drop = new Event("drop", { bubbles: true, cancelable: true });
   Object.defineProperty(drop, "dataTransfer", {
     value: { types, getData: (type: string) => data[type] ?? "" },
   });
-  row?.dispatchEvent(drop);
+  target?.dispatchEvent(drop);
 }
+const escapeKey = (options: KeyboardEventInit = {}) =>
+  new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...options });
 
 describe("sessions view", () => {
   it("retains accepted empty controls during refresh but retires them with the query", async () => {
@@ -85,148 +75,197 @@ describe("sessions view", () => {
     const result = buildMultiResult([]);
     const initial = { searchQuery: "missing", roster: Promise.resolve(null) };
     renderView(result, initial);
-    await vi.waitFor(() => expect(query(".data-table-empty-state button")).not.toBeNull());
-    const button = getButton(".data-table-empty-state button")!;
+    await vi.waitFor(() => expect(query(".sessions-empty button")).not.toBeNull());
+    const button = getButton(".sessions-empty button")!;
     button.focus();
     const pending = createDeferred<null>();
     onTestFinished(() => pending.resolve(null));
     renderView(result, { ...initial, roster: pending.promise, loading: true });
     flush();
-    expect(query(".data-table-empty-state button")).toBe(button);
+    expect(query(".sessions-empty button")).toBe(button);
     expect(document.activeElement).toBe(button);
     renderView(result, { ...initial, roster: pending.promise, error: "Access denied" });
     flush();
-    expect(query(".data-table-empty-state")).toBeNull();
+    expect(query(".sessions-empty")).toBeNull();
     renderView(result, { ...initial, result: null, roster: pending.promise, loading: true });
     flush();
-    expect(query(".data-table-empty-state")).toBeNull();
-    expect(queryAll(".session-skeleton-row")).toHaveLength(4);
+    expect(query(".sessions-empty")).toBeNull();
+    expect(queryAll(".session-row--skeleton")).toHaveLength(4);
   });
 
-  it.each(["bulk", "empty"] as const)(
-    "uses current callbacks on retained %s buttons",
-    async (kind) => {
-      const bulk = kind === "bulk";
-      const callbacks = () => ({
-        onDeselectAll: vi.fn(),
-        onDeleteSelected: vi.fn(),
-        onLoadMore: vi.fn(),
-        onDeleteAllArchived: vi.fn(),
-        onClearFilters: vi.fn(),
-      });
-      const initial = callbacks();
-      const current = callbacks();
-      const result = bulk
-        ? {
-            ...buildResult(createRow("archived", { archived: true })),
-            hasMore: true,
-            nextOffset: 1,
-          }
-        : buildMultiResult([]);
-      const shared = {
-        statusFilter: bulk ? "archived" : "active",
-        selectedKeys: new Set(bulk ? ["archived"] : []),
-        searchQuery: bulk ? "" : "missing",
-      } satisfies Partial<ReturnType<typeof buildProps>>;
-      renderView(result, { ...shared, ...initial });
-      await Promise.resolve();
-      const selectors = bulk
-        ? ([
-            ["onDeselectAll", ".data-table-bulk-bar button:not(.danger)"],
-            ["onDeleteSelected", ".data-table-bulk-bar button.danger"],
-            ["onLoadMore", ".data-table-pagination__controls > button:first-of-type"],
-            ["onDeleteAllArchived", "#sessions-filter-popover button.danger"],
-          ] as const)
-        : ([["onClearFilters", ".data-table-empty-state button"]] as const);
-      const buttons = selectors.map(([name, selector]) => ({
-        name,
-        selector,
-        button: expectDefined(getButton(selector), name),
-      }));
-      renderView(result, { ...shared, ...current });
-      for (const { name, selector, button } of buttons) {
-        expect(query(selector)).toBe(button);
-        button.click();
-        expect(current[name]).toHaveBeenCalledOnce();
-        expect(initial[name]).not.toHaveBeenCalled();
-      }
-    },
-  );
+  it("uses current callbacks on retained buttons", async () => {
+    const callbacks = () => ({
+      onShowMore: vi.fn(),
+      onDeleteAllArchived: vi.fn(),
+      onClearFilters: vi.fn(),
+    });
+    const initial = callbacks();
+    const current = callbacks();
+    const result = {
+      ...buildResult(createRow("archived", { archived: true })),
+      hasMore: true,
+      nextOffset: 1,
+    };
+    renderView(result, { statusFilter: "archived", ...initial });
+    await Promise.resolve();
+    const loadMore = expectDefined(getButton(".sessions-load-more button"), "load more");
+    const deleteArchived = expectDefined(
+      getButton("#sessions-filter-popover button.danger"),
+      "delete archived",
+    );
+    renderView(result, { statusFilter: "archived", ...current });
+    expect(getButton(".sessions-load-more button")).toBe(loadMore);
+    loadMore.click();
+    deleteArchived.click();
+    expect(current.onShowMore).toHaveBeenCalledWith(true);
+    expect(current.onDeleteAllArchived).toHaveBeenCalledOnce();
+    expect(initial.onShowMore).not.toHaveBeenCalled();
+  });
 
-  it("identifies agents on plain chat sessions in a mixed-agent list", () => {
+  it("renders loaded rows in steps before asking the Gateway for more", async () => {
+    const onShowMore = vi.fn();
+    const rows = Array.from({ length: 60 }, (_, index) =>
+      createRow("agent:main:row-" + index, { updatedAt: 100 - index }),
+    );
+    const result = { ...buildMultiResult(rows), hasMore: true, nextOffset: 60 };
+    await renderSettled(result, { onShowMore, visibleRows: 50 });
+    expect(queryAll(".session-row")).toHaveLength(50);
+    getButton(".sessions-load-more button")?.click();
+    expect(onShowMore).toHaveBeenLastCalledWith(false);
+    await renderSettled(result, { onShowMore, visibleRows: 100 });
+    expect(queryAll(".session-row")).toHaveLength(60);
+    getButton(".sessions-load-more button")?.click();
+    expect(onShowMore).toHaveBeenLastCalledWith(true);
+  });
+
+  it("starts each row with its agent's avatar, never the agent column", () => {
     renderView([
       createRow("agent:main:chat-one"),
       createRow("agent:research:chat-two"),
       createRow("legacy-chat", { agentId: "research" }),
     ]);
     expect(
-      [...queryAll(".session-data-row .session-agent-col .agent-row-chip")].map((chip) =>
-        chip.getAttribute("data-agent-id"),
+      [...queryAll(".session-row .session-row__agent")].map((avatar) =>
+        avatar.getAttribute("aria-label"),
       ),
     ).toEqual(["main", "research", "research"]);
-    expect(queryAll(".session-key-cell .agent-row-chip")).toHaveLength(0);
+    expect(queryAll("table, th, .agent-row-chip")).toHaveLength(0);
   });
 
-  it("retains the focused sort button across direction changes", async () => {
-    const result = buildMultiResult([]);
-    const onSortChange = vi.fn((sortColumn: "key" | "updated", sortDir: "asc" | "desc") => {
-      renderView(result, { sortColumn, sortDir, onSortChange });
-    });
-    document.body.append(container);
-    await renderSettled(result, { onSortChange });
-    const header = query('thead th[aria-sort="descending"]')!;
-    const button = header.querySelector("button")!;
-    button.focus();
-    for (const direction of ["ascending", "descending"]) {
-      button.click();
-      expect(query(`thead th[aria-sort="${direction}"]`)).toBe(header);
-      expect(header.querySelector("button")).toBe(button);
-      expect(document.activeElement).toBe(button);
-    }
-  });
-
-  it("uses the stored face for generic session links", async () => {
+  it("opens the session from the row link with the stored face", async () => {
+    const onNavigateToChat = vi.fn();
     await renderSettled(
       createRow("agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef", {
         boardFace: "dashboard",
         updatedAt: 1,
       }),
+      { onNavigateToChat },
     );
-
-    expect(attr(".session-link", "href")).toBe("/dashboard/main/1234567890abcdef1234567890abcdef");
+    expect(attr(".session-row__main", "href")).toBe(
+      "/dashboard/main/1234567890abcdef1234567890abcdef",
+    );
+    getButton(".session-row__main")?.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+    expect(onNavigateToChat).toHaveBeenCalledWith(
+      "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef",
+    );
   });
 
-  it("paginates grouped sessions while preserving full group counts", async () => {
-    const onPageChange = vi.fn();
-    const result = buildMultiResult([
-      { key: "agent:main:discord:channel:1", kind: "group", updatedAt: 3 },
-      createRow("agent:main:telegram:direct:2", { updatedAt: 2 }),
-      { key: "agent:main:discord:channel:3", kind: "group", updatedAt: 1 },
+  it("shows only real facts on line 2 and one state per row", async () => {
+    const now = Date.now();
+    await renderSettled([
+      createRow("agent:main:research", {
+        label: "Research notes",
+        category: "Research",
+        worktree: { id: "wt", branch: "research/nav-labels", repoRoot: "~/Code/openclaw" },
+        status: "running",
+        hasActiveRun: true,
+        updatedAt: now,
+      }),
+      createRow("agent:main:whatsapp:group:family", {
+        label: "Family",
+        kind: "group",
+        channel: "whatsapp",
+        unread: true,
+        updatedAt: now - 1,
+      }),
+      createRow("agent:main:cron:digest", { label: "Digest", updatedAt: now - 2 }),
+      createRow("agent:main:failed", {
+        label: "Failed run",
+        status: "failed",
+        updatedAt: now - 3,
+      }),
+      createRow("agent:main:idle", { label: "Idle", updatedAt: now - 2 * 60 * 60_000 }),
     ]);
-    await renderSettled(result, { groupBy: "channel", pageSize: 2, onPageChange });
-
-    expectTexts(".session-group-row__label", ["discord"]);
-    expectTexts(".session-group-row__count", ["2 sessions"]);
-    expect(queryAll(".session-data-row")).toHaveLength(2);
-    expect(query(".data-table-pagination")?.textContent).toContain("1-2 of 3 rows");
-
-    const next = Array.from(queryAll(".data-table-pagination button")).find(
-      (button) => button.textContent?.trim() === "Next",
+    const row = (title: string) =>
+      expectDefined(
+        [...queryAll(".session-row")].find((element) => element.textContent?.includes(title)),
+        title,
+      );
+    expectTexts(".session-row__fact", ["Research", "research/nav-labels"], row("Research notes"));
+    expect(query(".session-row__fact--mono", row("Research notes"))?.textContent).toBe(
+      "research/nav-labels",
     );
-    expect(next).toBeInstanceOf(HTMLButtonElement);
-    next!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(onPageChange).toHaveBeenCalledWith(1);
-
-    await renderSettled(result, { groupBy: "channel", page: 1, pageSize: 2 });
-
-    expect(text(".session-group-row__label")).toBe("telegram");
-    expect(text(".session-group-row__count")).toBe("1 session");
-    expect(queryAll(".session-data-row")).toHaveLength(1);
+    expectTexts(".session-row__fact", ["via WhatsApp"], row("Family"));
+    expectTexts(".session-row__fact", ["via automation"], row("Digest"));
+    expect(query(".session-row__facts", row("Idle"))).toBeNull();
+    expect(row("Research notes").textContent).not.toContain("agent:main");
+    expect(query(".session-row__spinner", row("Research notes"))).not.toBeNull();
+    expect(query(".session-row__unread", row("Family"))).not.toBeNull();
+    expect(query(".session-row__error", row("Failed run"))?.getAttribute("aria-label")).toBe(
+      "Failed",
+    );
+    expect(text(".session-row__time", row("Idle"))).toBe("2h");
+    expect(queryAll(".session-row__state > *", row("Idle"))).toHaveLength(1);
   });
 
-  it("names agent groups before identity hydration and distinguishes matches across pages", async () => {
+  it("puts the creator on the agent avatar only for people", async () => {
+    await renderSettled([
+      createRow("agent:main:ada", {
+        label: "Ada's session",
+        updatedAt: 2,
+        createdActor: { type: "human", id: "profile-ada", label: "Ada Lovelace" },
+      }),
+      createRow("agent:main:spawned", {
+        label: "Spawned",
+        updatedAt: 1,
+        createdActor: { type: "agent", id: "main", label: "Molty" },
+      }),
+    ]);
+    const [human, agent] = [...queryAll(".session-row")];
+    expect(query(".session-row__creator [aria-label]", human!)?.getAttribute("aria-label")).toBe(
+      "Created by Ada Lovelace",
+    );
+    expect(query(".session-row__lead--creator", human!)).not.toBeNull();
+    expect(query(".session-row__creator", agent!)).toBeNull();
+  });
+
+  it("groups pinned sessions first, then by day", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const now = new Date(2026, 11, 6, 15).getTime();
+    vi.setSystemTime(now);
+    await renderSettled(
+      [
+        createRow("agent:main:today", { label: "Today work", updatedAt: now - 60_000 }),
+        createRow("agent:main:yesterday", {
+          label: "Yesterday work",
+          updatedAt: now - 24 * 60 * 60_000,
+        }),
+        createRow("agent:main:pinned", { label: "Pinned work", updatedAt: now - 3_600_000 }),
+      ],
+      { groupBy: "date", personalSidebarEntries: ["session:agent:main:pinned"] },
+    );
+    expectTexts(".session-list__heading", ["Pinned", "Today", "Yesterday"]);
+    expect(titles()).toEqual(["Pinned work", "Today work", "Yesterday work"]);
+  });
+
+  it("names agent groups before identity hydration and distinguishes matches", async () => {
     const rows = ["design-ops", "editor-east", "editor-west", "intake-bot"].map((id) =>
-      createRow(`agent:${id}:main`),
+      createRow("agent:" + id + ":main"),
     );
     const options = {
       agents: [
@@ -235,26 +274,22 @@ describe("sessions view", () => {
         { id: "editor-west", name: "Editorial" },
       ],
       groupBy: "agent" as const,
-      pageSize: 2,
     };
     await renderSettled(rows, options);
-    expectTexts(".session-group-row__label", ["Design desk", "Editorial (editor-east)"]);
-    await renderSettled(rows, { ...options, page: 1 });
-    expectTexts(".session-group-row__label", ["Editorial (editor-west)", "intake-bot"]);
+    expectTexts(".session-list__heading", [
+      "Design desk",
+      "Editorial (editor-east)",
+      "Editorial (editor-west)",
+      "intake-bot",
+    ]);
     await renderSettled(rows, {
       ...options,
-      pageSize: 4,
       agentIdentityById: {
         "design-ops": { agentId: "design-ops", name: "Workspace alias", emoji: "🎨" },
         "intake-bot": { agentId: "intake-bot", name: "Assistant", nameSource: "default" },
       },
     });
-    expectTexts(".session-group-row__label", [
-      "🎨 Design desk",
-      "Editorial (editor-east)",
-      "Editorial (editor-west)",
-      "intake-bot",
-    ]);
+    expect(texts(".session-list__heading")[0]).toBe("🎨 Design desk");
   });
 
   it("offers person grouping and labels the durable profile", async () => {
@@ -275,18 +310,20 @@ describe("sessions view", () => {
       ],
       { groupBy: "person" },
     );
-
-    expect(text('.session-groupby__select option[value="person"]')).toBe("Person");
-    expectTexts(".session-group-row__label", ["Ada Lovelace", "Ungrouped"]);
+    expect(text('#sessions-filter-popover option[value="person"]')).toBe("Person");
+    expectTexts(".session-list__heading", ["Ada Lovelace", "Ungrouped"]);
   });
 
   it("opens the session menu from the kebab and row context-menu shortcuts", async () => {
     const onOpenSessionMenu = vi.fn();
-    const session = createRow("agent:main:dashboard:1", { updatedAt: Date.now() });
+    const session = createRow("agent:main:dashboard:1", {
+      displayName: "Launch notes",
+      updatedAt: Date.now(),
+    });
     await renderSettled(session, { onOpenSessionMenu });
-
+    expect(getButton('button[aria-label="Archive: Launch notes"]')).not.toBeNull();
     const menuButton = expectDefined(
-      getButton('button[aria-label="Open session menu: agent:main:dashboard:1"]'),
+      getButton('button[aria-label="Open session menu: Launch notes"]'),
       "session menu",
     );
     expect(menuButton.getAttribute("aria-haspopup")).toBe("menu");
@@ -299,7 +336,7 @@ describe("sessions view", () => {
       );
     menuButton.click();
     expectMenuCall(1, expect.any(Number), expect.any(Number), menuButton);
-    const row = expectDefined(query(".session-data-row"), "session row");
+    const row = expectDefined(query(".session-row"), "session row");
     const contextMenu = new MouseEvent("contextmenu", {
       bubbles: true,
       cancelable: true,
@@ -309,16 +346,23 @@ describe("sessions view", () => {
     row.dispatchEvent(contextMenu);
     expectMenuCall(2, 123, 45, null);
     expect(contextMenu.defaultPrevented).toBe(true);
-
     const keyboardContextMenu = new KeyboardEvent("keydown", {
       bubbles: true,
       cancelable: true,
       key: "F10",
       shiftKey: true,
     });
-    row.dispatchEvent(keyboardContextMenu);
+    expectDefined(query(".session-row__main"), "row link").dispatchEvent(keyboardContextMenu);
     expectMenuCall(3, expect.any(Number), expect.any(Number), menuButton);
     expect(keyboardContextMenu.defaultPrevented).toBe(true);
+  });
+
+  it("archives one row through the row action", async () => {
+    const onArchive = vi.fn(async () => undefined);
+    const row = createRow("agent:main:notes", { label: "Notes", updatedAt: 1 });
+    await renderSettled(row, { onArchive });
+    getButton('button[aria-label="Archive: Notes"]')?.click();
+    expect(onArchive).toHaveBeenCalledWith(expect.objectContaining({ key: row.key }));
   });
 
   it("does not import a historical shared pin into an empty personal layout", async () => {
@@ -326,18 +370,17 @@ describe("sessions view", () => {
       createRow("newer", { updatedAt: 200 }),
       createRow("pinned", { updatedAt: 100, pinned: true, pinnedAt: 300 }),
     ]);
-
-    expectTexts("tbody .session-data-row .session-key-cell__primary", ["newer", "pinned"]);
+    expect(titles()).toEqual(["newer", "pinned"]);
+    expect(query(".session-list__heading")).toBeNull();
   });
 
-  it("keeps eligible personal pins in sidebar order before column sorting, including after a reorder", async () => {
+  it("keeps eligible personal pins in sidebar order before sorting, including after a reorder", async () => {
     const rows = [
       createRow("rail", { updatedAt: 100 }),
       createRow("a", { updatedAt: 50 }),
       createRow("z", { updatedAt: 1 }),
       createRow("archived", { updatedAt: 30, archived: true }),
     ];
-    const selector = "tbody .session-data-row .session-key-cell__primary";
     await renderSettled(rows, {
       personalSidebarEntries: [
         "session-rail:rail",
@@ -347,13 +390,15 @@ describe("sessions view", () => {
         "session:a",
       ],
     });
-    expectTexts(selector, ["z", "a", "rail", "archived"]);
+    expect(titles()).toEqual(["z", "a", "rail", "archived"]);
+    expectTexts(".session-list__heading", ["Pinned"]);
+    expect(texts(".session-row__title", query(".session-list__group")!)).toEqual(["z", "a"]);
     await renderSettled(rows, {
       personalSidebarEntries: ["session:a", "session:z"],
       sortColumn: "key",
       sortDir: "asc",
     });
-    expectTexts(selector, ["a", "z", "archived", "rail"]);
+    expect(titles()).toEqual(["a", "z", "archived", "rail"]);
   });
 
   it("returns two snoozed pins to their saved positions on successive deadlines without new inputs", async () => {
@@ -362,7 +407,6 @@ describe("sessions view", () => {
       vi.useRealTimers();
     });
     vi.setSystemTime(1_000);
-    const selector = "tbody .session-data-row .session-key-cell__primary";
     await renderSettled(
       [
         createRow("ordinary", { updatedAt: 100 }),
@@ -371,310 +415,180 @@ describe("sessions view", () => {
       ],
       { personalSidebarEntries: ["session:first", "session:second"] },
     );
-    expectTexts(selector, ["ordinary", "second", "first"]);
+    expect(titles()).toEqual(["ordinary", "second", "first"]);
     vi.advanceTimersByTime(1_001);
     flush();
-    expectTexts(selector, ["second", "ordinary", "first"]);
+    expect(titles()).toEqual(["second", "ordinary", "first"]);
     vi.advanceTimersByTime(1_000);
     flush();
-    expectTexts(selector, ["first", "second", "ordinary"]);
+    expect(titles()).toEqual(["first", "second", "ordinary"]);
   });
 
-  it("keeps session filters in the header popover", async () => {
-    const onSearchChange = vi.fn();
-    document.body.append(container);
-    await renderSettled([], {
-      activeMinutes: "120",
-      limit: "200",
-      includeGlobal: true,
-      searchQuery: "keep me",
-      onSearchChange,
-    });
-
-    const trigger = getButton(".settings-section__actions .sessions-filter-popover__trigger");
-    const popover = query(".settings-section__actions .sessions-filter-popover");
-    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
-
-    trigger?.click();
-    expect(popover?.matches(":popover-open")).toBe(true);
-    expect(document.activeElement).toBe(popover);
-    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
-    const escape = escapeKey();
-    popover?.dispatchEvent(escape);
-    expect(escape.defaultPrevented).toBe(true);
-    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(trigger);
-    expect(getInput(".sessions-filter-popover__search input")?.value).toBe("keep me");
-    expect(onSearchChange).not.toHaveBeenCalled();
-  });
-
-  it.each(["provider-owned", "legacy binary"])(
-    "renders and patches %s thinking ids",
-    async (mode) => {
-      const binary = mode === "legacy binary";
-      const onPatch = vi.fn();
-      await renderDetails(
-        binary
-          ? { thinkingLevel: "low", thinkingOptions: ["off", "on"] }
-          : {
-              thinkingLevel: "adaptive",
-              thinkingLevels: [
-                { id: "off", label: "off" },
-                { id: "adaptive", label: "adaptive" },
-                { id: "max", label: "maximum" },
-              ],
-            },
-        { onPatch },
-      );
-      const thinking = getSelect("tbody select");
-      const value = binary ? "low" : "max";
-      expect(thinking?.value).toBe(binary ? "low" : "adaptive");
-      if (!binary) {
-        expect(optionValues(thinking)).toEqual(["", "off", "adaptive", "max"]);
-      }
-      expect(
-        Array.from(thinking?.options ?? [])
-          .find((option) => option.value === value)
-          ?.textContent?.trim(),
-      ).toBe(binary ? "On" : "Maximum");
-      change(thinking!, value);
-      expect(onPatch).toHaveBeenCalledWith("agent:main:main", { thinkingLevel: value });
-    },
-  );
-
-  it("opens session details from row activation", async () => {
-    const onToggleDetails = vi.fn();
-    await renderSettled(mainSession({ totalTokens: 123456, contextTokens: 200000 }), {
-      onToggleDetails,
-    });
-
-    const row = container.querySelector<HTMLTableRowElement>("tbody tr.session-data-row");
-    expect(row).toBeInstanceOf(HTMLTableRowElement);
-    row!
-      .querySelector<HTMLInputElement>("input[type=checkbox]")!
-      .dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(onToggleDetails).not.toHaveBeenCalled();
-    row!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-
-    expect(onToggleDetails).toHaveBeenCalledWith("agent:main:main");
-    expect(query(".session-token-cell")).toBeNull();
-  });
-
-  it("renders expanded session details without checkpoint actions", async () => {
-    await renderDetails(
-      {
-        totalTokens: 123456,
-        contextTokens: 200000,
+  it("folds loaded subagents under their parent, collapsed by default", async () => {
+    const parent = createRow("agent:main:main", { label: "Inventory", updatedAt: 30 });
+    await renderSettled([
+      parent,
+      createRow("agent:main:subagent:one", {
+        label: "Scan routes",
+        spawnedBy: parent.key,
         model: "gpt-5.5",
-        modelProvider: "openai",
         status: "running",
-        runtimeMs: 125000,
-        goal: createSessionGoalFixture("goal-1", "Finish the compaction details", {
-          status: "blocked",
-          tokensUsed: 24_000,
-          lastStatusNote: "Waiting for owner review",
-        }),
-      },
-      {
-        patchAdminDisabledReason: "Operator admin access is required.",
-      },
-    );
-
-    const details = expectDefined(query(".session-details-panel"), "session details");
-    expect(text(".session-details-panel__eyebrow", details)).toBe("Session details");
-    expect(text(".session-details-panel__title", details)).toBe("Main session");
-    expect(
-      texts(".session-details-panel__badges > *", details).map((s) => s?.replace(/\s+/g, " ")),
-    ).toEqual(["Live", "Goal blocked (24k used)", "direct"]);
-    const stats = Object.fromEntries(
-      [...queryAll(".session-detail-stat", details)].map((stat) => [
-        text(".session-detail-stat__label", stat) ?? "",
-        text(".session-detail-stat__value", stat) ?? "",
-      ]),
-    );
-    expect(stats).toMatchObject({
-      Status: "running",
-      Model: "gpt-5.5",
-      Provider: "openai",
-      Runtime: "-",
-      "Run duration": "2m 5s",
-      Tokens: "123456 / 200000",
-      Goal: "Goal blocked (24k used): Finish the compaction details - Waiting for owner review",
-      "Goal note": "Waiting for owner review",
-    });
-    expect(Object.hasOwn(stats, "Compaction")).toBe(false);
-
-    const selects = queryAll<HTMLSelectElement>(".session-override-field select", details);
-    expect(selects).toHaveLength(4);
-    for (const select of selects) {
-      expect(select).toMatchObject({ disabled: true, title: "Operator admin access is required." });
-    }
-
-    await renderSettled(
-      [
-        createRow("agent:main:cron:live", { updatedAt: 40, hasActiveRun: true, status: "queued" }),
-        createRow("agent:main:idle", {
-          unread: true,
-          totalTokens: 300,
-          updatedAt: 20,
-          hasActiveRun: false,
-          status: "running",
-        }),
-      ],
-      { expandedSessionKey: "agent:main:cron:live" },
-    );
-    expect(
-      queryAll(
-        ".session-data-row .settings-status, .settings-count, .sessions-heading-fact, .session-data-row .session-avatar",
-      ),
-    ).toHaveLength(0);
-    expect(text(".session-details-panel__badges")).toContain("Queued");
-    expect(text(".session-kind--cron")).toBe("cron");
+        hasActiveRun: true,
+        updatedAt: 20,
+      }),
+      createRow("agent:main:subagent:two", {
+        label: "Check contrast",
+        parentSessionKey: "agent:main:subagent:one",
+        status: "failed",
+        updatedAt: 10,
+      }),
+      createRow("agent:main:subagent:orphan", {
+        label: "Orphan",
+        spawnedBy: "agent:main:missing",
+        updatedAt: 5,
+      }),
+    ]);
+    expect(titles()).toEqual(["Inventory", "Orphan"]);
+    const toggle = expectDefined(getButton(".session-subagents-toggle"), "subagent toggle");
+    expect(toggle.textContent?.trim()).toBe("2 subagents");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(query(".session-subagents")).toBeNull();
+    expect(query(".session-row__spinner", query(".session-row")!)).toBeNull();
+    toggle.click();
+    flush();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expectTexts(".session-subagent .session-row__title", ["Scan routes", "Check contrast"]);
+    expectTexts(".session-subagent .session-row__fact", ["gpt-5.5"]);
+    expect(queryAll(".session-subagent .session-row__spinner")).toHaveLength(1);
+    expect(queryAll(".session-subagent .session-row__error")).toHaveLength(1);
   });
 
-  it("keeps session selects stable and deselects only the current page", async () => {
-    const initial = buildResult(
-      mainSession({ fastMode: true, verboseLevel: "full", reasoningLevel: "custom-mode" }),
-    );
-    await renderSettled(initial, { expandedSessionKey: "agent:main:main" });
-
-    const selects = queryAll<HTMLSelectElement>("tbody select");
-    const stats = [...queryAll(".session-detail-stat")];
-    const [, fast, verbose, reasoning] = selects;
-    expect([fast?.value, verbose?.value, reasoning?.value]).toEqual(["on", "full", "custom-mode"]);
-    expect(optionValues(verbose)).toEqual(["", "off", "on", "full"]);
-    expect(optionValues(reasoning)).toEqual(["", "off", "on", "stream", "custom-mode"]);
-
+  it("selects in place and acts on the selection", async () => {
     document.body.append(container);
-    fast!.focus();
-    fast!.value = "off";
-    renderView(
-      { ...initial, sessions: [{ ...initial.sessions[0]!, updatedAt: Date.now() + 1 }] },
-      { expandedSessionKey: "agent:main:main" },
+    const props = {
+      onToggleSelect: vi.fn(),
+      onSelectPage: vi.fn(),
+      onDeselectAll: vi.fn(),
+      onDeleteSelected: vi.fn(),
+      onArchiveSelected: vi.fn(async () => "completed" as const),
+    };
+    const rows = [
+      createRow("agent:main:one", { label: "One", updatedAt: 2 }),
+      createRow("agent:main:two", { label: "Two", updatedAt: 1 }),
+    ];
+    await renderSettled(rows, props);
+    expect(queryAll(".session-row input[type=checkbox]")).toHaveLength(0);
+    getButton(".sessions-select")?.click();
+    flush();
+    expect(queryAll(".session-row input[type=checkbox]")).toHaveLength(2);
+    expect(queryAll(".session-row__agent")).toHaveLength(0);
+    expect(query(".sessions-search")).toBeNull();
+    query(".session-row__main")?.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
     );
-    const refreshed = queryAll("tbody select");
-    expect([...queryAll(".session-detail-stat")]).toEqual(stats);
-    for (const [index, select] of [...selects].entries()) {
-      expect(refreshed[index]).toBe(select);
-    }
-    expect(document.activeElement).toBe(fast);
-    expect(fast!.value).toBe("off");
-    container.remove();
+    expect(props.onToggleSelect).toHaveBeenCalledWith("agent:main:one");
+    getButton(".sessions-selection__all")?.click();
+    expect(props.onSelectPage).toHaveBeenCalledWith(["agent:main:one", "agent:main:two"]);
 
-    const onSelectPage = vi.fn();
-    const onDeselectPage = vi.fn();
-    const onDeselectAll = vi.fn();
-    await renderSettled(
-      [createRow("page-0", { updatedAt: 20 }), createRow("page-1", { updatedAt: 10 })],
-      {
-        pageSize: 1,
-        selectedKeys: new Set(["page-0", "off-page"]),
-        onSelectPage,
-        onDeselectPage,
-        onDeselectAll,
-      },
-    );
+    await renderSettled(rows, { ...props, selectedKeys: new Set(["agent:main:two"]) });
+    expect(text(".sessions-selection__count")).toBe("1 selected");
+    getButton(".sessions-selection__delete")?.click();
+    expect(props.onDeleteSelected).toHaveBeenCalledOnce();
+    getButton(".sessions-selection__archive")?.click();
+    expect(props.onArchiveSelected).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(query(".sessions-selection__count")).toBeNull());
 
-    const headerCheckbox = getInput("thead input[type=checkbox]");
-    expect(headerCheckbox).toBeInstanceOf(HTMLInputElement);
-    headerCheckbox!.dispatchEvent(new Event("change", { bubbles: true }));
-
-    expect(onDeselectPage).toHaveBeenCalledWith(["page-0"]);
-    expect(onDeselectAll).not.toHaveBeenCalled();
-    expect(onSelectPage).not.toHaveBeenCalled();
+    getButton(".sessions-select")?.click();
+    flush();
+    const escape = escapeKey();
+    document.dispatchEvent(escape);
+    flush();
+    expect(escape.defaultPrevented).toBe(true);
+    expect(props.onDeselectAll).toHaveBeenCalled();
+    expect(query(".sessions-selection__count")).toBeNull();
+    expect(query(".sessions-search")).not.toBeNull();
   });
-});
 
-describe("session category controls", () => {
-  it("distinguishes a group named __new-group__ from the create action", async () => {
+  it("filters by group and person and counts active filters on the trigger", async () => {
+    const onFiltersChange = vi.fn();
+    const filters = {
+      activeMinutes: "",
+      limit: "50",
+      includeGlobal: true,
+      includeUnknown: false,
+      groupFilter: null,
+      ownerFilter: null,
+    };
+    await renderSettled([], {
+      ...filters,
+      categoryCatalog: ["Research", "Release"],
+      ownerOptions: [{ type: "human", id: "profile-ada", label: "Ada" }],
+      onFiltersChange,
+    });
+    const trigger = expectDefined(getButton(".sessions-filter-popover__trigger"), "filters");
+    expect(trigger.textContent?.trim()).toBe("Filters");
+    const [group, person] = [...queryAll<HTMLSelectElement>("#sessions-filter-popover select")];
+    expect([...group!.options].map((option) => option.textContent)).toEqual([
+      "All groups",
+      "Research",
+      "Release",
+    ]);
+    choose(group!, "Research");
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, groupFilter: "Research" });
+    choose(person!, "profile-ada");
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ ...filters, ownerFilter: "profile-ada" });
+
+    await renderSettled([], {
+      ...filters,
+      groupFilter: "Research",
+      ownerFilter: "profile-ada",
+      ownerOptions: [{ type: "human", id: "profile-ada", label: "Ada" }],
+    });
+    expect(text(".sessions-filter-popover__count")).toBe("2");
+    expect(trigger.getAttribute("aria-label")).toBe("Filters, 2 active");
+    expect(query(".sessions-empty")?.textContent).toContain("No sessions match your filters.");
+  });
+
+  it("moves sessions between groups by dropping on a group", async () => {
     const category = "__new-group__";
     const onAssignCategory = vi.fn();
-    const onRequestNewCategory = vi.fn();
     await renderSettled(
       [
         { key: "agent:main:discord:channel:1", kind: "group", updatedAt: 2 },
         createRow("agent:main:main", { updatedAt: 1, category }),
       ],
-      { groupBy: "category", categoryCatalog: [category], onAssignCategory, onRequestNewCategory },
+      { groupBy: "category", categoryCatalog: [category], onAssignCategory },
     );
-
-    expectTexts(".session-group-row__label", [category, "Ungrouped"]);
-
-    const select = queryAll<HTMLSelectElement>('select[aria-label="Move session to a group"]')[1];
-    if (!select) {
-      throw new Error("Expected group select");
-    }
-    change(select, category);
-    expect(onAssignCategory).toHaveBeenCalledWith("agent:main:discord:channel:1", category);
-
-    select.selectedIndex = select.options.length - 1;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(onRequestNewCategory).toHaveBeenCalledWith("agent:main:discord:channel:1");
-    expect(select.value).toBe("");
-
-    const headerRow = expectDefined(query(".session-group-row"), "group header");
-    dropOn(headerRow, ["text/plain"], { "text/plain": "not-a-session" });
-    expect(onAssignCategory).toHaveBeenCalledTimes(1);
-
-    dropOn(headerRow, ["application/x-openclaw-session-key"], {
-      "application/x-openclaw-session-key": "agent:main:main",
+    expectTexts(".session-list__heading", [category, "Ungrouped"]);
+    const group = expectDefined(query(".session-list__group"), "group");
+    dropOn(group, ["text/plain"], { "text/plain": "not-a-session" });
+    expect(onAssignCategory).not.toHaveBeenCalled();
+    dropOn(group, ["application/x-openclaw-session-key"], {
+      "application/x-openclaw-session-key": "agent:main:discord:channel:1",
     });
-    expect(onAssignCategory).toHaveBeenCalledWith("agent:main:main", category);
+    expect(onAssignCategory).toHaveBeenCalledWith("agent:main:discord:channel:1", category);
   });
 
-  it("disables category assignment controls without group write access", async () => {
+  it("ignores group drops without group write access", async () => {
     const onAssignCategory = vi.fn();
-    const reason = "Operator write access is required.";
     await renderSettled([createRow("agent:main:main", { updatedAt: 1, category: "Research" })], {
       groupBy: "category",
       categoryCatalog: ["Research"],
-      groupWriteDisabledReason: reason,
+      groupWriteDisabledReason: "Operator write access is required.",
       onAssignCategory,
     });
-
-    const select = getSelect('select[aria-label="Move session to a group"]');
-    expect(select).toMatchObject({ disabled: true, title: reason });
-    if (select) {
-      change(select, "");
-    }
-
-    dropOn(query(".session-group-row"), ["application/x-openclaw-session-key"], {
+    expect(attr(".session-row", "draggable")).toBe("true");
+    dropOn(query(".session-list__group"), ["application/x-openclaw-session-key"], {
       "application/x-openclaw-session-key": "agent:main:main",
     });
-
     expect(onAssignCategory).not.toHaveBeenCalled();
   });
 });
 
-it("preserves the saved ultrafast override until explicitly changed", async () => {
-  const key = "agent:main:main";
-  const onPatch = vi.fn();
-  await renderSettled(createRow(key, { updatedAt: 1, fastMode: "ultrafast" }), {
-    expandedSessionKey: key,
-    onPatch,
-  });
-
-  const fast = expectDefined(queryAll<HTMLSelectElement>("tbody select")[1], "speed override");
-  expect(fast.value).toBe("ultrafast");
-  expect([...fast.options].some((option) => option.value === "ultrafast")).toBe(true);
-  change(fast, "off");
-  expect(onPatch).toHaveBeenCalledWith(key, { fastMode: false });
-});
-
 const render = (props: Partial<ReturnType<typeof buildProps>>) => renderView([], props);
 const unavailable = "Reconnect to search messages.";
-const connectionStatus = () => container.querySelector('.settings-section__desc [role="status"]');
 const transcriptTrigger = () =>
   container.querySelector<HTMLButtonElement>(".sessions-transcript-search__trigger");
-const filterInput = () => {
-  if (!container.querySelector(".sessions-filter-popover__search input")) {
-    container.querySelector<HTMLButtonElement>(".sessions-filter-popover__search button")?.click();
-    flush();
-  }
-  return container.querySelector<HTMLInputElement>(".sessions-filter-popover__search input")!;
-};
-const escapeKey = (options: KeyboardEventInit = {}) =>
-  new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...options });
 
 describe("sessions transcript search view", () => {
   it.each([{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }])(
@@ -709,17 +623,15 @@ describe("sessions transcript search view", () => {
         onTranscriptSearch,
       });
       await Promise.resolve();
-
-      const rosterFilter = container.querySelector<HTMLInputElement>(
-        ".sessions-filter-popover__search input",
-      );
+      const rosterFilter = getInput(".sessions-search__input");
       const trigger = transcriptTrigger();
       expect(rosterFilter?.value).toBe("agent label");
       expect(rosterFilter?.getAttribute("aria-label")).toBe("Search sessions…");
+      expect(trigger?.previousElementSibling).toBeNull();
+      expect(trigger?.closest(".sessions-controls")).not.toBeNull();
       expect(trigger?.getAttribute("aria-label")).toBe(available ? "Search chats" : unavailable);
       expect(trigger?.disabled).toBe(!available);
       expect(container.querySelector(".sessions-transcript-search__input input")).toBeNull();
-      expect(connectionStatus()?.textContent).toBe(available ? undefined : unavailable);
       if (available) {
         trigger!.click();
         await Promise.resolve();
@@ -735,96 +647,13 @@ describe("sessions transcript search view", () => {
           .querySelector(".sessions-transcript-search__form")
           ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       } else {
-        expect(trigger?.closest("openclaw-tooltip")?.content).toBe(unavailable);
         render({ transcriptSearchAvailable: true });
         await Promise.resolve();
-        expect(connectionStatus()).toBeNull();
         expect(transcriptTrigger()?.disabled).toBe(false);
       }
       expect(onTranscriptSearch).toHaveBeenCalledTimes(available ? 1 : 0);
     },
   );
-});
-
-describe("Sessions query clearing", () => {
-  it.each([
-    "composing",
-    "IME keycode",
-    "prevented",
-    "unfocused",
-    "modified",
-    "session menu",
-    "menu",
-    "closed menu",
-    "popover",
-    "modal",
-    "shell modal",
-  ])("leaves Escape to its existing owner when %s", (owner) => {
-    document.body.append(container);
-    const onSearchChange = vi.fn();
-    const props = { ...buildProps(buildMultiResult([])), searchQuery: "keep me", onSearchChange };
-    let overlay: HTMLElement | undefined;
-    let overlayOwner: Overlay | undefined;
-    let releaseModal: (() => void) | undefined;
-    try {
-      if (owner === "session menu") {
-        props.sessionMenu = { key: "agent:main:main" };
-      }
-      render(props);
-      container.querySelector<HTMLButtonElement>(".sessions-filter-popover__trigger")!.click();
-      const input = filterInput();
-      if (owner !== "unfocused") {
-        input.focus();
-      }
-      if (["menu", "closed menu", "popover", "modal", "shell modal"].includes(owner)) {
-        overlay = document.createElement(
-          owner.endsWith("menu") ? "openclaw-menu-surface" : owner === "modal" ? "dialog" : "div",
-        );
-        if (owner === "popover") {
-          overlay.popover = "manual";
-        }
-        if (owner === "modal") {
-          overlay.setAttribute("open", "");
-        }
-        if (owner === "shell modal") {
-          overlay.className = "shell-nav";
-          overlay.setAttribute("aria-modal", "true");
-        }
-        document.body.append(overlay);
-        if (owner === "closed menu") {
-          overlay.hidePopover();
-        }
-        if (owner === "popover") {
-          overlayOwner = createOverlay("sessions-search-test", undefined, { dismissEscape: false });
-          overlayOwner.bindSurface(overlay);
-          overlayOwner.bindTrigger(input);
-          expect(overlayOwner.request(true, "none")).toBe(true);
-        }
-        if (owner === "modal" || owner === "shell modal") {
-          releaseModal = registerModalSurface(overlay);
-        }
-      }
-      const event = escapeKey({
-        isComposing: owner === "composing",
-        keyCode: owner === "IME keycode" ? 229 : 0,
-        ctrlKey: owner === "modified",
-      });
-      if (owner === "prevented") {
-        event.preventDefault();
-      }
-      input.dispatchEvent(event);
-      expect(onSearchChange).not.toHaveBeenCalled();
-      expect(input.value).toBe("keep me");
-      if (owner === "prevented") {
-        expect(event.defaultPrevented).toBe(true);
-      }
-    } finally {
-      overlayOwner?.dispose();
-      releaseModal?.();
-      overlay?.removeAttribute("open");
-      overlay?.remove();
-    }
-  });
 });
 
 describe("sessions view at phone width", () => {
@@ -843,56 +672,33 @@ describe("sessions view at phone width", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders phone row titles and full keys and searches from the toolbar", async () => {
+  it("searches from the full-width field and sorts from the filter sheet", async () => {
     const onSearchChange = vi.fn();
-    await renderSettled(
-      [
-        createRow("agent:main:alpha", { label: "Alpha", updatedAt: 1 }),
-        createRow("agent:main:beta", { label: "Beta", updatedAt: 1 }),
-      ],
-      { onSearchChange },
-    );
+    const onSortChange = vi.fn();
+    document.body.append(container);
+    await renderSettled([createRow("agent:main:alpha", { label: "Alpha", updatedAt: 1 })], {
+      onSearchChange,
+      onSortChange,
+    });
     flush();
-
-    expectTexts(".session-list-cell__title", ["Alpha", "Beta"]);
-    expectTexts(".session-list-cell__key", ["agent:main:alpha", "agent:main:beta"]);
-    const search = getInput(".sessions-search input");
-    expect(search?.placeholder).toBe("Search sessions…");
+    expect(titles()).toEqual(["Alpha"]);
+    const search = getInput(".sessions-search__input");
     search!.value = "alp";
     search!.dispatchEvent(new Event("input", { bubbles: true }));
     expect(onSearchChange).toHaveBeenCalledWith("alp");
-  });
 
-  it("sorts from the filter and shows a changed sort on the trigger", async () => {
-    const onSortChange = vi.fn();
-    document.body.append(container);
-    const defaults = { onSortChange, searchQuery: "alp", includeGlobal: true, limit: "50" };
-    await renderSettled([createRow("agent:main:alpha", { updatedAt: Date.now() })], defaults);
-    flush();
     const trigger = getButton(".sessions-filter-popover__trigger");
-    // The toolbar shows the search itself, so only a changed sort lights the trigger.
-    expect(trigger?.classList.contains("active")).toBe(false);
-
+    expect(trigger?.textContent).not.toContain("Filters");
     trigger?.click();
     flush();
-    const choose = (select: HTMLSelectElement, value: string) => {
-      select.value = value;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    };
-    const [, sort, direction] = queryAll<HTMLSelectElement>("#sessions-filter-popover select");
-    choose(sort!, "key");
+    const sort = expectDefined(
+      container.querySelector<HTMLSelectElement>("#sessions-filter-sort"),
+      "sort",
+    );
+    choose(sort, "key");
     expect(onSortChange).toHaveBeenLastCalledWith("key", "desc");
-    choose(direction!, "asc");
+    getButton(".sessions-filter-popover__direction")?.click();
     expect(onSortChange).toHaveBeenLastCalledWith("updated", "asc");
     expect(text("#sessions-filter-popover .oc-sheet__title")).toBe("Filters");
-    expect(attr("#sessions-filter-popover .oc-sheet__close", "aria-label")).toBe("Close");
-
-    disposeSessionViews();
-    await renderSettled([createRow("agent:main:alpha", { updatedAt: Date.now() })], {
-      ...defaults,
-      sortDir: "asc",
-    });
-    flush();
-    expect(getButton(".sessions-filter-popover__trigger")?.classList.contains("active")).toBe(true);
   });
 });

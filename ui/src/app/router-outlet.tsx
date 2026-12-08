@@ -14,6 +14,7 @@ import { isAgentDatabaseInspectionPendingError } from "../lib/gateway-availabili
 import { t } from "../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import { finishBootFrame } from "./boot-composer.ts";
+import { subscribeBrowserAuthRestored } from "./browser-http.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { RouteElements, type RouteElementEvent } from "./route-elements.ts";
@@ -95,6 +96,15 @@ function RouteError(props: RouteErrorProps) {
         {(_stale) => {
           onSettled(() => {
             void scheduleStaleChunkReload();
+            const stopAuthRestored = subscribeBrowserAuthRestored(() => {
+              props.reset?.();
+              if (props.retryContext !== undefined) {
+                void props.router
+                  .revalidate(props.retryContext, props.routeId)
+                  .catch(() => undefined);
+              }
+            });
+            return stopAuthRestored;
           });
           return <></>;
         }}

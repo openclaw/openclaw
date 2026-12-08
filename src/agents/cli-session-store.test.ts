@@ -3,11 +3,15 @@ import {
   isSessionEntryDataSql,
   observeHostDataSql,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  replaceSessionEntry,
+  resolveSessionTranscriptDatabasePath,
+} from "../config/sessions/session-accessor.js";
 import { captureSessionEntrySourceAssertion } from "../config/sessions/session-entry-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "./agent-run-terminal-outcome.js";
+import { rememberCliForkRequester, readLiveCliForkRequester } from "./cli-fork-requester.js";
 import {
   clearCliSessionInStore,
   buildCliSessionForkRunParams,
@@ -59,7 +63,7 @@ function createStoreFixture(storePath: string) {
       }),
     fork: (options: Partial<Parameters<typeof buildCliSessionForkRunParams>[0]> = {}) =>
       buildCliSessionForkRunParams({ ...forkParams, ...options }, () => {}),
-    clear: (options: Partial<Parameters<typeof clearCliSessionInStore>[0]> = {}) =>
+    clear: (options: Partial<Parameters<typeof clearCliSessionInStore>[0]>) =>
       clearCliSessionInStore({ ...target, ...options }),
   };
 }
@@ -282,8 +286,27 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
 
 it("leaves a crashed fork recoverable until its successor is durable", async ({ f }) => {
   const source = { sessionId: "claude-source-session", forkNextResume: true as const };
-  await f.seed(makeSessionEntry({ cliSessionBindings: { "claude-cli": source } }));
+  const child = makeSessionEntry({
+    cliSessionBindings: { "claude-cli": source, "google-gemini-cli": source },
+  });
+  await f.seed(child);
+  const logical = { ...f.target, sessionId: child.sessionId };
+  const physical = { ...logical, storePath: resolveSessionTranscriptDatabasePath(logical) };
+  rememberCliForkRequester(
+    {
+      ...logical,
+      canonicalKey: logical.sessionKey,
+      readSource: { agentId: logical.agentId, path: physical.storePath },
+    },
+    child,
+    { userEntryId: "opener", run: { runId: "requester", instanceId: "requester-instance" } },
+  );
+  const other = f.fork({ provider: "google-gemini-cli" });
+  expect(readLiveCliForkRequester(physical, "google-gemini-cli", "opener")).toBeUndefined();
+  expect(await other.claimCliSessionFork()).toBe(true);
+  await other.persistCliSessionForkSuccessor("other-child-native");
   expect(await f.fork().claimCliSessionFork()).toBe(true);
+  expect(readLiveCliForkRequester(physical, "claude-cli", "opener")?.runId).toBe("requester");
 
   // Restart from the durable row, with no cleanup from the process that claimed the fork.
   const restarted = createStoreFixture(f.target.storePath);
@@ -294,6 +317,7 @@ it("leaves a crashed fork recoverable until its successor is durable", async ({ 
   const next = restarted.fork();
   expect(await next.claimCliSessionFork()).toBe(true);
   await next.persistCliSessionForkSuccessor("child-native");
+  expect(readLiveCliForkRequester(physical, "claude-cli", "opener")).toBeUndefined();
   expect(getCliSessionBinding(f.read(), "claude-cli")).toEqual({ sessionId: "child-native" });
 });
 

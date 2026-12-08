@@ -2,8 +2,9 @@
 // Plugin-action fallbacks and the capture consumer are synthetic; source matching,
 // transcript writes, accepted-turn publication and history reconciliation are real.
 import path from "node:path";
-import { afterEach, expect, it, vi, type Mock } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { mergeSessionTranscriptContext } from "../../channels/inbound-event/session-transcript-context.runtime.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -14,6 +15,7 @@ import {
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
+  type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import {
   readTranscriptEventId,
@@ -27,11 +29,34 @@ import {
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { buildDeliveryResult } from "../command/delivery-result.js";
+import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
+import { isDeliveredMessagingToolResult } from "../embedded-agent-message-tool-source-reply.js";
+import { visibleMessagingToolEvidence } from "../embedded-agent-messaging-evidence.js";
+import {
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+} from "../embedded-agent-messaging-extraction.js";
 import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
+import {
+  expectComplete,
+  resolveTerminal,
+  textAssistant,
+} from "../embedded-agent-runner/run/terminal-resolution.test-support.js";
+import {
+  consumeEmbeddedToolReceipt,
+  recordEmbeddedToolReceipt,
+} from "../embedded-agent-runner/tool-send-receipts.js";
+import { handleToolExecutionStart } from "../embedded-agent-subscribe.handlers.tools.start.js";
+import {
+  createTestContext,
+  endTool,
+} from "../embedded-agent-subscribe.handlers.tools.test-support.js";
 import {
   drainPendingContextEngineTurnsBeforeRun,
   finalizeAcceptedContextEngineTurn,
@@ -41,6 +66,8 @@ import {
   createTurnEngine,
   createTurnLease,
 } from "../harness/context-engine-turn.test-support.js";
+import { createTelemetry, recordTelemetry } from "../harness/tool-result-facts.test-support.js";
+import { readToolResultDetails } from "../tool-result-error.js";
 import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import {
@@ -63,13 +90,20 @@ const createDiscordSender = () =>
     channelId: "12345",
   }));
 
-function historyContext(): FinalizedMsgContext {
-  return {
+async function assistantMessages(scope: SessionTranscriptRuntimeTarget) {
+  return (await loadTranscriptEvents(scope))
+    .map(readTranscriptEventMessage)
+    .filter((msg) => msg?.role === "assistant");
+}
+async function expectPendingHistory(scope: SessionTranscriptRuntimeTarget, pending: boolean) {
+  const ctx: FinalizedMsgContext = {
     Body: 'reply only "61"',
     CommandAuthorized: false,
     SessionTranscriptContext: { historyLimit: 10, historyKind: "recent" },
     InboundHistory: [request],
   };
+  await mergeSessionTranscriptContext({ ...scope, ctx });
+  expect(ctx.InboundHistory).toEqual(pending ? [request] : []);
 }
 
 afterEach(() => {
@@ -82,7 +116,7 @@ async function withLocalSource(
   mode: SourceReplyDeliveryMode,
   run: (fixture: {
     tool: ReturnType<typeof createMessageTool>;
-    scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+    scope: SessionTranscriptRuntimeTarget;
     handleAction: Mock<() => Promise<ReturnType<typeof jsonResult>>>;
     sendDiscord: ReturnType<typeof createDiscordSender>;
     capture: () => Promise<ReturnType<typeof createCommitTurn>>;
@@ -119,21 +153,18 @@ async function withLocalSource(
           config: { resolveAccount: () => ({ enabled: true }), isConfigured: () => true },
         }),
         actions: {
-          describeMessageTool: () => ({ actions: ["send"] }),
-          supportsAction: ({ action }) => action === "send",
+          describeMessageTool: () => ({ actions: ["send", "edit", "delete"] }),
+          supportsAction: ({ action }) => ["send", "edit", "delete"].includes(action),
           resolveExecutionMode: () => "local",
           handleAction,
-          ...(options.prepared
-            ? {
-                prepareSendPayload:
-                  options.preparedText === undefined
-                    ? prepareSendPayload
-                    : async (ctx) => ({
-                        ...(await prepareSendPayload(ctx)),
-                        text: options.preparedText,
-                      }),
+          prepareSendPayload: options.prepared
+            ? async (ctx) => {
+                const prepared = await prepareSendPayload(ctx);
+                return options.preparedText === undefined
+                  ? prepared
+                  : { ...prepared, text: options.preparedText };
               }
-            : {}),
+            : undefined,
         },
         messaging: {
           normalizeTarget: (target) => target.replace(/^channel:/, ""),
@@ -261,27 +292,23 @@ it.each(["automatic", "message_tool_only"] as const)(
         });
       }
       expect(handleAction).toHaveBeenCalledTimes(2);
-      const messages = (await loadTranscriptEvents(scope)).map(readTranscriptEventMessage);
-      const answers = messages.filter((message) => message?.role === "assistant");
-      expect(answers).toHaveLength(1);
-      expect(answers[0]).toMatchObject({
-        content: [{ type: "text", text: "60" }],
-        openclawDeliveryMirror: {
-          kind: "message-tool-source-reply",
-          final: true,
-          sourceTurnId,
-          toolCallId: "send-60",
+      const content = [{ type: "text", text: "60" }];
+      expect(await assistantMessages(scope)).toMatchObject([
+        {
+          content,
+          openclawDeliveryMirror: {
+            kind: "message-tool-source-reply",
+            final: true,
+            sourceTurnId,
+            toolCallId: "send-60",
+          },
         },
-      });
+      ]);
       const commitTurn = await capture();
       expect(commitTurn).toHaveBeenCalledOnce();
       expect(commitTurn.mock.calls[0]?.[0].messages).toMatchObject([
         { role: "user", content: request.body },
-        {
-          role: "assistant",
-          content: [{ type: "text", text: "60" }],
-          openclawDeliveryMirror: { final: true },
-        },
+        { role: "assistant", content, openclawDeliveryMirror: { final: true } },
       ]);
       expect(
         await readRecentUserAssistantTurnsForSession({
@@ -292,24 +319,24 @@ it.each(["automatic", "message_tool_only"] as const)(
         { role: "user", text: request.body, messageId: request.messageId },
         { role: "assistant", text: "60", isCompletedAnswer: true },
       ]);
-      const ctx = historyContext();
-      await mergeSessionTranscriptContext({ ...scope, ctx });
-      expect(ctx.InboundHistory).toEqual([]);
+      await expectPendingHistory(scope, false);
     });
   },
 );
 
 it.each([
-  { final: undefined, finalByDefault: undefined, preparedText: undefined },
-  { final: true, finalByDefault: undefined, preparedText: undefined },
-  { final: true, finalByDefault: false, preparedText: "prepared 60" },
+  { complete: true },
+  { final: true, complete: true },
+  { final: true, finalByDefault: false, preparedText: "prepared 60", complete: true },
+  { final: false, complete: false },
+  { finalByDefault: false, complete: false },
 ])(
-  "records a shipped Discord core send ($final/$finalByDefault)",
-  async ({ final, finalByDefault, preparedText }) => {
+  "records a prepared Discord send ($final/$finalByDefault) as complete=$complete",
+  async ({ final, finalByDefault, preparedText, complete }) => {
     await withLocalSource(
       "automatic",
       async ({ tool, scope, handleAction, sendDiscord, capture }) => {
-        const deliveredText = preparedText ?? "60";
+        const text = preparedText ?? "60";
         const result = await tool.execute("send-60", {
           action: "send",
           message: "60",
@@ -317,65 +344,191 @@ it.each([
         });
         expect(result.details).toMatchObject({ via: "direct", deliveryStatus: "sent" });
         expect(sendDiscord).toHaveBeenCalledOnce();
-        expect(sendDiscord.mock.calls[0]?.slice(0, 2)).toEqual(["channel:12345", deliveredText]);
+        expect(sendDiscord.mock.lastCall?.slice(0, 2)).toEqual(["channel:12345", text]);
         expect(handleAction).not.toHaveBeenCalled();
-        const answers = (await loadTranscriptEvents(scope))
-          .map(readTranscriptEventMessage)
-          .filter((message) => message?.role === "assistant");
-        expect(answers).toHaveLength(1);
-        expect(answers[0]).toMatchObject({
-          content: [{ type: "text", text: deliveredText }],
-          openclawDeliveryMirror: { final: true, sourceTurnId, toolCallId: "send-60" },
-        });
-        const committed = await capture();
-        expect(committed.mock.calls[0]?.[0].messages).toContainEqual(
-          expect.objectContaining({
-            role: "assistant",
-            content: [{ type: "text", text: deliveredText }],
-          }),
-        );
-        const ctx = historyContext();
-        await mergeSessionTranscriptContext({ ...scope, ctx });
-        expect(ctx.InboundHistory).toEqual([]);
+        const content = [{ type: "text", text }];
+        expect(await assistantMessages(scope)).toMatchObject([
+          {
+            content,
+            openclawDeliveryMirror: { final: complete, sourceTurnId, toolCallId: "send-60" },
+          },
+        ]);
+        if (complete) {
+          const committed = await capture();
+          expect(committed.mock.calls[0]?.[0].messages).toContainEqual(
+            expect.objectContaining({ role: "assistant", content }),
+          );
+        } else {
+          expect(result.details).not.toMatchObject({
+            messageDelivery: { sourceReplyDelivered: true },
+          });
+        }
+        await expectPendingHistory(scope, !complete);
       },
       { prepared: true, finalByDefault, preparedText },
     );
   },
 );
 
-it.each([
-  { final: false, finalByDefault: undefined },
-  { final: undefined, finalByDefault: false },
-])(
-  "does not complete a prepared progress send ($final/$finalByDefault)",
-  async ({ final, finalByDefault }) => {
-    await withLocalSource(
-      "automatic",
-      async ({ tool, scope, sendDiscord }) => {
-        const result = await tool.execute("progress", {
-          action: "send",
-          message: "60",
-          ...(final === undefined ? {} : { final }),
+it("uses only progress still visible on this input and route for the automatic final", async () => {
+  const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+  operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+  onTestFinished(() => operation.complete());
+  const observedOperation = { ...operation };
+  const channel = "discord",
+    channelId = "12345",
+    target = "channel:12345";
+  const requested = "Before the hook.",
+    delivered = "Checks passed.",
+    edited = "Now running.";
+  const transport = { prepared: true, preparedText: delivered };
+  await withLocalSource(
+    "automatic",
+    async ({ tool, sendDiscord, handleAction }) => {
+      const { ctx } = createTestContext();
+      const native = createTelemetry();
+      ctx.consumeToolSendReceipt = (id) => consumeEmbeddedToolReceipt(ctx, id);
+      async function invoke(toolCallId: string, params: Record<string, unknown>) {
+        const args = { channel, target, ...params };
+        const call = { toolName: "message", toolCallId };
+        await handleToolExecutionStart(ctx, { type: "tool_execution_start", ...call, args });
+        const result = await tool.execute(toolCallId, args);
+        const pending = extractMessagingToolSend("message", args);
+        const facts = { toolName: "message", args, result };
+        const delivery = readEmbeddedMessageDeliveryFact(
+          readToolResultDetails(result)?.messageDelivery,
+        );
+        recordTelemetry({
+          ...facts,
+          telemetry: native,
+          messagingDelivered: delivery
+            ? delivery.status === "settled"
+            : isDeliveredMessagingToolResult(facts),
+          messagingTarget: pending ? extractMessagingToolSendResult(pending, result) : undefined,
         });
-        expect(sendDiscord).toHaveBeenCalledOnce();
-        expect(result.details).not.toMatchObject({
-          messageDelivery: { sourceReplyDelivered: true },
+        recordEmbeddedToolReceipt(ctx, toolCallId, result.details, true);
+        await endTool(ctx, { ...call, result: { details: {} } });
+      }
+      async function finish(
+        answer: string,
+        mode: SourceReplyDeliveryMode = "automatic",
+        confirm = true,
+        pending = false,
+      ) {
+        const { messagingToolSentTexts, messagingToolSentTargets } = ctx.state;
+        const resolved = await resolveTerminal({
+          assistant: textAssistant(answer),
+          attemptOverrides: { messagingToolSentTexts, messagingToolSentTargets },
+          finalAssistantVisibleText: answer,
+          payloadsWithToolMedia: [{ text: answer }],
+          sourceReplyDeliveryState: pending ? "pending" : "missing",
+          runParams: {
+            confirmSourceProgress: confirm || undefined,
+            replyOperation: observedOperation,
+            sourceReplyDeliveryMode: mode,
+          },
         });
-        const answers = (await loadTranscriptEvents(scope))
-          .map(readTranscriptEventMessage)
-          .filter((message) => message?.role === "assistant");
-        expect(answers).toHaveLength(1);
-        expect(answers[0]).toMatchObject({
-          openclawDeliveryMirror: { final: false, sourceTurnId },
-        });
-        const ctx = historyContext();
-        await mergeSessionTranscriptContext({ ...scope, ctx });
-        expect(ctx.InboundHistory).toEqual([request]);
-      },
-      { prepared: true, finalByDefault },
-    );
-  },
-);
+        expectComplete(resolved);
+        return resolved.result;
+      }
+      async function expectVisible(text: string, visible: boolean, originatingTo = target) {
+        const result = await finish(text);
+        expect(result.sourceReplyDeliveryState).toBe(visible ? "delivered" : "missing");
+        for (const { messagingToolSentTargets, messagingToolSentTexts: sentTexts } of [
+          result,
+          visibleMessagingToolEvidence(
+            native.messagingToolSentTargets,
+            native.messagingToolSentTexts,
+          ),
+        ]) {
+          if (transport.preparedText !== edited) {
+            expect(JSON.stringify({ messagingToolSentTargets, sentTexts })).not.toContain(edited);
+          }
+          const remaining = filterMessagingToolReplyPayload({
+            payload: { text },
+            messageProvider: channel,
+            originatingTo,
+            messagingToolSentTargets,
+            sentTexts,
+          });
+          expect(remaining).toEqual(visible && originatingTo === target ? [] : [{ text }]);
+        }
+        return result;
+      }
+      async function mutate(
+        action: "edit" | "delete",
+        messageId: string,
+        text?: string,
+        physicalChannel = channelId,
+      ) {
+        handleAction.mockResolvedValueOnce(
+          Object.assign(jsonResult({ ok: true }), {
+            [Symbol.for("openclaw.messageAction.appliedMutation")]: {
+              channelId: physicalChannel,
+              messageId,
+              text,
+            },
+          }),
+        );
+        await invoke(action + messageId, { action, messageId, message: text });
+      }
+      async function send(id: string, message: string) {
+        sendDiscord.mockResolvedValueOnce({ channelId, messageId: id });
+        await invoke(id, { action: "send", final: false, message });
+        expect(sendDiscord.mock.lastCall?.slice(0, 2)).toEqual([target, transport.preparedText]);
+      }
+      await send("first", requested);
+      expect(operation.sourceReplyDelivered).toBe(false);
+      const result = await expectVisible(requested, false);
+      expect(JSON.stringify(result)).not.toContain(delivered);
+      expect(
+        JSON.stringify(buildDeliveryResult({ result, meta: result.meta, payloads: [] })),
+      ).not.toContain(delivered);
+      await expectVisible(delivered + "\n", true);
+      await expectVisible(delivered.toLowerCase(), false);
+      await expectVisible(delivered, true, "channel:67890");
+      for (const [mode, confirm, pending, expected] of [
+        ["message_tool_only", true, false, "missing"],
+        ["automatic", false, false, "missing"],
+        ["automatic", true, true, "pending"],
+      ] as const) {
+        expect((await finish(delivered, mode, confirm, pending)).sourceReplyDeliveryState).toBe(
+          expected,
+        );
+      }
+      await send("second", delivered);
+      await mutate("edit", "first", edited);
+      await expectVisible(edited, true);
+      await expectVisible(delivered, true); // The independent second post still says this.
+      await mutate("delete", "second");
+      await expectVisible(delivered, false);
+      await mutate("edit", "first", edited);
+      await expectVisible(edited, true);
+      expect(JSON.stringify(native)).not.toContain(edited);
+      await mutate("edit", "first", delivered);
+      await expectVisible(edited, false);
+      await mutate("edit", "first", edited);
+      await mutate("delete", "first", undefined, "67890");
+      await expectVisible(edited, true);
+      handleAction.mockResolvedValueOnce(jsonResult({ ok: false, error: "not_found" }));
+      await invoke("not-found", { action: "edit", messageId: "first", message: delivered });
+      handleAction.mockRejectedValueOnce(new Error("write rejected"));
+      await expect(invoke("rejected", { action: "delete", messageId: "first" })).rejects.toThrow(
+        "write rejected",
+      );
+      await invoke("preview", { action: "delete", messageId: "first", dryRun: true });
+      await expectVisible(edited, true);
+      await mutate("delete", "first");
+      await expectVisible(edited, false);
+      transport.preparedText = edited;
+      await send("new", edited);
+      await expectVisible(edited, true);
+      operation.markSteeredInputAccepted({ inboundAudio: false });
+      expect((await finish(edited)).sourceReplyDeliveryState).toBe("missing");
+    },
+    transport,
+  );
+});
 
 it("does not persist a failed prepared send or complete its source", async () => {
   await withLocalSource(
@@ -386,14 +539,8 @@ it("does not persist a failed prepared send or complete its source", async () =>
         "transport unavailable",
       );
       expect(sendDiscord).toHaveBeenCalledOnce();
-      expect(
-        (await loadTranscriptEvents(scope))
-          .map(readTranscriptEventMessage)
-          .filter((message) => message?.role === "assistant"),
-      ).toEqual([]);
-      const ctx = historyContext();
-      await mergeSessionTranscriptContext({ ...scope, ctx });
-      expect(ctx.InboundHistory).toEqual([request]);
+      expect(await assistantMessages(scope)).toEqual([]);
+      await expectPendingHistory(scope, true);
     },
     { prepared: true },
   );
@@ -428,15 +575,8 @@ it.each([
   await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
     handleAction.mockResolvedValue(jsonResult(receipt));
     await tool.execute("not-final", { action: "send", message: "60", final: true, ...args });
-    const answers = (await loadTranscriptEvents(scope))
-      .map(readTranscriptEventMessage)
-      .filter((message) => message?.role === "assistant");
-    expect(answers).toHaveLength(stored);
-    if (stored) {
-      expect(answers[0]).toMatchObject({ openclawDeliveryMirror: { final: false } });
-    }
-    const ctx = historyContext();
-    await mergeSessionTranscriptContext({ ...scope, ctx });
-    expect(ctx.InboundHistory).toEqual([request]);
+    const progress = { openclawDeliveryMirror: { final: false } };
+    expect(await assistantMessages(scope)).toMatchObject(stored ? [progress] : []);
+    await expectPendingHistory(scope, true);
   });
 });

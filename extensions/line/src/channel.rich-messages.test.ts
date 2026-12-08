@@ -92,6 +92,25 @@ async function prepareBoth(payload: ReplyPayload, to = DIRECT_TARGET) {
 }
 
 describe("LINE rich-message boundaries", () => {
+  it.each([
+    { args: { message: "hello" }, expected: "local" },
+    { args: { media: "https://example.com/image.png" }, expected: "local" },
+    { args: { media: "/workspace/image.png" }, expected: "gateway" },
+    {
+      args: { buffer: "aW1hZ2U=", media: "buffer://message-send/attachment" },
+      expected: "gateway",
+    },
+    {
+      args: {
+        media: "https://example.com/video.mp4",
+        channelData: { line: { previewImageUrl: "/workspace/preview.png" } },
+      },
+      expected: "gateway",
+    },
+  ])("routes send $args to $expected", ({ args, expected }) => {
+    expect(lineMessageActions.resolveExecutionMode?.({ action: "send", args })).toBe(expected);
+  });
+
   it("exposes a validating rich-message schema for configured accounts", () => {
     const discovery = lineMessageActions.describeMessageTool({
       cfg: { channels: { line: { channelAccessToken: "token", channelSecret: "secret" } } },
@@ -206,28 +225,6 @@ describe("LINE rich-message boundaries", () => {
       }
     },
   );
-
-  it("keeps fallback text when only quick replies render", async () => {
-    const prepared = await prepareLineReplyPayload({
-      text: "Agent needs input:\n1. Alpha",
-      presentationTextMode: "fallback",
-      presentation: {
-        blocks: [
-          {
-            type: "select",
-            options: [{ label: "Alpha", action: { type: "callback", value: "alpha" } }],
-          },
-        ],
-      },
-    });
-
-    const line = prepared.channelData?.line as
-      | { quickReplyItems?: unknown[]; flexMessage?: unknown }
-      | undefined;
-    expect(prepared.text).toBe("Agent needs input:\n1. Alpha");
-    expect(line?.flexMessage).toBeUndefined();
-    expect(line?.quickReplyItems).toHaveLength(1);
-  });
 
   it("preserves full select prompts and overflow labels while bounding native labels", async () => {
     const placeholder = "Which region should receive this deployment?";

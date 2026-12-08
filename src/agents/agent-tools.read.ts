@@ -49,6 +49,7 @@ import { normalizePositiveLimit } from "./sessions/tools/limits.js";
 import { resolveToCwd } from "./sessions/tools/path-utils.js";
 import {
   createBoundedReadTextPage,
+  exactTextRead,
   formatReadContinuationNotice,
 } from "./sessions/tools/read-page.js";
 import type { ReadToolContinuation } from "./sessions/tools/tool-contracts.js";
@@ -223,6 +224,9 @@ async function executeReadWithAdaptivePaging(params: {
   maxBytes: number;
   modelBudget?: ToolResultBudget;
 }): Promise<AgentToolResult<ReadToolDetails>> {
+  if (exactTextRead.getStore()?.toolCallId === params.toolCallId) {
+    return params.base.execute(params.toolCallId, params.args, params.signal);
+  }
   const userLimit = params.args.limit;
   // Presence owns the slice: the native reader clamps non-positive limits to
   // one line, which must not become permission to follow additional pages.
@@ -739,7 +743,6 @@ export function wrapReadToolWithSkillContent(
   if (instructionContent.size === 0) {
     return tool;
   }
-  const instructionDeliveryCache = options?.instructionDeliveryCache;
   const readContent = (filePath: string): string => {
     const content = instructionContent.get(filePath);
     if (content === undefined) {
@@ -761,6 +764,8 @@ export function wrapReadToolWithSkillContent(
       if (!normalizedPath || !instructionPath || !instructionContent.has(instructionPath)) {
         return tool.execute(toolCallId, args, signal, onUpdate);
       }
+      const excerptRead = exactTextRead.getStore()?.toolCallId === toolCallId;
+      const instructionDeliveryCache = excerptRead ? undefined : options?.instructionDeliveryCache;
       for (;;) {
         const priorDelivery = instructionDeliveryCache?.get(instructionPath);
         if (!priorDelivery) {
@@ -808,6 +813,9 @@ export function wrapReadToolWithSkillContent(
               options,
             ))
           : tool;
+      if (excerptRead) {
+        return instructionTool.execute(toolCallId, args, signal, onUpdate);
+      }
       // Instructions that fit are served whole, ignoring stray paging arguments. Larger
       // ones page through the normal read continuation, whose notice fits the budget.
       const readArgs: Record<string, unknown> = { ...record, path: normalizedPath };
@@ -837,5 +845,3 @@ export function wrapReadToolWithSkillContent(
     },
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

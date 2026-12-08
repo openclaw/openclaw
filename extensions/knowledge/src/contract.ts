@@ -192,15 +192,59 @@ const AgentRecordsInput = Type.Omit(RecordsInput, ["includeCards", "includeEndpo
 // Agent tools return a lean projection by default (see tool-results.ts); every
 // other caller, and an agent asking for full detail, gets the complete output.
 const receipt = Type.Union([LeanReceipt, Receipt]);
+const chroniclePage = Type.Union([LeanChronicleOutput, ChronicleOutput]);
+const lastSeen = Type.Union([LeanLastSeenOutput, LastSeenOutput]);
+const status = Type.Union([LeanStatusOutput, StatusOutput]);
+const HistoryListInput = Type.Object(
+  {
+    id: Type.Optional(text(96)),
+    offset: Type.Optional(Type.Integer({ minimum: 0 })),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+  },
+  { additionalProperties: false },
+);
+const HistoryListOutput = Type.Object({
+  git: GitStatus,
+  entries: Type.Array(HistoryEntry, { maxItems: 50 }),
+  mutations: Type.Array(Receipt, { maxItems: 50 }),
+  nextOffset: Type.Union([Type.Integer(), Type.Null()]),
+});
+const RevisionInput = Type.Object(
+  { sequence: Type.Integer({ minimum: 1 }), ...TextWindowInput },
+  { additionalProperties: false },
+);
+const RevisionOutput = Type.Object({
+  raw: Type.Union([text(65536), Type.Null()]),
+  content: Type.Union([TextWindowContent, Type.Null()]),
+});
+const DiagnosticsOutput = Type.Object({
+  issues,
+  total: Type.Integer(),
+  truncated: Type.Boolean(),
+  checkedAt: text(40),
+  mergeCandidates: Type.Optional(Type.Array(MergeCandidate, { maxItems: 100 })),
+});
 export const contract = defineFeatureContract({
   pluginId: "knowledge",
   operations: {
     timeline: {
       kind: "query",
       description:
-        "Chronological structured records, optionally scoped to an entity page ID and date range. Defaults to occurrence time; choose recorded_at/updated_at for when Knowledge changed or due_at for commitments. No dates inferred from prose or ingestion. Explicit source-event claims fold matching meeting pages. group=source with entity returns its Timeline: one row per dated source with their relationship note and claim count. Unknown dates excluded. Agents get compact items (day, id, title for pages, type, revision, 16-character hash, summary, claim count). Follow nextOffset with the same filters and returned snapshot; restart on change.",
-      input: TimelineInput,
-      output: Type.Union([LeanChronicleOutput, ChronicleOutput]),
+        "List records by structured date. Filter by entity, since/until, order, or group=source. Default timeField is occurred_at; use recorded_at/updated_at for Knowledge changes or due_at for commitments. For events since a date use since and order=asc. mode=day takes date, optional week (Monday–Sunday) and timezone; date-only events stay on their authored day. mode=last_seen takes entity and optional occurredOnOrBefore; a mention is not proof of contact and null means no eligible dated record. Use knowledge_records for month/year-only claims. Follow nextOffset with unchanged filters and snapshot.",
+      // The selected-agent proxy calls service operations by name, without tool selectors.
+      direct: { input: TimelineInput, output: ChronicleOutput },
+      input: Type.Object(
+        {
+          ...TimelineInput.properties,
+          mode: Type.Optional(Type.Union([Type.Literal("day"), Type.Literal("last_seen")])),
+          date: Type.Optional(DayInput.properties.date),
+          week: DayInput.properties.week,
+          timezone: DayInput.properties.timezone,
+          occurredOnOrBefore: LastSeenInput.properties.occurredOnOrBefore,
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Union([chroniclePage, lastSeen]),
       tool: { name: "knowledge_timeline", label: "Read knowledge timeline" },
     },
     chronicle_day: {
@@ -208,24 +252,21 @@ export const contract = defineFeatureContract({
       description:
         "Events and dated assertions on a YYYY-MM-DD day, or its Monday–Sunday week. Timestamp days use timezone (IANA, default UTC); date-only records stay on their authored calendar day. Optional entity ID/kind filters. Structured dates only. Items match knowledge_timeline. Page using nextOffset and snapshot.",
       input: DayInput,
-      output: Type.Union([LeanChronicleOutput, ChronicleOutput]),
-      tool: { name: "knowledge_chronicle_day", label: "What happened on this day" },
+      output: chroniclePage,
     },
     chronicle_since: {
       kind: "query",
       description:
         "Structured events and dated assertions occurring on/after since, optionally through until, oldest first. This is world time, not newly imported content; use timeline timeField=recorded_at/updated_at for storage time. Dates use UTC query boundaries. Items match knowledge_timeline. Page with nextOffset and snapshot.",
       input: SinceInput,
-      output: Type.Union([LeanChronicleOutput, ChronicleOutput]),
-      tool: { name: "knowledge_chronicle_since", label: "What happened since" },
+      output: chroniclePage,
     },
     chronicle_last_seen: {
       kind: "query",
       description:
         "Find the latest dated context for an entity before an occurrence cutoff, at or before occurredOnOrBefore (default now). A dated mention is not proof of a meeting or physical interaction. Null means no eligible dated record, not proof of no contact; a message then explains the scope. Undated prose is not inferred.",
       input: LastSeenInput,
-      output: Type.Union([LeanLastSeenOutput, LastSeenOutput]),
-      tool: { name: "knowledge_chronicle_last_seen", label: "Latest dated entity context" },
+      output: lastSeen,
     },
 
     session_activity: {
@@ -345,7 +386,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory only. Check up to 100 selected workspace-relative paths and get available SHA-256 hashes and completed paths. Supply an observed hash when the host cannot read the workspace. After all saves for one file finish, or it has nothing new to save, complete it using the path and hash from check. Sources are left unchanged.",
+        "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {
@@ -372,7 +413,7 @@ export const contract = defineFeatureContract({
     create_claim: {
       kind: "action",
       description:
-        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at and due_at preserve date-only or offset timestamp precision; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
+        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
       input: ClaimInput,
       output: receipt,
       tool: { name: "knowledge_create_claim", label: "Create knowledge claim" },
@@ -388,7 +429,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Agent-only explicit correction of an exact claim or typed relationship. Inspect the target's revision/hash and current ontology first. Publish a complete evidence-backed replacement of the same kind and supersede the original in one recoverable logical mutation. User correction evidence may be retained with knowledge_attach. Reason is required; contradiction alone is not authorization. Same request/payload returns the same receipt; pending/conflicted publication blocks reads. Receipt includes original/replacement IDs and known unresolved dependencies; no automatic propagation rewrite or erasure.",
+        "Correct a claim or relationship with authorization, reason, record revision/hash and ontology fingerprint (knowledge_status). For a claim date change send only kind and occurred_at in replacement. Its body and evidence are retained; supply evidence only to change citations. Other corrections require a complete same-kind create payload. Read authored text at offset 0; omit excerpt, excerptTruncated and verified from forwarded citations. Missing assertionOrigin means source. One publication supersedes the original. Exact retries recover its receipt.",
       input: CorrectToolInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
@@ -396,7 +437,7 @@ export const contract = defineFeatureContract({
     withdraw: {
       kind: "action",
       description:
-        "Agent-only withdrawal of one exact page, claim, or explicit relationship by ID, observed revision/hash, and reason. Preserves original/evidence/history; not physical erasure. A durable tombstone prevents stale restores from resurrecting the record. Active retrieval excludes known dependents without rewriting them. Withdraw an edge by its record ID, never by endpoint pair. Reuse identical request/payload for retries.",
+        "Agent-only withdrawal of one exact page, claim, or explicit relationship by ID, observed revision/hash, and reason. Copy expectedHash from the matching record or write receipt. Preserves original/evidence/history; not physical erasure. A durable tombstone prevents stale restores from resurrecting the record. Active retrieval excludes known dependents without rewriting them. Withdraw an edge by its record ID, never by endpoint pair. Reuse identical request/payload for retries.",
       input: WithdrawInput,
       output: receipt,
       tool: { name: "knowledge_withdraw", label: "Withdraw knowledge" },
@@ -404,7 +445,7 @@ export const contract = defineFeatureContract({
     supersede: {
       kind: "action",
       description:
-        "Agent-only: mark 1–25 earlier active claims superseded by one existing current claim, such as status snapshots replaced by their outcome or a claim a later one explicitly corrects, without writing a new copy (knowledge_correct publishes a new replacement). Each earlier claim keeps its text, evidence and history and gets superseded_by plus the reason; the superseding claim is not rewritten. Every claim must share a linked page with the superseding one; link them first. No self-supersession; already superseded or withdrawn claims are rejected. Default reads exclude superseded claims; historical reads and knowledge_history keep them. undo=true restores claims this tool superseded by the same claim. Supply current revision/hash fences and a reason. Reuse identical request/payload for retries.",
+        "Retire earlier active claims by an already-saved outcome without rewriting it. Put the outcome’s record id, revision and hash in by, and the exact old claims’ fences in superseded. Give this operation its own requestId, not the outcome’s requestId. All targets must share a linked page with the outcome. Current reads exclude the retired claims; history retains their evidence and reason. undo=true restores claims this tool superseded by the same outcome.",
       input: SupersedeInput,
       output: receipt,
       tool: { name: "knowledge_supersede", label: "Supersede claims" },
@@ -412,8 +453,12 @@ export const contract = defineFeatureContract({
     merge: {
       kind: "action",
       description:
-        "Agent-only identity merge of two pages of the same type confirmed to be one entity (the user said so, or a source states it). The absorbed page becomes merged and its ID resolves to the survivor everywhere: claims, relationships, links, Timeline and lookups that name it count toward the survivor, and nothing is rewritten. The survivor gains the absorbed title and aliases, tags, missing fields and evidence; its own field values win (conflicts are reported). Supply both pages' current revision/hash from knowledge_record, a reason, optional retained identity evidence, and optionally a new title or a combined body (bodies are never merged automatically). Never merge on name similarity alone; see knowledge_diagnostics mergeCandidates. Undo with knowledge_unmerge. Reuse identical request/payload for retries. A combined body is subject to the page budget.",
-      input: MergeInput,
+        "Merge two same-type pages only when confirmed to be one entity, never on similar names alone. The absorbed ID redirects to the survivor; its aliases, tags, missing fields and evidence transfer without rewriting links. Both current page fences and a reason are required. Optional title, body and evidence apply only when merging. Set undo=true with the same survivor and absorbed IDs and fresh fences to undo that merge, preserving later edits; undo does not roll back a title or body. Reuse identical request/payload for retries.",
+      direct: { input: MergeInput, output: Receipt },
+      input: Type.Object(
+        { ...MergeInput.properties, undo: Type.Optional(Type.Boolean()) },
+        { additionalProperties: false },
+      ),
       output: receipt,
       tool: { name: "knowledge_merge", label: "Merge duplicate pages" },
     },
@@ -423,7 +468,6 @@ export const contract = defineFeatureContract({
         "Agent-only undo of one knowledge_merge. The merged page becomes active again with its own ID, and the survivor loses the aliases, tags, fields and evidence that merge added (fields edited since are kept). A body or title written during the merge is not reverted. Supply both pages' current revision/hash and a reason. Reuse identical request/payload for retries.",
       input: UnmergeInput,
       output: receipt,
-      tool: { name: "knowledge_unmerge", label: "Undo a page merge" },
     },
     recall: {
       kind: "action",
@@ -461,15 +505,8 @@ export const contract = defineFeatureContract({
       kind: "query",
       description:
         "Read a retained revision snapshot from authorized history by sequence. The snapshot is historical, not current knowledge. Follow content.nextOffset with offset and the same sequence; maxChars is a window, not file capacity.",
-      input: Type.Object(
-        { sequence: Type.Integer({ minimum: 1 }), ...TextWindowInput },
-        { additionalProperties: false },
-      ),
-      output: Type.Object({
-        raw: Type.Union([text(65536), Type.Null()]),
-        content: Type.Union([TextWindowContent, Type.Null()]),
-      }),
-      tool: { name: "knowledge_revision", label: "Inspect knowledge revision" },
+      input: RevisionInput,
+      output: RevisionOutput,
     },
     mutation: {
       kind: "query",
@@ -513,29 +550,29 @@ export const contract = defineFeatureContract({
     history: {
       kind: "query",
       description:
-        "Inspect authorized mutation receipts and observed revision history, including pending/conflict states. Not keyword search.",
+        "List revision history and mutation receipts (optional id, offset, limit). Supply sequence instead to read one historical snapshot, not current knowledge; follow content.nextOffset with the same sequence, offset and optional maxChars.",
+      direct: { input: HistoryListInput, output: HistoryListOutput },
       input: Type.Object(
         {
-          id: Type.Optional(text(96)),
-          offset: Type.Optional(Type.Integer({ minimum: 0 })),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+          ...HistoryListInput.properties,
+          sequence: Type.Optional(RevisionInput.properties.sequence),
+          maxChars: TextWindowInput.maxChars,
         },
         { additionalProperties: false },
       ),
-      output: Type.Object({
-        git: GitStatus,
-        entries: Type.Array(HistoryEntry, { maxItems: 50 }),
-        mutations: Type.Array(Receipt, { maxItems: 50 }),
-        nextOffset: Type.Union([Type.Integer(), Type.Null()]),
-      }),
+      output: Type.Union([HistoryListOutput, RevisionOutput]),
       tool: { name: "knowledge_history", label: "Knowledge history" },
     },
     status: {
       kind: "query",
       description:
-        "Read availability and counts for the authorized scope of this agent's knowledge store: vault, agent, store state, writesEnabled, record count and the ontology fingerprint writes need (scope only when not private, issues only when present). Write receipts also return the fingerprint.",
-      input: empty,
-      output: Type.Union([LeanStatusOutput, StatusOutput]),
+        "Read vault availability, scope, write access, record count and ontology fingerprint. For validation findings and possible duplicate pages instead, set view=diagnostics. A matching title alone does not establish identity. Neither view repairs records.",
+      direct: { input: empty, output: StatusOutput },
+      input: Type.Object(
+        { view: Type.Optional(Type.Literal("diagnostics")) },
+        { additionalProperties: false },
+      ),
+      output: Type.Union([status, DiagnosticsOutput]),
       tool: { name: "knowledge_status", label: "Knowledge status" },
     },
     grep: {
@@ -557,7 +594,7 @@ export const contract = defineFeatureContract({
     records: {
       kind: "query",
       description:
-        "List current eligible authorized records exhaustively with pagination, optionally filtered by kind, ontology type/alias, ID/title/alias text, dates or assertion origin. Rows: id, revision, 16-character hash; pages add title/type, claims add kind, day, text, linked page titles and source, relationships add from/to. lifecycle=all is an explicit historical inventory including inactive/invalid records. Responses are byte-bounded and may return fewer rows than requested; follow nextOffset, not offset+limit.",
+        "List current eligible authorized records exhaustively with pagination, optionally filtered by kind, ontology type/alias, ID/title/alias text, dates or assertion origin. Rows: id, revision, 16-character hash; pages add title/type, claims add kind, occurrence (else recording day), text, linked page titles and source, relationships add from/to. lifecycle=all is an explicit historical inventory including inactive/invalid records. Responses are byte-bounded and may return fewer rows than requested; follow nextOffset, not offset+limit.",
       input: AgentRecordsInput,
       output: LeanRecordsOutput,
       tool: { name: "knowledge_records", label: "Browse knowledge" },
@@ -573,7 +610,7 @@ export const contract = defineFeatureContract({
     record: {
       kind: "query",
       description:
-        "Read one saved record by stable ID: id, revision, full hash; pages add title, type, aliases, tags, dependencies, non-empty domain fields and body; claims add kind, date, due date, owner, linked pages, source, attribution and text; partial identity, supersession and merge redirects appear when present. maxChars (default 12,000) bounds the whole response by shortening the text, never identity or metadata; follow nextOffset with offset and compare hashes. includeEvidence=true adds citation locators and short excerpts (follow nextEvidenceOffset with evidenceOffset); read full passages with knowledge_evidence_read. Use knowledge_verify for structural and link checks and knowledge_connections for neighbors. Missing/duplicate IDs return null. Never edit from a truncated body.",
+        "Read one saved record by stable ID: id, revision, full hash; pages add title, type, aliases, tags, dependencies, non-empty domain fields and body; claims add kind, date, due date, owner, linked pages, source, attribution and text; partial identity, supersession and merge redirects appear when present. maxChars (default 12,000) bounds the whole response by shortening the text, never identity or metadata; follow nextOffset with offset and compare hashes. includeEvidence=true adds citation locators and short excerpts (follow nextEvidenceOffset with evidenceOffset); read full passages with knowledge_evidence_read. Use knowledge_verify for structural and link checks and knowledge_connections for neighbors. Missing/duplicate IDs return null. For edits, read every authored window starting at offset 0.",
       input: AgentRecordInput,
       output: LeanRecordOutput,
       tool: { name: "knowledge_record", label: "Inspect knowledge" },
@@ -599,14 +636,7 @@ export const contract = defineFeatureContract({
       description:
         "Read current authorized-scope validation findings and merge candidates. mergeCandidates groups current pages of one type that share an identity-key alias such as discord:<id> (strong) or a title (weak); confirm identity before calling knowledge_merge. Not a mutation or ingestion history. Files are never repaired or rewritten.",
       input: empty,
-      output: Type.Object({
-        issues,
-        total: Type.Integer(),
-        truncated: Type.Boolean(),
-        checkedAt: text(40),
-        mergeCandidates: Type.Optional(Type.Array(MergeCandidate, { maxItems: 100 })),
-      }),
-      tool: { name: "knowledge_diagnostics", label: "Vault diagnostics" },
+      output: DiagnosticsOutput,
     },
     maintenance_status: {
       kind: "query",
@@ -663,7 +693,6 @@ export const contract = defineFeatureContract({
 
 type Operations = typeof contract.operations;
 type FullOutputs = {
-  timeline: typeof ChronicleOutput;
   chronicle_day: typeof ChronicleOutput;
   chronicle_since: typeof ChronicleOutput;
   chronicle_last_seen: typeof LastSeenOutput;
@@ -682,11 +711,9 @@ type FullOutputs = {
   correct: typeof Receipt;
   withdraw: typeof Receipt;
   supersede: typeof Receipt;
-  merge: typeof Receipt;
   unmerge: typeof Receipt;
   recall: typeof Receipt;
   resume: typeof Receipt;
-  status: typeof StatusOutput;
   grep: typeof SearchOutput;
   lookup: typeof LookupOutput;
   ontology: typeof OntologyOutput;
@@ -700,8 +727,10 @@ type AgentOnly = "record" | "records" | "connections";
  */
 export type FullOutputContract = Omit<typeof contract, "operations"> & {
   operations: {
-    [K in Exclude<keyof Operations, AgentOnly>]: K extends keyof FullOutputs
-      ? Omit<Operations[K], "output"> & { output: FullOutputs[K] }
-      : Operations[K];
+    [K in Exclude<keyof Operations, AgentOnly>]: Operations[K] extends { direct: infer S }
+      ? Omit<Operations[K], "input" | "output"> & S
+      : K extends keyof FullOutputs
+        ? Omit<Operations[K], "output"> & { output: FullOutputs[K] }
+        : Operations[K];
   };
 };

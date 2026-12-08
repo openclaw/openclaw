@@ -32,11 +32,13 @@ import {
 } from "./gateway-state-owner-directory.js";
 import {
   GatewayStateOwnerContentionError,
+  isStateDatabaseAdmissionRefusal,
   isTransientStateSchemaOwner,
   StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "./gateway-state-owner-errors.js";
+import { hasSqliteWorkerSchemaMaintenance } from "./sqlite-worker-operation-scope.js";
 import { inspectStaleLockOwner } from "./stale-lock-file.js";
 
 const ownerInspections = new AsyncLocalStorage<{ deadOwner?: { path: string; raw: string } }>();
@@ -82,8 +84,7 @@ export {
 export const isStateDatabaseMaintenanceContention = (error: unknown): boolean =>
   error instanceof AggregateError
     ? error.errors.length > 0 && error.errors.every(isStateDatabaseMaintenanceContention)
-    : error instanceof StateDatabaseAdmissionPendingError ||
-      error instanceof StateDatabaseOfflineMaintenanceError;
+    : isStateDatabaseAdmissionRefusal(error);
 
 /** Persisted ownership can identify a holder but cannot lend this process maintenance authority. */
 export function assertPersistedStateDatabaseAccessAllowed(params: {
@@ -114,6 +115,9 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0) {
     throw new StateDatabaseAccessError(unavailable);
   }
+  if (hasSqliteWorkerSchemaMaintenance(databasePath)) {
+    return;
+  }
   // Ordinary SQLite access does not reclaim the owner or borrow schema custody.
   // Unknown namespaces retain maintenance contention without probing a local PID.
   const namespace = classifyGatewayLockProcessNamespace(owner, ownerPath);
@@ -142,11 +146,17 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
     assertMaintenance();
     return;
   }
-  const maintenancePending = `OpenClaw state at ${databasePath} is undergoing offline maintenance by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`;
-  if (isTransientStateSchemaOwner(owner)) {
-    throw new StateDatabaseAdmissionPendingError(databasePath, maintenancePending);
-  }
-  throw new StateDatabaseOfflineMaintenanceError(databasePath, maintenancePending);
+  const schema = isTransientStateSchemaOwner(owner);
+  const Refusal = schema
+    ? StateDatabaseAdmissionPendingError
+    : StateDatabaseOfflineMaintenanceError;
+  const activity = schema ? "has a schema lock held" : "is undergoing offline maintenance";
+  throw new Refusal(
+    databasePath,
+    `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`,
+    owner.pid,
+    namespace === "same",
+  );
 }
 
 export function defaultPayload(databasePath: string): LockPayload {
@@ -170,13 +180,17 @@ export function defaultPayload(databasePath: string): LockPayload {
   };
 }
 
+export function gatewayStateRestorationPath(ownerPath: string): string {
+  return `${ownerPath}.gateway-restoration`;
+}
+
 /** Keep queued CLI schema preparation behind the Gateway while Doctor restores its stop. */
 export function reserveGatewayStateRestoration(
   databasePath: string,
   assertOwnerCurrent: () => void,
 ) {
   assertOwnerCurrent();
-  const lockPath = `${resolveStateOwnerIdentity(databasePath).ownerPath}.gateway-restoration`;
+  const lockPath = gatewayStateRestorationPath(resolveStateOwnerIdentity(databasePath).ownerPath);
   const payload = defaultPayload(databasePath);
   // Reservations do not renew their mtime; only actual owner locks carry a heartbeat.
   const stale = ({ payload: previous }: { payload: unknown }) =>
@@ -251,7 +265,9 @@ export function acquireGatewayStateOwnerFile(
   createdDirectories?: StateOwnerDirectoryIdentity[],
 ) {
   const deadline = performance.now() + busyTimeoutMs;
-  const restorationPath = `${resolveStateOwnerIdentity(databasePath).ownerPath}.gateway-restoration`;
+  const restorationPath = gatewayStateRestorationPath(
+    resolveStateOwnerIdentity(databasePath).ownerPath,
+  );
   assertGatewayRestorationPriority(databasePath, restorationPath, payload);
   ensureOwnerDirectory(path.dirname(pathname), createdDirectories);
   const observed: { holder: LockPayload | null } = { holder: null };

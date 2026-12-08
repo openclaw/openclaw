@@ -15,13 +15,16 @@ import {
   type ControlUiMockGatewayScenario,
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   closeChatDetails,
   openChatDetails,
   openChatPublication,
   openDetailsPullRequests,
 } from "./chat-details.test-support.ts";
+import { selectPublicationAccount } from "./chat-github-publication-accounts.test-support.ts";
 import {
+  publicationOptions,
   sharedPublisher,
   waitForWatchedSessionKey,
 } from "./chat-github-publication.test-support.ts";
@@ -393,7 +396,8 @@ suite.define(() => {
             '.chat-mobile-details-page[data-details-page="root"]:visible [data-details-group="pull-requests"] .chat-details-mobile-root__group',
           )
         : page.locator(".chat-prs");
-      const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr");
+      // Loading placeholders also use .chat-pr; wait for the actionable rows.
+      const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr:has(.chat-pr__link)");
       for (const count of [1, 2, 3]) {
         await emitPullRequests(gateway, watchedKey, {
           pullRequests: Array.from({ length: count }, (_, index) => pullRequest(index + 1)),
@@ -831,13 +835,18 @@ suite.define(() => {
   });
 
   it("reuses the publication key after an unknown outcome and rotates it after a typed failure", async () => {
-    const { page, gateway, watchedKey } = await openPublicationChat({
-      "sessions.github.publish": terminalFailure,
+    const branch = "openclaw/retry-publication";
+    const task = createControlUiSessionRow("agent:main:dashboard:publication", "Publication", 1, {
+      worktree: { id: "fixture", branch, repoRoot: "/workspace" },
     });
+    const { page, gateway, watchedKey } = await openPublicationChat(
+      { "sessions.github.publish": terminalFailure },
+      { sessionKey: task.key, sessions: [task] },
+    );
     await emitPullRequests(
       gateway,
       watchedKey,
-      publicationState("openclaw/retry-publication", {
+      publicationState(branch, {
         createUrl: "https://github.com/openclaw/openclaw/pull/new/openclaw/retry-publication",
       }),
     );
@@ -876,11 +885,31 @@ suite.define(() => {
     ).toBe(0);
 
     requestCount = (await gateway.getRequests("sessions.github.publish")).length;
+    await gateway.setMethodResponse("sessions.github.options", {
+      ...publicationOptions,
+      latestShared: { result: terminalFailure, confirmation: null },
+    });
+    await gateway.setMethodResponse("sessions.diff", {
+      sessionKey: watchedKey,
+      branch,
+      baseRef: "main",
+      additions: 1,
+      deletions: 0,
+      files: [{ path: "notes.md", status: "modified", additions: 1, deletions: 0 }],
+    });
+    await emitPullRequests(gateway, watchedKey, {
+      repository: { owner: "openclaw", repo: "openclaw" },
+      pullRequests: [],
+      rateLimited: false,
+      status: "ready",
+    });
     await page.getByRole("button", { name: "Choose a new publication" }).click();
+    await selectPublicationAccount(page, "personal");
     await page.getByRole("button", { name: "Create PR" }).click();
     const third = await gateway.waitForRequest("sessions.github.publish", {
       after: requestCount,
     });
     expect(publicationRequestKey(third.params)).not.toBe(publicationRequestKey(second.params));
+    expect(third.params).toMatchObject({ selection: { source: "personal" } });
   });
 });

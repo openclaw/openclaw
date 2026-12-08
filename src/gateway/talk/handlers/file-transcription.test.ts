@@ -411,7 +411,7 @@ describe("configured file transcription through Talk RPCs", () => {
   });
 
   it("keeps an automatic streaming provider when the voice-note model has no credentials", async () => {
-    const readiness = vi.spyOn(providerExecution, "isAudioModelEntryAvailable");
+    const readiness = vi.spyOn(providerExecution, "isMediaModelEntryAvailable");
     onTestFinished(() => readiness.mockRestore());
     const createSession = vi.fn(() => ({
       connect: async () => {},
@@ -449,7 +449,7 @@ describe("configured file transcription through Talk RPCs", () => {
   it("refreshes voice-note readiness without rediscovering the media catalog", async () => {
     const discovery = vi.spyOn(capabilityProviders, "resolvePluginCapabilityProviders");
     onTestFinished(() => discovery.mockRestore());
-    const readiness = vi.spyOn(providerExecution, "isAudioModelEntryAvailable");
+    const readiness = vi.spyOn(providerExecution, "isMediaModelEntryAvailable");
     onTestFinished(() => readiness.mockRestore());
     const now = vi.spyOn(Date, "now");
     onTestFinished(() => now.mockRestore());
@@ -520,11 +520,11 @@ describe("configured file transcription through Talk RPCs", () => {
         const entered = createDeferred();
         const release = createDeferred();
         let catalogReleased: Promise<"settled" | "reset"> | undefined;
-        const available = providerExecution.isAudioModelEntryAvailable;
+        const available = providerExecution.isMediaModelEntryAvailable;
         const readiness =
           reason === "missing credentials"
             ? vi
-                .spyOn(providerExecution, "isAudioModelEntryAvailable")
+                .spyOn(providerExecution, "isMediaModelEntryAvailable")
                 .mockImplementationOnce(async (params) => {
                   const observeRelease = expectDefined(
                     captureGatewayRootWorkReleaseObserver(),
@@ -606,7 +606,12 @@ describe("configured file transcription through Talk RPCs", () => {
       });
       const sessionId = await open({}, { sessionId: expect.any(String) });
       await append(sessionId);
+      const discovery = vi.spyOn(capabilityProviders, "resolvePluginCapabilityProviders");
+      onTestFinished(() => discovery.mockRestore());
       expectRespondOk(await call("talk.session.close", { sessionId }));
+      expect(discovery).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: "mediaUnderstandingProviders" }),
+      );
       expect(requests).toHaveLength(1);
       expect(requests[0]?.model).toBe("whisper");
     });

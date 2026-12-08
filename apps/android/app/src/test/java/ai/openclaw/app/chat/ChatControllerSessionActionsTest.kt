@@ -698,12 +698,28 @@ class ChatControllerSessionActionsTest {
     }
 
   @Test
+  fun forkReturnsChildDraftWithoutChangingTheNewSelection() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val reply = CompletableDeferred<String>()
+      gateway.respond("sessions.fork") { reply.await() }
+      val controller = controller(this, gateway)
+      val fork = async { controller.forkSessionAtEntry("main", "entry-user") }
+      runCurrent()
+      controller.switchSession("agent:main:other")
+      reply.complete("""{"sessionKey":"agent:main:child","editorText":"edit me","editorAttachments":[{"mimeType":"image/png","data":"YQ=="}]}""")
+
+      assertEquals(SessionForkResult("agent:main:child", "edit me", listOf(SessionEditorAttachment("image/png", "YQ=="))), fork.await())
+      assertEquals("agent:main:other", controller.sessionKey.value)
+    }
+
+  @Test
   fun forkReturnsCreatedKeyEditorTextAndAttachmentsForLockedNativeSession() =
     runTest {
       val gateway = ScriptedGateway(json)
       gateway.respondWith(
         "sessions.fork",
-        """{"sessionKey":"agent:main:forked","editorText":"continue here","editorAttachments":[{"mimeType":"image/webp","data":"Zm9yaw=="}]}""",
+        """{"sessionKey":"agent:main:forked","editorText":"continue here","editorAttachments":[{"mimeType":"image/webp","data":"Zm9yaw=="},{"mimeType":"application/pdf","data":"JVBERi0=","fileName":"report.pdf"}]}""",
       )
       val controller = controller(this, gateway)
       controller.handleGatewayEvent(
@@ -715,7 +731,11 @@ class ChatControllerSessionActionsTest {
         SessionForkResult(
           sessionKey = "agent:main:forked",
           editorText = "continue here",
-          editorAttachments = listOf(SessionEditorAttachment(mimeType = "image/webp", data = "Zm9yaw==")),
+          editorAttachments =
+            listOf(
+              SessionEditorAttachment(mimeType = "image/webp", data = "Zm9yaw=="),
+              SessionEditorAttachment(mimeType = "application/pdf", data = "JVBERi0=", fileName = "report.pdf"),
+            ),
         ),
         controller.forkSessionAtEntry("main", "entry-user"),
       )

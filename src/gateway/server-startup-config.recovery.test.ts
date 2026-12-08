@@ -115,6 +115,23 @@ describe("gateway startup config validation", () => {
     });
   });
 
+  it("reports prepared config warnings once", async () => {
+    const warn = vi.fn();
+    const initialSnapshotRead = {
+      snapshot: snapshot(validConfig, {
+        path: `${configPath}.warnings`,
+        warnings: [{ path: "tools", message: "write matches both allow and deny." }],
+      }),
+      pluginMetadataSnapshot,
+    };
+    const options = { initialSnapshotRead, log: { info: vi.fn(), warn } };
+    await loadStartup(options);
+    await loadStartup(options);
+    expect(warn.mock.calls).toEqual([
+      ["Config warnings: tools: write matches both allow and deny."],
+    ]);
+  });
+
   it("preserves materialized provider overlays and empty model allowlists after auto-enable", async () => {
     const overlay: ModelProviderConfigInput = { apiKey: "test-api-key" };
     const sourceConfig = {
@@ -130,7 +147,7 @@ describe("gateway startup config validation", () => {
     } as OpenClawConfig;
     const runtimeConfig: OpenClawConfig = {
       ...sourceConfig,
-      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { mode: "safeguard" } } },
+      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { enabled: true } } },
       models: { providers: { anthropic: { baseUrl: "", models: [], apiKey: "test-api-key" } } },
       channels: { telegram: { ...sourceConfig.channels?.telegram, dmPolicy: "pairing" } },
       messages: { ackReactionScope: "group-mentions" },

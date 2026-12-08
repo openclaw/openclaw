@@ -5,12 +5,14 @@ import type {
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import { hasTerminalControl } from "../../../../packages/terminal-core/src/safe-text.js";
-import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import {
+  readRunFailureNotice,
+  SESSION_REFRESH_GUIDANCE,
+} from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
-import { ReportIssueLink } from "../../components/report-issue-link.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -23,7 +25,6 @@ import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
 import { openModelProviderSettings } from "../model-providers/navigation.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
 import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
@@ -312,7 +313,6 @@ function ChatErrorNotice(props: {
   detail?: unknown;
   action?: JSX.Element;
   displayError?: string;
-  reportIssue?: boolean;
   summary?: string;
   onDismiss?: () => void;
 }) {
@@ -343,10 +343,9 @@ function ChatErrorNotice(props: {
   );
   // The toast reads its action for presence and rendering; retain one DOM slot.
   const actions = (
-    <div class="stack chat-error__actions">
-      {props.reportIssue !== false ? <ReportIssueLink /> : undefined}
-      {props.action}
-    </div>
+    <Show when={props.action}>
+      {(action) => <div class="stack chat-error__actions">{action()}</div>}
+    </Show>
   );
   return (
     <ToastNotice
@@ -377,6 +376,8 @@ function ChatReplyErrorNotice(props: {
   const app = useOptionalApplication();
   const busy = () => props.error.kind === "state_contention";
   const signIn = () => props.error.kind === "auth_refresh";
+  const refreshHistory = () =>
+    (busy() || props.error.summary.startsWith(SESSION_REFRESH_GUIDANCE)) && props.onRefresh;
   const message = createMemo(() =>
     formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
   );
@@ -400,7 +401,7 @@ function ChatReplyErrorNotice(props: {
         {message()}
       </div>
       <div class="row chat-error__actions">
-        <Show when={signIn() ? app : props.onRefresh}>
+        <Show when={signIn() ? app : refreshHistory()}>
           <button
             type="button"
             class="btn btn--sm chat-error__refresh"
@@ -442,8 +443,7 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
         {(error) => (
           <ChatErrorNotice
             error={error()}
-            detail={props.errorDetail === EXPECTED_CHAT_REFUSAL ? undefined : props.errorDetail}
-            reportIssue={props.errorDetail !== EXPECTED_CHAT_REFUSAL}
+            detail={props.errorDetail}
             onDismiss={props.onDismissError}
           />
         )}

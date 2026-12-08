@@ -7,6 +7,7 @@ import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createState } from "./chat-gateway.test-support.ts";
@@ -38,6 +39,7 @@ import {
   rememberAuthoritativeTerminal,
   rememberLiveTerminalRun,
 } from "./terminal-message-identity.ts";
+import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -178,6 +180,139 @@ it("settles a saved transformed interrupted partial once with both error emitter
   });
   expect(restored.chatMessages).toEqual([user, saved]);
 });
+
+it.each([false, true])(
+  "replaces only the native widget preamble when persisted (result first=%s)",
+  (resultFirst) => {
+    vi.stubGlobal("window", globalThis);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const runId = "widget-persist";
+    const user = userText("Compare the routes", { id: "prompt", seq: 1, runId }, 1);
+    const sessions: ToolStreamHost["sessions"] = {
+      reconcileMutation: async () => ({ status: "refreshed" }),
+    };
+    const state = { ...createState({ chatRunId: runId, chatMessages: [user] }), sessions };
+    const text = "Trail conditions";
+    const title = "North Ridge";
+    const transcript = () =>
+      buildChatItems({
+        paneId: "widget-persist",
+        sessionKey: state.sessionKey,
+        runId,
+        messages: state.chatMessages,
+        toolMessages: state.chatToolMessages,
+        streamSegments: state.chatStreamSegments,
+        stream: state.chatStream,
+        streamStartedAt: state.chatStreamStartedAt,
+        showToolCalls: false,
+      }).flatMap((item) =>
+        item.kind === "stream"
+          ? [item.text]
+          : item.kind === "group"
+            ? item.messages.flatMap(({ message }) =>
+                normalizeMessage(message).content.flatMap((block) =>
+                  block.type === "canvas"
+                    ? [block.preview.title]
+                    : block.type === "text"
+                      ? [block.text]
+                      : [],
+                ),
+              )
+            : [],
+      );
+    receive(state, "delta", { runId, seq: 1, message: replyText(text) });
+    handleAgentEvent(state, {
+      sessionKey: "main",
+      runId,
+      seq: 1,
+      ts: 1,
+      stream: "tool",
+      data: {
+        phase: "widget_preview",
+        name: "show_widget",
+        toolCallId: "call-1",
+        preview: { title, html: "<p>Trail" },
+      },
+    });
+    handleAgentEvent(state, {
+      sessionKey: "main",
+      runId,
+      seq: 2,
+      ts: 3,
+      stream: "tool",
+      data: { phase: "start", name: "show_widget", toolCallId: "call-1" },
+    });
+    vi.advanceTimersByTime(100);
+    expect(transcript()).toEqual(["Compare the routes", text, title]);
+    const finishTool = () =>
+      handleAgentEvent(state, {
+        sessionKey: "main",
+        runId,
+        seq: 3,
+        ts: 4,
+        stream: "tool",
+        data: {
+          phase: "result",
+          name: "show_widget",
+          toolCallId: "call-1",
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  kind: "canvas",
+                  view: {
+                    backend: "canvas",
+                    id: "cv_routes",
+                    url: "/__openclaw__/canvas/documents/cv_routes/index.html",
+                    title,
+                  },
+                  presentation: { target: "assistant_message" },
+                }),
+              },
+            ],
+          },
+        },
+      });
+    if (resultFirst) {
+      finishTool();
+      expect(transcript()).toEqual(["Compare the routes", text, title]);
+    }
+    const saved = {
+      role: "assistant",
+      stopReason: "toolUse",
+      timestamp: 2,
+      content: [
+        { type: "text", text },
+        { type: "toolCall", id: "call-1", name: "show_widget", arguments: {} },
+      ],
+      __openclaw: { id: "entry", seq: 2, runId },
+    };
+    const persist = () =>
+      applySessionMessagePayload(
+        state,
+        { message: saved, messageId: "entry", messageSeq: 2 },
+        true,
+        {
+          kind: "live",
+          activeRunId: runId,
+        },
+      );
+    persist();
+    expect(state.chatMessages).toEqual([user, saved]);
+    expect(state.chatStream).toBeNull();
+    if (!resultFirst) {
+      finishTool();
+    }
+    expect(transcript()).toEqual(["Compare the routes", text, title]);
+    receive(state, "delta", { runId, seq: 2, replace: true, message: replyText("") });
+    receive(state, "delta", { runId, seq: 3, message: replyText(text) });
+    persist();
+    expect(transcript()).toEqual(["Compare the routes", text, title, text]);
+  },
+);
 
 it("keeps a later final distinct after an unpositioned steer", () => {
   const runId = "run-1";
@@ -1562,7 +1697,6 @@ describe("loadChatHistory retry handling", () => {
     expect(state.chatMessages).toEqual([replyText("visible old")]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 function createAbortDiagnosticState(runId = "run-validation-abort") {
   return runningSession("Partial assistant reply", { chatRunId: runId, chatRunError: null });

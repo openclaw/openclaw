@@ -26,7 +26,11 @@ import {
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { chatGoalCreationObjective, replaceExistingChatGoal } from "./chat-goals.ts";
+import {
+  chatGoalCreationObjective,
+  currentChatGoalSession,
+  replaceExistingChatGoal,
+} from "./chat-goals.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -37,6 +41,7 @@ import {
   cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
+  type ChatComposerRetention,
   settleChatCommandComposer,
   snapshotChatAttachments,
   submittedCommandScopeIsVisible,
@@ -128,7 +133,7 @@ export async function handleSendChat(
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
-  const intent = opts?.intent;
+  let intent = opts?.intent;
   const rawMessage = messageOverride ?? host.chatMessage;
   const draftMentions = messageOverride == null ? previousMentions : opts?.mentionsOverride;
   const attachmentsToSend = snapshotChatAttachments(
@@ -138,7 +143,7 @@ export async function handleSendChat(
   // so commands, recipients and delivery treat the paste exactly like typed text.
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
-  const userMessage = intent ? draft.text : submitted.text;
+  let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
@@ -153,7 +158,7 @@ export async function handleSendChat(
       submittedConnectionIsCurrent() &&
       host.sessionKey === submittedSessionKey,
   };
-  const clearComposer = (retainAttachments: "none" | "annotations" | "all" = "none") =>
+  const clearComposer = (retainAttachments: ChatComposerRetention = "references") =>
     messageOverride == null
       ? clearSubmittedComposerState(
           host,
@@ -165,9 +170,10 @@ export async function handleSendChat(
         )
       : {};
   const hasAttachments = draft.attachments.length > 0;
-  // Selection comments and pasted text travel as message text, so only real files need uploads.
+  // Selection comments and pasted text travel as message text and references as work
+  // context, so only real files need uploads.
   if (
-    draft.attachments.some((item) => !item.selectionAnnotation) &&
+    draft.attachments.some((item) => !item.selectionAnnotation && !item.workContext) &&
     !uploadsEnabled(host.uploadConfig)
   ) {
     setChatError(host, uploadsDisabledMessage());
@@ -182,13 +188,6 @@ export async function handleSendChat(
       setChatError(host, t("chat.goals.offline"));
       return undefined;
     }
-    if (draft.attachments.some((item) => item.browserAnnotation || item.selectionAnnotation)) {
-      setChatError(host, t("chat.goals.annotationUnsupported"));
-      return undefined;
-    }
-    if (!userMessage.trim()) {
-      return undefined;
-    }
   }
   const requestedEditId = opts?.resumeQueuedMessageEditId;
   const inlineEdit = requestedEditId ? activeQueuedMessageEdit(host) : null;
@@ -200,7 +199,7 @@ export async function handleSendChat(
   // Classify the operator's raw row draft before browser annotation context is
   // prepended. Otherwise annotation text can hide /stop, /compact, or a stop
   // alias from the inline-edit command fence.
-  const rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   if (
     submitted.mentions?.length &&
     (rawParsedCommand || /^\/(?:btw|side)(?::|\s|$)/i.test(userMessage))
@@ -216,15 +215,33 @@ export async function handleSendChat(
     return undefined;
   }
 
-  const goalObjective =
-    intent?.kind === "session-goal-start"
+  const goalObjective = opts?.widgetPrompt
+    ? undefined
+    : intent
       ? userMessage
-      : !intent
-        ? chatGoalCreationObjective(userMessage)
-        : undefined;
+      : chatGoalCreationObjective(userMessage);
+  if (
+    (intent || (goalObjective && currentChatGoalSession(host)?.goal?.status === "complete")) &&
+    draft.attachments.some((item) => item.browserAnnotation || item.selectionAnnotation)
+  ) {
+    setChatError(host, t("chat.goals.annotationUnsupported"));
+    return undefined;
+  }
+  if (intent && !userMessage.trim()) {
+    return undefined;
+  }
   if (goalObjective) {
     const replaced = await replaceExistingChatGoal(host, goalObjective);
-    if (replaced !== undefined) {
+    if (typeof replaced === "object") {
+      intent = {
+        kind: "session-goal-start",
+        version: 1,
+        issuedAtMs: intent?.issuedAtMs ?? Date.now(),
+        expectedCompletedGoal: replaced,
+      };
+      userMessage = goalObjective;
+      rawParsedCommand = null;
+    } else if (replaced !== undefined) {
       if (
         replaced &&
         submitGuardOptions.isCurrent() &&
@@ -250,7 +267,10 @@ export async function handleSendChat(
   // Slash commands may use ordinary files, but annotations belong to the next model prompt.
   // Selection comments are already message text and never upload as files.
   const deliveredAttachments = draft.attachments.filter(
-    (item) => !item.selectionAnnotation && !(rawParsedCommand && item.browserAnnotation),
+    (item) =>
+      !item.selectionAnnotation &&
+      !item.workContext &&
+      !(rawParsedCommand && item.browserAnnotation),
   );
   const rejectOversizedAttachments = () => {
     const error = attachmentBatchRejection(deliveredAttachments, host.hello?.policy);
@@ -266,11 +286,9 @@ export async function handleSendChat(
   }
 
   if (!intent) {
-    // Natural stop aliases require a run; explicit /stop is always available.
-    if (
-      isChatStopCommand(userMessage) &&
-      (userMessage.startsWith("/") || hasAbortableSessionRun(host))
-    ) {
+    // Widget-prompt input is conversational text: skip the local stop-alias abort.
+    const stopAliasCommand = !opts?.widgetPrompt && isChatStopCommand(userMessage);
+    if (stopAliasCommand && (userMessage.startsWith("/") || hasAbortableSessionRun(host))) {
       if (host.connected && !requireChatSessionAction(host, "abort")) {
         return undefined;
       }
@@ -449,7 +467,7 @@ export async function handleSendChat(
           recordNonTranscriptInputHistory(host, userMessage);
           if (parsed.command.key !== "export-session") {
             recoveryComposer = clearComposer(
-              forksConversation ? "all" : isRunCommand ? "annotations" : "none",
+              forksConversation ? "all" : isRunCommand ? "annotations" : "references",
             );
           }
         }
@@ -500,12 +518,17 @@ export async function handleSendChat(
   const quotedMessage =
     replyTarget && !replyToId && !intent ? prependReplyQuote(message, replyTarget) : message;
   const acceptsAmbientContext = acceptsChatAmbientContext(userMessage, quotedMessage, intent);
+  const attachedContext = draft.attachments.find((item) => item.workContext)?.workContext;
   const context = acceptsAmbientContext
     ? isInlineEditSubmission
       ? inlineEdit.source.workContext
-      : host.getWorkContext?.()
+      : attachedContext
+        ? { ...host.getWorkContext?.(), ...attachedContext }
+        : host.getWorkContext?.()
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
+  // An attached plugin reference stays for the next message unless this one carries it.
+  const keepsReference = !(workContext && attachedContext);
   const appContext = acceptsAmbientContext
     ? isInlineEditSubmission
       ? inlineEdit.source.appContext
@@ -570,15 +593,15 @@ export async function handleSendChat(
       return;
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
-    const initialTurnPending = host.hasPendingInitialTurn?.(submittedSessionKey) === true;
-    const applyRunPolicy = hasDirectSessionRun(host) || isInitialChatHistoryUnavailable(host);
+    const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
+    const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
     // The edited row hands its place to the replacement and is retired by the same
     // store write, so a rejected write leaves the original queued and editable.
     const resumedEdit =
       requestedEditId && resumedEditCandidate?.id === requestedEditId ? resumedEditCandidate : null;
     // Editing preserves the row's delivery choice; current composer defaults must
     // not turn an explicitly queued message into a steer or interrupt.
-    const followUpMode = initialTurnPending
+    const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : resumedEdit
         ? (resumedEdit.source.queueMode ?? "queue")
@@ -587,7 +610,6 @@ export async function handleSendChat(
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
     const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
     const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
-    const refreshSessions = Boolean(intent) || isChatResetCommand(message);
     const sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !deliveredAttachments.length) {
@@ -595,6 +617,7 @@ export async function handleSendChat(
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
+    const sendRunId = generateUUID();
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),
@@ -603,11 +626,12 @@ export async function handleSendChat(
       ...(workContext ? { workContext } : {}),
       ...(appContext ? { appContext } : {}),
       createdAt: Date.now(),
+      ...(opts?.widgetPrompt ? { widgetPrompt: true } : {}),
       ...(resumedEdit?.orderKey !== undefined ? { orderKey: resumedEdit.orderKey } : {}),
       attachments: deliveredAttachments.length ? deliveredAttachments : undefined,
-      refreshSessions,
+      refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
-      sendRunId: generateUUID(),
+      sendRunId,
       sendState,
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
@@ -652,13 +676,17 @@ export async function handleSendChat(
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
       queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     }
-    const cleared = clearComposer(rawParsedCommand ? "annotations" : "none");
+    const cleared = clearComposer(
+      rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
+    );
     if (messageOverride == null) {
       recordNonTranscriptInputHistory(host, userMessage);
     }
 
     queued = chatOutboxOwner(host).keep(host, admission.scope, queued);
-    scheduleChatScroll(host, true, true, { source: "manual" });
+    if (!resumedEdit) {
+      scheduleChatScroll(host, true, true, { source: "manual" });
+    }
     const admissionResult = chatOutboxOwner(host).admit(
       host,
       admission,
@@ -676,7 +704,8 @@ export async function handleSendChat(
       if (messageOverride == null && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
         // Pending admissions retain their files until their own composer snapshot can settle.
         const attachments = host.chatAttachments.filter(
-          (attachment) => !guard.canRetireAttachment(attachment),
+          (attachment) =>
+            (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
         );
         if (attachments.length !== host.chatAttachments.length) {
           host.chatAttachments = attachments;
@@ -706,7 +735,7 @@ export async function handleSendChat(
       return;
     }
     setChatError(host, null);
-    opts?.onOutboxAdmitted?.();
+    opts?.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     const sendResult = await withChatSubmitHandoff(
       host,
       queued,
@@ -720,6 +749,7 @@ export async function handleSendChat(
         deliverChatQueueItem(host, deliveryItem, {
           ...cleared,
           previousGoalDraftMode,
+          queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
           // An explicit mode travels on the row and may be cleared by idle history.
           ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
           ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),

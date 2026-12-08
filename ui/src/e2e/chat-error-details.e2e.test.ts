@@ -117,6 +117,28 @@ suite.define(() => {
     );
   });
 
+  it("does not offer a history refresh for a failed background result", async () => {
+    await suite.withPage(diagnosticContext, async ({ page }) => {
+      const gateway = await installMockGateway(page, { sessionKey, historyMessages: [] });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const { runId } = await sendPrompt(page, gateway, "Summarize the project notes.");
+      const diagnostic = "Error: Invalid background result placement marker";
+      await gateway.emitGatewayEvent("chat", {
+        sessionKey,
+        runId,
+        seq: 1,
+        state: "error",
+        errorMessage: diagnostic,
+      });
+      const notice = page.locator(".chat-error--reply");
+      await notice.getByText(diagnostic, { exact: true }).waitFor();
+      expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
+      await notice.getByRole("button", { name: "Dismiss error" }).click();
+      await notice.waitFor({ state: "hidden" });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+    });
+  });
+
   it("preserves bounded OAuth facts in the full reply error without disclosure", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const gateway = await installMockGateway(page, { sessionKey, historyMessages: [] });
@@ -148,9 +170,7 @@ suite.define(() => {
       expect(await detail.textContent()).toBe(diagnostic);
       expect(await notice.textContent()).not.toContain("synthetic-oauth-response");
       expect(
-        await notice
-          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
-          .count(),
+        await notice.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
       await notice.getByRole("button", { name: "Open Models", exact: true }).waitFor();
       expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
@@ -407,9 +427,7 @@ suite.define(() => {
       await alert.waitFor();
       expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
       expect(
-        await alert
-          .locator("details, [aria-expanded], .lazy-view-error__detail, .report-issue-link")
-          .count(),
+        await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
       expect(await alert.textContent()).not.toContain("synthetic-password");
       expect(await page.locator(".chat-thread").textContent()).toContain(prompt);

@@ -46,8 +46,9 @@ or invalid, correct it in the same sign-in attempt and submit again.
 
         OpenClaw opens OpenRouter's browser sign-in flow (PKCE), exchanges the
         code for an OpenRouter API key, and stores it in the default
-        OpenRouter auth profile. On remote/headless hosts, OpenClaw prints the
-        sign-in URL and asks you to paste the redirect URL after signing in.
+        OpenRouter auth profile. While it waits for the browser to return, it
+        also asks for the redirect URL, so a browser on another computer can
+        finish sign-in by pasting the address it ended on.
       </Step>
       <Step title="(Optional) Switch to a specific model">
         Onboarding defaults to `openrouter/auto`. Pick a concrete model later:
@@ -175,6 +176,8 @@ See [Parallel on OpenRouter](https://parallel.ai/blog/decisions-openrouter),
 [Parallel question types](https://docs.parallel.ai/decisions/question-types), and
 [OpenRouter Decisions adapters](https://openrouter.ai/docs/guides/community/multimodal-decisions#what-each-endpoint-accepts)
 for the upstream contracts.
+
+<a id="typed-decisions-with-jev" />
 
 ### Jev
 

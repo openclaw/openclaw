@@ -1,4 +1,5 @@
 import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
@@ -67,6 +68,7 @@ export type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = {
 
 export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
   preparedRunAdmission?: PreparedAgentRunAdmission;
+  implicitChildSettlement?: "turn-end";
   modelResolve?: RunEntryModelResolve;
   selection: {
     cfg: OpenClawConfig;
@@ -75,7 +77,9 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     requestedRouteResolution?: ModelFallbackRouteResolution;
     fallbacksOverride?: string[];
     agentDir?: string;
+    sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
+    resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;
   } & ModelManifestNormalizationContext;
   identity: {

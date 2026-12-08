@@ -32,10 +32,10 @@ const params = {
   regularModelRef: "openai/gpt-main@work",
   preferredProfile: "work",
 };
-const generate = (overrides: Partial<ConversationLabelParams> = {}) =>
+const generate = (overrides: Partial<ConversationLabelParams>) =>
   generateConversationLabel({ ...baseParams, ...overrides });
 const fallback = (
-  overrides: Partial<Parameters<typeof generateConversationLabelWithFallback>[0]> = {},
+  overrides: Partial<Parameters<typeof generateConversationLabelWithFallback>[0]>,
 ) => generateConversationLabelWithFallback({ ...params, ...overrides });
 const attemptedModels = () => runIsolatedCompletion.mock.calls.map(([request]) => request.model);
 const attemptedRoutes = (...fields: string[]) =>
@@ -209,7 +209,7 @@ describe("generateConversationLabel", () => {
     },
   );
 
-  it("uses one explicit model and timeout when supplied", async () => {
+  it("uses one explicit model, timeout, and the utility temperature when supplied", async () => {
     await generate({ modelRef: "anthropic/claude-haiku@team", timeoutMs: 900 });
 
     expectCompletion({
@@ -217,6 +217,7 @@ describe("generateConversationLabel", () => {
       model: "claude-haiku",
       authProfileId: "team",
       timeoutMs: 900,
+      streamParams: { temperature: 0.2 },
     });
   });
 

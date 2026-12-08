@@ -19,8 +19,10 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
-import { resolveSkillResourceCandidates } from "../../skills/runtime/resource-candidates.js";
-import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
+import {
+  prepareSkillReadIndex,
+  prepareSkillReadResources,
+} from "../../skills/runtime/skill-read-index.js";
 import type { SkillEntry } from "../../skills/types.js";
 import {
   getAdmittedRunDelegatedAuthority,
@@ -161,6 +163,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    userTurnEntryId:
+      !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
+        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+        : undefined,
+    runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
     turnSourceAccountId: attempt.agentAccountId,
@@ -427,7 +434,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         // Tool creation cannot certify the harness's additional execution gates.
         unverifiedExecutionPolicy: true as const,
       },
-      skillReadResources: resolveSkillResourceCandidates(resourceSnapshot, libraryEntries),
+      skillReadResources: prepareSkillReadResources(resourceSnapshot, libraryEntries),
     };
   };
   const bindCreatedTools = (

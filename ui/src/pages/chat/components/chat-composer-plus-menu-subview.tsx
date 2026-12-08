@@ -4,8 +4,9 @@ import { HeaderSearchField, HeaderSearchToggle } from "../../../components/solid
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
 import { registerMcpEnglish } from "../../../i18n/locales/en-mcp.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
+  countSessionToolOverrides,
   nextBooleanToolOverrides,
   nextMcpToolsDenyOverrides,
   readOwnEntry,
@@ -18,8 +19,14 @@ import {
   composerLibraryMenuItems,
   composerLibraryAddItems,
 } from "./chat-composer-library-menu.tsx";
-import { toolsForServer, isToolDenied, menuRenderInputs } from "./chat-composer-menu-inputs.ts";
 import {
+  labelsForMcpTools,
+  toolsForServer,
+  isToolDenied,
+  menuRenderInputs,
+} from "./chat-composer-menu-inputs.ts";
+import {
+  renderBackRow,
   renderCapabilityMenuState,
   renderCapabilityToggleRow,
   menuDivider,
@@ -104,12 +111,126 @@ function skillRows(
       ];
 }
 
+function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
+  const overrides = menu.toolOverrides;
+  const state = (enabled: boolean) =>
+    t(enabled ? "chat.composer.menu.savedOn" : "chat.composer.menu.savedOff");
+  const settings: MenuEntry[] = [];
+  if (overrides?.webSearch !== undefined) {
+    settings.push(
+      menuSection(
+        "web-search-setting",
+        t("chat.composer.menu.webSearch"),
+        overrides.webSearch && !menu.webSearchBaseEnabled
+          ? t("chat.composer.menu.webSearchOffInSettings")
+          : state(overrides.webSearch),
+      ),
+    );
+  }
+  for (const [key, enabled] of Object.entries(overrides?.skills ?? {})) {
+    const skill = menu.skills?.find((entry) => entry.key === key);
+    settings.push(
+      menuSection(
+        `skill-setting:${key}`,
+        skill?.name ?? key,
+        enabled && (skill?.missingDeps || skill?.blocked)
+          ? t("chat.composer.menu.savedOnUnavailable")
+          : state(enabled),
+      ),
+    );
+  }
+  for (const [name, enabled] of Object.entries(overrides?.mcpServers ?? {})) {
+    settings.push(menuSection(`plugin-setting:${name}`, name, state(enabled)));
+  }
+  for (const [name, tools] of Object.entries(overrides?.mcpToolsDeny ?? {})) {
+    const labels = labelsForMcpTools(toolsForServer(menu.toolsEffectiveResult, name), tools);
+    settings.push(
+      menuSection(`tool-setting:${name}`, t("chat.composer.menu.toolsOffInPlugin", { name })),
+      renderCapabilityMenuState(
+        `disabled-tools:${name}`,
+        new Intl.ListFormat(getLocale()).format(tools.map((tool) => labels.get(tool) ?? tool)),
+      ),
+    );
+  }
+  return settings;
+}
+
+function sessionToolItems(
+  props: ChatComposerPlusMenuSubviewProps,
+  settings: () => MenuEntry[],
+): MenuEntry[] {
+  const menu = props.menu;
+  const count = countSessionToolOverrides(menu.toolOverrides);
+  const header = {
+    ...renderBackRow(t("common.back")),
+    content: t("chat.composer.menu.sessionTools"),
+  };
+  if (!count) {
+    return [
+      header,
+      renderCapabilityMenuState(
+        "tool-defaults",
+        t("chat.composer.menu.usingToolDefaults"),
+        "status",
+      ),
+    ];
+  }
+  return [
+    header,
+    menuDivider("tools-header-divider"),
+    renderCapabilityMenuState(
+      "custom-settings",
+      t(count === 1 ? "chat.composer.menu.customSetting" : "chat.composer.menu.customSettings", {
+        count: String(count),
+      }),
+    ),
+    {
+      kind: "group",
+      id: "saved-tools",
+      items: settings(),
+      render: (renderItems) => (
+        <div
+          class="chat-plugin-menu-scroll"
+          role="region"
+          aria-label={t("chat.composer.menu.sessionTools")}
+          tabindex={0}
+          data-form-control=""
+          ref={props.controls.ref()}
+        >
+          {renderItems(settings)}
+        </div>
+      ),
+    },
+    menuDivider("restore-divider"),
+    {
+      id: "clear-overrides",
+      label: t("chat.composer.menu.restoreToolDefaults"),
+      icon: <Icon name="rotateCcw" />,
+      class: "agent-chat__capability-menu-item",
+      disabled: menu.mutationBlockedReason !== null,
+      attributes: { title: menu.mutationBlockedReason ?? "" },
+      closeOnSelect: false,
+    },
+  ];
+}
+
 function handleSubviewSelection(
   { id: value }: MenuItem,
   event: CustomEvent<MenuItem>,
   ownerProps: ChatComposerPlusMenuSubviewProps,
 ) {
   const props = ownerProps.menu;
+  if (value === "clear-overrides") {
+    event.preventDefault();
+    if (!props.mutationBlockedReason) {
+      const menu = ownerProps.readMenu();
+      if (menu.overlay.surface.ownerDocument.activeElement === menu.itemElement(value)) {
+        menu.itemElement("back")?.focus({ preventScroll: true });
+      }
+      props.onPatchToolOverrides(null);
+    }
+    return;
+  }
   const toggleCapability = (
     group: "skills" | "mcpServers",
     name: string,
@@ -216,6 +337,7 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
         previous.values.every((value, index) => Object.is(value, next.values[index])),
     },
   );
+  const savedToolSettings = createMemo(() => sessionToolSettings(props.menu), { lazy: true });
   const skillsQuery = () => props.query.trim().toLowerCase().normalize("NFC");
   const libraryItems = createMemo(() => libraryRows(inputs().menu, skillsQuery()));
   const skillsOwner = createMemo(() => ({ read: inputs().menu.skillsRead }), {
@@ -307,6 +429,9 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
   const lockedHeight = () => (props.view === "skills" ? props.searchHeight : undefined);
   const items = createMemo(
     (): MenuEntry[] => {
+      if (props.view === "session-tools") {
+        return sessionToolItems(props, savedToolSettings);
+      }
       const { view, menu } = inputs();
       if (view === "skills") {
         return [

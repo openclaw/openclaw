@@ -54,10 +54,12 @@ export function loadMcpAppSandbox(
   iframe: HTMLIFrameElement,
   url: string,
   addCleanup: AddCleanup,
+  onReload: () => void,
   sandboxShellHtml?: string,
 ): Promise<void> {
   const sandboxOrigin = new URL(url).origin;
   const ready = new Promise<void>((resolve, reject) => {
+    let readyReceived = false;
     const timeout = window.setTimeout(() => {
       cleanup();
       reject(new Error(t("mcpApp.errors.sandboxTimedOut")));
@@ -82,8 +84,14 @@ export function loadMcpAppSandbox(
         return;
       }
       if (event.data?.method === "ui/notifications/sandbox-proxy-ready") {
-        cleanup();
-        resolve();
+        if (readyReceived) {
+          cleanup();
+          onReload();
+        } else {
+          readyReceived = true;
+          window.clearTimeout(timeout);
+          resolve();
+        }
       }
     };
     const stop = listen(window, "message", onMessage);

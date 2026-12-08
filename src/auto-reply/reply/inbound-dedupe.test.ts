@@ -76,29 +76,58 @@ it.each(["release", "commit"] as const)(
   },
 );
 
-it("cannot recommit a released claim or free its replacement", () => {
-  const abandoned = claim(context);
-  abandoned.release();
-  const replacement = claim(context);
-  abandoned.commit();
-  abandoned.release();
-  expect(claimInbound(context).status).toBe("inflight");
-  replacement.commit();
-  abandoned.release();
-  expect(claimInbound(context).status).toBe("duplicate");
-  replacement.release();
-  expect(claimInbound(context).status).toBe("claimed");
-});
+const staleCallbackSequences = [
+  [],
+  ["commit"],
+  ["release"],
+  ["commit", "commit"],
+  ["commit", "release"],
+  ["release", "commit"],
+  ["release", "release"],
+] as const;
 
-it("does not release a newer commit after the original entry expires", () => {
-  vi.useFakeTimers();
-  const expired = claim(context);
-  expired.commit();
-  vi.advanceTimersByTime(20 * 60_000);
-  const replacement = claim(context);
-  replacement.commit();
-  expired.release();
-  expect(claimInbound(context).status).toBe("duplicate");
-  replacement.release();
-  expect(claimInbound(context).status).toBe("claimed");
-});
+it.each(
+  ["release", "commit-release", "expire"].flatMap((handoff) =>
+    ["pending", "committed"].flatMap((replacementState) =>
+      staleCallbackSequences.map((callbacks) => ({
+        handoff,
+        replacementState,
+        callbacks,
+        sequence: callbacks.join(" -> ") || "none",
+      })),
+    ),
+  ),
+)(
+  "protects $replacementState replacement after $handoff and stale $sequence",
+  ({ handoff, replacementState, callbacks }) => {
+    vi.useFakeTimers({ now: 0 });
+    const abandoned = claim(context);
+    if (handoff !== "release") {
+      abandoned.commit();
+    }
+    if (handoff === "expire") {
+      vi.advanceTimersByTime(20 * 60_000);
+    } else {
+      abandoned.release();
+    }
+
+    const replacement = claim(context);
+    if (replacementState === "committed") {
+      replacement.commit();
+    }
+    const expectedStatus = replacementState === "committed" ? "duplicate" : "inflight";
+    expect(claimInbound(context).status).toBe(expectedStatus);
+    for (const action of callbacks) {
+      abandoned[action]();
+      expect(claimInbound(context).status).toBe(expectedStatus);
+    }
+    if (replacementState === "pending") {
+      // A delayed callback can arrive after its replacement advances to committed.
+      replacement.commit();
+      abandoned.release();
+      expect(claimInbound(context).status).toBe("duplicate");
+    }
+    replacement.release();
+    expect(claimInbound(context).status).toBe("claimed");
+  },
+);
