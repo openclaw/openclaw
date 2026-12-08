@@ -613,7 +613,7 @@ describe("ModelSetupPage utility roles", () => {
   it.each(["api-key", "oauth"] as const)(
     "preserves utility acknowledgement through %s setup",
     async (kind) => {
-      const { context, request, mount } = createUtilityContext();
+      const { context, request, secretReferences, mount } = createUtilityContext();
       const oauth = kind === "oauth";
       const method = oauth ? "openclaw.setup.auth.start" : "openclaw.setup.activate.start";
       const params = {
@@ -653,6 +653,9 @@ describe("ModelSetupPage utility roles", () => {
       }
       await expectAssistant(context);
       expectRequest(request, method, params);
+      if (!oauth) {
+        expect(secretReferences).toHaveBeenCalledWith("secrets.store.references", {});
+      }
       expect(request.mock.calls.map(([called]) => called)).toEqual([
         method,
         ...(oauth ? ["wizard.next"] : []),

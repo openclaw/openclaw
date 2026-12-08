@@ -66,8 +66,9 @@ export function ConfigCredentialField(props: { params: ConfigNodeRenderParams })
     <FieldRow
       {...field()}
       control={
-        <div class="credential-field">
+        <div class="field credential-field">
           <CredentialField
+            compact
             client={owner()?.credentialClient?.()}
             value={value()}
             label={field().label}

@@ -1,12 +1,9 @@
+import { createHmac } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import {
-  createSmsTestAccount,
-  signSmsTestForm,
-} from "../../../extensions/sms/src/webhook.test-support.ts";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -509,19 +506,18 @@ suite.define(() => {
         await selected.scrollIntoViewIfNeeded();
         await capture(page, "sms-second-reference", selected);
         for (const index of [1, 2]) {
-          const account = createSmsTestAccount({
-            accountSid: "AC" + "0".repeat(32),
-            authToken: token,
-            publicWebhookUrl: `https://sms-proof.invalid/sms-proof/${index}`,
+          const callbackForm = new URLSearchParams({
+            AccountSid: "AC" + "0".repeat(32),
+            MessageSid: "SM" + String(index).repeat(32),
+            MessageStatus: "delivered",
           });
-          const signed = signSmsTestForm(
-            {
-              AccountSid: account.accountSid,
-              MessageSid: "SM" + String(index).repeat(32),
-              MessageStatus: "delivered",
-            },
-            account,
-          );
+          callbackForm.sort();
+          const expectedSignature = createHmac("sha1", token)
+            .update(
+              `https://sms-proof.invalid/sms-proof/${index}` +
+                [...callbackForm].map(([key, value]) => key + value).join(""),
+            )
+            .digest("base64");
           const url = new URL(`sms-proof/${index}`, suite.server.baseUrl);
           const post = (signature: string) =>
             fetch(url, {
@@ -530,7 +526,7 @@ suite.define(() => {
                 "content-type": "application/x-www-form-urlencoded",
                 "x-twilio-signature": signature,
               },
-              body: signed.body,
+              body: callbackForm.toString(),
             });
           await expect
             .poll(
@@ -542,7 +538,7 @@ suite.define(() => {
               { timeout: 15_000 },
             )
             .toBe(403);
-          const accepted = await post(signed.signature);
+          const accepted = await post(expectedSignature);
           expect(accepted.status).toBe(200);
           expect(await accepted.text()).toContain("Response");
         }

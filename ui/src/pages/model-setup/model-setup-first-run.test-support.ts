@@ -110,10 +110,8 @@ export function createFirstRunContext(refreshError?: string, beforeRefresh?: () 
   const base = createContext();
   // Replace the base capability only after installing the publishing Gateway.
   base.runtimeConfig.dispose();
-  const { request, setupOptions } = base;
-  const client = createTestGatewayClient((...args) =>
-    (args[0] === "openclaw.setup.options" ? setupOptions : request)(...args),
-  );
+  const { request, setupOptions, secretReferences } = base;
+  const client = createTestGatewayClient(base.client.request);
   const snapshot = {
     ...base.snapshot,
     client,
@@ -168,6 +166,7 @@ export function createFirstRunContext(refreshError?: string, beforeRefresh?: () 
     context,
     request,
     setupOptions,
+    secretReferences,
     snapshot,
     publishGatewaySnapshot: publication.publish,
   };

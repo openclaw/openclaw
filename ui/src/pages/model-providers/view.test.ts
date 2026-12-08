@@ -22,6 +22,13 @@ function button(container: Element, label: string): HTMLButtonElement | undefine
   );
 }
 
+function expectKeyFormLocked(form: Element) {
+  expect(form.querySelector<HTMLInputElement>('input[type="password"]')?.disabled).toBe(true);
+  expect(form.querySelector<HTMLButtonElement>(".credential-field__reveal")?.disabled).toBe(true);
+  expect(button(form, "Cancel")?.disabled).toBe(false);
+  expect(button(form, "Save provider")?.disabled).toBe(true);
+}
+
 function selectedSegment(group: Element) {
   return group.querySelector<HTMLInputElement>(".settings-segmented__input:checked")?.value;
 }
@@ -495,13 +502,7 @@ describe("renderModelProviders", () => {
     ).toBe(true);
 
     const addForm = container.querySelector("[data-models-key-dialog]");
-    expect(
-      [
-        ...(addForm?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
-          "select, input, button:not(.oc-dialog__close)",
-        ) ?? []),
-      ].map((control) => control.disabled),
-    ).toEqual([true, false, true]);
+    expectKeyFormLocked(addForm!);
   });
 
   it("locks an already-open provider form after mutation access is revoked", async () => {
@@ -526,13 +527,7 @@ describe("renderModelProviders", () => {
       }),
     );
     const addForm = container.querySelector("[data-models-key-dialog]");
-    const controls = [
-      ...(addForm?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
-        "select, input, button:not(.oc-dialog__close)",
-      ) ?? []),
-    ];
-
-    expect(controls.map((control) => control.disabled)).toEqual([true, false, true]);
+    expectKeyFormLocked(addForm!);
     const defaults = container.querySelector(".model-providers__defaults");
     await updatePickers(container);
     const primary = settingsRow(defaults!, "Model").querySelector<HTMLButtonElement>("button")!;

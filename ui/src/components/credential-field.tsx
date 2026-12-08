@@ -30,6 +30,7 @@ export function CredentialField(props: {
   client?: Pick<GatewayBrowserClient, "request"> | null;
   value: CredentialDraft;
   label: string;
+  compact?: boolean;
   secretNames?: readonly string[];
   disabled?: boolean;
   readonly?: boolean;
@@ -91,7 +92,7 @@ export function CredentialField(props: {
     void refresh(catalog).catch(() => undefined);
   };
   const failed = (error: () => unknown, retry: () => void) => (
-    <div class="credential-field__message" role="alert">
+    <div class="field credential-field__message" role="alert">
       {formatUiError(error())}
       <button
         type="button"
@@ -106,8 +107,8 @@ export function CredentialField(props: {
     </div>
   );
   return (
-    <div class="credential-field">
-      <div class="credential-field__control">
+    <div class="field credential-field">
+      <div class="row credential-field__control">
         <Show
           when={referenceName()}
           fallback={
@@ -136,8 +137,10 @@ export function CredentialField(props: {
           }
         >
           {(ref) => (
-            <output class="credential-field__reference" aria-label={props.label}>
-              <Icon name="key" />
+            <output
+              class="input settings-input credential-field__reference"
+              aria-label={props.label}
+            >
               <code>{ref()}</code>
             </output>
           )}
@@ -159,6 +162,7 @@ export function CredentialField(props: {
           <Popover
             id={`credential-${id}`}
             label={t("secretsStore.credential.choose")}
+            triggerTitle={t("secretsStore.credential.choose")}
             triggerClass="btn btn--sm credential-field__picker"
             disabled={disabled()}
             ref={(handle) => {
@@ -172,77 +176,87 @@ export function CredentialField(props: {
             trigger={
               <>
                 <Icon name="key" />
-                <span>{t("secretsStore.credential.saved")}</span>
+                <Show when={!props.compact}>
+                  <span>{t("secretsStore.credential.saved")}</span>
+                </Show>
                 <Icon name="chevronDown" />
               </>
             }
             class="credential-field__popover"
           >
-            <label class="field">
-              <span>{t("secretsStore.credential.search")}</span>
-              <input
-                class="input"
-                type="search"
-                aria-label={t("secretsStore.credential.search")}
-                value={query()}
-                onInput={(event) => setQuery(event.currentTarget.value)}
-              />
-            </label>
-            <Errored fallback={failed}>
-              <Loading fallback={<p role="status">{t("common.loading")}</p>}>
-                <Show when={catalog()}>
-                  {(data) => (
-                    <div class="credential-field__entries">
-                      <For
-                        each={matches(data())}
-                        keyed={(entry) => entry.name}
-                        fallback={<p>{t("secretsStore.credential.noMatch")}</p>}
-                      >
-                        {(entry) => (
-                          <button
-                            type="button"
-                            class="credential-field__entry"
-                            onClick={() =>
-                              choose({
-                                source: "store",
-                                provider: data().provider,
-                                id: entry().name,
-                              })
-                            }
-                          >
-                            <code>{entry().name}</code>
-                            <Show when={props.secretNames?.includes(entry().name)}>
-                              <small>{t("secretsStore.credential.exactMatch")}</small>
-                            </Show>
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  )}
-                </Show>
-              </Loading>
-            </Errored>
-            <button type="button" class="btn btn--sm" onClick={() => choose("")}>
-              {t("secretsStore.credential.manual")}
-            </button>
-            <p class="credential-field__hint">{t("secretsStore.credential.namesOnly")}</p>
+            <div class="field credential-field">
+              <label class="field">
+                <span>{t("secretsStore.credential.search")}</span>
+                <input
+                  class="input"
+                  type="search"
+                  aria-label={t("secretsStore.credential.search")}
+                  value={query()}
+                  onInput={(event) => setQuery(event.currentTarget.value)}
+                />
+              </label>
+              <Errored fallback={failed}>
+                <Loading fallback={<p role="status">{t("common.loading")}</p>}>
+                  <Show when={catalog()}>
+                    {(data) => (
+                      <div class="field credential-field__entries">
+                        <For
+                          each={matches(data())}
+                          keyed={(entry) => entry.name}
+                          fallback={<p>{t("secretsStore.credential.noMatch")}</p>}
+                        >
+                          {(entry) => (
+                            <button
+                              type="button"
+                              class="btn btn--sm btn--ghost credential-field__entry"
+                              onClick={() =>
+                                choose({
+                                  source: "store",
+                                  provider: data().provider,
+                                  id: entry().name,
+                                })
+                              }
+                            >
+                              <code>{entry().name}</code>
+                              <Show when={props.secretNames?.includes(entry().name)}>
+                                <small class="muted">
+                                  {t("secretsStore.credential.exactMatch")}
+                                </small>
+                              </Show>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    )}
+                  </Show>
+                </Loading>
+              </Errored>
+              <button type="button" class="btn btn--sm" onClick={() => choose("")}>
+                {t("secretsStore.credential.manual")}
+              </button>
+              <small class="muted credential-field__hint">
+                {t("secretsStore.credential.namesOnly")}
+              </small>
+            </div>
           </Popover>
         </Show>
       </div>
       <Show when={client() && !reference() && !props.readonly}>
-        <div class="credential-field__storage">
+        <div class="field credential-field__storage">
           <Errored
             fallback={() => (
-              <p class="credential-field__hint" role="status">
+              <small class="muted credential-field__hint" role="status">
                 {t("secretsStore.credential.unavailable")}
-              </p>
+              </small>
             )}
           >
-            <Loading fallback={<span class="credential-field__hint">{t("common.loading")}</span>}>
+            <Loading
+              fallback={<span class="muted credential-field__hint">{t("common.loading")}</span>}
+            >
               <Show when={catalog()}>
                 {(data) => (
-                  <div class="credential-field__save">
-                    <label class="credential-field__opt-in">
+                  <div class="field credential-field__save">
+                    <label class="field checkbox credential-field__opt-in">
                       <input
                         type="checkbox"
                         disabled={props.disabled}
@@ -283,13 +297,13 @@ export function CredentialField(props: {
                               }
                             />
                           </label>
-                          <p class="credential-field__hint">
+                          <small class="muted credential-field__hint">
                             {t("secretsStore.credential.destination")}
-                          </p>
+                          </small>
                           <Show
                             when={data().entries.some((entry) => entry.name === value().saveAs.id)}
                           >
-                            <div class="credential-field__message" role="alert">
+                            <div class="field credential-field__message" role="alert">
                               {t("secretsStore.credential.exists")}
                               <button
                                 type="button"
@@ -311,7 +325,7 @@ export function CredentialField(props: {
         </div>
       </Show>
       <Show when={reference()}>
-        <p class="credential-field__hint">{t("secretsStore.credential.reference")}</p>
+        <small class="muted credential-field__hint">{t("secretsStore.credential.reference")}</small>
       </Show>
     </div>
   );

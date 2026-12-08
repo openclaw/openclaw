@@ -132,12 +132,13 @@ it("logs nothing for key saves that leave a plan model on the plan", async () =>
     credential: { type: "token", provider: "plan", token: "synthetic-plan-token" },
   });
   for (const provider of ["metered", "plan"]) {
-    await saveModelProviderApiKey({
+    const saved = await saveModelProviderApiKey({
       provider,
       apiKey: "synthetic-new-key",
       agentId: "main",
       agentDir: path.join(stateDir, "agents", "main", "agent"),
     });
+    await saved.reportBillingRouteChanges?.();
   }
   // A key save adds its profile to auth.profiles; with no explicit order the plan stays first.
   expect(billingWarnings()).toEqual([]);
@@ -178,7 +179,8 @@ it.each([false, true])(
       });
 
     const saved = await saveKey();
-    expect(saved.billingRouteWarnings).toEqual(keyFirstRouteWarnings);
+    expect(billingWarnings()).toEqual([]);
+    expect(await saved.reportBillingRouteChanges?.()).toEqual(keyFirstRouteWarnings);
     // Clients read `warning` as "settings may not be applied", so billing notices stay out of it.
     expect(saved.warning ?? "").not.toContain("Billing route");
     // Logged once in the saving process; the CLI and Gateway do not print them again.
@@ -189,7 +191,7 @@ it.each([false, true])(
     billingLog.warn.mockClear();
     comparisons.mockClear();
     const resaved = await saveKey();
-    expect(resaved.billingRouteWarnings).toBeUndefined();
+    expect(resaved.reportBillingRouteChanges).toBeUndefined();
     expect(resaved.warning).toBeUndefined();
     expect(billingWarnings()).toEqual([]);
     // A healthy key's re-save cannot move a route, so it skips the credential comparison.
@@ -232,7 +234,7 @@ it("warns when re-saving a disabled key-first key moves the plan model to it", a
   });
 
   expect(saved.profileId).toBe("plan:manual");
-  expect(saved.billingRouteWarnings).toEqual(keyFirstRouteWarnings);
+  expect(await saved.reportBillingRouteChanges?.()).toEqual(keyFirstRouteWarnings);
   expect(billingWarnings()).toEqual(keyFirstRouteWarnings);
 });
 
@@ -250,7 +252,7 @@ it("skips the credential comparison when no configured model had a billing route
   });
 
   // Only routes that existed before the write can change, so a first key has nothing to compare.
-  expect(saved.billingRouteWarnings).toBeUndefined();
+  expect(saved.reportBillingRouteChanges).toBeUndefined();
   expect(credentialComparisons()).toEqual([]);
   expect(billingWarnings()).toEqual([]);
 });
