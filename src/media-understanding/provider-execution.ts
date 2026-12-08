@@ -1,5 +1,8 @@
 // Media provider credentials, availability, and per-attempt execution authority.
-import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderKey,
+  findNormalizedProviderValue,
+} from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
   collectProviderApiKeysForExecution,
@@ -12,6 +15,7 @@ import {
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -32,17 +36,58 @@ import type { AudioTranscriptionRequest, MediaUnderstandingCapability } from "./
 
 type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 
-export function resolveProviderRequestContext(params: {
+export type ResolveAudioBearerToken = (
+  token: SecretInput,
+  ownerPath: string[],
+) => Promise<SecretInput>;
+
+export async function resolveProviderRequestContext(params: {
   cfg: OpenClawConfig;
+  capability: MediaUnderstandingCapability;
   entry: MediaUnderstandingModelConfig;
   config?: MediaUnderstandingConfig;
   providerId: string;
+  configuredModelIndex?: number;
+  resolveAudioBearerToken?: ResolveAudioBearerToken;
 }) {
-  const providerConfig = findNormalizedProviderValue(
-    params.cfg.models?.providers,
-    params.providerId,
-  );
-  const baseUrl = params.entry.baseUrl ?? params.config?.baseUrl ?? providerConfig?.baseUrl;
+  const providers = params.cfg.models?.providers;
+  const providerKey = findNormalizedProviderKey(providers, params.providerId);
+  const providerConfig = providerKey ? providers?.[providerKey] : undefined;
+  const capabilityBaseUrl = params.config?.baseUrl ?? providerConfig?.baseUrl;
+  const baseUrl = params.entry.baseUrl ?? capabilityBaseUrl;
+  // Choose the credential with its endpoint and secret owner before resolving any references.
+  let auth = providerConfig?.request?.auth;
+  let authBaseUrl = providerConfig?.baseUrl;
+  let ownerPath = providerKey ? ["models", "providers", providerKey] : undefined;
+  if (params.config?.request?.auth) {
+    auth = params.config.request.auth;
+    // A capability default is shared across providers; only its own URL binds its bearer.
+    authBaseUrl = params.config.baseUrl;
+    ownerPath = ["tools", "media", params.capability];
+  }
+  if (params.entry.request?.auth) {
+    auth = params.entry.request.auth;
+    authBaseUrl = baseUrl;
+    ownerPath =
+      params.configuredModelIndex === undefined
+        ? undefined
+        : ["tools", "media", "models", String(params.configuredModelIndex)];
+  }
+  if (auth?.mode === "authorization-bearer") {
+    if (!params.entry.request?.auth) {
+      const sourceUrl = URL.parse(authBaseUrl ?? "");
+      if (
+        !sourceUrl ||
+        (sourceUrl.protocol !== "https:" && sourceUrl.protocol !== "http:") ||
+        URL.parse(baseUrl ?? "")?.origin !== sourceUrl.origin
+      ) {
+        throw new Error("Set baseUrl and request.auth together for this media endpoint.");
+      }
+    }
+    if (ownerPath && params.resolveAudioBearerToken) {
+      auth = { ...auth, token: await params.resolveAudioBearerToken(auth.token, ownerPath) };
+    }
+  }
   const mergedHeaders: Record<string, string> = {};
   for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
     for (const [key, value] of Object.entries(headers ?? {})) {
@@ -54,9 +99,9 @@ export function resolveProviderRequestContext(params: {
   }
   const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
   const request = mergeModelProviderRequestOverrides(
-    sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-    sanitizeConfiguredProviderRequest(params.config?.request),
-    sanitizeConfiguredProviderRequest(params.entry.request),
+    sanitizeConfiguredModelProviderRequest({ ...providerConfig?.request, auth: undefined }),
+    sanitizeConfiguredProviderRequest({ ...params.config?.request, auth: undefined }),
+    sanitizeConfiguredProviderRequest({ ...params.entry.request, auth }),
   );
   return { baseUrl, headers, request };
 }
@@ -74,10 +119,15 @@ const loadModelAuth = createLazyRuntimeModule(async () => {
 export async function hasProviderAuthAvailable(params: {
   capability: MediaUnderstandingCapability;
   provider: string;
-  cfg?: OpenClawConfig;
+  cfg: OpenClawConfig;
+  providerRegistry: ProviderRegistry;
+  resolveAudioBearerToken?: ResolveAudioBearerToken;
   agentDir?: string;
   workspaceDir?: string;
 }): Promise<boolean> {
+  if (params.capability === "audio" && params.provider === "deepgram") {
+    return isMediaModelEntryAvailable({ ...params, entry: { provider: params.provider } });
+  }
   // Literal config keys are cheap to detect; defer loading model-auth until
   // profile/env discovery is actually needed.
   if (
@@ -154,6 +204,8 @@ export async function isMediaModelEntryAvailable(params: {
   workspaceDir?: string;
   entry: MediaUnderstandingModelConfig;
   secretOwnerId?: string;
+  configuredModelIndex?: number;
+  resolveAudioBearerToken?: ResolveAudioBearerToken;
   providerRegistry: ProviderRegistry;
 }): Promise<boolean> {
   const { capability, entry } = params;
@@ -177,6 +229,14 @@ export async function isMediaModelEntryAvailable(params: {
     if (params.secretOwnerId) {
       assertSecretOwnerAvailable("capability", params.secretOwnerId);
     }
+    const transport =
+      capability === "image"
+        ? undefined
+        : await resolveProviderRequestContext({
+            ...params,
+            providerId,
+            config: params.cfg.tools?.media?.[capability],
+          });
     if (capability === "audio" && provider.isAudioConfigured) {
       return await provider.isAudioConfigured({
         cfg: params.cfg,
@@ -185,15 +245,11 @@ export async function isMediaModelEntryAvailable(params: {
         profile: entry.profile,
         preferredProfile: entry.preferredProfile,
         model: entry.model,
-        ...resolveProviderRequestContext({
-          ...params,
-          providerId,
-          config: params.cfg.tools?.media?.audio,
-        }),
+        ...transport,
       });
     }
     if (!(capability === "audio" && provider.transcribeAudioWithContext)) {
-      await resolveProviderExecutionAuth({ ...params, providerId, provider });
+      await resolveProviderExecutionAuth({ ...params, providerId, provider, transport });
     }
     return true;
   } catch {
@@ -209,7 +265,7 @@ export async function resolveProviderExecutionAuth(params: {
   workspaceDir?: string;
   providerId: string;
   provider?: MediaUnderstandingProvider;
-  transport?: ReturnType<typeof resolveProviderRequestContext>;
+  transport?: Awaited<ReturnType<typeof resolveProviderRequestContext>>;
 }): Promise<ProviderExecutionAuth> {
   const apiKeyAuth = (apiKey: string, source?: string): ProviderExecutionAuth => ({
     kind: "api-key",
@@ -255,15 +311,11 @@ export async function resolveProviderExecutionAuth(params: {
     if (
       params.capability === "audio" &&
       params.providerId === "deepgram" &&
-      !params.entry.profile
+      !params.entry.profile &&
+      params.transport?.request?.auth?.mode === "authorization-bearer"
     ) {
-      const { request } =
-        params.transport ??
-        resolveProviderRequestContext({ ...params, config: params.cfg.tools?.media?.audio });
       // The adapter handles the bearer and any higher-priority caller Authorization header.
-      if (request?.auth?.mode === "authorization-bearer") {
-        return { kind: "none", source: "request.auth" };
-      }
+      return { kind: "none", source: "request.auth" };
     }
     const context = {
       config: params.cfg,

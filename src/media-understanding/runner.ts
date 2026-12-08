@@ -79,10 +79,11 @@ export {
 export { buildMediaUnderstandingRegistry as buildProviderRegistry } from "./provider-registry.js";
 
 type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
-type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] & {
-  providerRegistry: ProviderRegistry;
-  capability: MediaUnderstandingCapability;
-};
+type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] &
+  Pick<MediaRequestOverrides, "resolveAudioBearerToken"> & {
+    providerRegistry: ProviderRegistry;
+    capability: MediaUnderstandingCapability;
+  };
 /**
  * A provider registry, or a memoized factory that builds one on first use.
  * `runCapability` receives the factory form so a turn that never needs the
@@ -406,17 +407,14 @@ export async function listMediaUnderstandingAttempts(
     }
   }
   const attempts: Array<{ entry: MediaUnderstandingModelConfig; available: boolean }> = [];
-  for (const { entry, secretOwnerId } of entries) {
+  for (const { entry, secretOwnerId, configuredModelIndex } of entries) {
     attempts.push({
       entry,
       available: await isMediaModelEntryAvailable({
-        capability: params.capability,
-        cfg: params.cfg,
-        agentDir: params.agentDir,
-        workspaceDir: params.workspaceDir,
+        ...params,
         entry,
         secretOwnerId,
-        providerRegistry: params.providerRegistry,
+        configuredModelIndex,
       }),
     });
   }
@@ -711,6 +709,7 @@ export async function runCapability(
         ? resolveAutoAudioEntries({
             ...params,
             providerRegistry,
+            resolveAudioBearerToken: params.request?.resolveAudioBearerToken,
             // Auto entries have no entry-level language; keep empty overrides intentional.
             language: params.request?.language ?? config.language,
           })

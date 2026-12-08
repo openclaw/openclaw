@@ -9,6 +9,7 @@ import {
   runtimeMediaRequestSecretOwnerId,
 } from "../secrets/runtime-media-secret-owner.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
+import { resolveProviderRequestContext } from "./provider-execution.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runProviderEntry } from "./runner.entries.js";
 import { withAudioFixture } from "./runner.test-utils.js";
@@ -43,6 +44,30 @@ function runAudio(overrides: Partial<RunProviderEntryParams>) {
 
 const providerConfig = { apiKey: "fixture-key", baseUrl: "https://fixture.example/v1", models: [] };
 const fixtureConfig = { models: { providers: { fixture: providerConfig } } };
+
+it("requires a new bearer for an overridden origin before resolving the inherited secret", async () => {
+  const resolveAudioBearerToken = vi.fn();
+  await expect(
+    resolveProviderRequestContext({
+      cfg: fixtureConfig,
+      providerId: "fixture",
+      capability: "audio",
+      config: {
+        baseUrl: providerConfig.baseUrl,
+        request: {
+          auth: {
+            mode: "authorization-bearer",
+            token: { source: "env", provider: "default", id: "FIXTURE_TOKEN" },
+          },
+        },
+      },
+      entry: { baseUrl: "https://fixture.example:8443/v1" },
+      resolveAudioBearerToken,
+    }),
+  ).rejects.toThrow("Set baseUrl and request.auth together for this media endpoint.");
+  expect(resolveAudioBearerToken).not.toHaveBeenCalled();
+});
+
 function audioProvider(
   callbacks: Pick<MediaUnderstandingProvider, "transcribeAudio" | "transcribeAudioWithContext">,
 ) {

@@ -480,13 +480,13 @@ export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
 }
 
 type AudioFileRequest = TranscribeAudioFileParams &
-  Pick<MediaRequestOverrides, "resolveModelBearerToken">;
+  Pick<MediaRequestOverrides, "resolveAudioBearerToken">;
 
 function audioRequest(params: AudioFileRequest): MediaRequestOverrides {
   return {
     prompt: params.prompt?.trim() || params.prompt || undefined,
     language: params.language || undefined,
-    resolveModelBearerToken: params.resolveModelBearerToken,
+    resolveAudioBearerToken: params.resolveAudioBearerToken,
   };
 }
 

@@ -224,6 +224,10 @@ Twilio media frames can be forwarded directly.
     For a proxy that accepts a bearer token, set `baseUrl` to the proxy endpoint,
     `request.auth.mode` to `"authorization-bearer"`, and `request.auth.token` to the
     proxy credential. The bearer alone is sufficient for audio transcription.
+    To share a bearer, set it alongside the proxy URL in `tools.media.audio` or
+    `models.providers.deepgram`. Audio-wide bearers require a base URL because
+    they can apply to multiple providers. Models can override the path on that origin.
+    A different origin requires its own bearer.
     If you also set `headers.Authorization`, that header takes precedence.
   </Accordion>
   <Accordion title="Output behavior">

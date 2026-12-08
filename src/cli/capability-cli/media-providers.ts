@@ -1,7 +1,4 @@
-import {
-  findNormalizedProviderKey,
-  normalizeProviderId,
-} from "@openclaw/model-catalog-core/provider-id";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   type CapabilityModelProviderCandidate,
   findCapabilityProviderById,
@@ -9,7 +6,7 @@ import {
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveEffectiveMediaEntryCapabilities } from "../../media-understanding/entry-capabilities.js";
+import { createAudioBearerResolver } from "./audio-bearer.js";
 
 async function listRuntimeGenerationProviders(
   kind: "image" | "video" | "music",
@@ -110,50 +107,22 @@ export async function listUnderstandingProviders(
     import("../../media-understanding/runner.js"),
   ]);
   const providerRegistry = buildMediaUnderstandingRegistry(undefined, cfg);
-  let readinessConfig = cfg;
-  const bearerPaths = new Set<string>();
-  if (kind === "audio" && cfg.tools?.media?.audio?.enabled !== false) {
-    const providers = cfg.models?.providers;
-    const providerKey = findNormalizedProviderKey(providers, "deepgram");
-    for (const [index, entry] of (cfg.tools?.media?.models ?? []).entries()) {
-      if (
-        normalizeProviderId(entry.provider ?? "") !== "deepgram" ||
-        !resolveEffectiveMediaEntryCapabilities({ entry, providerRegistry })?.includes(kind)
-      ) {
-        continue;
-      }
-      if (entry.request?.auth?.mode === "authorization-bearer") {
-        bearerPaths.add(`tools.media.models[${index}].request.auth.token`);
-      }
-      if (providerKey && providers?.[providerKey]?.request?.auth?.mode === "authorization-bearer") {
-        bearerPaths.add(`models.providers.${providerKey}.request.auth.token`);
-      }
-    }
-  }
-  if (bearerPaths.size > 0) {
-    const { resolveCommandConfigWithSecrets } = await import("../command-config-resolution.js");
-    const { resolvedConfig } = await resolveCommandConfigWithSecrets({
-      config: cfg,
-      commandName: "infer audio providers",
-      agentId,
-      targetIds: new Set([
-        "tools.media.models[].request.auth.token",
-        "models.providers.*.request.auth.token",
-      ]),
-      allowedPaths: bearerPaths,
-      mode: "read_only_status",
-      allowLocalExecSecretRefs: false,
-      scrubUnresolvedSecretRefs: false,
-    });
-    readinessConfig = resolvedConfig;
-  }
   const usable = (
     await listMediaUnderstandingAttempts({
-      cfg: readinessConfig,
+      cfg,
       agentId,
-      agentDir: resolveAgentDir(readinessConfig, agentId),
+      agentDir: resolveAgentDir(cfg, agentId),
       capability: kind,
       providerRegistry,
+      ...(kind === "audio"
+        ? {
+            resolveAudioBearerToken: createAudioBearerResolver(
+              cfg,
+              agentId,
+              "infer audio providers",
+            ),
+          }
+        : {}),
     })
   )
     .filter((attempt) => attempt.available)
