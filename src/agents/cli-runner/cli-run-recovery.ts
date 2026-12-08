@@ -129,7 +129,7 @@ export async function runCliRecovery<TAttempt>(params: {
       runParams.controlOperation === "fork" &&
       runParams.sessionManager &&
       isFailoverError(err) &&
-      err.code === "cli_resume_at_unsupported"
+      isCliSessionInvalidatingFailoverReason(err.reason)
     ) {
       const { reseedMessages } = await loadCliSessionPromptContext({
         sessionManager: runParams.sessionManager,

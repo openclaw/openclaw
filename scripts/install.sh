@@ -3391,14 +3391,16 @@ gateway_service_refresh_plan() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    { bounded_probe_output "openclaw daemon status --no-probe --json" "$claw" daemon status --no-probe --json || true; } | "$status_runtime" -e '
+    gateway_service_status_json "$claw" | "$status_runtime" -e '
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
-  if (process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting)) console.log("verify");
-  else if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
+  if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
+  else if (verifyDisabled) console.log("verify");
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
   else if (autoRestarting) console.log("verify");
   else console.log(state === "inactive" ? "stage" + port : "unknown");
@@ -3411,6 +3413,10 @@ try {
 gateway_service_should_restart() {
     local mode
     read -r mode _ < <(gateway_service_refresh_plan "$1") && [[ "$mode" == restart ]]
+}
+
+report_unmanaged_gateway_service() {
+    ui_info "This install leaves the Gateway service unchanged, so nothing needs fixing."
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3431,6 +3437,7 @@ refresh_gateway_service_if_loaded() {
             install_args+=(--stage-only)
             ;;
         restart) ;;
+        diagnostic-only) report_unmanaged_gateway_service; return 0 ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
     esac
@@ -3440,7 +3447,7 @@ refresh_gateway_service_if_loaded() {
     if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*service management skipped: non-default state dir or config path.*/service-management-skipped/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
         refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
         if [[ "$refresh_output" == service-management-skipped ]]; then
-            ui_info "Gateway service left unchanged for this custom configuration; nothing needs fixing."
+            report_unmanaged_gateway_service
         elif [[ -n "$refresh_output" ]]; then
             ui_warn "Code installed; gateway service definition left unchanged; ${refresh_output}"
             ui_info "Run openclaw gateway status --deep, verify the installation owner, and restart it manually if needed."
@@ -3858,7 +3865,8 @@ macos_bun_gateway_refresh_plan() {
     gateway_service_status_json "$1" | "$BUN_PATH" -e '
 try {
   const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  if (process.argv[1] === "running") {
+  if (service?.targetRole === "diagnostic-only" && typeof service.loaded === "boolean") console.log("diagnostic-only");
+  else if (process.argv[1] === "running") {
     if (service?.loaded === true) console.log("resume " + (service.runtime?.status ?? "unknown"));
     else console.log(service?.loaded === false ? "resume unloaded" : "unknown");
   } else if (!service?.command) console.log(service?.loaded === false ? "unloaded" : "unknown");
@@ -4079,7 +4087,7 @@ install_with_bun() {
                 }
             ')"; then
                 if [[ "$result" == service-management-skipped ]]; then
-                    ui_info "Gateway service left unchanged for this custom configuration; nothing needs fixing."
+                    report_unmanaged_gateway_service
                     mode=skipped
                 else
                     ui_warn "Could not refresh the saved Gateway. Check it with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
@@ -4102,8 +4110,8 @@ install_with_bun() {
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
         [[ "$gateway_before_install" != running ]] || return 1
-    elif [[ "$NO_ONBOARD" != 1 && ( "$mode" == unloaded || "$mode" == verify ) ]] && ! has_openclaw_config; then
-        if [[ "$mode" == verify ]]; then
+    elif [[ "$NO_ONBOARD" != 1 ]] && ! has_openclaw_config; then
+        if [[ "$mode" != unloaded ]]; then
             ui_info "Run: $(openclaw_command_for_user "$OPENCLAW_BIN") onboard --skip-daemon"
         elif is_promptable; then
             "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
@@ -4114,6 +4122,8 @@ install_with_bun() {
             ui_info "Run: $OPENCLAW_BIN onboard --install-daemon --daemon-runtime bun"
             ui_info "Then: $OPENCLAW_BIN gateway install --runtime bun --runtime-path $BUN_PATH --force"
         fi
+    elif [[ "$mode" == diagnostic-only ]]; then
+        report_unmanaged_gateway_service
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
     [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}"

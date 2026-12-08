@@ -6,6 +6,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
+import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
 import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import "../test-helpers/app-sidebar-suite.ts";
@@ -111,6 +112,34 @@ async function update(sidebar: Sidebar, change: (() => void) | Partial<Sidebar>)
   }
   await settleLitElement(sidebar);
 }
+
+it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
+  const visible = session("visible");
+  const worker = session("subagent:unreachable", {
+    spawnedBy: key("archived-parent"),
+    parentSessionKey: key("archived-parent"),
+  });
+  const { sidebar, row } = await mount([visible, worker]);
+  expect(row(visible.key)?.textContent).toContain("visible");
+  expect(row(worker.key)).toBeNull();
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const navigationState = owner.getSessionNavigationState();
+  const normalize = vi.spyOn(sessionKeys, "normalizeDefaultMainSessionAliasForUi");
+  try {
+    const projected = sidebarAgentSessionRows.projectSidebarAgentSessionRows({
+      host: owner,
+      navigationState,
+      selected: "main",
+      agentIds: ["main"],
+      compareSessions: () => 0,
+      resolveAttention: owner.resolveSessionAttention,
+    });
+    expect(projected.map((item) => item.key)).toEqual([visible.key]);
+    expect(normalize.mock.calls.filter(([value]) => value === worker.key)).toHaveLength(0);
+  } finally {
+    normalize.mockRestore();
+  }
+});
 
 async function advanceSidebarTime(sidebar: Sidebar, milliseconds: number) {
   await vi.advanceTimersByTimeAsync(milliseconds);
