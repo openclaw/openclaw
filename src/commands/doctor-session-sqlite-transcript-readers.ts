@@ -2,7 +2,12 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SqliteTranscriptStorageRow } from "../config/sessions/session-accessor.sqlite-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptStorageRow,
+} from "../config/sessions/session-accessor.sqlite-read.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   readTranscriptPayload,
@@ -11,7 +16,7 @@ import {
 import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 
-type TranscriptSnapshotDigest = { count: number; sha256: string };
+type TranscriptSnapshotDigest = SqliteTranscriptSnapshotDigest;
 
 type ReadOnlyTranscriptSnapshot =
   | {
@@ -182,9 +187,8 @@ export class ReadOnlySqliteTranscriptReader {
           continue;
         }
 
-        const hash = createHash("sha256");
+        let snapshot = createEmptySqliteTranscriptSnapshotDigest();
         const updates: Array<{ eventJson: string; seq: number }> = [];
-        let count = 0;
         let hasMalformedRow = false;
         this.labelSnapshot ??= this.database.prepare(this.labelRowsSql);
         iterator = this.labelSnapshot.iterate(sessionId);
@@ -192,8 +196,10 @@ export class ReadOnlySqliteTranscriptReader {
           if (typeof candidate.event_json !== "string" || typeof candidate.seq !== "number") {
             continue;
           }
-          hash.update(JSON.stringify([candidate.seq, candidate.event_json]));
-          count++;
+          snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, {
+            seq: candidate.seq,
+            eventJson: candidate.event_json,
+          });
           let candidateEvent: unknown;
           try {
             candidateEvent = JSON.parse(candidate.event_json);
@@ -207,14 +213,14 @@ export class ReadOnlySqliteTranscriptReader {
         }
         return {
           ok: true,
-          snapshot: { count, sha256: hash.digest("hex") },
+          snapshot,
           updates,
           hasMalformedRow,
         };
       }
       return {
         ok: true,
-        snapshot: { count: 0, sha256: createHash("sha256").digest("hex") },
+        snapshot: createEmptySqliteTranscriptSnapshotDigest(),
         updates: [],
         hasMalformedRow: false,
       };
@@ -240,6 +246,7 @@ export class ReadOnlySqliteTranscriptReader {
       const hash = createHash("sha256");
       const createdAt: number[] = [];
       let count = 0;
+      let lastSeq: number | null = null;
       this.headerSnapshot ??= this.database.prepare(
         `SELECT created_at, ${this.eventJsonSql} AS event_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`,
       );
@@ -264,17 +271,18 @@ export class ReadOnlySqliteTranscriptReader {
         if (!acceptRow(storageRow)) {
           return {
             ok: true,
-            snapshot: { count: 0, sha256: createHash("sha256").digest("hex") },
+            snapshot: { count: 0, lastSeq: null, sha256: createHash("sha256").digest("hex") },
             createdAt: [],
           };
         }
         hash.update(JSON.stringify([storageRow.createdAt, storageRow.eventJson, storageRow.seq]));
         count++;
+        lastSeq = storageRow.seq;
         createdAt.push(storageRow.createdAt);
       }
       return {
         ok: true,
-        snapshot: { count, sha256: hash.digest("hex") },
+        snapshot: { count, lastSeq, sha256: hash.digest("hex") },
         createdAt,
         ...(typeof sessionKeyRow?.session_key === "string"
           ? { sessionKey: sessionKeyRow.session_key }

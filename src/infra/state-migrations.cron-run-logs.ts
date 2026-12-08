@@ -1,7 +1,6 @@
 /** One-shot import of legacy Cron history into the released task_runs table. */
 import type { DatabaseSync } from "node:sqlite";
 import { safeParseJson } from "@openclaw/normalization-core";
-import { sql } from "kysely";
 import {
   cronRunLogEntryToDetail,
   cronRunStorageStatus,
@@ -60,23 +59,43 @@ type CronRunLogTaskImportResult = {
 
 function collectMirroredTasks(db: DatabaseSync): Map<string, MirroredIdentity[]> {
   const query = getNodeSqliteKysely<Pick<DB, "task_runs">>(db);
-  const detailJson = sql<
-    string | null
-  >`CASE WHEN ${jsonValid(db, sql.ref("detail_json"))} THEN ${sql.ref("detail_json")} END`;
+  const safeTaskRuns = query
+    .selectFrom("task_runs")
+    .select(["runtime", "source_id", "ended_at"])
+    .select((eb) =>
+      eb
+        .case()
+        .when(jsonValid(db, eb.ref("detail_json")))
+        .then(eb.ref("detail_json"))
+        .else(eb.val(null))
+        .end()
+        .as("safe_detail_json"),
+    )
+    .as("safe_task_runs");
   const rows = iterateSqliteQuerySync<MirroredTask>(
     db,
     query
-      .selectFrom("task_runs")
-      .select([
+      .selectFrom(safeTaskRuns)
+      .select((eb) => [
         "source_id",
         "ended_at",
-        jsonPathValue(db, detailJson, sql.lit("$.runId")).as("run_id"),
+        jsonPathValue(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.runId")).as(
+          "run_id",
+        ),
       ])
       .where("runtime", "=", "cron")
       .where("source_id", "is not", null)
-      .where("detail_json", "is not", null)
-      .where(jsonType(db, detailJson, sql.lit("$.kind")), "=", "text")
-      .where(jsonPathValue(db, detailJson, sql.lit("$.kind")), "=", "cron-run"),
+      .where("safe_detail_json", "is not", null)
+      .where((eb) =>
+        eb(jsonType(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.kind")), "=", "text"),
+      )
+      .where((eb) =>
+        eb(
+          jsonPathValue(db, eb.ref("safe_task_runs.safe_detail_json"), eb.val("$.kind")),
+          "=",
+          "cron-run",
+        ),
+      ),
   );
   const bySource = new Map<string, MirroredIdentity[]>();
   for (const row of rows) {

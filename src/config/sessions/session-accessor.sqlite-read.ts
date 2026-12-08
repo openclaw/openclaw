@@ -409,7 +409,34 @@ function visitTranscriptEventRows(
   });
 }
 
-export type SqliteTranscriptSnapshotDigest = { count: number; sha256: string };
+export type SqliteTranscriptSnapshotDigest = {
+  count: number;
+  lastSeq: number | null;
+  sha256: string;
+};
+
+const emptyTranscriptSnapshotDigest: SqliteTranscriptSnapshotDigest = {
+  count: 0,
+  lastSeq: null,
+  sha256: createHash("sha256").update("openclaw-transcript-snapshot-v1").digest("hex"),
+};
+
+export function createEmptySqliteTranscriptSnapshotDigest(): SqliteTranscriptSnapshotDigest {
+  return { ...emptyTranscriptSnapshotDigest };
+}
+
+export function appendSqliteTranscriptSnapshotDigestRow(
+  digest: SqliteTranscriptSnapshotDigest,
+  row: SqliteTranscriptSnapshotRow,
+): SqliteTranscriptSnapshotDigest {
+  return {
+    count: digest.count + 1,
+    lastSeq: row.seq,
+    sha256: createHash("sha256")
+      .update(JSON.stringify([digest.sha256, digest.count, row.seq, row.eventJson]))
+      .digest("hex"),
+  };
+}
 
 /** Keep byte/sequence stale-write checks without retaining the discarded transcript. */
 export function readTranscriptEventRowsDigest(
@@ -417,14 +444,12 @@ export function readTranscriptEventRowsDigest(
   sessionId: string,
   visit?: (row: SqliteTranscriptSnapshotRow) => void,
 ): SqliteTranscriptSnapshotDigest {
-  const hash = createHash("sha256");
-  let count = 0;
+  let digest = createEmptySqliteTranscriptSnapshotDigest();
   visitTranscriptEventRows(database, sessionId, (row) => {
-    hash.update(JSON.stringify([row.seq, row.eventJson]));
-    count++;
+    digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
     visit?.(row);
   });
-  return { count, sha256: hash.digest("hex") };
+  return digest;
 }
 
 export function assertSqliteTranscriptDigestUnchanged(
@@ -432,10 +457,22 @@ export function assertSqliteTranscriptDigestUnchanged(
   sessionId: string,
   expected: SqliteTranscriptSnapshotDigest,
 ): void {
-  const current = readTranscriptEventRowsDigest(database, sessionId);
-  if (current.count !== expected.count || current.sha256 !== expected.sha256) {
+  if (!isSqliteTranscriptDigestUnchanged(database, sessionId, expected)) {
     throw new SqliteTranscriptMutationConflictError(sessionId);
   }
+}
+
+export function isSqliteTranscriptDigestUnchanged(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  expected: SqliteTranscriptSnapshotDigest,
+): boolean {
+  const current = readTranscriptEventRowsDigest(database, sessionId);
+  return (
+    current.count === expected.count &&
+    current.lastSeq === expected.lastSeq &&
+    current.sha256 === expected.sha256
+  );
 }
 
 /** Reads exact transcript storage rows for guarded doctor rewrites. */
@@ -447,6 +484,7 @@ export function readTranscriptStorageRowsDigest(
   return readHotSessionTranscriptSnapshot(database, sessionId, "storage rows", () => {
     const hash = createHash("sha256");
     let count = 0;
+    let lastSeq: number | null = null;
     const query = getSessionKysely(database.db)
       .selectFrom("transcript_events")
       .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
@@ -460,9 +498,10 @@ export function readTranscriptStorageRowsDigest(
       };
       hash.update(JSON.stringify([storageRow.createdAt, storageRow.eventJson, storageRow.seq]));
       count++;
+      lastSeq = storageRow.seq;
       visit?.(storageRow);
     }
-    return { count, sha256: hash.digest("hex") };
+    return { count, lastSeq, sha256: hash.digest("hex") };
   });
 }
 

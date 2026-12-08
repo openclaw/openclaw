@@ -23,18 +23,33 @@ function seed(sessionId: string, events: (string | null)[], table = "transcript_
   const insert = database.prepare(`INSERT INTO ${table} VALUES (?, ?, ?, ?)`);
   events.forEach((eventJson, seq) => insert.run(sessionId, seq, 20 + seq, eventJson));
 }
-function digest(rows: Array<{ eventJson: string; seq: number; createdAt?: number }>) {
-  const hash = createHash("sha256");
+function digest(
+  rows: Array<{ eventJson: string; seq: number; createdAt?: number }>,
+  kind: "events" | "storage" = "events",
+) {
+  let sha256 =
+    kind === "events"
+      ? createHash("sha256").update("openclaw-transcript-snapshot-v1").digest("hex")
+      : undefined;
+  const storageHash = kind === "storage" ? createHash("sha256") : undefined;
+  let count = 0;
+  let lastSeq: number | null = null;
   for (const row of rows) {
-    hash.update(
-      JSON.stringify(
-        row.createdAt === undefined
-          ? [row.seq, row.eventJson]
-          : [row.createdAt, row.eventJson, row.seq],
-      ),
-    );
+    if (kind === "events") {
+      sha256 = createHash("sha256")
+        .update(JSON.stringify([sha256, count, row.seq, row.eventJson]))
+        .digest("hex");
+    } else {
+      storageHash?.update(JSON.stringify([row.createdAt, row.eventJson, row.seq]));
+    }
+    count++;
+    lastSeq = row.seq;
   }
-  return { count: rows.length, sha256: hash.digest("hex") };
+  const digestSha256 =
+    storageHash?.digest("hex") ??
+    sha256 ??
+    createHash("sha256").update("openclaw-transcript-snapshot-v1").digest("hex");
+  return { count, lastSeq, sha256: digestSha256 };
 }
 function labelSnapshot(events: string[], firstSeq = 0) {
   return {
@@ -56,6 +71,7 @@ function headerSnapshot(events: string[], headerSession: string, firstSeq = 0) {
         seq: index + firstSeq,
         createdAt: 20 + index,
       })),
+      "storage",
     ),
     createdAt: events.map((_, index) => 20 + index),
     sessionKey: `agent:main:${headerSession}`,
@@ -203,10 +219,10 @@ it("keeps only exact digests and repair outputs for whole-session snapshots", ()
   const large = JSON.stringify({ type: "message", content: "x".repeat(1_000_000) });
   seed("large", [legacy, large]);
   const reader = new ReadOnlySqliteTranscriptReader(database);
-  const hash = createHash("sha256")
-    .update(JSON.stringify([0, legacy]))
-    .update(JSON.stringify([1, large]))
-    .digest("hex");
+  const hash = digest([
+    { seq: 0, eventJson: legacy },
+    { seq: 1, eventJson: large },
+  ]).sha256;
   const normalized = JSON.stringify({ type: "message", needsRepair: false });
 
   expect(
@@ -223,7 +239,7 @@ it("keeps only exact digests and repair outputs for whole-session snapshots", ()
     ),
   ).toEqual({
     ok: true,
-    snapshot: { count: 2, sha256: hash },
+    snapshot: { count: 2, lastSeq: 1, sha256: hash },
     updates: [{ seq: 0, eventJson: normalized }],
     hasMalformedRow: false,
   });
@@ -231,6 +247,7 @@ it("keeps only exact digests and repair outputs for whole-session snapshots", ()
     ok: true,
     snapshot: {
       count: 2,
+      lastSeq: 1,
       sha256: createHash("sha256")
         .update(JSON.stringify([20, legacy, 0]))
         .update(JSON.stringify([21, large, 1]))
