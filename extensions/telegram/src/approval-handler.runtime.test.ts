@@ -20,6 +20,7 @@ import { telegramApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
 import { telegramPlugin } from "./channel.js";
+import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forwarding.js";
 import { parseTelegramTarget } from "./targets.js";
 
 // The real sender resolves the routed target to its chat id.
@@ -825,5 +826,64 @@ it.each([
   expect(texts).toHaveLength(rows);
   for (const text of texts) {
     expect(text).toContain("/approve req-dm deny");
+  }
+});
+
+it("keeps producer reasons and exact-command labels through native and forwarded Telegram approvals", async () => {
+  sendTyping.mockResolvedValue(undefined);
+  sendMessage.mockResolvedValue({ chatId: "1234", messageId: "m1" });
+  const handler = await createChannelApprovalHandlerFromCapability({
+    ...base,
+    capability: telegramApprovalCapability,
+    label: "telegram/approvals",
+    clientDisplayName: "Telegram approvals",
+    channel: "telegram",
+    channelLabel: "Telegram",
+    cfg: {
+      channels: {
+        telegram: {
+          botToken: "tg-token",
+          execApprovals: { enabled: true, approvers: ["1234"], target: "dm" },
+        },
+      },
+    },
+    nowMs: () => 0,
+  });
+  if (!handler) {
+    throw new Error("Expected a Telegram approval handler");
+  }
+  const request = {
+    ...execRequest("inline-code"),
+    request: {
+      command: "python3 -c 'print(1)'",
+      ask: "on-miss",
+      unavailableDecisions: ["allow-always"] as const,
+      allowAlwaysUnavailableReasons: ["runtime-payload"] as const,
+    },
+  };
+  try {
+    await handler.handleRequested(request);
+    const forwarded = buildTelegramExecApprovalPendingPayload({ request, nowMs: 0 });
+    for (const text of [sendMessage.mock.calls[0]?.[1], forwarded.text]) {
+      expect(text).toContain("this command includes code or shell values evaluated when it runs");
+      expect(text).toContain("/approve inline-code allow-once");
+      expect(text).not.toContain("/approve inline-code allow-always");
+    }
+    await handler.handleRequested(execRequest("ordinary"));
+    expect(sendMessage.mock.calls[1]?.[1]).toContain("only this exact command in this folder");
+    expect(sendMessage.mock.calls[1]?.[2]).toMatchObject({
+      buttons: [
+        [
+          expect.objectContaining({ text: "Allow Once" }),
+          expect.objectContaining({
+            text: "Always allow here",
+            callback_data: "tga1:e:a:ordinary",
+          }),
+          expect.objectContaining({ text: "Deny" }),
+        ],
+      ],
+    });
+  } finally {
+    await handler.stop();
   }
 });

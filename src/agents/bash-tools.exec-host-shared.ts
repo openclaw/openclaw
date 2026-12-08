@@ -15,6 +15,7 @@ import {
   type ExecApprovalInitiatingSurfaceState,
   resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
+import type { AllowAlwaysPersistenceReason } from "../infra/exec-approvals-contracts.js";
 import {
   minSecurity,
   maxAsk,
@@ -453,6 +454,8 @@ export function buildExecApprovalPendingToolResult(params: {
   initiatingSurface: ExecApprovalInitiatingSurfaceState;
   sentApproverDms: boolean;
   unavailableReason: ExecApprovalUnavailableReason | null;
+  ask?: string | null;
+  allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
   allowedDecisions?: readonly ExecApprovalDecision[];
   nodeId?: string;
   processContinuationAvailable?: boolean;
@@ -479,6 +482,8 @@ export function buildExecApprovalPendingToolResult(params: {
                 approvalSlug: params.approvalSlug,
                 approvalId: params.approvalId,
                 allowedDecisions,
+                ask: params.ask,
+                allowAlwaysUnavailableReasons: params.allowAlwaysUnavailableReasons,
                 command: params.command,
                 cwd: params.cwd,
                 host: params.host,
@@ -508,6 +513,8 @@ export function buildExecApprovalPendingToolResult(params: {
             approvalSlug: params.approvalSlug,
             expiresAtMs: params.expiresAtMs,
             allowedDecisions,
+            ask: params.ask,
+            allowAlwaysUnavailableReasons: params.allowAlwaysUnavailableReasons,
             host: params.host,
             command: params.command,
             cwd: params.cwd,

@@ -310,6 +310,17 @@ export const ExecApprovalRequestParamsSchema = closedObject({
   ask: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   warningText: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   scope: Type.Optional(ApprovalScopeSchema),
+  allowAlwaysUnavailableReasons: Type.Optional(
+    Type.Array(
+      Type.Union([
+        Type.Literal("no-reusable-pattern"),
+        Type.Literal("prompt-only"),
+        Type.Literal("runtime-payload"),
+        Type.Literal("unplanned"),
+      ]),
+      { maxItems: 4, uniqueItems: true },
+    ),
+  ),
   unavailableDecisions: Type.Optional(
     Type.Array(Type.String({ enum: ["allow-always"] }), {
       minItems: 1,

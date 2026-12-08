@@ -1,3 +1,4 @@
+import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
@@ -10,11 +11,9 @@ export type ExecApprovalsDefaultOverrides = {
   requireSocket?: boolean;
 };
 
-export type AllowAlwaysPersistenceReason =
-  | "no-reusable-pattern"
-  | "prompt-only"
-  | "runtime-payload"
-  | "unplanned";
+export type AllowAlwaysPersistenceReason = NonNullable<
+  ExecApprovalRequestParams["allowAlwaysUnavailableReasons"]
+>[number];
 
 export type AllowAlwaysPersistenceDecision =
   | { kind: "patterns"; patterns: readonly AllowAlwaysPattern[]; commandText?: string }

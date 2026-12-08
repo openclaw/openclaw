@@ -64,14 +64,14 @@ function expectStage(payload: unknown, phase: string, text: string) {
 }
 
 const APPROVAL_OUTPUT =
-  "Approval required (id abc123, full abc12345).\nHost: gateway\nCWD: /workspace\nCommand:\n```sh\ntrue\n```\nMode: foreground (interactive approvals available).\nBackground mode requires pre-approved policy (allow-always or ask=off).\nReply with: /approve abc123 allow-once|allow-always|deny\nIf the short code is ambiguous, use the full id in /approve.";
+  "Approval required (id abc123, full abc12345).\nHost: gateway\nCWD: /workspace\nCommand:\n```sh\ntrue\n```\nMode: foreground (interactive approvals available).\nBackground mode: runs can’t wait for chat approvals. For jobs whose arguments change, configure a manual allowlist rule.\nReply with: /approve abc123 allow-once|allow-always|deny\nAlways allow here covers only this exact command in this folder.\nIf the short code is ambiguous, use the full id in /approve.";
 
 const APPROVAL_RESTRICTED_OUTPUT = APPROVAL_OUTPUT.replace(
-  "Background mode requires pre-approved policy (allow-always or ask=off).",
-  "Background mode requires an effective policy that allows pre-approval (for example ask=off).",
+  "allow-once|allow-always|deny",
+  "allow-once|deny",
 ).replace(
-  "allow-once|allow-always|deny\n",
-  "allow-once|deny\nAllow Always is unavailable for this command.\n",
+  "Always allow here covers only this exact command in this folder.",
+  "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
 );
 
 type ProgressResult = {

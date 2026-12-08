@@ -9,6 +9,7 @@ import {
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
+import type { AllowAlwaysPersistenceReason } from "../infra/exec-approvals-contracts.js";
 import type {
   ExecApprovalCommandSpan,
   ExecApprovalUnavailableDecision,
@@ -45,6 +46,7 @@ type RequestExecApprovalDecisionParams = {
   ask: ExecAsk;
   warningText?: string;
   commandSpans?: ExecApprovalCommandSpan[];
+  allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
   unavailableDecisions?: readonly ExecApprovalUnavailableDecision[];
   agentId?: string;
   resolvedPath?: string;
@@ -246,6 +248,7 @@ async function buildHostApprovalDecisionParams(
     ask: params.ask,
     warningText: params.warningText,
     commandSpans,
+    allowAlwaysUnavailableReasons: params.allowAlwaysUnavailableReasons,
     ...(params.unavailableDecisions?.length
       ? { unavailableDecisions: params.unavailableDecisions }
       : {}),

@@ -8,6 +8,11 @@ import {
 } from "../infra/diagnostic-tool-execution-liveness.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
+  EXEC_APPROVAL_BACKGROUND_HINT,
+  formatExecApprovalAllowAlwaysHint,
+} from "../infra/exec-approval-copy.js";
+import type { AllowAlwaysPersistenceReason } from "../infra/exec-approvals-contracts.js";
+import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -153,6 +158,8 @@ export function buildApprovalPendingMessage(params: {
   warningText?: string;
   approvalSlug: string;
   approvalId: string;
+  ask?: string | null;
+  allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
   allowedDecisions?: readonly ExecApprovalDecision[];
   command: string;
   cwd: string | undefined;
@@ -178,16 +185,10 @@ export function buildApprovalPendingMessage(params: {
   lines.push(commandBlock);
   lines.push("Mode: foreground (interactive approvals available).");
   if (params.processContinuationAvailable !== false) {
-    lines.push(
-      allowedDecisions.includes("allow-always")
-        ? "Background mode requires pre-approved policy (allow-always or ask=off)."
-        : "Background mode requires an effective policy that allows pre-approval (for example ask=off).",
-    );
+    lines.push(EXEC_APPROVAL_BACKGROUND_HINT);
   }
   lines.push(`Reply with: /approve ${params.approvalSlug} ${decisionText}`);
-  if (!allowedDecisions.includes("allow-always")) {
-    lines.push("Allow Always is unavailable for this command.");
-  }
+  lines.push(formatExecApprovalAllowAlwaysHint({ ...params, allowedDecisions }));
   lines.push("If the short code is ambiguous, use the full id in /approve.");
   return lines.join("\n");
 }

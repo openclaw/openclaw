@@ -5,6 +5,7 @@ import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { buildForwardedExecPendingPayload } from "./exec-approval-forwarder.messages.js";
 import {
   baseRequest,
   type NativeRouteFixture,
@@ -65,6 +66,26 @@ function makeSessionCfg(options: { discordExecApprovalsEnabled?: boolean } = {})
 }
 
 describe("exec approval forwarder", () => {
+  it("recommends a manual allowlist rule for background jobs with changing arguments", () => {
+    const payload = buildForwardedExecPendingPayload({
+      cfg: {},
+      request: {
+        ...baseRequest,
+        request: {
+          ...baseRequest.request,
+          command: "./backup.sh --since 2026-12-08",
+          sessionKey: "agent:main:cron:backup:run:1",
+        },
+      },
+      target: { channel: "slack", to: "C1" },
+      nowMs: baseRequest.createdAtMs,
+    });
+    const backgroundNote = payload.text?.split("\n").find((line) => line.startsWith("Background"));
+    expect(backgroundNote).toContain("manual allowlist rule");
+    expect(backgroundNote).not.toContain("allow-always");
+    expect(backgroundNote).not.toContain("ask=off");
+  });
+
   beforeEach(() => {
     setActivePluginRegistry(defaultRegistry);
   });
@@ -570,7 +591,7 @@ describe("exec approval forwarder", () => {
       expect(text).toContain("Expires in: 5s");
       if (request.ask === "always") {
         expect(text).not.toContain("allow-once|allow-always|deny");
-        expect(text).toContain("Allow Always is unavailable");
+        expect(text).toContain("Always allow here is unavailable");
       } else {
         expect(text).toContain("Reply with: /approve req-1 allow-once|allow-always|deny");
       }

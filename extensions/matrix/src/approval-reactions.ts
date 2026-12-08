@@ -135,12 +135,13 @@ export function listMatrixApprovalReactionBindings(
 
 export function buildMatrixApprovalReactionHint(
   allowedDecisions: readonly ExecApprovalReplyDecision[],
+  approvalKind?: ChannelApprovalKind,
 ): string | null {
   const bindings = listMatrixApprovalReactionBindings(allowedDecisions);
   if (bindings.length === 0) {
     return null;
   }
-  return `React here: ${bindings.map((binding) => `${binding.emoji} ${binding.label}`).join(", ")}`;
+  return `React here: ${bindings.map((binding) => `${binding.emoji} ${approvalKind === "exec" && binding.decision === "allow-always" ? "Always allow here" : binding.label}`).join(", ")}`;
 }
 
 function resolveMatrixApprovalReactionDecision(

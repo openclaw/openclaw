@@ -739,6 +739,37 @@ describe("processGatewayAllowlist", () => {
     expect(result.deniedResult?.details.status).toBe("failed");
   });
 
+  it("carries inline-eval persistence reasons into registration and the pending tool result", async () => {
+    const command = "python3 -c 'print(1)'";
+    await configurePlanBackedCommand({
+      command,
+      allowlistSatisfied: true,
+      requiresApproval: false,
+      satisfiedBy: "allowlist",
+    });
+    inlineEvalMock.mockReturnValue(INLINE_EVAL_HIT);
+    const result = await runGatewayAllowlist({
+      command,
+      ask: "on-miss",
+      autoReview: false,
+      strictInlineEval: true,
+      approvalFollowupMode: "agent",
+    });
+    expectPending(result);
+    expectCall(pendingResultMock, {
+      allowedDecisions: ["allow-once", "deny"],
+      allowAlwaysUnavailableReasons: expect.arrayContaining(["runtime-payload"]),
+    });
+    expect(gatewayMock).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.any(Object),
+      expect.objectContaining({
+        allowAlwaysUnavailableReasons: expect.arrayContaining(["runtime-payload"]),
+      }),
+      { expectFinal: false },
+    );
+  });
+
   it("auto-reviews strict inline-eval commands instead of forcing human approval", async () => {
     const command = "python3 -c 'print(1)'";
     const { invocationPath } = await configurePlanBackedCommand({
@@ -823,6 +854,7 @@ describe("processGatewayAllowlist", () => {
     expectPending(result);
     expectCall(pendingResultMock, {
       allowedDecisions: ["allow-once", "deny"],
+      allowAlwaysUnavailableReasons: ["no-reusable-pattern"],
     });
   });
 

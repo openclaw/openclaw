@@ -226,6 +226,7 @@ function buildPendingApprovalContent(params: {
       approvalSlug: params.view.approvalId.slice(0, 8),
       approvalCommandId: params.view.approvalId,
       ask: params.view.ask ?? undefined,
+      allowAlwaysUnavailableReasons: params.view.allowAlwaysUnavailableReasons,
       agentId: params.view.agentId ?? undefined,
       allowedDecisions,
       command: params.view.commandText,
@@ -238,7 +239,7 @@ function buildPendingApprovalContent(params: {
       nowMs: params.nowMs,
     });
   }
-  const hint = buildMatrixApprovalReactionHint(allowedDecisions);
+  const hint = buildMatrixApprovalReactionHint(allowedDecisions, params.view.approvalKind);
   const text = payload.text ?? "";
   return {
     approvalId: params.view.approvalId,

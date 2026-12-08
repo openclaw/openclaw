@@ -5,6 +5,7 @@ import { summarizeApprovalScope } from "../infra/approval-scope.js";
 import { normalizeApprovalRequest, type ChannelApprovalKind } from "../infra/approval-types.js";
 import { buildPendingApprovalView } from "../infra/approval-view-model.js";
 import type { ApprovalRequest, PendingApprovalView } from "../infra/approval-view-model.types.js";
+import { formatExecApprovalAllowAlwaysHint } from "../infra/exec-approval-copy.js";
 import {
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
@@ -193,6 +194,7 @@ const FITZPATRICK_MODIFIER_RE = /[\u{1F3FB}-\u{1F3FF}]/gu;
 
 /** List the canonical reaction bindings allowed for a specific approval request. */
 export function listApprovalReactionBindings(params: {
+  approvalKind?: ChannelApprovalKind;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): ApprovalReactionDecisionBinding[] {
   const allowed = new Set(params.allowedDecisions);
@@ -200,13 +202,17 @@ export function listApprovalReactionBindings(params: {
     (binding) => ({
       decision: binding.decision,
       emoji: binding.emoji,
-      label: binding.label,
+      label:
+        params.approvalKind === "exec" && binding.decision === "allow-always"
+          ? "Always allow here"
+          : binding.label,
     }),
   );
 }
 
 /** Build user-facing reaction instructions, or null when no reaction decisions are allowed. */
 export function buildApprovalReactionHint(params: {
+  approvalKind?: ChannelApprovalKind;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): string | null {
   const bindings = listApprovalReactionBindings(params);
@@ -225,13 +231,17 @@ export function hasApprovalReactionHintText(text?: string | null): boolean {
 
 /** Adds the canonical reaction hint to approval prompt text unless one is present. */
 export function addApprovalReactionHintToText(params: {
+  approvalKind?: ChannelApprovalKind;
   text: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): string {
   if (hasApprovalReactionHintText(params.text)) {
     return params.text;
   }
-  const hint = buildApprovalReactionHint({ allowedDecisions: params.allowedDecisions });
+  const hint = buildApprovalReactionHint({
+    allowedDecisions: params.allowedDecisions,
+    approvalKind: params.approvalKind,
+  });
   if (!hint) {
     return params.text;
   }
@@ -319,16 +329,21 @@ function formatSeverity(value: "info" | "warning" | "critical"): string {
 }
 
 function buildManualInstructionSection(params: {
-  approvalKind: ChannelApprovalKind;
+  view: PendingApprovalView;
   approvalId: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): string[] {
   const lines: string[] = [];
-  if (!params.allowedDecisions.includes("allow-always")) {
+  if (params.view.approvalKind === "exec") {
     lines.push(
-      params.approvalKind === "exec"
-        ? "Allow Always is unavailable for this command."
-        : "Allow Always is unavailable because the effective policy requires approval every time.",
+      formatExecApprovalAllowAlwaysHint({
+        ...params.view,
+        allowedDecisions: params.allowedDecisions,
+      }),
+    );
+  } else if (!params.allowedDecisions.includes("allow-always")) {
+    lines.push(
+      "Allow Always is unavailable because the effective policy requires approval every time.",
     );
   }
   if (params.allowedDecisions.length > 0) {
@@ -445,7 +460,7 @@ function buildApprovalReactionPromptText(params: {
     sections.push(commandInstructions.join("\n"));
   }
   const manualInstructions = buildManualInstructionSection({
-    approvalKind: view.approvalKind,
+    view,
     approvalId: view.approvalId,
     allowedDecisions,
   });
@@ -467,11 +482,17 @@ export function buildApprovalPendingPromptPayload(params: {
   nowMs: number;
 }): ApprovalReactionPromptPayload {
   const allowedDecisions = listDecisionActions(params.view.actions);
-  const reactionBindings = listApprovalReactionBindings({ allowedDecisions });
+  const reactionBindings = listApprovalReactionBindings({
+    allowedDecisions,
+    approvalKind: params.view.approvalKind,
+  });
   const text = buildApprovalReactionPromptText({
     view: params.view,
     nowMs: params.nowMs,
-    reactionHint: buildApprovalReactionHint({ allowedDecisions }),
+    reactionHint: buildApprovalReactionHint({
+      allowedDecisions,
+      approvalKind: params.view.approvalKind,
+    }),
   });
   return {
     ...withoutPresentation(
@@ -562,6 +583,7 @@ export function buildApprovalReactionPendingContent(params: {
         approvalCommandId: request.id,
         warningText: params.view.warningText ?? undefined,
         ask: params.view.ask ?? null,
+        allowAlwaysUnavailableReasons: params.view.allowAlwaysUnavailableReasons,
         agentId: params.view.agentId ?? null,
         allowedDecisions: reactionPayload.allowedDecisions,
         command: params.view.commandText,

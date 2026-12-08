@@ -441,7 +441,7 @@ function readProgressCommandOutput(input: ResponsesInputItem[], command: string,
   // Bind the command inside the matcher so warning text cannot hide a later native notice.
   const commandPattern = escapeRegExp(command);
   const approval = new RegExp(
-    String.raw`(?:^|\n\n)Approval required \(id (?<approvalSlug>[^,\n]+), full [^\n]+\)\.\nHost: (?:gateway|node)\n(?:Node: [^\n]+\n)?CWD: [^\n]+\nCommand:\n(?<fence>\x60{3,})sh\n${commandPattern}\n\k<fence>\nMode: foreground \(interactive approvals available\)\.\n(?:Background mode [^\n]+\n)?Reply with: \/approve \k<approvalSlug> (?<decisions>allow-once(?:\|allow-always)?\|deny)\n(?<unavailable>Allow Always is unavailable for this command\.\n)?If the short code is ambiguous, use the full id in \/approve\.$`,
+    String.raw`(?:^|\n\n)Approval required \(id (?<approvalSlug>[^,\n]+), full [^\n]+\)\.\nHost: (?:gateway|node)\n(?:Node: [^\n]+\n)?CWD: [^\n]+\nCommand:\n(?<fence>\x60{3,})sh\n${commandPattern}\n\k<fence>\nMode: foreground \(interactive approvals available\)\.\n(?:Background mode: [^\n]+\n)?Reply with: \/approve \k<approvalSlug> (?<decisions>allow-once(?:\|allow-always)?\|deny)\n(?:Always allow here covers only this exact command in this folder\.|(?<unavailable>Always allow here is unavailable [^\n]+))\nIf the short code is ambiguous, use the full id in \/approve\.$`,
     "u",
   ).exec(text)?.groups;
   const fence = approval?.fence;

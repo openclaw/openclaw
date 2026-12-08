@@ -86,3 +86,17 @@ it.each([
   await register({ ...params, commandHighlighting: true });
   expect(payload()).toMatchObject({ commandSpans: [{ startIndex: 0, endIndex: 4 }] });
 });
+
+it("carries producer reasons into the Gateway registration request", async () => {
+  await register({
+    command: "python3 -c 'print(1)'",
+    ask: "on-miss",
+    unavailableDecisions: ["allow-always"],
+    allowAlwaysUnavailableReasons: ["runtime-payload"],
+  });
+  expect(payload()).toMatchObject({
+    ask: "on-miss",
+    unavailableDecisions: ["allow-always"],
+    allowAlwaysUnavailableReasons: ["runtime-payload"],
+  });
+});

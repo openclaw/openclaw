@@ -337,6 +337,23 @@ describe("buildExecApprovalPendingToolResult", () => {
       ...overrides,
     });
 
+  it("preserves the inline-code cause in foreground text and structured details", () => {
+    const result = buildResult({
+      command: "python3 -c 'print(1)'",
+      ask: "on-miss",
+      allowedDecisions: ["allow-once", "deny"],
+      allowAlwaysUnavailableReasons: ["runtime-payload"],
+    });
+    expect(result.details).toMatchObject({
+      ask: "on-miss",
+      allowAlwaysUnavailableReasons: ["runtime-payload"],
+    });
+    const text = result.content.find((part) => part.type === "text")?.text ?? "";
+    expect(text).toContain("this command includes code or shell values evaluated when it runs");
+    expect(text).toContain("manual allowlist rule");
+    expect(text).not.toContain("allow-always or ask=off");
+  });
+
   it("keeps a local /approve prompt when the initiating Discord surface is disabled", () => {
     const result = buildResult({ allowedDecisions: ["allow-once", "deny"] });
     expect(result.details.status).toBe("approval-pending");

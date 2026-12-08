@@ -307,7 +307,11 @@ it("builds canonical exec reaction prompts without presentation controls", () =>
     ["Scope: Pay 49.99 EUR to Stripe"],
     ["React with:"],
   );
-  expectPrompt(payload, "exec", bindings);
+  expectPrompt(payload, "exec", [
+    bindings[0],
+    { ...bindings[1], label: "Always allow here" },
+    bindings[2],
+  ]);
   expect(payload.channelData?.execApproval).toMatchObject({
     sessionKey: "main:signal:+15555550123",
   });
@@ -322,16 +326,38 @@ it("sanitizes cwd before embedding it in reaction prompts", () => {
   );
 });
 
-it("builds exec reaction prompts with neutral allow-always unavailable copy", () => {
+it("explains the approval policy in exec reaction prompts", () => {
   const payload = prompt(exec({ ask: "always" }));
   expectText(
     payload.text,
-    ["React with:\n\n👍 Allow Once\n👎 Deny", "Allow Always is unavailable for this command."],
+    [
+      "React with:\n\n👍 Allow Once\n👎 Deny",
+      "Always allow here is unavailable because your approval policy requires approval every time.",
+    ],
     ["♾️ Allow Always", "effective policy requires approval every time"],
   );
   expect(
     payload.text?.trim().endsWith("Reply with: /approve exec-approval-123 allow-once|deny"),
   ).toBe(true);
+});
+
+it("preserves producer reasons in reaction prompts and manual fallback", () => {
+  const request = exec({
+    ask: "on-miss",
+    unavailableDecisions: ["allow-always"],
+    allowAlwaysUnavailableReasons: ["runtime-payload"],
+  });
+  const content = reaction.buildApprovalReactionPendingContent({
+    request,
+    view: buildPendingApprovalView(request),
+    nowMs: 1_000,
+  });
+  for (const payload of [content.reactionPayload, content.manualFallbackPayload]) {
+    expect(payload.text).toContain(
+      "this command includes code or shell values evaluated when it runs",
+    );
+    expect(payload.text).not.toContain("your approval policy");
+  }
 });
 
 it("builds canonical plugin reaction prompts with real ids", () => {

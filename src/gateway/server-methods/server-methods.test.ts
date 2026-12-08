@@ -1497,7 +1497,10 @@ describe("exec approval handlers", () => {
   it.for([
     {
       name: "keeps deny available when allow-always is unavailable",
-      request: { unavailableDecisions: ["allow-always"] },
+      request: {
+        unavailableDecisions: ["allow-always"],
+        allowAlwaysUnavailableReasons: ["runtime-payload"],
+      },
       fallbackDecision: "deny" as const,
     },
   ])("$name", async ({ request, fallbackDecision }, testContext) => {
@@ -1506,6 +1509,7 @@ describe("exec approval handlers", () => {
       { request: { twoPhase: true, ...request } },
       async (approval) => {
         expect(approval.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+        expect(approval.request.allowAlwaysUnavailableReasons).toEqual(["runtime-payload"]);
         const respond = await resolveExecApprovalForTest({ ...approval, decision: "allow-always" });
         expectApprovalError(respond, {
           message: "allow-always is unavailable for this command",

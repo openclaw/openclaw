@@ -320,6 +320,7 @@ export function createExecApprovalHandlers(
           scope: standingGrantScope ?? (p.scope ? sanitizeApprovalScope(p.scope) : null),
           commandAnalysis,
           commandSpans,
+          allowAlwaysUnavailableReasons: p.allowAlwaysUnavailableReasons,
           unavailableDecisions: unavailableDecisions.length > 0 ? unavailableDecisions : undefined,
           allowedDecisions: resolveExecApprovalRequestAllowedDecisions({
             ask: p.ask ?? null,

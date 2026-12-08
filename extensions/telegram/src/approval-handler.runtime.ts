@@ -151,6 +151,8 @@ function buildPendingPayload(params: {
           host: execView?.host === "node" ? "node" : "gateway",
           nodeId: execView?.nodeId ?? undefined,
           scope: execView?.scope ?? undefined,
+          ask: execView?.ask,
+          allowAlwaysUnavailableReasons: execView?.allowAlwaysUnavailableReasons,
           allowedDecisions: params.view.actions.map((action) => action.decision),
           expiresAtMs: params.request.expiresAtMs,
           nowMs: params.nowMs,

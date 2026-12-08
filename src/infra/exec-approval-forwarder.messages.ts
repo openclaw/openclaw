@@ -19,6 +19,10 @@ import {
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
+import {
+  EXEC_APPROVAL_BACKGROUND_HINT,
+  formatExecApprovalAllowAlwaysHint,
+} from "./exec-approval-copy.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
 import {
@@ -81,15 +85,9 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   appendField("ask", "Ask");
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
-  lines.push(
-    allowedDecisions.includes("allow-always")
-      ? "Background mode note: non-interactive runs cannot wait for chat approvals; use pre-approved policy (allow-always or ask=off)."
-      : "Approval covers only the action and duration described above. Additional independent actions require their own authorization.",
-  );
+  lines.push(EXEC_APPROVAL_BACKGROUND_HINT);
   lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
-  if (!allowedDecisions.includes("allow-always")) {
-    lines.push("Allow Always is unavailable for this command.");
-  }
+  lines.push(formatExecApprovalAllowAlwaysHint({ ...request.request, allowedDecisions }));
   return lines.join("\n");
 }
 

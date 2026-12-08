@@ -112,6 +112,8 @@ export async function executeNodeHostCommand(
     ask: approvalDecisionAsk,
     allowAlwaysPersistence,
   });
+  const allowAlwaysUnavailableReasons =
+    allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : undefined;
   const unavailableDecisionRequestParams =
     unavailableDecisions.length > 0 ? { unavailableDecisions } : {};
   const effectiveSecurity =
@@ -153,7 +155,8 @@ export async function executeNodeHostCommand(
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,
-      ask: hostAsk,
+      ask: effectiveAsk,
+      allowAlwaysUnavailableReasons,
       ...unavailableDecisionRequestParams,
       commandHighlighting: params.commandHighlighting,
       agentId: prepared.agentId,
@@ -598,6 +601,8 @@ export async function executeNodeHostCommand(
           sentApproverDms,
           unavailableReason,
           allowedDecisions,
+          ask: effectiveAsk,
+          allowAlwaysUnavailableReasons,
           nodeId: target.nodeId,
           processContinuationAvailable: params.processContinuationAvailable,
         });

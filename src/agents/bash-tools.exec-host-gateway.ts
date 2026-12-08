@@ -559,6 +559,10 @@ export async function processGatewayAllowlist(
     ask: hostAsk,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
+  const allowAlwaysUnavailableReasons =
+    approvalAllowAlwaysPersistence.kind === "one-shot"
+      ? approvalAllowAlwaysPersistence.reasons
+      : undefined;
   const unavailableDecisionRequestParams =
     approvalUnavailableDecisions.length > 0
       ? { unavailableDecisions: approvalUnavailableDecisions }
@@ -763,6 +767,7 @@ export async function processGatewayAllowlist(
         host: "gateway",
         security: hostSecurity,
         ask: hostAsk,
+        allowAlwaysUnavailableReasons,
         ...unavailableDecisionRequestParams,
         commandHighlighting: params.commandHighlighting,
         warningText: params.warnings.join("\n").trim() || undefined,
@@ -1209,6 +1214,8 @@ export async function processGatewayAllowlist(
         sentApproverDms,
         unavailableReason,
         allowedDecisions: approvalAllowedDecisions,
+        ask: hostAsk,
+        allowAlwaysUnavailableReasons,
         processContinuationAvailable: params.processContinuationAvailable,
       }),
     };

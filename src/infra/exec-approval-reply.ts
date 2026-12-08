@@ -17,11 +17,13 @@ import { formatApprovalDisplayPath } from "./approval-display-paths.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
 import type { ExecApprovalActionDescriptor } from "./exec-approval-action.types.js";
+import { formatExecApprovalAllowAlwaysHint } from "./exec-approval-copy.js";
 import {
   describeNativeExecApprovalClientSetup,
   listNativeExecApprovalClientLabels,
   supportsNativeExecApprovalClient,
 } from "./exec-approval-surface.js";
+import type { AllowAlwaysPersistenceReason } from "./exec-approvals-contracts.js";
 import {
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -54,6 +56,7 @@ export type ExecApprovalPendingReplyParams = {
   approvalId: string;
   approvalSlug: string;
   approvalCommandId?: string;
+  allowAlwaysUnavailableReasons?: readonly AllowAlwaysPersistenceReason[];
   ask?: string | null;
   agentId?: string | null;
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
@@ -103,6 +106,7 @@ function resolveAllowedDecisions(params: {
 }
 
 type BuildExecApprovalActionDescriptorsParams = {
+  approvalKind?: ChannelApprovalKind;
   approvalCommandId: string;
   ask?: string | null;
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
@@ -111,10 +115,15 @@ type BuildExecApprovalActionDescriptorsParams = {
 function buildApprovalActionDescriptors(
   approvalCommandId: string,
   allowedDecisions: readonly ExecApprovalReplyDecision[],
+  approvalKind: ChannelApprovalKind = "exec",
 ): ExecApprovalActionDescriptor[] {
   const decisions: Pick<ExecApprovalActionDescriptor, "decision" | "label" | "style">[] = [
     { decision: "allow-once", label: "Allow Once", style: "success" },
-    { decision: "allow-always", label: "Allow Always", style: "primary" },
+    {
+      decision: "allow-always",
+      label: approvalKind === "exec" ? "Always allow here" : "Allow Always",
+      style: "primary",
+    },
     { decision: "deny", label: "Deny", style: "danger" },
   ];
   return decisions
@@ -131,7 +140,11 @@ export function buildExecApprovalActionDescriptors(
 ): ExecApprovalActionDescriptor[] {
   const approvalCommandId = params.approvalCommandId.trim();
   return approvalCommandId
-    ? buildApprovalActionDescriptors(approvalCommandId, resolveAllowedDecisions(params))
+    ? buildApprovalActionDescriptors(
+        approvalCommandId,
+        resolveAllowedDecisions(params),
+        params.approvalKind,
+      )
     : [];
 }
 
@@ -144,16 +157,19 @@ export function buildTypedApprovalActionDescriptors(
   if (!isWellFormedApprovalId(approvalId)) {
     return [];
   }
-  return buildApprovalActionDescriptors(approvalId, resolveAllowedDecisions(params)).map(
-    (descriptor) =>
-      Object.assign(descriptor, {
-        action: {
-          type: "approval",
-          approvalId,
-          approvalKind: params.approvalKind,
-          decision: descriptor.decision,
-        } satisfies TypedApprovalActionDescriptor["action"],
-      }),
+  return buildApprovalActionDescriptors(
+    approvalId,
+    resolveAllowedDecisions(params),
+    params.approvalKind,
+  ).map((descriptor) =>
+    Object.assign(descriptor, {
+      action: {
+        type: "approval",
+        approvalId,
+        approvalKind: params.approvalKind,
+        decision: descriptor.decision,
+      } satisfies TypedApprovalActionDescriptor["action"],
+    }),
   );
 }
 
@@ -175,6 +191,7 @@ export function buildApprovalPresentationFromActionDescriptors(
 }
 
 type BuildApprovalPresentationParams = {
+  approvalKind?: ChannelApprovalKind;
   approvalId: string;
   ask?: string | null;
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
@@ -187,6 +204,7 @@ export function buildApprovalButtonPresentation(
   return buildApprovalPresentationFromActionDescriptors(
     buildExecApprovalActionDescriptors({
       approvalCommandId: params.approvalId,
+      approvalKind: params.approvalKind,
       ask: params.ask,
       allowedDecisions: params.allowedDecisions,
     }),
@@ -323,9 +341,7 @@ export function buildExecApprovalPendingReplyPayload(
       ),
     );
   }
-  if (!allowedDecisions.includes("allow-always")) {
-    lines.push("Allow Always is unavailable for this command.");
-  }
+  lines.push(formatExecApprovalAllowAlwaysHint({ ...params, allowedDecisions }));
   const info: string[] = [];
   info.push(`Host: ${params.host}`);
   if (params.nodeId) {
