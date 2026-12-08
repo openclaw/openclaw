@@ -267,6 +267,8 @@ skills that ship with the installed Knowledge rather than copies from earlier
 runs. Open a run from **Recent runs** to read what it did. Ongoing scribes also
 appear on the Automations page.
 
+<a id="example-prompt" />
+
 ### Example run message
 
 Turning on **Knowledge Consolidation** with the weekly default creates an
