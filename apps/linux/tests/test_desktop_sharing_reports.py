@@ -9,9 +9,10 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from desktop_sharing import DASHBOARD, DesktopHandler
+from desktop_sharing_cli import run_node
 
 
 REPORT_ORDER_RUNNER = r"""
@@ -130,11 +131,18 @@ class DesktopSharingProofPrivacyTests(unittest.TestCase):
     def test_unknown_cli_option_value_stays_out_of_diagnostics_and_events(self):
         marker = "synthetic-option-value"
         cli = Path(__file__).resolve().with_name("desktop_sharing_cli.py")
+        options = [
+            "--commands", "desktop.stream", "--desktop-sharing", "--auth-from-env", "--parent-stdin",
+            "--host", "127.0.0.1", "--port", "18789", "--context-path", "/fixture/",
+            "--no-tls", "--unknown", marker,
+        ]
+        with patch.dict("os.environ", clear=True), self.assertRaisesRegex(
+            RuntimeError, "^Unexpected desktop CLI arguments$",
+        ):
+            run_node(options)
         with tempfile.TemporaryDirectory() as home:
             result = subprocess.run(
-                [sys.executable, str(cli), "node", "run", "--commands", "desktop.stream",
-                 "--desktop-sharing", "--auth-from-env", "--parent-stdin", "--host", "127.0.0.1",
-                 "--port", "18789", "--context-path", "/fixture/", "--no-tls", "--unknown", marker],
+                [sys.executable, str(cli), "node", "run", *options],
                 cwd=home, env={"HOME": home, "PYTHONDONTWRITEBYTECODE": "1"},
                 capture_output=True, text=True, timeout=10,
             )
