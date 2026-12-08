@@ -103,6 +103,64 @@ const button = (surface: Page | Locator, name: string) =>
   surface.getByRole("button", { name, exact: true });
 
 suite.define(() => {
+  it("shows the wizard QR after the Gateway applies the saved WhatsApp config", async () => {
+    await withChannels(
+      {
+        "channels.status": channelStatus(
+          { whatsapp: "WhatsApp" },
+          { whatsapp: { configured: false, running: false } },
+          { channelMeta: [{ id: "whatsapp", label: "WhatsApp" }] },
+        ),
+        "wizard.start": {
+          sessionId: "whatsapp-setup",
+          done: false,
+          status: "running",
+          step: {
+            id: "configure-whatsapp",
+            type: "note",
+            message: "Continue to configure WhatsApp.",
+          },
+        },
+        "wizard.next": {
+          done: true,
+          status: "done",
+          channels: ["whatsapp"],
+          accounts: [{ channel: "whatsapp", accountId: "work" }],
+        },
+        "web.login.start": { qrDataUrl: QR_DATA_URL },
+      },
+      async (page, gateway) => {
+        await gateway.setMethodDelay("web.login.wait", "forever");
+        await gateway.deferNext("web.login.start");
+        const row = page.locator(".channels-item", { hasText: "WhatsApp" }).first();
+        await button(row, "Set up WhatsApp").click();
+        const wizard = page.locator(".channels-wizard");
+        await button(wizard, "Continue").click();
+        await gateway.waitForRequest("web.login.start");
+        await gateway.rejectDeferred("web.login.start", {
+          code: "UNAVAILABLE",
+          message: "OpenClaw setup is already in progress; try again when it finishes.",
+          retryable: true,
+          details: { code: "SETUP_ADMISSION_BUSY" },
+        });
+
+        const qr = wizard.getByRole("img", { name: "WhatsApp QR" });
+        await qr.waitFor({ timeout: 5_000 });
+        expect(await qr.getAttribute("src")).toBe(QR_DATA_URL);
+        expect((await gateway.getRequests("web.login.start")).map(({ params }) => params)).toEqual(
+          Array.from({ length: 2 }, () => ({
+            channel: "whatsapp",
+            accountId: "work",
+            force: false,
+            timeoutMs: 30_000,
+          })),
+        );
+      },
+      contextOptions,
+      ["channels.status", "channels.pairing.list", "wizard.start", "wizard.next"],
+    );
+  });
+
   it("completes direct setup as the selected channel", async () => {
     const channelWizard = buildChannelWizardMocks();
     await withChannels(
