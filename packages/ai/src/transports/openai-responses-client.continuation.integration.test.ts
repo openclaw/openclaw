@@ -6,7 +6,7 @@ import { assert, describe, expect, it, onTestFinished } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { writerState } from "../provider-state.test-support.js";
-import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
 import { claimConversationProviderState } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
@@ -74,6 +74,62 @@ it("preserves the writer continuation when a scope-less caller shares its sessio
   expect(next.stopReason).toBe("stop");
   expect(server.requests).toHaveLength(3);
   expect(server.requests[1]).not.toHaveProperty("previous_response_id");
+  expect(server.requests[2]).toMatchObject({
+    previous_response_id: "resp_1",
+    input: [wireUser("writer followup")],
+  });
+});
+
+it("continues a session fork from its source's last response without taking the writer's chain", async () => {
+  const server = await loopback((turn) => [
+    completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)]),
+  ]);
+  const sessionId = "fork-source";
+  const options = {
+    apiKey: "synthetic-key",
+    transport: "sse" as const,
+    onPayload: (payload: unknown) => ({ ...(payload as Record<string, unknown>), store: true }),
+  };
+  const writerOptions = {
+    ...options,
+    sessionId,
+    headers: { "x-openclaw-session-id": sessionId },
+    [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+  };
+  // The fork runs under its own session id and output limit; only its prompt is new.
+  const forkOptions = {
+    ...options,
+    sessionId: "fork-run",
+    headers: { "x-openclaw-session-id": "fork-run" },
+    maxTokens: 64,
+    [PROVIDER_STATE_SOURCE]: sessionId,
+  };
+  const stream = createOpenAIResponsesTransportStreamFn();
+  const firstUser = userMessage("writer question");
+  const first = await (
+    await stream(responsesLoopbackModel, { messages: [firstUser] }, writerOptions)
+  ).result();
+  const fork = await (
+    await stream(
+      responsesLoopbackModel,
+      { messages: [firstUser, first, userMessage("fork prompt", 2)] },
+      forkOptions,
+    )
+  ).result();
+  expect(fork.stopReason).toBe("stop");
+  const next = await (
+    await stream(
+      responsesLoopbackModel,
+      { messages: [firstUser, first, userMessage("writer followup", 2)] },
+      writerOptions,
+    )
+  ).result();
+  expect(next.stopReason).toBe("stop");
+  expect(server.requests[1]).toMatchObject({
+    previous_response_id: "resp_1",
+    input: [wireUser("fork prompt")],
+    max_output_tokens: 64,
+  });
   expect(server.requests[2]).toMatchObject({
     previous_response_id: "resp_1",
     input: [wireUser("writer followup")],

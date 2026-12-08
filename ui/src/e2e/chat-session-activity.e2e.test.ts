@@ -262,6 +262,9 @@ suite.define(() => {
           expect(await bubbles.nth(1).getByRole("button", { name: "Show more" }).count()).toBe(0);
           if (width === 390) {
             await more.tap();
+            await expect
+              .poll(() => first.locator(disclosure).evaluate((button) => button.matches(":active")))
+              .toBe(false);
           } else {
             await more.press("Enter");
           }

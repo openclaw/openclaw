@@ -2,7 +2,10 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  fetchChildSessionRows,
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
@@ -62,7 +65,7 @@ export async function fetchSessionLineage(params: {
   client: GatewayBrowserClient;
   sessions: Pick<SessionCapability, "describe">;
   sessionKey: string;
-  knownRows: Map<string, GatewaySessionRow>;
+  knownRows: () => Map<string, GatewaySessionRow>;
   isCurrent: () => boolean;
   captureReconcile: SessionCapability["captureReconcile"];
   publishSelected?: (
@@ -83,6 +86,8 @@ export async function fetchSessionLineage(params: {
   let lookupFailed = false;
   let selectedObservation: SessionLineageObservation | undefined;
   const visited = new Set<string>();
+  let knownRows: Map<string, GatewaySessionRow> | undefined;
+  const known = () => (knownRows ??= params.knownRows());
   try {
     // Session ancestry is untrusted persisted state. Bound traversal so a
     // malformed cycle cannot leave direct child routes spinning forever.
@@ -95,7 +100,7 @@ export async function fetchSessionLineage(params: {
       const observedSelected = depth === 0 && params.readSelected;
       let row = observedSelected
         ? await observedSelected()
-        : [...params.knownRows.values()].find((candidate) =>
+        : [...known().values()].find((candidate) =>
             matchesExistingSession(candidate, currentKey, currentAgentId),
           );
       if (!params.isCurrent()) {
@@ -139,7 +144,7 @@ export async function fetchSessionLineage(params: {
             }
           }
         }
-        params.knownRows.set(lineageRowCacheKey(row), row);
+        known().set(lineageRowCacheKey(row), row);
       }
       topmostRow = row;
       const parentKey = resolveUiSessionNavigationParentKey(row);
@@ -165,20 +170,21 @@ export async function fetchSessionLineage(params: {
 function mergeChildSessionRows(
   current: Readonly<Record<string, readonly GatewaySessionRow[]>>,
   additions: Readonly<Record<string, readonly GatewaySessionRow[]>>,
-): Record<string, GatewaySessionRow[]> {
-  const merged = Object.fromEntries(
-    Object.entries(current).map(([parentKey, rows]) => [parentKey, [...rows]]),
-  );
+): Readonly<Record<string, readonly GatewaySessionRow[]>> {
+  let merged: Record<string, readonly GatewaySessionRow[]> | undefined;
   for (const [parentKey, rows] of Object.entries(additions)) {
-    const children = merged[parentKey] ?? [];
+    const existing = current[parentKey] ?? [];
+    let children: GatewaySessionRow[] | undefined;
     for (const row of rows) {
-      if (!children.some((candidate) => candidate.key === row.key)) {
-        children.push(row);
+      if (!(children ?? existing).some((candidate) => candidate.key === row.key)) {
+        (children ??= [...existing]).push(row);
       }
     }
-    merged[parentKey] = children;
+    if (children) {
+      (merged ??= { ...current })[parentKey] = children;
+    }
   }
-  return merged;
+  return merged ?? current;
 }
 
 /** Retain only the routed ancestry when a refreshed child list omits it (archived or filtered). */
@@ -352,7 +358,13 @@ export function applySidebarChildSessionSnapshot(
   query.hydration = (async () => {
     const isCurrent = () => ownsQuery() && childRead.isCurrent();
     try {
-      const rows = await fetchChildSessionRows({ sessions, parentKey, isCurrent, initialResult });
+      const rows = await fetchChildSessionRows({
+        sessions,
+        parentKey,
+        pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
+        isCurrent,
+        initialResult,
+      });
       if (!rows || !isCurrent()) {
         return;
       }
@@ -403,9 +415,11 @@ export function finishSidebarChildSessionLoad(
     queries.get(parentKey)?.observation?.dispose();
     queries.delete(parentKey);
   }
-  const next = new Set(owner.loadingChildSessionKeys);
-  next.delete(parentKey);
-  owner.loadingChildSessionKeys = next;
+  if (owner.loadingChildSessionKeys.has(parentKey)) {
+    const next = new Set(owner.loadingChildSessionKeys);
+    next.delete(parentKey);
+    owner.loadingChildSessionKeys = next;
+  }
   owner.requestSessionDataUpdate();
 }
 

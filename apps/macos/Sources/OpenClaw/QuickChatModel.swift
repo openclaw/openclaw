@@ -126,6 +126,30 @@ private struct RetryIdentity {
     var idempotencyKey: String
 }
 
+private struct QuickChatDraftAddress: Hashable {
+    let gatewayID: String?
+    /// An offline main draft waits for the same Gateway to identify its default conversation.
+    let target: OpenClawChatSessionTarget?
+}
+
+@MainActor
+@Observable
+private final class QuickChatDraft {
+    let address: QuickChatDraftAddress?
+    var store: OpenClawChatSQLiteTranscriptCache?
+    var text = ""
+    var dirty = false
+    var loaded = false
+    var load: Task<Void, Never>?
+    var writesInFlight = 0
+    var revision: UInt64 = 0
+    var submittedRevision: UInt64?
+
+    init(_ address: QuickChatDraftAddress? = nil) {
+        self.address = address
+    }
+}
+
 @MainActor
 @Observable
 final class QuickChatModel {
@@ -153,12 +177,19 @@ final class QuickChatModel {
 
     static let trackedPermissions: [Capability] = [.notifications, .accessibility, .screenRecording]
 
-    var text = "" {
-        didSet {
-            if !self.text.isEmpty, self.sendState == .sent {
+    var text: String {
+        get { self.draft.text }
+        set {
+            guard !self.draft.text.utf8.elementsEqual(newValue.utf8) else { return }
+            self.draft.revision &+= 1
+            self.draft.text = newValue
+            self.draft.dirty = true
+            if !newValue.isEmpty, self.sendState == .sent {
                 self.sendState = .idle
             }
-            if self.sendTask == nil, let retryIdentity = self.retryIdentity, retryIdentity.draft != self.text {
+            if self.sendTask == nil, let retryIdentity,
+               retryIdentity.route == self.conversationTarget, retryIdentity.draft != newValue
+            {
                 self.retryIdentity = nil
             }
             if !self.isDictating, !self.isStartingDictation, self.dictationTextSession == nil {
@@ -166,6 +197,15 @@ final class QuickChatModel {
             }
         }
     }
+
+    @ObservationIgnored private let gatewayIDProvider: @MainActor () -> String?
+    @ObservationIgnored private let draftStoreProvider: @MainActor (String) -> OpenClawChatSQLiteTranscriptCache?
+    @ObservationIgnored private var draftStore: OpenClawChatSQLiteTranscriptCache?
+    @ObservationIgnored private var presentationGatewayID: String?
+    @ObservationIgnored private var offlineDraftOwner: OpenClawChatSessionTarget?
+    /// Parked editors stay in memory until their write or in-flight send settles.
+    @ObservationIgnored private var pendingDraftWrites: [QuickChatDraftAddress: QuickChatDraft] = [:]
+    private var draft = QuickChatDraft()
 
     private(set) var sessionKey = ""
     private(set) var sendAgentID: String?
@@ -233,7 +273,7 @@ final class QuickChatModel {
     @ObservationIgnored private let sessionKeyProvider: SessionKeyProvider
     @ObservationIgnored private let agentsProvider: AgentsProvider
     @ObservationIgnored private let agentIdentityProvider: AgentIdentityProvider
-    @ObservationIgnored private let sendProvider: SendProvider
+    @ObservationIgnored private let sendProvider: SendProvider?
     @ObservationIgnored private let permissionStatusProvider: PermissionStatusProvider
     @ObservationIgnored private let permissionGrantProvider: PermissionGrantProvider
     @ObservationIgnored private let connectionGateProvider: ConnectionGateProvider
@@ -245,7 +285,10 @@ final class QuickChatModel {
     /// Invoked with the snapshotted route just before a send is dispatched, for every
     /// send path (text and capture); wires the reply consumer's pre-bind.
     @ObservationIgnored var onSendDispatched: ((OpenClawChatSessionTarget) -> Void)?
+    @ObservationIgnored var onConversationChanged: ((OpenClawChatSessionTarget?) -> Void)?
     @ObservationIgnored private var presentationID = UUID()
+    @ObservationIgnored private var rosterLookupSequence = 0
+    @ObservationIgnored private var appliedRosterLookup = 0
     @ObservationIgnored private var agentsScope: String?
     @ObservationIgnored private var agentsMainKey: String?
     @ObservationIgnored private var baseRoutingTarget: OpenClawChatSessionTarget?
@@ -263,6 +306,8 @@ final class QuickChatModel {
     @ObservationIgnored private var appliedModelSelections: [OpenClawChatSessionTarget: String] = [:]
 
     init(
+        gatewayID: @escaping @MainActor () -> String? = { nil },
+        draftStore: @escaping @MainActor (String) -> OpenClawChatSQLiteTranscriptCache? = { _ in nil },
         sessionKeyProvider: @escaping SessionKeyProvider = {
             await GatewayConnection.shared.mainSessionKey()
         },
@@ -279,7 +324,7 @@ final class QuickChatModel {
                 emoji: emoji,
                 avatar: QuickChatAgentDisplay.avatar(fromRendered: identity.avatar))
         },
-        sendProvider: @escaping SendProvider = QuickChatModel.gatewaySendProvider(gateway: .shared),
+        sendProvider: SendProvider? = nil,
         permissionStatusProvider: @escaping PermissionStatusProvider = { capabilities in
             await PermissionManager.grantedStatus(capabilities)
         },
@@ -329,6 +374,8 @@ final class QuickChatModel {
                 settings)
         })
     {
+        self.gatewayIDProvider = gatewayID
+        self.draftStoreProvider = draftStore
         self.sessionKeyProvider = sessionKeyProvider
         self.agentsProvider = agentsProvider
         self.agentIdentityProvider = agentIdentityProvider
@@ -378,7 +425,7 @@ final class QuickChatModel {
         let hasPendingOverrideState = self.selectedModelSelectionID != nil || self.selectedThinkingLevel != nil
         return (!self.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             self.textContext != nil || self.failedSend != nil) &&
-            !self.sessionKey.isEmpty &&
+            !self.sessionKey.isEmpty && self.draft.load == nil &&
             self.connectionGate == .available &&
             !self.isCapturingTextContext &&
             !self.isStartingDictation &&
@@ -389,11 +436,11 @@ final class QuickChatModel {
     }
 
     var canCaptureWindow: Bool {
-        self.canUseControls && !self.isDictating
+        self.canUseControls && self.draft.load == nil && !self.isDictating
     }
 
     private var canUseControls: Bool {
-        !self.sessionKey.isEmpty &&
+        !self.sessionKey.isEmpty && !self.needsConversationRefresh &&
             self.connectionGate == .available &&
             !self.isGrantingPermissions &&
             !self.isCapturingTextContext &&
@@ -409,6 +456,9 @@ final class QuickChatModel {
     func beginPresentation() -> UUID {
         self.presentationID = UUID()
         self.isPresentationActive = true
+        self.offlineDraftOwner = nil
+        self.presentationGatewayID = self.gatewayIDProvider()
+        self.draftStore = self.presentationGatewayID.flatMap(self.draftStoreProvider)
         self.setRoutingTarget(nil)
         self.frontmostAppName = self.frontmostAppNameProvider()
         self.clearTextContext()
@@ -430,9 +480,14 @@ final class QuickChatModel {
 
     func refreshForPresentation(id: UUID) async {
         guard self.isCurrentPresentation(id) else { return }
+        self.rosterLookupSequence += 1
+        let lookup = self.rosterLookupSequence
         async let permissionStatus = self.permissionStatusProvider(Self.trackedPermissions)
 
         let agentsResult = try? await self.agentsProvider()
+        if agentsResult != nil, self.offlineDraftOwner != nil {
+            await self.draft.load?.value
+        }
 
         let status = await permissionStatus
         guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
@@ -441,12 +496,26 @@ final class QuickChatModel {
         if let result = agentsResult {
             let resolution = self.resolveAgents(result)
             await self.awaitControlPatchSettlement(for: resolution.target)
-            guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
+            guard self.isCurrentPresentation(id), !Task.isCancelled, lookup > self.appliedRosterLookup,
+                  self.presentationGatewayID == self.gatewayIDProvider() else { return }
+            self.appliedRosterLookup = lookup
+            self.offlineDraftOwner = nil
             self.applyAgentsList(result, resolution: resolution)
             let modelControlsTask = self.modelControlsTask
+            if let store = self.draftStore,
+               let identity = OpenClawChatSessionRoutingIdentity(
+                   scope: self.agentsScope, mainSessionKey: result.mainkey, defaultAgentID: result.defaultid),
+               await store.loadSessionRoutingIdentity() != identity, self.appliedRosterLookup == lookup
+            {
+                await store.storeSessionRoutingIdentity(identity)
+            }
             _ = await modelControlsTask?.value
-        } else {
-            await self.refreshFallbackIdentity(id: id)
+        } else if self.agentsMainKey == nil {
+            if self.needsConversationRefresh {
+                self.modelControlStatusMessage = String(localized: "Couldn't load model settings.")
+            } else {
+                await self.refreshFallbackIdentity(id: id)
+            }
         }
     }
 
@@ -586,7 +655,7 @@ final class QuickChatModel {
     /// detached processing can outlive cancellation, so every later pipeline mutation must
     /// present this token or it could reset a newer pipeline's held state.
     func beginCapturePipeline() -> UUID? {
-        guard self.sendState != .sending else { return nil }
+        guard self.sendState != .sending, !self.needsConversationRefresh else { return nil }
         let id = UUID()
         self.capturePipelineID = id
         self.sendState = .sending
@@ -631,8 +700,8 @@ final class QuickChatModel {
             self.cancelCapturePipeline(pipelineID)
             return false
         }
-        let draft = self.text
-        let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = (text: self.text, revision: self.draft.revision)
+        let trimmedDraft = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseMessage = trimmedDraft.isEmpty
             ? String(format: String(localized: "Screenshot: %@"), label) : trimmedDraft
         let textContext = self.textContext
@@ -760,7 +829,9 @@ final class QuickChatModel {
 
     private func resolveAgents(_ result: AgentsListResult) -> AgentsResolution {
         let displays = result.agents.filter(\.isSelectableAgent).map(QuickChatAgentDisplay.init(summary:))
-        let selected = displays.first { $0.id == self.selectedAgentID }
+        let restoringDraft = self.offlineDraftOwner != nil && !self.text.isEmpty
+        let preferredID = restoringDraft ? self.agentDisplay.id : self.selectedAgentID
+        let selected = displays.first { $0.id == preferredID }
             ?? displays.first { $0.id == result.defaultid }
             ?? displays.first
 
@@ -792,24 +863,33 @@ final class QuickChatModel {
         guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
         let target = OpenClawChatSessionTarget(sessionKey: resolvedSessionKey, agentID: nil)
         await self.awaitControlPatchSettlement(for: target)
-        guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
-        self.baseRoutingTarget = target
-        self.applyRoutingTarget()
-        let modelControlsTask = self.modelControlsTask
+        // Use cached routing for an offline draft only. Dispatch still follows live Gateway routing.
+        let needsOfflineOwner = self.connectionGate != .available &&
+            ["main", "global"].contains(resolvedSessionKey.lowercased())
+        let cached = needsOfflineOwner ? await self.draftStore?.loadSessionRoutingIdentity() : nil
+        guard self.isCurrentPresentation(id), !Task.isCancelled,
+              self.presentationGatewayID == self.gatewayIDProvider(), self.agentsMainKey == nil else { return }
+        self.offlineDraftOwner = cached.map {
+            Self.routingTarget(scope: $0.scope, selectedAgentID: $0.defaultAgentID, mainKey: $0.mainSessionKey)
+        }
+        let cachedDisplay = cached.map { identity in
+            self.agents.first { $0.id == identity.defaultAgentID } ??
+                QuickChatAgentDisplay(id: identity.defaultAgentID, name: identity.defaultAgentID, emoji: nil)
+        }
         self.agents = []
         self.selectedAgentID = nil
         self.agentsScope = nil
         self.agentsMainKey = nil
-        self.agentDisplay = .placeholder
+        self.agentDisplay = cachedDisplay ?? .placeholder
+        self.baseRoutingTarget = target
+        self.applyRoutingTarget()
+        let modelControlsTask = self.modelControlsTask
 
-        do {
-            let display = try await self.agentIdentityProvider(resolvedSessionKey)
-            guard self.isCurrentPresentation(id), !Task.isCancelled else { return }
+        if cachedDisplay == nil, let display = try? await self.agentIdentityProvider(resolvedSessionKey) {
+            guard self.isCurrentPresentation(id), !Task.isCancelled, self.agentsMainKey == nil else { return }
             self.agentDisplay = display
             self.agents = [display]
             self.selectedAgentID = display.id
-        } catch {
-            // The fallback session remains sendable even when its optional identity cannot load.
         }
         _ = await modelControlsTask?.value
     }
@@ -838,13 +918,89 @@ final class QuickChatModel {
     }
 
     private func setRoutingTarget(_ target: OpenClawChatSessionTarget?) {
+        let previous = self.conversationTarget
+        defer {
+            let current = self.conversationTarget
+            if previous != current { self.onConversationChanged?(current) }
+        }
         self.sessionKey = target?.sessionKey ?? ""
         self.sendAgentID = target?.agentID
+        var owner = target
+        if let target, self.agentsMainKey == nil, target.agentID == nil,
+           ["main", "global"].contains(target.sessionKey.lowercased())
+        {
+            owner = self.targetSessionOverride == nil ? self.offlineDraftOwner : nil
+        }
+        let next = self.isPresentationActive
+            ? QuickChatDraftAddress(gatewayID: self.presentationGatewayID, target: owner) : nil
+        let editing = self.draft
+        guard next != editing.address else { return }
+        let resolvingDefault = editing.address?.target == nil && next?.target != nil &&
+            editing.address?.gatewayID == next?.gatewayID && self.targetSessionOverride == nil
+        // Settlement owns the submitted text. Transfer only what remains after its acknowledgement.
+        if resolvingDefault, editing.submittedRevision != nil { return }
+        self.parkDraft(editing)
+        guard let next else {
+            self.draft = QuickChatDraft()
+            return
+        }
+        let draft = self.pendingDraftWrites[next] ?? QuickChatDraft(next)
+        draft.store = self.draftStore
+        if resolvingDefault, let prior = editing.address, editing.dirty, !editing.text.isEmpty {
+            draft.text = OpenClawChatComposerDraft.appending(editing.text, to: draft.text)
+            draft.dirty = true
+            self.pendingDraftWrites.removeValue(forKey: prior)
+        }
+        self.draft = draft
+        guard let store = self.draftStore, let owner, !draft.loaded, draft.load == nil else { return }
+        draft.load = Task {
+            let stored = await store.quickChatDraft(for: owner)
+            draft.load = nil
+            guard let stored else { return }
+            draft.text = OpenClawChatComposerDraft.appending(draft.text, to: stored)
+            draft.loaded = true
+            if self.draft !== draft {
+                self.parkDraft(draft)
+            }
+        }
     }
 
-    static func gatewaySendProvider(gateway: GatewayConnection) -> SendProvider {
+    private func parkDraft(_ draft: QuickChatDraft) {
+        guard let address = draft.address else { return }
+        guard draft.submittedRevision != nil || (draft.dirty && (draft.loaded || !draft.text.isEmpty)) else {
+            if self.pendingDraftWrites[address] === draft { self.pendingDraftWrites.removeValue(forKey: address) }
+            return
+        }
+        self.pendingDraftWrites[address] = draft
+        guard draft.submittedRevision != draft.revision, let store = draft.store, let target = address.target,
+              draft.loaded else { return }
+        let text = draft.text
+        draft.writesInFlight += 1
+        store.saveQuickChatDraft(text, for: target) { saved in
+            draft.writesInFlight -= 1
+            guard saved, draft.writesInFlight == 0, draft.text.utf8.elementsEqual(text.utf8) else { return }
+            draft.dirty = false
+            if draft.submittedRevision == nil, self.pendingDraftWrites[address] === draft {
+                self.pendingDraftWrites.removeValue(forKey: address)
+            }
+        }
+    }
+
+    func persistDrafts() async {
+        let drafts = [self.draft] + self.pendingDraftWrites.values.filter { $0 !== self.draft }
+        for draft in drafts {
+            await draft.load?.value
+            self.parkDraft(draft)
+            await draft.store?.flushComposerDraftWrites()
+        }
+    }
+
+    static func gatewaySendProvider(gateway: GatewayConnection, gatewayID: String? = nil) -> SendProvider {
         { sessionKey, agentID, message, thinking, idempotencyKey, attachments in
             let route = try await gateway.captureRequiredRoute()
+            if gateway === GatewayConnection.shared, gatewayID != MacChatTranscriptCache.currentGatewayID() {
+                throw OpenClawChatTransportSendError.notDispatched
+            }
             let response = try await withGatewayStartupAdmission(method: "chat.send") {
                 try await gateway.chatSend(
                     sessionKey: sessionKey,
@@ -862,14 +1018,23 @@ final class QuickChatModel {
     private func performSend(
         messageOverride: String?,
         attachments: [OpenClawChatAttachmentPayload],
-        draftOverride: String? = nil,
+        draftOverride: (text: String, revision: UInt64)? = nil,
         textContextOverride: QuickChatTextContext? = nil,
         continuesCapturePipeline: Bool = false) async -> Bool
     {
-        guard let presentationID = self.activePresentationID else { return false }
-        // The capture pipeline captured its draft before detached processing; edits made
-        // meanwhile must survive, so the clear-decision compares against that original.
-        let draft = draftOverride ?? self.text
+        guard let presentationID = self.activePresentationID, self.draft.load == nil,
+              self.connectionGate == .available else { return false }
+        let editor = self.draft
+        if let cachedOwner = editor.address?.target, cachedOwner != self.routingTarget {
+            // Reconnecting may change which conversation "main" names.
+            let revision = editor.revision
+            await self.refreshForPresentation(id: presentationID)
+            guard self.isCurrentPresentation(presentationID), self.routingTarget == cachedOwner,
+                  self.draft === editor, editor.revision == revision else { return false }
+        }
+        let sendProvider = self.sendProvider ?? Self.gatewaySendProvider(
+            gateway: .shared, gatewayID: self.presentationGatewayID)
+        let (draft, submittedRevision) = draftOverride ?? (editor.text, editor.revision)
         let textContext = textContextOverride ?? self.textContext
         let message = messageOverride ?? Self.assembleMessage(draft: draft, context: textContext)
         guard !message.isEmpty, !self.sessionKey.isEmpty, self.connectionGate == .available else {
@@ -918,18 +1083,26 @@ final class QuickChatModel {
                 idempotencyKey: idempotencyKey)
         }
         let task = Task {
-            try await self.sendProvider(sessionKey, agentID, message, thinking, idempotencyKey, attachments)
+            try await sendProvider(sessionKey, agentID, message, thinking, idempotencyKey, attachments)
         }
         self.sendTask = task
+        editor.submittedRevision = submittedRevision
         self.sendState = .sending
-        defer { self.sendTask = nil }
+        defer {
+            self.sendTask = nil
+            editor.submittedRevision = nil
+            self.parkDraft(editor)
+            if self.draft === editor, editor.address?.target == nil, self.isPresentationActive {
+                self.setRoutingTarget(self.routingTarget)
+            }
+        }
         do {
             let status = try await task.value
             switch ChatSendStatus.acceptance(of: status) {
             case .terminalFailure:
                 self.retryIdentity = nil
                 let normalized = ChatSendStatus.normalized(status)
-                self.sendState = self.text == draft
+                self.sendState = self.draft === editor && editor.text == draft
                     ? .failed("Message was not accepted (\(normalized)).")
                     : .idle
                 return false
@@ -940,9 +1113,11 @@ final class QuickChatModel {
                 if self.textContext == textContext {
                     self.textContext = nil
                 }
-                if self.text == draft {
-                    self.sendState = .sent
-                    self.text = ""
+                // The acknowledgement belongs to the editor that submitted this text, even after Escape.
+                if editor.revision == submittedRevision, editor.text.utf8.elementsEqual(draft.utf8) {
+                    editor.text = ""
+                    editor.dirty = true
+                    self.sendState = self.draft === editor || !self.isPresentationActive ? .sent : .idle
                 } else {
                     self.sendState = .idle
                 }
@@ -961,7 +1136,7 @@ final class QuickChatModel {
                 // The Gateway has retired this ID. Keep the payload for the next explicit send.
                 self.retryIdentity?.idempotencyKey = UUID().uuidString
             }
-            self.sendState = self.text == draft ? .failed(error.localizedDescription) : .idle
+            self.sendState = self.draft === editor && editor.text == draft ? .failed(error.localizedDescription) : .idle
             return false
         }
     }
@@ -1056,6 +1231,14 @@ extension QuickChatModel {
         self.isPresentationActive ? self.presentationID : nil
     }
 
+    var conversationTarget: OpenClawChatSessionTarget? {
+        self.draft.address?.target ?? self.routingTarget
+    }
+
+    private var needsConversationRefresh: Bool {
+        self.conversationTarget != self.routingTarget
+    }
+
     var canUseModelControls: Bool {
         self.canUseControls && !self.isLoadingModelControls
     }
@@ -1112,6 +1295,9 @@ extension QuickChatModel {
         guard delivery.isCurrent, let push = delivery.push else { return }
         guard self.isCurrentPresentation(presentationID), let target = self.routingTarget else { return }
         switch push {
+        case let .event(event) where event.event == "tick":
+            // Retry an unresolved recipient on the same connection while the bar stays open.
+            guard self.needsConversationRefresh, self.connectionGate == .available else { return }
         case let .event(event):
             guard event.event == "config.changed" || event.event == "chat.metadata.changed",
                   let metadata = OpenClawChatGatewayPayloadCodec.event(from: event),
@@ -1127,7 +1313,11 @@ extension QuickChatModel {
         await self.awaitControlPatchSettlement(for: target)
         guard !Task.isCancelled, delivery.isCurrent,
               self.isCurrentPresentation(presentationID), self.routingTarget == target else { return }
-        self.refreshModelControls(for: target)
+        if self.needsConversationRefresh {
+            await self.refreshForPresentation(id: presentationID)
+        } else {
+            self.refreshModelControls(for: target)
+        }
     }
 
     private func invalidateModelChoices() {

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -30,6 +32,10 @@ import { retainPreparedSessionEntryPredicate } from "../../config/sessions/sessi
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
+  mintMessageActionTurnCapability,
+  revokeMessageActionTurnCapability,
+} from "../../gateway/message-action-turn-capability.js";
+import {
   getSessionEntryAsync,
   getSessionEntryByIdAsync,
   toSessionAccessScope,
@@ -43,7 +49,12 @@ import {
   updateSessionStoreEntry,
   upsertSessionEntry,
 } from "../../plugin-sdk/session-store-runtime.js";
-import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
+import {
+  GatewayDrainingError,
+  captureGatewayRootWorkAdmissionContinuationScope,
+  runWithGatewayDetachedWorkContinuation,
+  tryBeginGatewayIndependentRootWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
@@ -229,6 +240,34 @@ async function runWithSessionWorkAdmission<T>(
   }
 }
 
+function bindDiscordVoiceRead(
+  opts: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[0],
+) {
+  const { accountId, agentId, runContext, sessionId, sessionKey } = opts;
+  const room = normalizeOptionalString(runContext?.channelContext?.chat?.voiceChannelId);
+  const senderId = runContext?.senderId;
+  if (!room || !senderId || !accountId || !agentId || !sessionKey) {
+    return undefined;
+  }
+  const runId = opts.runId ?? randomUUID();
+  const token = mintMessageActionTurnCapability({
+    agentId,
+    runId,
+    sessionKey,
+    sessionId,
+    expiresWithRun: true,
+    channelReadSource: {
+      requesterAccountId: accountId,
+      requesterSenderId: senderId,
+      toolContext: { currentChannelProvider: "discord", currentChannelId: room },
+    },
+  });
+  return {
+    command: { runId, messageActionTurnCapability: token },
+    [Symbol.dispose]: () => revokeMessageActionTurnCapability(token),
+  };
+}
+
 /**
  * `config` is the host-owned facade: the path-loaded runtime has its own module graph,
  * so config reads for new members go through the host instead of this graph's snapshot.
@@ -300,7 +339,13 @@ export function createRuntimeAgent(
           runtime: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[1],
         ) => {
           const channelTurn = opts.messageChannel !== undefined;
-          const pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId;
+          const { pluginId, pluginOrigin, pluginTrustedOfficialInstall } =
+            getPluginRuntimeGatewayRequestScope() ?? {};
+          const voice =
+            pluginId === "discord" &&
+            opts.messageChannel === "discord" &&
+            opts.messageProvider === "discord-voice" &&
+            opts.deliver === false;
           if (channelTurn && opts.senderIsOwner === true) {
             warnPluginSdkDeprecation({
               family: "ingress-owner-claim",
@@ -314,9 +359,14 @@ export function createRuntimeAgent(
           return await runWithGatewayDetachedWorkContinuation(
             async () => {
               const cfg = channelTurn ? config.current({ clone: true }) : undefined;
+              using read =
+                voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
+                  ? bindDiscordVoiceRead(opts)
+                  : undefined;
               const result = await command.agentCommandFromGatewayIngress(
                 {
                   ...identity.sanitizePublicAgentCommandIngressOpts(opts),
+                  ...read?.command,
                   senderIsOwner: cfg
                     ? readIngressSenderAdmission(cfg, {
                         ...opts,
@@ -329,13 +379,7 @@ export function createRuntimeAgent(
                 runtime,
                 undefined,
               );
-              if (
-                cfg &&
-                pluginId === "discord" &&
-                opts.messageChannel === "discord" &&
-                opts.messageProvider === "discord-voice" &&
-                opts.deliver === false
-              ) {
+              if (cfg && voice) {
                 const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
                 return resolveDiscordVoiceReply(result, cfg, opts.accountId);
               }
@@ -361,7 +405,7 @@ export function createRuntimeAgent(
           }),
     ),
   );
-  defineCachedValue(agentRuntime, "session", () => ({
+  defineCachedValue(agentRuntime, "session", (): RuntimeSession => ({
     resolveStorePath: resolveSessionStorePathCore,
     createSessionEntry: createRuntimeSessionEntry,
     getSessionEntry,
@@ -380,7 +424,20 @@ export function createRuntimeAgent(
     patchSessionEntry,
     prepareSessionEntryPatch,
     upsertSessionEntry,
-    runWithWorkAdmission: runWithSessionWorkAdmission,
+    runWithWorkAdmission: async (params, run) => {
+      const admission =
+        captureGatewayRootWorkAdmissionContinuationScope() ??
+        tryBeginGatewayIndependentRootWorkAdmission(
+          `plugin:${getPluginRuntimeGatewayRequestScope()?.pluginId ?? "unknown"}:session-work`,
+          { detachedWork: true },
+        );
+      if (!admission) {
+        throw new GatewayDrainingError();
+      }
+      return admission
+        .run(() => runWithSessionWorkAdmission(params, run))
+        .finally(admission.release);
+    },
     updateSessionStoreEntry,
   }));
 

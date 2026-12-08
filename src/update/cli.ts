@@ -1,6 +1,5 @@
 // `openclaw update`, after the update command's refusals: a client of the
 // running Gateway's `update.run`, or the same steps in-process when no Gateway answers.
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
@@ -15,6 +14,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
   callGateway,
@@ -28,7 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
-import type { DevUpdateTarget, HistoricalDevTarget } from "../infra/update-dev-target.js";
+import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -302,9 +302,7 @@ export async function tryRunSystemServicePackageUpdate(
   return true;
 }
 
-export async function runReleaseUpdateCli(
-  opts: ReleaseUpdateOptions,
-): Promise<(HistoricalDevTarget & { timeoutMs?: number }) | void> {
+export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
@@ -410,13 +408,6 @@ export async function runReleaseUpdateCli(
           }
           await saveChannel();
         });
-    if (result?.status === "in-place") {
-      return {
-        sha: result.sha,
-        cursor: result.cursor,
-        timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
-      };
-    }
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
@@ -476,14 +467,25 @@ export async function runReleaseUpdateCli(
     if (overrideWarning) {
       defaultRuntime.error(overrideWarning);
     }
+    // Nothing starts a prepared release on its own when no Gateway service is installed.
+    // An inspection that fails or cannot tell keeps the existing wording.
+    const service =
+      followedActivation || expiredBeforeRestart
+        ? undefined
+        : await readGatewayServiceState(resolveGatewayService(), { env: process.env }).catch(
+            () => undefined,
+          );
+    const noService = service?.installed === false && service.loadState.status === "not-loaded";
     defaultRuntime.log(
-      !opts.restart
-        ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
-        : followedActivation
-          ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
-          : expiredBeforeRestart
-            ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-            : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+      noService
+        ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
+        : !opts.restart
+          ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
+          : followedActivation
+            ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+            : expiredBeforeRestart
+              ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
+              : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
     );
   } else {
     const summary = renderUpdateRunSummary(record);
@@ -720,20 +722,15 @@ async function updateWithoutGateway(
   deadline: ReleaseUpdateDeadline,
   beforeFirstSwitch: () => Promise<void>,
 ) {
-  const start = async (id?: string) => {
-    const run = await createUpdateRunAsync({
-      runId: id,
-      trigger: "cli",
-      before: { version: VERSION },
-    });
-    if (!opts.json) {
-      defaultRuntime.log(`Update run: ${run.runId}`);
-    }
-    return run.runId;
-  };
   requireUpdateBudget(deadline);
-  // Reserve an ID without a resident ledger: a historical target still needs native admission.
-  const runId = opts.firstDevSwitch ? randomUUID() : await start();
+  if (opts.firstDevSwitch) {
+    opts.firstDevSwitch.assertOptions?.();
+    await beforeFirstSwitch();
+  }
+  const { runId } = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+  if (!opts.json) {
+    defaultRuntime.log(`Update run: ${runId}`);
+  }
   // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
   const channel =
     opts.channel ??
@@ -745,16 +742,7 @@ async function updateWithoutGateway(
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,
-    firstDevSwitch: opts.firstDevSwitch && {
-      devTarget: opts.firstDevSwitch.devTarget,
-      reapplyLocalOverrides: opts.firstDevSwitch.reapplyLocalOverrides,
-      start: async () => {
-        requireUpdateBudget(deadline);
-        opts.firstDevSwitch?.assertOptions?.();
-        await beforeFirstSwitch();
-        await start(runId);
-      },
-    },
+    firstDevSwitch: opts.firstDevSwitch,
     runningVersion: VERSION,
     channel,
     requestedChannel: opts.channel,
@@ -763,9 +751,6 @@ async function updateWithoutGateway(
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
   });
-  if (outcome.status === "in-place") {
-    return outcome;
-  }
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }

@@ -75,6 +75,7 @@ packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
+packages/gateway-protocol/src/schema/worker-tool-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-admission.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
@@ -82,6 +83,8 @@ packages/gateway-protocol/src/session-agent-status.ts
 packages/gateway-protocol/src/session-communication.ts
 packages/gateway-protocol/src/session-limits.ts
 packages/gateway-protocol/src/svg-image.ts
+packages/gateway-protocol/src/theme-builtin-branding.ts
+packages/gateway-protocol/src/theme-builtins.ts
 packages/gateway-protocol/src/theme-ids.ts
 packages/gateway-protocol/src/theme.ts
 packages/gateway-protocol/src/update-run-vocabulary.ts
@@ -189,6 +192,7 @@ packages/session-url-contract/src/session-key.ts
 packages/session-url-contract/src/share.ts
 packages/terminal-core/package.json
 packages/terminal-core/src/ansi-sequences.ts
+packages/terminal-core/src/ansi-strip.ts
 packages/terminal-core/src/ansi.ts
 packages/terminal-core/src/palette.ts
 packages/terminal-core/src/progress-line.ts
@@ -360,6 +364,7 @@ src/agents/model-selection-shared.ts
 src/agents/model-selection-resolve.ts
 src/agents/model-selection-warnings.ts
 src/agents/model-serving-context.ts
+src/agents/model-thinking-compat.ts
 src/agents/openai-model-routes.ts
 src/agents/openai-routing.ts
 src/agents/operator-model-policy.ts
@@ -758,6 +763,7 @@ src/config/mutate.ts
 src/config/mutation-conflict.ts
 src/config/normalize-exec-safe-bin.ts
 src/config/official-external-channel-secret-schema.ts
+src/config/omlx-model-defaults.ts
 src/config/patch-replace-paths.ts
 src/config/paths.ts
 src/config/plugin-auto-enable.channels.ts
@@ -880,6 +886,7 @@ src/config/sessions/targets-discovery.native.ts
 src/config/sessions/targets-path-validation.ts
 src/config/sessions/targets-read-availability.worker.ts
 src/config/sessions/targets.ts
+src/config/sessions/telegram-general-topic-identity.ts
 src/config/sessions/transcript-payload-navigation.ts
 src/config/sessions/transcript-payload-read.ts
 src/config/sessions/transcript-payload.ts
@@ -2856,6 +2863,7 @@ src/config/sessions/conversation-route-context.ts
 src/config/sessions/conversation-route-fingerprint.ts
 src/config/sessions/goals-operation-policy.ts
 src/config/sessions/goals-transitions.ts
+src/config/sessions/permission-selection.ts
 src/config/sessions/provider-review-store.ts
 src/config/sessions/session-accessor.sqlite-normalize.ts
 src/config/sessions/session-accessor.sqlite-parent-fork.ts

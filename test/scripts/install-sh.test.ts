@@ -1555,6 +1555,7 @@ EOF
       [
         `cd ${JSON.stringify(process.cwd())}`,
         `source ${JSON.stringify(SCRIPT_PATH)}`,
+        'resolved_config() { printf "%s\\n" "$RESOLVED_CONFIG_PATH"; }; OPENCLAW_BIN=resolved_config',
         'if has_openclaw_config; then printf "configured=1\\n"; else printf "configured=0\\n"; fi',
       ].join("\n"),
       {
@@ -1562,6 +1563,11 @@ EOF
         OPENCLAW_HOME: override === "home" ? overrideDir : undefined,
         OPENCLAW_STATE_DIR: override === "home" ? undefined : overrideDir,
         OPENCLAW_CONFIG_PATH: undefined,
+        RESOLVED_CONFIG_PATH: join(
+          overrideDir,
+          override === "home" ? ".openclaw" : "",
+          "openclaw.json",
+        ),
         TERM: "dumb",
       },
     );
@@ -1646,8 +1652,10 @@ EOF
     },
   );
 
-  it("fails a named-profile upgrade without printing success when doctor fails", () => {
-    const result = runInstallShell(`
+  it.each(["work", ""])(
+    "fails an upgrade without printing success when doctor fails (profile=%j)",
+    (profile) => {
+      const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       INSTALL_METHOD=npm; NO_ONBOARD=1; NO_PROMPT=1; OS=linux
       bootstrap_gum_temp() { :; }; print_installer_banner() { :; }; print_gum_status() { :; }
@@ -1656,21 +1664,24 @@ EOF
       promote_supported_node_binary() { :; }; ensure_default_node_active_shell() { return 0; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
-      install_openclaw() { mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\ncase "$*" in "config file") echo "$HOME/.openclaw-$OPENCLAW_PROFILE/openclaw.json";; doctor*) exit 9;; esac\n' > "$HOME/.local/bin/openclaw"; chmod +x "$HOME/.local/bin/openclaw"; }
+      install_openclaw() { mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\ncase "$*" in "config file") echo "$FIXTURE_CONFIG_PATH";; doctor*) exit 9;; esac\n' > "$HOME/.local/bin/openclaw"; chmod +x "$HOME/.local/bin/openclaw"; }
       resolve_installed_openclaw_bin() { printf '%s\n' "$HOME/.local/bin/openclaw"; }
       warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { :; }; warn_shell_path_missing_dir() { :; }
-      export OPENCLAW_PROFILE=work; unset OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
-      mkdir -p "$HOME/.openclaw-work"; echo '{}' > "$HOME/.openclaw-work/openclaw.json"
+      export OPENCLAW_PROFILE="${profile}"; unset OPENCLAW_HOME OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
+      export FIXTURE_CONFIG_PATH="$HOME/${profile ? ".openclaw-work" : "custom"}/openclaw.json"
+      mkdir -p "$(dirname "$FIXTURE_CONFIG_PATH")" "$HOME/.openclaw"; echo '{}' > "$FIXTURE_CONFIG_PATH"
+      printf 'OPENCLAW_CONFIG_PATH=%s\n' "$FIXTURE_CONFIG_PATH" > "$HOME/.openclaw/.env"
       refresh_gateway_service_if_loaded() { :; }
       resolve_openclaw_version() { printf 'test-version\n'; }
       retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
       main
     `);
 
-    expect(result.status).toBe(9);
-    expect(result.stdout).not.toContain("installed successfully");
-    expect(result.stdout).not.toContain("Upgrade complete");
-  });
+      expect(result.status).toBe(9);
+      expect(result.stdout).not.toContain("installed successfully");
+      expect(result.stdout).not.toContain("Upgrade complete");
+    },
+  );
 
   it.each([
     { name: "flag", args: "--dry-run", dryRunEnv: "0", dryRun: true },
@@ -3212,7 +3223,7 @@ EOF
     expect(result.stdout).toContain(`npm=${join(npmBin, "openclaw")}`);
   });
 
-  it("fails verification and names the selected binary when the Gateway cannot answer", () => {
+  it("requires an RPC reply only when the visible Gateway is the install target", () => {
     const tmp = tempDirs.make("openclaw-install-gateway-guidance-");
     const currentBin = join(tmp, "current bin");
     const staleBin = join(tmp, "stale-bin");
@@ -3223,7 +3234,8 @@ EOF
       openclawBin,
       `#!/bin/sh
 case "$*" in
-  'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"active"}}}' ;;
+  'daemon status --no-probe --json') printf '{"service":{"loaded":true,"targetRole":"%s","runtime":{"state":"active"}}}' "$SERVICE_ROLE" ;;
+  'gateway install '*) touch "$0.$SERVICE_ROLE" ;;
   'daemon status --json') exec sleep 10 ;;
   'gateway status --deep --require-rpc') exit 1 ;;
 esac
@@ -3233,7 +3245,9 @@ esac
     chmodSync(openclawBin, 0o755);
     chmodSync(join(staleBin, "openclaw"), 0o755);
 
-    const result = runInstallShell(`
+    const verify = (role: string) =>
+      runInstallShell(
+        `
       set -euo pipefail
       source "${SCRIPT_PATH}"
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
@@ -3242,12 +3256,19 @@ esac
       OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS=1
       refresh_gateway_service_if_loaded
       verify_installation true
-    `);
+    `,
+        { SERVICE_ROLE: role },
+      );
 
+    const result = verify("target");
     const quotedBin = openclawBin.replace(/ /g, "\\ ");
     expect(result.status).toBe(1);
     expect(result.stdout).not.toContain(`Run: ${quotedBin} gateway restart`);
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep --require-rpc`);
+
+    const diagnostic = verify("diagnostic-only");
+    expect(diagnostic.status, diagnostic.stdout + diagnostic.stderr).toBe(0);
+    expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
   it.runIf(process.platform === "linux").each([
@@ -3285,7 +3306,7 @@ esac
           'daemon status --no-probe --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
           'gateway install --stage-only --update-executor check') return ${canStage ? 0 : 1} ;;
           'gateway install --force --stage-only --port 28789') ${canStage ? 'touch "$HOME/refreshed"' : "return 1"} ;;
-          'gateway install '*) touch "$HOME/started" ;;
+          'gateway start' | 'gateway install '*) touch "$HOME/started" ;;
         esac
       }
       refresh_gateway_service_if_loaded
@@ -3342,7 +3363,7 @@ esac
       expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
         "daemon status --no-probe --json",
         "gateway install --force --port 28789",
-        "gateway status --deep",
+        "gateway start",
       ]);
     },
   );
@@ -3352,63 +3373,82 @@ esac
     { error: "SERVICE_DEFINITION_SEALED: protected", stream: "stdout" },
     { error: "SERVICE_DEFINITION_UNKNOWN: inaccessible", stream: "stderr" },
     { error: "service manager unavailable", stream: "stderr" },
-  ])("handles a traced $error refresh in $stream", ({ error, stream }) => {
-    const root = tempDirs.make("openclaw-install-definition-");
-    const openclaw = join(root, "openclaw");
-    const secretCanary = "installer-sh-secret-canary-never-render";
-    const commandLog = join(root, "commands.log");
-    writeFileSync(
-      openclaw,
-      [
-        "#!/bin/bash",
-        'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
-        'if [[ "$*" == "gateway install --force" ]]; then',
-        '  printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."',
-        '  if [[ "$SERVICE_STREAM" == stdout ]]; then printf "%s\\n" "$SERVICE_ERROR"; else printf "%s\\n" "$SERVICE_ERROR" >&2; fi',
-        '  printf "%s\\n" "$SECRET_CANARY" >&2; exit 1',
-        "fi",
-      ].join("\n"),
-    );
-    chmodSync(openclaw, 0o755);
-
-    const result = runInstallShell(
-      [
-        "set -euo pipefail",
-        `source ${JSON.stringify(SCRIPT_PATH)}`,
-        `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
-        "gateway_service_refresh_plan() { echo restart; }",
-        "set -x",
-        "refresh_gateway_service_if_loaded",
-        "printf 'INSTALL_COMPLETE\\n'",
-      ].join("\n"),
-      {
-        COMMAND_LOG: commandLog,
-        SECRET_CANARY: secretCanary,
-        SERVICE_ERROR: error,
-        SERVICE_STREAM: stream,
-        TERM: "dumb",
-      },
-    );
-
-    const denied = error.startsWith("SERVICE_DEFINITION_");
-    expect(readFileSync(commandLog, "utf8").split("\n")).not.toContain("gateway restart");
-    expect(result.status).toBe(0);
-    expect(result.stderr).toContain("+ refresh_gateway_service_if_loaded");
-    expect(result.stdout + result.stderr).not.toContain(secretCanary);
-    expect(result.stdout + result.stderr).not.toContain("Gateway service Node runtime replaced");
-    if (denied) {
-      expect(result.stdout).toContain("gateway service definition left unchanged");
-      expect(result.stdout).toContain(
-        error.includes("SEALED")
-          ? "privileged deployment owner"
-          : "inspect service-definition access",
+    { error: "service manager unavailable", stream: "stderr", mode: "stage" },
+    {
+      error:
+        "Gateway install blocked: Error: service management skipped: non-default state dir or config path.",
+      stream: "stderr",
+      mode: "stage",
+      skipped: true,
+    },
+  ])(
+    "handles a traced $error refresh in $stream",
+    ({ error, stream, mode = "restart", skipped = false }) => {
+      const root = tempDirs.make("openclaw-install-definition-");
+      const openclaw = join(root, "openclaw");
+      const secretCanary = "installer-sh-secret-canary-never-render";
+      const commandLog = join(root, "commands.log");
+      writeFileSync(
+        openclaw,
+        [
+          "#!/bin/bash",
+          'printf "%s\\n" "$*" >> "$COMMAND_LOG"',
+          'if [[ "$1 $2 $3" == "gateway install --force" ]]; then',
+          '  printf "%s\\n" "Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install."',
+          '  if [[ "$SERVICE_STREAM" == stdout ]]; then printf "%s\\n" "$SERVICE_ERROR"; else printf "%s\\n" "$SERVICE_ERROR" >&2; fi',
+          '  printf "%s\\n" "$SECRET_CANARY" >&2; exit 1',
+          "fi",
+        ].join("\n"),
       );
+      chmodSync(openclaw, 0o755);
+
+      const result = runInstallShell(
+        [
+          "set -euo pipefail",
+          `source ${JSON.stringify(SCRIPT_PATH)}`,
+          `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
+          `gateway_service_refresh_plan() { echo ${mode}; }`,
+          "set -x",
+          "refresh_gateway_service_if_loaded",
+          "printf 'INSTALL_COMPLETE\\n'",
+        ].join("\n"),
+        {
+          COMMAND_LOG: commandLog,
+          SECRET_CANARY: secretCanary,
+          SERVICE_ERROR: error,
+          SERVICE_STREAM: stream,
+          TERM: "dumb",
+        },
+      );
+
+      const denied = error.startsWith("SERVICE_DEFINITION_");
+      expect(readFileSync(commandLog, "utf8").split("\n")).not.toContain("gateway restart");
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain("+ refresh_gateway_service_if_loaded");
+      expect(result.stdout + result.stderr).not.toContain(secretCanary);
+      expect(result.stdout + result.stderr).not.toContain("Gateway service Node runtime replaced");
+      if (skipped) {
+        expect(result.stdout).toContain("nothing needs fixing");
+        expect(result.stdout).not.toContain("Could not refresh");
+        expect(result.stdout).not.toContain("Gateway service refresh failed");
+        expect(result.stdout).not.toContain("Gateway service metadata refreshed");
+      } else if (denied) {
+        expect(result.stdout).toContain("gateway service definition left unchanged");
+        expect(result.stdout).toContain(
+          error.includes("SEALED")
+            ? "privileged deployment owner"
+            : "inspect service-definition access",
+        );
+      } else {
+        expect(result.stdout).toContain(
+          mode === "stage"
+            ? "Could not refresh the stopped Gateway"
+            : "Gateway service refresh failed; continuing",
+        );
+      }
       expect(result.stdout).toContain("INSTALL_COMPLETE");
-    } else {
-      expect(result.stdout).toContain("Gateway service refresh failed; continuing");
-      expect(result.stdout).toContain("INSTALL_COMPLETE");
-    }
-  });
+    },
+  );
 
   const pathWarningCases: {
     name: string;

@@ -9,7 +9,13 @@ import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+  type PromptCacheIdleCompaction,
+} from "../../prompt-cache-keep-warm-candidates.js";
 import type { StreamFn } from "../../runtime/index.js";
+import type { WarmCheckpointSummary } from "../../sessions/agent-session-compaction.js";
 import { agentSessionRunWarmCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
@@ -191,6 +197,105 @@ export function createRequestBoundaryCompaction(params: {
         ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
         : maintenance.estimatedPromptTokens,
     );
+    // A commit ends this attempt so its retry starts from the compacted transcript; the loop
+    // still holds the uncompacted context. Returns only when nothing was committed.
+    const compact = async (
+      summary: WarmCheckpointSummary | undefined,
+      idle?: PromptCacheIdleCompaction,
+    ): Promise<void> => {
+      const hooks =
+        params.hookContext || params.postCompaction
+          ? await import("../compaction-hooks.js")
+          : undefined;
+      if (params.hookContext) {
+        await hooks!.runCompactionHooks({
+          ...params.hookContext,
+          assertActive,
+          phase: "before",
+          metrics: {
+            messageCountOriginal: context.messages.length,
+            messageCountBefore: context.messages.length,
+            tokenCountOriginal: outgoing.estimatedPromptTokens,
+            tokenCountBefore: outgoing.estimatedPromptTokens,
+          },
+        });
+      }
+      // Every summary request, warm or cold, runs under the compaction timeout.
+      const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
+        timeoutMs: params.timeoutMs,
+        hooksHandled: Boolean(params.hookContext),
+        ...(idle ? { precomputed: idle.result } : {}),
+      });
+      assertActive();
+      if (!compacted) {
+        return;
+      }
+      if (idle) {
+        log.info("Idle compaction applied", {
+          precomputed: true,
+          sessionKey: params.postCompaction?.sessionKey,
+          tokensBefore: compacted.result.tokensBefore,
+          tokensAfter: compacted.tokensAfter,
+          summaryAgeMs: Date.now() - idle.endedAt,
+        });
+      }
+      if (params.postCompaction) {
+        await hooks!.runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
+      }
+      if (params.hookContext) {
+        await hooks!.runCompactionHooks({
+          ...params.hookContext,
+          assertActive,
+          phase: "after",
+          messageCountAfter: params.session.agent.state.messages.length,
+          tokensAfter: compacted.tokensAfter,
+          compactedCount: context.messages.length,
+          tokensBefore: compacted.result.tokensBefore,
+          firstKeptEntryId: compacted.result.firstKeptEntryId,
+          summaryLength: compacted.result.summary.length,
+          sessionFile: params.session.sessionFile ?? "",
+        });
+      }
+      params.onCompacted();
+      throw new RequestBoundaryCompactedSignal();
+    };
+    // Keep-warm's idle summary applies once, to the first request after the cache went cold,
+    // while the branch still ends at the reply it summarized plus input that arrived since.
+    const { agentId, sessionKey } = params.postCompaction ?? {};
+    const idleKey =
+      agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
+    const idle = idleKey ? promptCacheKeepWarmState.held.get(idleKey) : undefined;
+    if (idleKey && idle) {
+      promptCacheKeepWarmState.held.delete(idleKey);
+      const branch = params.session.sessionManager.getBranch();
+      const anchorIndex = branch.findIndex((entry) => entry.id === idle.anchorEntryId);
+      const stale =
+        anchorIndex < 0 ||
+        !branch.some((entry) => entry.id === idle.result.firstKeptEntryId) ||
+        branch
+          .slice(anchorIndex + 1)
+          .some(
+            (entry) =>
+              entry.type === "compaction" ||
+              entry.type === "reset" ||
+              entry.type === "model_change" ||
+              (entry.type === "message" && entry.message.role === "assistant"),
+          ) ||
+        model.provider !== idle.route.provider ||
+        model.id !== idle.route.model ||
+        params.isToolBoundarySafe?.() !== true ||
+        // Turning keep-warm or idle compaction off also drops a summary held before the change.
+        params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
+        params.postCompaction?.config?.agents?.defaults?.compaction?.idle !== true;
+      if (stale || Date.now() <= idle.endedAt + idle.ttlMs) {
+        log.debug(
+          `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
+        );
+      } else {
+        // Nothing committed: the normal threshold check below still runs.
+        await compact(undefined, idle);
+      }
+    }
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
@@ -230,29 +335,11 @@ export function createRequestBoundaryCompaction(params: {
     if (failed) {
       return continueWithoutCompaction();
     }
-    // A commit ends this attempt so its retry starts from the compacted transcript.
     // Maintenance waits for a settled tool boundary. A request over the window would
     // only fail at the provider, so it compacts cold here; provider-overflow recovery
     // remains for estimates that undercount.
     if (!overWindow && params.isToolBoundarySafe?.() !== true) {
       return undefined;
-    }
-    const hooks =
-      params.hookContext || params.postCompaction
-        ? await import("../compaction-hooks.js")
-        : undefined;
-    if (params.hookContext) {
-      await hooks!.runCompactionHooks({
-        ...params.hookContext,
-        assertActive,
-        phase: "before",
-        metrics: {
-          messageCountOriginal: context.messages.length,
-          messageCountBefore: context.messages.length,
-          tokenCountOriginal: outgoing.estimatedPromptTokens,
-          tokenCountBefore: outgoing.estimatedPromptTokens,
-        },
-      });
     }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
@@ -260,8 +347,7 @@ export function createRequestBoundaryCompaction(params: {
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
     // A request over the window cannot carry the warm summary; the cold variant serves it.
-    // Every summary request, warm or cold, runs under the compaction timeout.
-    const compacted = await params.session[agentSessionRunWarmCompaction](
+    await compact(
       overWindow
         ? undefined
         : async (instructions, signal, onProgress) => {
@@ -307,34 +393,9 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
-      { timeoutMs: params.timeoutMs, hooksHandled: Boolean(params.hookContext) },
     );
-    assertActive();
-    if (!compacted) {
-      failed = true;
-      log.warn("Request-boundary compaction committed nothing; continuing without it");
-      return continueWithoutCompaction();
-    }
-    if (params.postCompaction) {
-      await hooks!.runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
-    }
-    if (params.hookContext) {
-      await hooks!.runCompactionHooks({
-        ...params.hookContext,
-        assertActive,
-        phase: "after",
-        messageCountAfter: params.session.agent.state.messages.length,
-        tokensAfter: compacted.tokensAfter,
-        compactedCount: context.messages.length,
-        tokensBefore: compacted.result.tokensBefore,
-        firstKeptEntryId: compacted.result.firstKeptEntryId,
-        summaryLength: compacted.result.summary.length,
-        sessionFile: params.session.sessionFile ?? "",
-      });
-    }
-    // The loop still holds the uncompacted context. Stop at this settled boundary;
-    // the run continues from the compacted transcript without compacting again.
-    params.onCompacted();
-    throw new RequestBoundaryCompactedSignal();
+    failed = true;
+    log.warn("Request-boundary compaction committed nothing; continuing without it");
+    return continueWithoutCompaction();
   };
 }

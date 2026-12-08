@@ -73,7 +73,7 @@ import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent
 import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
 import { recordModelFallbackStop } from "./failover-error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
-import { buildAgentHookContext } from "./harness/hook-context.js";
+import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
 import {
   runAgentHarnessLlmInputHook,
@@ -300,7 +300,8 @@ async function runPreparedCliAgentOwned(
   } as const;
 
   context.beforeModelRequest = createCliRunModelRequestGate({
-    hookRunner,
+    // A session fork runs no turn hooks; its request passes the final model request policy.
+    hookRunner: params.controlOperation === "fork" ? getGlobalHookRunner() : hookRunner,
     hookContext: buildAgentHookContext(hookContext),
     run: params,
     model: context.modelId,
@@ -317,7 +318,11 @@ async function runPreparedCliAgentOwned(
       ],
     });
 
-  const finishAgentEndHook = (messages: unknown[], error?: string) =>
+  const finishAgentEndHook = (
+    messages: unknown[],
+    error?: string,
+    completedTurn?: AgentHarnessHookContext["completedTurn"],
+  ) =>
     runCliAgentEndHook(params, {
       event: {
         messages,
@@ -325,7 +330,7 @@ async function runPreparedCliAgentOwned(
         ...(error !== undefined ? { error } : {}),
         durationMs: Date.now() - context.started,
       },
-      ctx: hookContext,
+      ctx: { ...hookContext, completedTurn },
       hookRunner,
     });
   const finishFailedAgentEndHook = (error: unknown) =>
@@ -559,18 +564,27 @@ async function runPreparedCliAgentOwned(
           `CLI backend ${context.backendResolved.id} cannot ${params.controlOperation} without a reusable native session.`,
         );
       }
-      const { output, preparedReply, usedHistoryPrompt } =
-        await executeCliAttempt(reusableCliSessionId);
-      return buildCliRunResult({
-        ...resultContext,
-        output,
-        preparedReply,
-        effectiveCliSessionId: reusableCliSessionId && (output.sessionId ?? reusableCliSessionId),
-        bindingFlushOk: true,
-        assistantTranscriptOwned: false,
-        usedHistoryPrompt,
-        userTurnHandled,
-      });
+      const finishAttempt = async (
+        { output, preparedReply, usedHistoryPrompt }: Awaited<ReturnType<typeof executeCliAttempt>>,
+        nativeSessionId?: string,
+      ) =>
+        buildCliRunResult({
+          ...resultContext,
+          output,
+          preparedReply,
+          effectiveCliSessionId: nativeSessionId && (output.sessionId ?? nativeSessionId),
+          bindingFlushOk: true,
+          assistantTranscriptOwned: false,
+          usedHistoryPrompt,
+          userTurnHandled,
+        });
+      if (params.controlOperation === "fork") {
+        return await runCliRecovery({ context, executeAttempt: executeCliAttempt, finishAttempt });
+      }
+      return await finishAttempt(
+        await executeCliAttempt(reusableCliSessionId),
+        reusableCliSessionId,
+      );
     }
     const contextEngineHistoryMessages = await startCliContextEngineTurn(context);
     const finishCliAttempt = async (
@@ -681,7 +695,11 @@ async function runPreparedCliAgentOwned(
         const interruptionError = terminalInterruption
           ? formatCliTerminalInterruption(terminalInterruption)
           : undefined;
-        await finishAgentEndHook(buildAgentEndMessages(lastAssistant), interruptionError);
+        await finishAgentEndHook(
+          buildAgentEndMessages(lastAssistant),
+          interruptionError,
+          assistantTranscript.terminalAnchor,
+        );
         return runResult;
       } catch (error) {
         if (completed) {

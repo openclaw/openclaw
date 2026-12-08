@@ -392,20 +392,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       : { ...status, checkFailed: false };
   };
 
-  const typicalText = () => {
-    const value = typical();
-    if (!value) {
-      return null;
-    }
-    const total = formatUpdateRunDuration(value.totalMs);
-    return value.downtimeMs === undefined
-      ? t("updates.history.now.takes", { total })
-      : t("updates.history.now.takesOffline", {
-          total,
-          downtime: formatUpdateRunDuration(value.downtimeMs),
-        });
-  };
-
   const UpdateButton = (buttonProps: { label: string; primary?: boolean }) => (
     <button
       type="button"
@@ -548,7 +534,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   <summary>{t("updates.history.showDetails")}</summary>
                   <div class="updates-disclosure__body">
                     <UpdateSteps run={state.run} />
-                    <UpdateFailureDetails run={state.run} />
+                    <UpdateFailureDetails run={state.run} shownNextAction={failure().next} />
                     <Show when={props.historyClient}>
                       {(client) => <DebugReport client={client()} runId={state.run.runId} />}
                     </Show>
@@ -751,11 +737,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                     </button>
                   </Show>
                 </div>
-                <Errored fallback={null}>
-                  <Show when={typicalText()}>
-                    <p class="muted">{typicalText()}</p>
-                  </Show>
-                </Errored>
               </div>
             </Show>
           </UpdateEvent>
@@ -894,6 +875,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           <div class="settings-group updates-facts">
             <SettingsRow
               info
+              stacked
               title={t("updates.history.facts.running")}
               control={
                 <span class="updates-facts__version">
@@ -991,27 +973,19 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 {(value) => (
                   <SettingsRow
                     info
+                    stacked
                     title={t("updates.history.facts.typical")}
-                    description={t("updates.history.facts.typicalHint", {
-                      count: String(value().count),
-                    })}
-                    control={
-                      <span>
-                        {t("updates.history.facts.typicalValue", {
-                          total: formatUpdateRunDuration(value().totalMs),
-                        })}
-                        <Show when={value().downtimeMs}>
-                          {(ms) => (
-                            <span class="muted">
-                              {" · "}
-                              {t("updates.history.facts.typicalOffline", {
-                                downtime: formatUpdateRunDuration(ms()),
-                              })}
-                            </span>
-                          )}
-                        </Show>
-                      </span>
-                    }
+                    control={[
+                      t("updates.history.facts.typicalValue", {
+                        total: formatUpdateRunDuration(value().totalMs),
+                      }),
+                      value().downtimeMs !== undefined &&
+                        t("updates.history.facts.typicalOffline", {
+                          downtime: formatUpdateRunDuration(value().downtimeMs!),
+                        }),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   />
                 )}
               </Show>

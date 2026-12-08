@@ -658,6 +658,23 @@ export async function launchAgentPlistExists(env: GatewayServiceEnv): Promise<bo
   }
 }
 
+/** A removed plist can leave its job registered, and a system LaunchDaemon can own the label. */
+export async function hasInstalledLaunchAgentDefinition(
+  args: GatewayServiceEnvArgs,
+): Promise<boolean> {
+  const env = args.env ?? process.env;
+  if ((await launchAgentPlistExists(env)) || (await isLaunchAgentLoaded(args))) {
+    return true;
+  }
+  const system = await inspectSystemLaunchDaemonOwnership(resolveLaunchAgentLabel(env), {
+    timeoutMs: args.timeoutMs,
+  });
+  if (system.status === "unverifiable") {
+    throw new ServiceInspectionError(system.reason);
+  }
+  return system.status !== "absent";
+}
+
 export async function readLaunchAgentRuntime(
   env: Record<string, string | undefined>,
   opts?: Pick<GatewayServiceEnvArgs, "timeoutMs">,

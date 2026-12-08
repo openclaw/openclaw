@@ -450,7 +450,12 @@ These local commands use the existing Crabbox binary without installing it,
 starting a provider, changing claims, or stopping a lease. Recovery checks the
 original native claims namespace, verifies a recorded snapshot against an
 independently retained Git ref, and verifies saved diagnostics before deleting
-unchanged staging. A claim that still names staging requires an operator to stop
+unchanged staging. The disposable transport index may change its Git cache bytes,
+but its paths, modes, and staged blobs must still match the sealed source and
+transport bundle. Older capsules also allow the one final root tree that native
+sync derives from those same entries; other changed or added Git files remain
+protected. New capsules write that tree before sealing. A claim that still names
+staging requires an operator to stop
 the exact lease or explicitly reclaim it from the real repository, then retry.
 Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespace.
 
@@ -479,6 +484,14 @@ node scripts/crabbox-wrapper.mjs staging recover <id> \
 ```
 
 Witness verification proves that the selected ref's objects are present and connected.
+For settled capsules, the same witness can also preserve regular-file outputs added
+outside the sealed source and Git metadata. Retain their exact relative paths, modes,
+and bytes in the selected ref before retrying recovery. Recovery verifies those
+outputs again before removal; changed sealed files, added symlinks, and files or
+directories absent from the witness remain protected. This does not
+replace recorded writer settlement or diagnostic preservation. Failure downloads
+using `--download-on-failure remote=local` resolve relative local destinations
+from the original checkout, just like successful downloads, instead of staging.
 On Git 2.50+, it skips unrelated reference-database checks, so stray files such as
 Finder `.DS_Store` under `.git/refs` do not block recovery. Explicit `staging recover`
 scales its work budget with witness object storage: 120 seconds plus 30 seconds per

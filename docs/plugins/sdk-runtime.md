@@ -223,11 +223,24 @@ turn's. Plugins cannot supply requester facts.
 
 A session whose model runs on a subscription login that a CLI backend owns (for
 example `claude-cli` with a Claude login or Claude subscription token) forks
-through that CLI, so the fork stays within the plan. The CLI starts a fresh
-session with the conversation as context, so the session's prompt cache is not
-reused, and only the fork's own tools are available to it. A fork that grants
-the plugin's own tools or sets `maxTokens` cannot run on the CLI and uses the
-direct provider route instead. API-key sessions keep the request replay above.
+through that CLI, so the fork stays within the plan. When the fork reads through
+a reply of the session's own CLI session and the backend can branch a session
+(`claude-cli` can), the fork resumes that native session as a branch at that
+reply (`--resume <id> --fork-session --resume-session-at <reply>`) with the
+session's own tool list, so it reads the session's prompt cache like a normal
+turn. The session's native session is never written. As on the built-in
+runtime, every session tool stays listed and only the fork's own tools run; a
+call to any other tool, including the CLI's native tools, returns a normal
+result such as `exec is not available in this background run.` If Claude cannot
+find the native conversation or rejects the saved checkpoint, the fork can retry
+in a fresh CLI session on the same account using its copy of the conversation
+through the requested reply, within the original timeout.
+When a native fork is unavailable at startup, the CLI starts a fresh session
+with the conversation as context. That session lists only the fork's own tools
+and does not reuse the session's prompt cache. A fork
+that grants the plugin's own tools or sets `maxTokens` cannot run on the CLI and
+uses the direct provider route instead. API-key sessions keep the request
+replay above.
 
 Sandboxed managed-worktree forks prepare the same private workspace and selected
 working directory as an ordinary turn of the source session. The durable project

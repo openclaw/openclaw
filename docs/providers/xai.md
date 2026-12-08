@@ -314,8 +314,8 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     - Additional model: `xai/grok-imagine-video-1.5`
     - Classic modes: text-to-video, image-to-video, reference-image generation,
       remote video edit, and remote video extension
-    - Video 1.5 mode: image-to-video only, with exactly one first-frame image
-    - Classic text-to-video and reference-image generation accept `1:1`, `16:9`,
+    - Video 1.5 modes: text-to-video or image-to-video with one first-frame image
+    - Text-to-video and classic reference-image generation accept `1:1`, `16:9`,
       `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, and `5:2` (default `16:9`).
     - When animating a first-frame image, classic and Video 1.5 always use the
       source image's aspect ratio. `video_generate` reports a requested
@@ -339,7 +339,16 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
 
     Video 1.5 also recognizes xAI's `grok-imagine-video-1.5-preview` and
     `grok-imagine-video-1.5-2026-05-30` identifiers. OpenClaw forwards the
-    selected identifier unchanged, but applies the same image-only validation.
+    selected identifier unchanged and applies the same model-family validation.
+    Prompt-only Video 1.5 supports native `1080P`; see the
+    [xAI generation guide](https://docs.grok.com/developers/model-capabilities/video/generation)
+    (checked December 7, 2026).
+
+    `grok-imagine-video-1.5-lite` uses the same text-to-video and single-image
+    validation and forwards `1080P` requests as `1080p`. Its 1080p output is
+    upscaled from 720p, not native, per the
+    [xAI capability specification](https://docs.grok.com/developers/model-capabilities/video/overview#capabilities-and-specifications)
+    (checked December 8, 2026).
 
     To use xAI as the default video provider:
 
