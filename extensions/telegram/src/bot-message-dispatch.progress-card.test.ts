@@ -30,6 +30,64 @@ import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js"
 import type * as TelegramEditModule from "./send-edit.js";
 
 describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
+  it.each([false, true, undefined])(
+    "renders named work only when allowed (toolProgress=%s)",
+    async (toolProgress) => {
+      vi.useFakeTimers();
+      try {
+        const { answerDraftStream } = setupDraftStreams();
+        dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ replyOptions }) => {
+          await replyOptions?.onItemEvent?.({
+            itemId: "fixture-tool",
+            kind: "tool",
+            name: "read",
+            phase: "start",
+            status: "running",
+          });
+          await vi.advanceTimersByTimeAsync(4_000);
+          await replyOptions?.onItemEvent?.({
+            itemId: "fixture-child",
+            kind: "subagent",
+            title: "Fixture child",
+            phase: "end",
+            status: "completed",
+          });
+          await vi.advanceTimersByTimeAsync(4_000);
+          return { queuedFinal: false };
+        });
+        await dispatchWithContext({
+          context: createContext({
+            ctxPayload: createDirectSessionPayload(),
+            threadSpec: { id: undefined, scope: "none" },
+            replyThreadId: undefined,
+          }),
+          streamMode: "progress",
+          telegramCfg: {
+            streaming: {
+              mode: "progress",
+              progress: {
+                toolProgress,
+                label: "working",
+                commentary: false,
+                commandText: "status",
+              },
+            },
+          },
+        });
+        const previews = answerDraftStream.updatePreview.mock.calls.map(
+          ([preview]) => preview.text,
+        );
+        if (toolProgress === false) {
+          expect([...new Set(previews)]).toEqual(["<b>working</b>"]);
+        } else {
+          expect(previews.join("\n")).toContain("Read");
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["status", "raw"] as const)(
     "compacts consecutive tool rows only with %s command text",
     async (commandText) => {

@@ -78,6 +78,9 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       params.mode !== "progress",
       params.mode,
     );
+  const hideWorkStatusNames =
+    params.showWorkStatus &&
+    !resolveChannelStreamingPreviewToolProgress(params.entry, true, params.mode);
   const quietProgress = params.presentation === "summary" || !previewToolProgressEnabled;
   const commentaryProgressEnabled =
     params.active && resolveChannelStreamingProgressCommentary(params.entry, false, params.mode);
@@ -582,6 +585,9 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
             (typeof current === "object" && current.id === status.id))
         ) {
           diffStatTracker.commitItemEvent(payload);
+          if (hideWorkStatusNames) {
+            return await noteWorkAndRender();
+          }
           if (payload.kind !== "subagent") {
             lines = lines.filter(
               (line) => typeof line !== "object" || line.kind !== "operation-status",

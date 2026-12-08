@@ -177,10 +177,11 @@ the agent speaking: it appears as ordinary assistant text at the end of that
 reply, with Markdown, and stays there after the agent resumes. Put answers in
 normal assistant text; the acknowledgment is meant as a brief waiting status.
 
-While a confirmed handoff waits on child sessions, its status reads **Wait for
-subagents**. This status belongs to the turn that actually handed off; it has no
-parent-idle elapsed clock. Child activity by itself does not create a waiting
-status on a completed parent turn.
+While a confirmed handoff waits on child sessions, chat shows **Waiting for
+subagents** and the parent keeps its sidebar activity ring, whether its children
+are visible sessions or hidden runs. The chat status belongs to the turn that
+handed off; it has no parent-idle elapsed clock. A busy child by itself does not
+make a completed parent turn a wait.
 
 When the parent resumes, the handoff records a **Resumed** rule with the duration
 of that completed handoff. Its duration stays the same after reload. Expanding
@@ -201,9 +202,11 @@ after reload.
 
 The parent’s own working indicator remains visible while the parent is actively
 working. There is no additional waiting-status line above the composer. Tool rows
-you opened stay open through the handoff. A `sessions_yield` waiting for an
-incoming message without an acknowledgment shows the centered status **Waiting
-for a message** until it resumes. Private continuation context stays hidden.
+you opened stay open through the handoff. A session that yielded to wait for a
+background command keeps its sidebar ring and shows **Waiting for a background
+command** in chat. A child task waiting for an incoming continuation instead
+shows **Waiting for a message** with a static sidebar pause indicator. Private
+continuation context stays hidden.
 Turns with only tool calls use the usual activity rows; entries with nothing
 displayable do not leave an empty assistant reply.
 
