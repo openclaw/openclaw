@@ -52,6 +52,7 @@ import { inspectLocalAudioSelection } from "./local-audio.js";
 import {
   hasProviderAuthAvailable,
   isMediaModelEntryAvailable,
+  type ResolveModelBearerToken,
   type MediaExecutionContext,
 } from "./provider-execution.js";
 import {
@@ -386,7 +387,7 @@ async function resolveAutoEntries(
  * Listings render this; they do not decide order or readiness themselves.
  */
 export async function listMediaUnderstandingAttempts(
-  params: AutoModelSelectionParams,
+  params: AutoModelSelectionParams & { resolveModelBearerToken?: ResolveModelBearerToken },
 ): Promise<Array<{ entry: MediaUnderstandingModelConfig; available: boolean }>> {
   const entries = resolveModelEntries({
     cfg: params.cfg,
@@ -402,7 +403,7 @@ export async function listMediaUnderstandingAttempts(
     }
   }
   const attempts: Array<{ entry: MediaUnderstandingModelConfig; available: boolean }> = [];
-  for (const { entry, secretOwnerId } of entries) {
+  for (const { entry, configuredModelIndex, secretOwnerId } of entries) {
     attempts.push({
       entry,
       available: await isMediaModelEntryAvailable({
@@ -411,6 +412,8 @@ export async function listMediaUnderstandingAttempts(
         agentDir: params.agentDir,
         workspaceDir: params.workspaceDir,
         entry,
+        configuredModelIndex,
+        resolveModelBearerToken: params.resolveModelBearerToken,
         secretOwnerId,
         providerRegistry: params.providerRegistry,
       }),

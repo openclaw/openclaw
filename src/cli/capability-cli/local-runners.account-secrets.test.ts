@@ -10,7 +10,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as image from "../../image-generation/runtime.js";
 import * as imageRuntime from "../../media-understanding/image-runtime.js";
-import * as mediaRunner from "../../media-understanding/runner.js";
+import * as mediaRegistry from "../../media-understanding/provider-registry.js";
 import * as media from "../../media-understanding/runtime.js";
 import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -21,6 +21,7 @@ import * as video from "../../video-generation/runtime.js";
 import { registerCapabilityCli } from "../capability-cli.js";
 import * as commandSecretRequest from "../command-secret-gateway-request.js";
 import { runWithLocalStateOwner } from "../local-state-owner.js";
+import { listUnderstandingProviders } from "./media-providers.js";
 
 setupSecretsRuntimeSnapshotTestHooks();
 
@@ -157,7 +158,7 @@ it("authenticates the default image model without requiring an unused model's se
     );
   }));
 
-it("transcribes with the pinned Deepgram model's local bearer SecretRef without a native key", async () =>
+it("lists and transcribes with the Deepgram model's local bearer SecretRef without a native key", async () =>
   withOpenClawTestState(
     { env: { [envKey]: apiKey, DEEPGRAM_API_KEY: undefined, UNSET_AUDIO_TEST_TOKEN: undefined } },
     async (state) => {
@@ -185,12 +186,13 @@ it("transcribes with the pinned Deepgram model's local bearer SecretRef without 
       const gateway = vi
         .spyOn(commandSecretRequest, "callGatewaySecretsResolve")
         .mockRejectedValue(new Error("Offline fixture"));
-      vi.spyOn(mediaRunner, "buildProviderRegistry").mockReturnValue(
+      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
         new Map([
           [
             "deepgram",
             {
               id: "deepgram",
+              capabilities: ["audio"],
               transcribeAudio: async ({ model, request }) => {
                 expect(model).toBe("nova-3");
                 expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
@@ -200,6 +202,9 @@ it("transcribes with the pinned Deepgram model's local bearer SecretRef without 
           ],
         ]),
       );
+      expect(await listUnderstandingProviders("audio", cfg, "ops")).toMatchObject([
+        { id: "deepgram", available: true, selected: true },
+      ]);
       const file = path.join(state.workspaceDir, "input.wav");
       await writeFile(file, Buffer.alloc(4096));
       const transcribe = () =>

@@ -1,9 +1,9 @@
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { Command } from "commander";
 import { findDecisionReason } from "../../../packages/media-understanding-common/src/format.js";
-import { resolveSecretInputRef, type SecretInput } from "../../config/types.secrets.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { createAudioModelBearerResolver } from "./audio-model-bearer.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
 import { formatEnvelopeForText } from "./output.js";
 import { runCapabilityCommand } from "./providers-command.js";
@@ -50,26 +50,6 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           agent,
           ...(audio ? {} : { surface: "infer video describe" }),
         });
-        const resolveModelBearerToken = async (token: SecretInput, index: number) => {
-          if (!resolveSecretInputRef({ value: token, defaults: cfg.secrets?.defaults }).ref) {
-            return token;
-          }
-          const { resolveCommandSecretRefsViaGateway } =
-            await import("../command-secret-gateway.js");
-          const path = `tools.media.models[${index}].request.auth.token`;
-          const { resolvedConfig, targetStatesByPath } = await resolveCommandSecretRefsViaGateway({
-            config: cfg,
-            commandName,
-            agentId,
-            targetIds: new Set(["tools.media.models[].request.auth.token"]),
-            allowedPaths: new Set([path]),
-          });
-          const resolvedAuth = resolvedConfig.tools?.media?.models?.[index]?.request?.auth;
-          const value = resolvedAuth?.mode === "authorization-bearer" ? resolvedAuth.token : token;
-          return targetStatesByPath[path] === "resolved_local" && typeof value === "string"
-            ? { localToken: value }
-            : value;
-        };
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
         const signal = getAsyncWorkSignal();
@@ -94,7 +74,15 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           agentDir,
           language: opts.language,
           prompt: opts.prompt,
-          ...(audio ? { resolveModelBearerToken } : {}),
+          ...(audio
+            ? {
+                resolveModelBearerToken: createAudioModelBearerResolver(
+                  cfg,
+                  agentId,
+                  "infer audio transcribe",
+                ),
+              }
+            : {}),
         };
         const execution = signal
           ? { signal, assertCurrent: () => signal.throwIfAborted() }
