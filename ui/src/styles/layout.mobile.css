@@ -736,10 +736,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
 }
 
 @media (max-width: 900px) {
-  .data-table.sessions-table {
-    min-width: 640px;
-  }
-
   .data-table th,
   .data-table td {
     padding: 8px 10px;
@@ -755,10 +751,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
 
   .session-menu .session-menu__separator {
     margin-block: 2px;
-  }
-
-  .data-table.sessions-table {
-    min-width: 500px;
   }
 
   .data-table th,
@@ -786,53 +778,12 @@ html.openclaw-native-desktop body .shell--mobile-nav {
     font-size: 14px;
     padding: 8px 10px;
   }
-
-  .session-key-cell {
-    max-width: 200px;
-  }
-
-  /* The Sessions drawer owns the inline inset for its headings, fields, and facts. */
-  .session-details-panel__hero,
-  .session-details-section {
-    padding-block: var(--space-3);
-  }
-
-  .session-details-panel__title {
-    max-width: 100%;
-  }
-
-  .session-details-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .session-key-cell .session-link,
-  .session-key-cell .session-key-display-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    overflow-wrap: normal;
-    word-break: normal;
-  }
 }
 
-/* ≤560px: keep the scoped columns available through horizontal scrolling. */
+/* ≤560px: tighter table cells. */
 @media (max-width: 560px) {
-  .data-table.sessions-table {
-    min-width: 320px;
-  }
-
-  .data-table.sessions-table .data-table-key-col {
-    width: 106px;
-    min-width: 106px;
-    max-width: 106px;
-  }
-
   .data-table th,
   .data-table td {
     padding: 6px 4px;
-  }
-
-  .session-key-cell {
-    max-width: 140px;
   }
 }
