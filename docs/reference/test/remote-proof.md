@@ -188,6 +188,23 @@ Unset all `CRABBOX_TAILSCALE*` overrides, force `--network public
 --tailscale=false`, clear exit-node/LAN flags, and require `crabbox inspect` to
 report public networking with no Tailscale state before uploading any script.
 
+## Published heartbeat installer upgrade
+
+Build a self-contained candidate package, then exercise the npm shell installer
+with the published CLI and its original saved config:
+
+```bash
+node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog \
+  --output-dir .artifacts/heartbeat-upgrade --output-name openclaw-candidate.tgz
+node scripts/e2e/heartbeat-installer-upgrade.mjs 2026.10.34 \
+  .artifacts/heartbeat-upgrade/openclaw-candidate.tgz
+```
+
+The opt-in regression checks the owner-only heartbeat written by roster expansion,
+both supported disabled intervals, config backups, and an unchanged second standalone
+Doctor pass. It installs real published packages and removes its isolated state afterward.
+Use `2026.9.7` as the baseline argument for the older supported updater contract.
+
 ## Focused Android proof
 
 Select the Android entry when a focused Gradle task needs a fresh Testbox:
@@ -475,7 +492,7 @@ problem is repaired. Artifact or claim failures remain held until resolved.
 Missing or changed saved outputs prevent removal; recovery never recreates a
 vanished original repository to invent a preservation destination.
 
-Dirty source requires another complete retained copy. After deliberately retaining
+Dirty source requires another retained copy of the exact snapshot. After deliberately retaining
 that snapshot in an independent Git repository and named ref, select it explicitly:
 
 ```bash
@@ -483,7 +500,22 @@ node scripts/crabbox-wrapper.mjs staging recover <id> \
   --witness-repo /path/to/retained-repository --witness-ref refs/heads/saved-source
 ```
 
-Witness verification proves that the selected ref's objects are present and connected.
+Witness verification checks the selected ref's connectivity and independently reads and
+hashes every required source blob without fetching. Partial clones can serve as witnesses
+when the recorded commit, its source tree, and every required blob are already local;
+missing promised objects from unrelated history do not block recovery. Missing required
+source bytes, alternate object stores, and shallow history still prevent removal.
+Existing capsules refused only because of partial-clone metadata can be retried with the
+updated wrapper using the same `staging recover <id>` command. No receipt or Git
+configuration edits are needed.
+For settled capsules, the same witness can also preserve regular-file outputs added
+outside the sealed source and Git metadata. Retain their exact relative paths, modes,
+and bytes in the selected ref before retrying recovery. Recovery verifies those
+outputs again before removal; changed sealed files, added symlinks, and files or
+directories absent from the witness remain protected. This does not
+replace recorded writer settlement or diagnostic preservation. Failure downloads
+using `--download-on-failure remote=local` resolve relative local destinations
+from the original checkout, just like successful downloads, instead of staging.
 On Git 2.50+, it skips unrelated reference-database checks, so stray files such as
 Finder `.DS_Store` under `.git/refs` do not block recovery. Explicit `staging recover`
 scales its work budget with witness object storage: 120 seconds plus 30 seconds per

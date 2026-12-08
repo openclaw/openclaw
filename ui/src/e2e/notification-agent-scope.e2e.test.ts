@@ -108,6 +108,12 @@ suite.define(() => {
         });
         await expect.poll(() => save.isEnabled()).toBe(true);
         expect(await assistant.isChecked()).toBe(true);
+        const toast = page.locator('.app-toast--error[role="alert"]');
+        await toast.filter({ hasText: "Couldn’t confirm the notification change." }).waitFor();
+        expect(await toast.count()).toBe(1);
+        expect(
+          await dialog.getByText("Couldn’t confirm your last save", { exact: false }).count(),
+        ).toBe(0);
         await dialog.getByRole("button", { name: "Cancel" }).click();
         await expect
           .poll(() => rows.first().evaluate((el) => el === document.activeElement))
@@ -115,10 +121,9 @@ suite.define(() => {
         await expect
           .poll(() => rows.allTextContents())
           .toEqual(["All agents", "Account default: All agents"]);
-        await page
-          .getByRole("alert")
-          .filter({ hasText: "The notification service is unavailable." })
-          .waitFor();
+        expect(
+          await page.getByText("Couldn’t confirm the selection", { exact: false }).count(),
+        ).toBe(0);
         await page.locator('a[href="/settings/appearance"]').first().click();
         await page.locator(".settings-theme-card").first().waitFor();
         await page.locator('a[href="/settings/notifications"]').first().click();

@@ -8,6 +8,22 @@ title: "Updating"
 
 Keep OpenClaw up to date.
 
+## Check local inference scripts
+
+When upgrading from 2026.11.7 or earlier, audit scripts and cron jobs that use `openclaw infer model run --local` or the `openclaw capability model run` alias. Starting in 2026.11.8, an explicit `--local` run exits with an error while a Gateway owns the same state directory, before making a provider call.
+
+Remove `--local`, keeping your other arguments, to let the running Gateway handle the request:
+
+```bash
+openclaw infer model run --prompt "ping" --json
+```
+
+With a Gateway running, the JSON envelope reports `transport: "gateway"`. With no Gateway running, the command still runs locally. If you specifically need the local path, stop the Gateway through its service owner, wait for it to release the state directory, then rerun with `--local`. Run local model commands sharing a state directory one at a time; concurrent local runs fail.
+
+The refusal is intentional: a local process could refresh shared OAuth credentials and leave the running Gateway reading stale credentials. An explicit `--local` request is not silently rerouted because local and Gateway execution differ. Other inference commands have their own transport and sign-in rules; see [Inference CLI behavior](/cli/infer#behavior).
+
+## Update OpenClaw
+
 For Git checkouts and npm, pnpm, or Bun global installs, run:
 
 ```bash
@@ -1987,7 +2003,10 @@ not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. On the first switch to a newer
 dev build, OpenClaw starts the Git worktree it already built as a trial. If that
 build fails to start after migrating state, the launcher restores the previous
-npm installation and only the data backed up for the trial. Other explicit package specs
+npm installation and only the data backed up for the trial. The first switch builds the
+current dev commit only. If that commit does not build, does not support release updates,
+or cannot read the package's databases, the switch refuses with the next command to run
+and the package stays installed. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.

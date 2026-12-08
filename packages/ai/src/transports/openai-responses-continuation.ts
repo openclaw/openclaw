@@ -360,6 +360,7 @@ const prefixCheckpoints = new WeakMap<object, ResponsesPrefixCheckpoint>();
 function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: number): void {
   let text = "";
   let index = offset;
+  const ancestors = new Map<object, boolean>();
   const write = (chunk: string) => {
     text += chunk;
     if (text.length >= 16_384) {
@@ -371,7 +372,7 @@ function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: nu
     if (index > 0) {
       write(",");
     }
-    writeStableStringify(projectJsonValue(value, String(index++), new Map()) ?? null, write);
+    writeStableStringify(projectJsonValue(value, String(index++), ancestors) ?? null, write);
   }
   digest.update(text);
 }
