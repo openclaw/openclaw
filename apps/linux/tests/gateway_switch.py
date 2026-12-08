@@ -579,8 +579,6 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
             Path("fixture-install-failure").write_text(self.install_error)
 
     def stage_binary(self, binary):
-        # Tauri's documented Cargo resource layout is target/<profile> with
-        # .cargo-lock. Carry the resources compiled into the app, as packaging does.
         directory = Path.home() / "target/debug"
         directory.mkdir(parents=True)
         (directory / ".cargo-lock").touch()

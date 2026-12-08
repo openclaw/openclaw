@@ -75,11 +75,14 @@ class OnboardingResourcesTests(unittest.TestCase):
             with patch.dict(os.environ, {"HOME": str(home)}):
                 fixture = GatewayOnboardingFixture.__new__(GatewayOnboardingFixture)
                 staged = fixture.stage_binary(binary)
+                profile_dir = staged.parent
+                self.assertIn(home / "target", (profile_dir.parent, profile_dir.parent.parent))
+                self.assertTrue((profile_dir / ".cargo-lock").is_file())
                 self.assertEqual(staged.read_bytes(), binary.read_bytes())
                 for relative in ("manifest.json", "bin/bun"):
-                    self.assertEqual((staged.parent / "desktop-runtime" / relative).read_bytes(),
+                    self.assertEqual((profile_dir / "desktop-runtime" / relative).read_bytes(),
                                      (runtime / relative).read_bytes())
-                self.assertFalse((staged.parent / "install-cli.sh").exists())
+                self.assertFalse((profile_dir / "install-cli.sh").exists())
 
     def test_fixture_package_replaces_core_but_preserves_the_pinned_runtime(self):
         for with_package in (False, True):
