@@ -22,6 +22,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -360,21 +361,25 @@ describe("gateway server cron", () => {
     testState.sessionStorePath = path.join(caseDir, "sessions.json");
     const { request } = await startCronClient();
     await request("cron.add", makeCronJob("First reminder"));
-    expect(await request("wake", { mode: "next-heartbeat", text: "x".repeat(2001) })).toMatchObject(
-      {
-        error: { message: expect.stringContaining("prompt limit") },
-      },
-    );
-    expect(await request("sessions.resolve", { key: "main", allowMissing: true })).toMatchObject({
-      payload: { ok: false },
-    });
+    const wake = (text: string) => request("wake", { mode: "next-heartbeat", text });
+    expect((await wake("x".repeat(2001))).error?.message).toContain("prompt limit");
+    const db = openOpenClawStateDatabase().db;
+    db.exec(`CREATE TRIGGER reject_deferred_notice BEFORE INSERT ON plugin_state_entries
+      WHEN NEW.plugin_id = 'core:cron-deferred-notices'
+      BEGIN SELECT RAISE(ABORT, 'synthetic notice save failure'); END`);
+    try {
+      expect((await wake("Unsaved")).error?.message).toMatch(
+        /register plugin state entry|synthetic notice save failure/i,
+      );
+    } finally {
+      db.exec("DROP TRIGGER reject_deferred_notice");
+    }
     expect(
-      await request("wake", { mode: "next-heartbeat", text: "Deploy finished" }),
-    ).toMatchObject({
-      payload: { ok: true },
-    });
-    expect(await request("sessions.resolve", { key: "main" })).toMatchObject({
-      payload: { key: "agent:main:main" },
+      (await request("sessions.resolve", { key: "main", allowMissing: true })).payload,
+    ).toEqual({ ok: false });
+    expect((await wake("Deploy finished")).payload).toEqual({ ok: true });
+    expect((await request("sessions.resolve", { key: "main" })).payload).toMatchObject({
+      key: "agent:main:main",
     });
   });
 
