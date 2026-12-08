@@ -476,7 +476,10 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     const witness = agentWitness(db);
     expect(markerColumn(db)).toBeUndefined();
     expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).toThrow(
-      /schema version 44.*upgrade it to schema version 45/u,
+      new RegExp(
+        `schema version 44.*upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION}`,
+        "u",
+      ),
     );
     expect(() => ensureOpenClawAgentSchema(db, "main", "archive-undo.sqlite", 45)).toThrow(
       /stopped-writer maintenance/u,
@@ -501,7 +504,14 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expect(readRow(db, "SELECT access FROM session_members WHERE identity_id='reader'")).toEqual({
       access: "suggest",
     });
-    expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).not.toThrow();
+    // Continuation (karmaterminal): the recipient-authority step follows upstream's 45, so the
+    // only upgrade a v45 store still needs is to the current version.
+    expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).toThrow(
+      new RegExp(
+        `schema version 45.*upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION}`,
+        "u",
+      ),
+    );
     expect(nodes(db)).toEqual(
       before.map((node) => Object.assign(node, { archive_undo_marker: null })),
     );
