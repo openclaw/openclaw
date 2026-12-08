@@ -171,7 +171,16 @@ export function createResponsesTerminalController(params: {
         continue;
       }
       const tracked = params.outputs.get(item, outputIndex);
-      const block = tracked && blocks[tracked.contentIndex];
+      let block = tracked && blocks[tracked.contentIndex];
+      if (params.outputs.isTerminalPrefix(outputIndex)) {
+        const prefixBlock = {
+          type: "thinking" as const,
+          thinking: "",
+          openclawResponsesTerminalPrefix: true,
+        };
+        blocks.push(prefixBlock);
+        block = prefixBlock;
+      }
       if (block?.type !== "thinking") {
         continue;
       }

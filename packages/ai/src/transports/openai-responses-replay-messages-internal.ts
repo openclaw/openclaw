@@ -263,6 +263,22 @@ export function cloneResponsesInputForPayloadHook<T>(value: T): T {
   return copy;
 }
 
+function responsesReplayBlockOrder(blocks: AssistantHistoryMessage["content"]) {
+  let first = blocks.length;
+  while (first > 0) {
+    const block = blocks[first - 1];
+    if (
+      block?.type !== "thinking" ||
+      !("openclawResponsesTerminalPrefix" in block) ||
+      block.openclawResponsesTerminalPrefix !== true
+    ) {
+      break;
+    }
+    first--;
+  }
+  return first === blocks.length ? blocks : [...blocks.slice(first), ...blocks.slice(0, first)];
+}
+
 function convertResponsesMessagesWithStyle(
   model: Model,
   context: Context,
@@ -413,7 +429,7 @@ function convertResponsesMessagesWithStyle(
       let seenReplayableReasoning = false;
       const isDifferentModel =
         msg.model !== model.id && msg.provider === model.provider && msg.api === model.api;
-      for (const block of msg.content) {
+      for (const block of responsesReplayBlockOrder(msg.content)) {
         if (block.type === "thinking") {
           if (recoveryAnchor) {
             continue;
