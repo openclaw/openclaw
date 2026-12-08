@@ -22,6 +22,7 @@ export async function runCronCommandUnderSource(
     job: params.job,
     context: resolveGatewayContext?.(),
     signal: params.abortSignal,
+    executionHost: "gateway",
     deliveryAttemptFence: params.deliveryAttemptFence,
   });
   const identity = {
