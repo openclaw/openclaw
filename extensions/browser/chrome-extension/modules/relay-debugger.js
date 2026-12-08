@@ -1,3 +1,5 @@
+import { isOwnExtensionUrl } from "./extension-origin-barrier.js";
+
 /** Physical debugger attachments and cleanup debt belong to exact native acquisitions. */
 export function createRelayDebugger({ policy, requireAutomationAllowed }) {
   function throwCleanupErrors(errors) {
@@ -93,6 +95,93 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
     void cleanup(record).catch((error) => console.warn("Debugger cleanup failed", error));
   }
 
+  async function detachForExtensionNavigation() {
+    // Chrome publishes pendingUrl before dispatching a navigation's fetch event.
+    // The policy's ordinary-document checks also prevent a new acquisition while
+    // this privileged navigation is pending.
+    const tabs = await chrome.tabs.query({});
+    const tabIds = new Set(
+      tabs
+        .filter((tab) => isOwnExtensionUrl(tab.url) || isOwnExtensionUrl(tab.pendingUrl))
+        .map((tab) => tab.id),
+    );
+    const targets = await chrome.debugger.getTargets();
+    for (const target of targets) {
+      if (!target.attached || !tabIds.has(target.tabId) || attachments.has(target.tabId)) {
+        continue;
+      }
+      // A stopped MV3 worker can leave a native acquisition without JS state.
+      // Use the same exact-target cleanup receipt as inherited startup cleanup.
+      attachments.set(target.tabId, {
+        tabId: target.tabId,
+        targetId: target.id,
+        native: {},
+        retired: true,
+      });
+    }
+    const results = await Promise.allSettled([...tabIds].map(detach));
+    throwCleanupErrors(
+      results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+    );
+  }
+
+  async function assertNoExtensionFrames(tabId) {
+    const root = { tabId };
+    const sessions = [undefined];
+    const seen = new Set();
+    const attached = (source, method, params) => {
+      if (
+        source.tabId === tabId &&
+        method === "Target.attachedToTarget" &&
+        params.targetInfo?.type === "iframe" &&
+        !seen.has(params.sessionId)
+      ) {
+        seen.add(params.sessionId);
+        sessions.push(params.sessionId);
+      }
+    };
+    chrome.debugger.onEvent.addListener(attached);
+    let discovering = false;
+    try {
+      // A root Page tree excludes out-of-process frames. Briefly discover each
+      // related iframe before handing the physical Target domain to the Gateway.
+      for (const sessionId of sessions) {
+        const target = sessionId ? { tabId, sessionId } : root;
+        const tree = await chrome.debugger.sendCommand(target, "Page.getFrameTree", {});
+        if (!tree?.frameTree?.frame) {
+          throw new Error("Debugger frame tree unavailable");
+        }
+        const frames = [tree.frameTree];
+        while (frames.length) {
+          const entry = frames.pop();
+          if (isOwnExtensionUrl(entry.frame.url) || isOwnExtensionUrl(entry.frame.securityOrigin)) {
+            throw new Error(`tab ${tabId} contains a restricted extension frame`);
+          }
+          frames.push(...(entry.childFrames ?? []));
+        }
+        discovering = true;
+        await chrome.debugger.sendCommand(target, "Target.setAutoAttach", {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+          filter: [{ type: "iframe" }, { exclude: true }],
+        });
+      }
+    } finally {
+      try {
+        if (discovering) {
+          await chrome.debugger.sendCommand(root, "Target.setAutoAttach", {
+            autoAttach: false,
+            waitForDebuggerOnStart: false,
+            flatten: true,
+          });
+        }
+      } finally {
+        chrome.debugger.onEvent.removeListener(attached);
+      }
+    }
+  }
+
   function createOwner(connectionIsCurrent) {
     const owned = new Set();
     let active = true;
@@ -179,6 +268,8 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
             throw new Error("Debugger target identity unavailable");
           }
           record.targetId = targetId;
+          // Existing documents can predate this worker/version's resource barrier.
+          await assertNoExtensionFrames(tabId);
         }
         await policy.requireTab(tabId, epoch);
         assertAcquisition();
@@ -237,6 +328,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
   }
   return {
     attachments,
+    detachForExtensionNavigation,
     nativeDetached,
     detach,
     createOwner,

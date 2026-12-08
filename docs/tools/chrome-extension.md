@@ -349,14 +349,19 @@ in flight. Agent-created tabs stay in the OpenClaw group in either mode.
 
 The extension excludes incognito tabs, internal pages such as `chrome://` and
 `chrome-extension://`, and tabs without a usable current URL. `file://` access
-also requires Chrome's **Allow access to file URLs** setting.
+also requires Chrome's **Allow access to file URLs** setting. Opening an extension
+page retires its relay debugger before the privileged document loads. Extension
+pages cannot load inside relay-controlled frames.
 
 An agent-created tab may start at `about:blank` while a CDP client initializes
 it before navigating. The extension allows that specific initial tab, keeps it
 in the OpenClaw group, and applies the same pause and access-mode controls.
 Normal navigation keeps the tab available in either access mode.
-In-flight CDP cache, extra-header, and service-worker bypass settings also survive
-allowed navigation. Pausing access, removing a selected tab from the OpenClaw
+In-flight CDP cache and extra-header settings also survive allowed navigation.
+Extension-relay tabs keep service-worker interception enabled to protect the
+extension's own pages. Requests to enable service-worker bypass return an error;
+use a managed browser profile when a workflow requires bypass. Pausing access,
+removing a selected tab from the OpenClaw
 group, or detaching its debugger still rejects in-flight command results.
 Document reads interrupted by an allowed navigation report that the document
 changed. Inspect the current page before retrying; this error does not require

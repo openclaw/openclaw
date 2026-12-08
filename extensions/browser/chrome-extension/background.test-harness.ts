@@ -71,9 +71,17 @@ export async function loadBackground({
   let debuggerDetachListener:
     | ((source: { tabId?: number }, reason: "target_closed" | "canceled_by_user") => void)
     | undefined;
-  let debuggerEventListener:
-    | ((source: { tabId?: number; sessionId?: string }, method: string, params?: unknown) => void)
-    | undefined;
+  type DebuggerEventListener = (
+    source: { tabId?: number; sessionId?: string },
+    method: string,
+    params?: unknown,
+  ) => void;
+  const debuggerEventListeners = new Set<DebuggerEventListener>();
+  const debuggerEventListener: DebuggerEventListener = (source, method, params) => {
+    for (const listener of debuggerEventListeners) {
+      listener(source, method, params);
+    }
+  };
   let tabsRemovedListener: ((tabId: number) => void) | undefined;
   let tabsReplacedListener: ((addedTabId: number, removedTabId: number) => void) | undefined;
   let tabGroupUpdatedListener: ((group?: { id: number; title?: string }) => void) | undefined;
@@ -177,6 +185,17 @@ export async function loadBackground({
   const debuggerGetTargetInfo = vi.fn(async (source: { tabId: number }) => ({
     targetInfo: { targetId: `tab-${source.tabId}` },
   }));
+  const debuggerGetFrameTree = vi.fn(async (source: { tabId: number }) => ({
+    frameTree: {
+      frame: { id: "root", url: tabsById.get(source.tabId)?.url ?? "about:blank" },
+    },
+  }));
+  const debuggerSetAutoAttach = vi.fn(
+    async (
+      _source: { tabId: number; sessionId?: string },
+      _params?: Record<string, unknown>,
+    ) => ({}),
+  );
   const debuggerSendCommand = vi.fn(
     async (
       _source: { tabId: number; sessionId?: string },
@@ -199,16 +218,11 @@ export async function loadBackground({
     },
     debugger: {
       onEvent: {
-        addListener: vi.fn(
-          (
-            listener: (
-              source: { tabId?: number; sessionId?: string },
-              method: string,
-              params?: unknown,
-            ) => void,
-          ) => {
-            debuggerEventListener = listener;
-          },
+        addListener: vi.fn((listener: DebuggerEventListener) =>
+          debuggerEventListeners.add(listener),
+        ),
+        removeListener: vi.fn((listener: DebuggerEventListener) =>
+          debuggerEventListeners.delete(listener),
         ),
       },
       onDetach: {
@@ -236,9 +250,14 @@ export async function loadBackground({
       ) =>
         method === "Target.getTargetInfo"
           ? debuggerGetTargetInfo(source)
-          : debuggerSendCommand(source, method, params),
+          : method === "Page.getFrameTree"
+            ? debuggerGetFrameTree(source)
+            : method === "Target.setAutoAttach"
+              ? debuggerSetAutoAttach(source, params)
+              : debuggerSendCommand(source, method, params),
     },
     runtime: {
+      getURL: (path: string) => `chrome-extension://abcdefghijklmnopabcdefghijklmnop/${path}`,
       get lastError() {
         return runtimeLastError;
       },
@@ -418,6 +437,7 @@ export async function loadBackground({
   };
 
   vi.stubGlobal("chrome", chromeMock);
+  vi.stubGlobal("addEventListener", vi.fn());
   vi.stubGlobal("navigator", { userAgent: "Chromium/125.0.0.0" });
   vi.stubGlobal("WebSocket", FakeWebSocket);
 
@@ -475,6 +495,8 @@ export async function loadBackground({
     debuggerGetTargets: chromeMock.debugger.getTargets,
     debuggerSendCommand,
     debuggerGetTargetInfo,
+    debuggerGetFrameTree,
+    debuggerSetAutoAttach,
     deferNextSessionStorageSet: () => {
       const { promise, resolve } = Promise.withResolvers<void>();
       nextSessionStorageSet = promise;

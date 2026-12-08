@@ -1,3 +1,4 @@
+import { registerExtensionOriginBarrier } from "./modules/extension-origin-barrier.js";
 // The relay bridge owns CDP target synthesis; this worker owns tab
 // eligibility/access and forwards allowed frames to chrome.debugger.
 // The OpenClaw tab group is the ACL in selected mode and an ownership
@@ -58,6 +59,7 @@ const tabAccessPolicy = createTabAccessPolicy({
   getGroupColor: async () => (await getConfig()).groupColor,
 });
 const relayDebugger = createRelayDebugger({ policy: tabAccessPolicy, requireAutomationAllowed });
+registerExtensionOriginBarrier({ debuggerOwner: relayDebugger });
 const { attachments, detach: detachDebugger } = relayDebugger;
 const tabAccessReady = (async () => {
   const retiredState = await prepareRetiredCopilotState();
