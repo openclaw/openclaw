@@ -373,9 +373,11 @@ function createBoardDocument(
   return {
     update,
     dispose: releaseProvider,
+    retry: () => providerLease?.retrySnapshot(),
     read: (passive: boolean) => ({
       kind: documentState,
       error: errorText,
+      canRetry: !passive && providerLease !== null && props.gatewaySnapshot?.phase === "connected",
       board: presentation(passive),
     }),
   };
@@ -428,7 +430,7 @@ function BoardDocumentContent(
         ? t("dashboardDocument.notFound")
         : t("dashboardDocument.unavailable");
   return (
-    <main class="board-document" aria-label={t("board.label")}>
+    <main class="board-document" aria-label={t("board.label")} tabindex={-1}>
       {props.onDocumentClose ? (
         <button
           class="btn btn--ghost board-document__close"
@@ -444,10 +446,36 @@ function BoardDocumentContent(
           <PanelLoadingSkeleton variant="board" label={t("common.loading")} />
         </Show>
         <Show when={state().kind === "error"}>
-          <div class="board-document__state board-document__state--error" role="alert">
-            {props.passive
-              ? state().error
-              : t("dashboardDocument.loadFailed", { error: state().error })}
+          <div class="board-document__state board-document__state--error">
+            <div class="board-document__recovery stack">
+              <span role="alert">
+                {props.passive
+                  ? state().error
+                  : t("dashboardDocument.loadFailed", { error: state().error })}
+              </span>
+              <Show when={state().canRetry}>
+                <button
+                  type="button"
+                  class="btn"
+                  onClick={(event) => {
+                    const button = event.currentTarget;
+                    const focused = button.matches(":focus");
+                    void document.retry()?.then(() => {
+                      const owner = host.ownerDocument;
+                      if (
+                        focused &&
+                        document.read(false).kind === "ready" &&
+                        (owner.activeElement === button || owner.activeElement === owner.body)
+                      ) {
+                        host.querySelector("main")?.focus();
+                      }
+                    });
+                  }}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+            </div>
           </div>
         </Show>
         <Show when={["missing-session", "not-found", "unavailable"].includes(state().kind)}>

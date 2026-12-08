@@ -103,3 +103,17 @@ openclaw-board-document > .board-document {
 .board-document__state--error {
   color: var(--danger);
 }
+
+.board-document__recovery {
+  justify-items: center;
+}
+
+.board-document__recovery > .btn {
+  color: var(--text);
+}
+
+@media (pointer: coarse) {
+  .board-document__recovery > .btn {
+    min-height: 44px;
+  }
+}

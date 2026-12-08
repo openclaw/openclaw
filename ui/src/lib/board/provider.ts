@@ -75,6 +75,7 @@ export function boardProviderForSession(
 export type BoardProviderLease = {
   provider: BoardProvider;
   restoreSnapshot: (snapshot: unknown, receivedAtMs: number) => void;
+  retrySnapshot: () => Promise<void>;
   update: (
     client: BoardGatewayClient,
     connected: boolean,
@@ -134,6 +135,11 @@ export function acquireBoardProviderForSession(
   };
   const stopCache = cacheSnapshot ? transport.subscribeCacheSnapshot(cacheSnapshot) : undefined;
   return {
+    retrySnapshot: async () => {
+      if (isCurrent() && leaseConnected) {
+        await transport.retrySnapshot();
+      }
+    },
     restoreSnapshot: (snapshot, receivedAtMs) => {
       if (isCurrent()) {
         transport.restoreSnapshot(snapshot, receivedAtMs);
