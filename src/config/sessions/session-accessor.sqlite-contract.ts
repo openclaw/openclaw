@@ -176,6 +176,7 @@ export type SessionTranscriptInstance = SessionEntrySummary & {
     accountId: string | null;
     chatType: NonNullable<SessionEntry["chatType"]> | null;
     hookExternalContentSource: NonNullable<SessionEntry["hookExternalContentSource"]> | null;
+    group: string | null;
   };
 };
 

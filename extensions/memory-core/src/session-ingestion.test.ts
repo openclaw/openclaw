@@ -6,9 +6,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   foreignSessionIngestionSource,
   releasedSessionMessageHash,
+  resolveAdmissionPolicy,
   scanSessionIngestionSource,
+  sessionExclusionReasons,
   sessionIngestionSourceFromCorpus,
 } from "./session-ingestion.js";
+import { withoutHostSessionAdmissionReads } from "./session-ingestion.test-support.js";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -63,6 +66,52 @@ function checkpoint(scan: Awaited<ReturnType<typeof scanSessionIngestionSource>>
 }
 
 describe("session ingestion", () => {
+  it("leaves admission unchanged when every exclusion list is empty or absent", async () => {
+    expect(resolveAdmissionPolicy(undefined)).toBeUndefined();
+    expect(resolveAdmissionPolicy({ memoryPolicy: { excludeSessions: {} } })).toBeUndefined();
+    const emptyLists = {
+      memoryPolicy: { excludeSessions: { sessionIds: [" "], groups: [] } },
+    };
+    expect(resolveAdmissionPolicy(emptyLists)).toBeUndefined();
+    const source = corpusSource({ sessionKey: "agent:main:archived" })!;
+    expect(
+      await sessionExclusionReasons([source], resolveAdmissionPolicy(emptyLists), new Set()),
+    ).toEqual(new Map());
+  });
+
+  it("excludes listed session ids and keys without reading session metadata", async () => {
+    const policy = resolveAdmissionPolicy({
+      memoryPolicy: {
+        excludeSessions: { sessionIds: [" archived-id ", "agent:main:archived-key"] },
+      },
+    });
+    expect(policy).toEqual({
+      hookExternalContentSources: [],
+      channels: [],
+      chatTypes: [],
+      sessionIds: ["archived-id", "agent:main:archived-key"],
+      groups: [],
+    });
+    const byId = corpusSource({
+      sessionId: "archived-id",
+      sessionFile: path.join(os.tmpdir(), "missing-store", "archived-id.jsonl"),
+      artifactKind: "retained-session",
+      storePath: path.join(os.tmpdir(), "missing-store", "sessions.json"),
+    })!;
+    const byKey = corpusSource({ sessionId: "other", sessionKey: "agent:main:archived-key" })!;
+
+    const reasons = await withoutHostSessionAdmissionReads(() =>
+      sessionExclusionReasons([byId, byKey], policy, new Set()),
+    );
+
+    expect(reasons).toEqual(
+      new Map([
+        [byId, "sessionId:archived-id"],
+        [byKey, "sessionKey:agent:main:archived-key"],
+      ]),
+    );
+  });
+
   it("excludes unknown sessions from memory ingestion", () => {
     expect(corpusSource({ sessionKind: "unknown", transcriptSource: "sqlite" })).toBeNull();
   });

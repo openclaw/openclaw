@@ -13,6 +13,7 @@ import {
   prepareExactSessionEntryRowReads,
   readExactSessionEntryRowValidated,
 } from "./session-accessor.sqlite-entry-read.js";
+import { normalizeText } from "./session-accessor.sqlite-normalize.js";
 import {
   getSessionKysely,
   resolveSqliteReadScope,
@@ -172,6 +173,7 @@ function listTranscriptInstancesFromDatabase(params: {
           accountId: row.account_id,
           chatType: chatType ?? null,
           hookExternalContentSource: exactHookSource,
+          group: currentIsExact ? normalizeText(current?.category) : null,
         },
       };
     })

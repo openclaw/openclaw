@@ -115,7 +115,7 @@ Dreaming can ingest session transcripts into the dreaming corpus. Only interacti
 Discovery skips unused transcript revisions. Freshness is checked when each
 transcript is scanned, so later appends remain eligible for ingestion.
 
-Two operator controls exclude sessions from automatic ingestion, each with a recorded reason: the [memory admission policy](/concepts/memory-provenance#admission-keeping-sources-out-of-memory) matches retained hook-source, channel, or chat-type metadata, and [`memory forget`](/cli/memory#memory-forget) records selected session IDs as `forgotten` for future scans. Policy changes do not erase existing candidates or prevent direct file writes. Manual session backfill applies both controls in preview, REM, and apply modes, and preserves source-session origins when staging candidates.
+Two operator controls exclude sessions from automatic ingestion, each with a recorded reason: the [memory admission policy](/concepts/memory-provenance#admission-keeping-sources-out-of-memory) matches retained hook-source, channel, chat-type, or custom-group metadata and explicit session IDs or keys, and [`memory forget`](/cli/memory#memory-forget) records selected session IDs as `forgotten` for future scans. Group exclusions use the exact custom group name; explicit `sessionIds` are checked before metadata reads and therefore also cover archived sessions. Policy changes do not erase existing candidates or prevent direct file writes. Manual session backfill applies both controls in preview, REM, and apply modes, and preserves source-session origins when staging candidates.
 
 ## Consolidation safety
 

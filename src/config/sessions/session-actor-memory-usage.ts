@@ -98,6 +98,7 @@ export function readSessionActorMemoryUsage(
                   accountId: normalizeText(deliveryContextFromSession(entry)?.accountId),
                   chatType: normalizeSessionRowChatType(entry.chatType),
                   hookExternalContentSource: entry.hookExternalContentSource ?? null,
+                  group: normalizeText(entry.category),
                 },
               },
             ]

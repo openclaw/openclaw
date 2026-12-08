@@ -143,10 +143,35 @@ To keep Gmail hook sessions out of **dreaming ingestion and session backfill**:
 IMAP uses the exact hook source `email`; Gmail hooks use `gmail`. Include both
 values to exclude both sources. Generic webhooks use `webhook`.
 
-You can also exclude channel/plugin identifiers (not room IDs) or chat types.
-Empty or omitted lists add no policy exclusions. A match in any list excludes
-the whole session; values
-match recorded session metadata, not words in the conversation.
+You can also exclude channel/plugin identifiers (not room IDs), chat types,
+explicit session IDs or keys, or custom session groups (by exact group name):
+
+```json5
+{
+  plugins: {
+    entries: {
+      "memory-core": {
+        config: {
+          memoryPolicy: {
+            excludeSessions: {
+              sessionIds: ["archived-session-id", "agent:main:project"],
+              groups: ["Private"],
+            },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+`sessionIds` matches both the recorded session ID and the full session key,
+and does not require session metadata, so it also excludes archived sessions.
+`groups` matches the exact name of a custom session group (the session's
+`category`), not a chat type: `"Private"` does not also exclude `"Private
+notes"`. Empty or omitted lists add no policy exclusions. A match in any
+list excludes the whole session; values match recorded session metadata,
+not words in the conversation.
 
 Both paths check the policy before reading the transcript. Automatic ingestion
 also records the exclusion reason in its ingestion checkpoint. Removing a matching
@@ -167,17 +192,21 @@ for exact matching rules and exclusion reasons.
 | Raw transcript indexing         | Not applied                              |
 | Direct writes and session hooks | Not applied                              |
 
-Matching requires retained session metadata; missing fields do not match a
-rule. Both controls honor the configured `session.store`, including custom
+Matching the hook source, channel, chat type, or group requires retained
+session metadata; missing fields do not match those rules. `sessionIds` is
+the exception: it is checked before any metadata read. Archived sessions do
+not carry group metadata, so use `sessionIds` (or `memory forget`) to exclude
+them. Both controls honor the configured `session.store`, including custom
 and shared stores, while keeping selection scoped to the chosen agent. Older
 retained records may have only a coarse `webhook` classification; without the
 original exact source, OpenClaw does not infer `email` or `webhook` for matching.
 Select those sessions explicitly by full ID.
 
 Automatic dreaming separately skips retained archives. To exclude an
-archived session from backfill and transcript indexing too, explicitly forget
-its full session ID. Those paths check forgotten-session records even when
-the former channel, chat type, or hook-source metadata is no longer available.
+archived session from backfill and transcript indexing too, set `sessionIds`
+or explicitly forget its full session ID. Those paths check forgotten-session
+records even when the former channel, chat type, hook-source, or group
+metadata is no longer available.
 
 An excluded session can still edit `MEMORY.md`, `USER.md`, or another
 workspace file if its tools permit it. Restrict the relevant file, shell, and

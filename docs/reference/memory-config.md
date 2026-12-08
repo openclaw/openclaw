@@ -916,6 +916,8 @@ deletion workflows.
 | `hookExternalContentSources` | `string[]` | `[]`    | Recorded external-content hook sources, such as `"gmail"`. |
 | `channels`                   | `string[]` | `[]`    | Recorded channel/plugin identifiers, not room IDs.         |
 | `chatTypes`                  | `string[]` | `[]`    | Recorded chat type: `"direct"`, `"group"`, or `"channel"`. |
+| `sessionIds`                 | `string[]` | `[]`    | Exact session ID or full session key; works for archives.  |
+| `groups`                     | `string[]` | `[]`    | Exact custom session group name (`category`).              |
 
 Every setting is optional. Omitted or empty arrays add no exclusions;
 the normal provenance and session-kind gates still apply. Configured strings
@@ -934,6 +936,13 @@ stores, scoped to the source agent. Missing metadata does not match a rule.
 Older retained records may contain only a coarse `webhook` classification;
 when the original exact source is gone, neither `email` nor `webhook` is
 inferred for matching. Explicitly forget those sessions by full ID when needed.
+
+`sessionIds` matches the recorded session ID or the full session key exactly.
+It is checked before any metadata read, so it also excludes archived sessions.
+`groups` matches the exact name of a custom session group (the session's
+`category`), for example `"Private"`; it does not match `"Private notes"`.
+Group membership is only available for sessions with retained live metadata,
+so archived sessions cannot be excluded by group — use `sessionIds` instead.
 Automatic dreaming separately skips retained archives; these lists do not
 establish whether another memory path can read an archived transcript.
 
@@ -958,7 +967,8 @@ establish whether another memory path can read an archived transcript.
 Automatic ingestion checks these rules before reading the transcript. A
 matched session's ingestion checkpoint records `excludedReason` as
 `hookExternalContentSource:<source>`,
-`channel:<channel>`, or `chatType:<type>`, in that precedence order.
+`channel:<channel>`, `chatType:<type>`, `sessionId:<id>`,
+`sessionKey:<key>`, or `group:<name>`, in that precedence order.
 Removing the rule makes the session eligible for a later sweep, subject to
 the other ingestion gates.
 

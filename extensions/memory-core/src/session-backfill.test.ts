@@ -233,6 +233,41 @@ describe("runSessionBackfill", () => {
     expect(result.days[0]?.topCandidates).toEqual(["User: retained trusted session preference."]);
   });
 
+  it("honors session id, session key, and group exclusions during rem", async () => {
+    const workspaceDir = await createIsolatedWorkspace("admission-ids-groups-");
+    const sources = [
+      { sessionId: "by-id", metadata: {} },
+      { sessionId: "by-key", metadata: {} },
+      { sessionId: "grouped", metadata: { category: "Private" } },
+      { sessionId: "other-group", metadata: { category: "Private notes" } },
+      { sessionId: "retained", metadata: {} },
+    ];
+    for (const { sessionId, metadata } of sources) {
+      await seedCanonicalTranscript(
+        sessionId,
+        [ownerMessage(`${sessionId} trusted session preference.`, "2026-01-02T12:00:00.000Z")],
+        metadata,
+      );
+    }
+
+    const result = await runBackfill(workspaceDir, {
+      rem: true,
+      pluginConfig: {
+        memoryPolicy: {
+          excludeSessions: {
+            sessionIds: ["by-id", "agent:main:session-backfill:by-key"],
+            groups: ["Private"],
+          },
+        },
+      },
+    });
+
+    expect(result.days[0]?.topCandidates.toSorted()).toEqual([
+      "User: other-group trusted session preference.",
+      "User: retained trusted session preference.",
+    ]);
+  });
+
   it("keeps a forgotten source out of backfill during admission preparation", async () => {
     const workspaceDir = await createIsolatedWorkspace("admission-source-forgotten-");
     await seedOwner("source", "Do not publish a forgotten source.", "2026-01-02T12:00:00.000Z");
