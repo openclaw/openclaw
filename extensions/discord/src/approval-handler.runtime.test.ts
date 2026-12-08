@@ -33,7 +33,7 @@ function approvalAction(decision: "allow-once" | "deny"): ExecApprovalActionDesc
   };
 }
 
-async function buildExecApprovalPayloadText(commandText: string): Promise<string> {
+async function buildExecApprovalPayload(commandText: string) {
   const pending = await discordApprovalNativeRuntime.presentation.buildPendingPayload({
     ...handlerContext,
     request: request("approval-1", { command: commandText }),
@@ -52,7 +52,11 @@ async function buildExecApprovalPayloadText(commandText: string): Promise<string
   });
   expect(pending.body).not.toHaveProperty("nonce");
   expect(pending.body).not.toHaveProperty("enforce_nonce");
-  return JSON.stringify(pending);
+  return pending;
+}
+
+async function buildExecApprovalPayloadText(commandText: string): Promise<string> {
+  return JSON.stringify(await buildExecApprovalPayload(commandText));
 }
 
 async function buildPluginApprovalPayloadText(params?: {
@@ -85,6 +89,31 @@ async function buildPluginApprovalPayloadText(params?: {
 }
 
 describe("discordApprovalNativeRuntime", () => {
+  it("cleans up the confirmed overflow group after resolution", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    try {
+      await discordApprovalNativeRuntime.transport.updateEntry?.({
+        ...handlerContext,
+        context: { token: "discord-token", config: { cleanupAfterResolve: true } },
+        request: request("approval-1", { command: "hostname" }),
+        approvalKind: "exec",
+        entry: { discordChannelId: "123", discordMessageId: "3", detailMessageIds: ["1", "2"] },
+        payload: { type: 17, components: [{ type: 10, content: "Approved" }] },
+        phase: "resolved",
+      });
+      expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual(
+        ["3", "1", "2"].map((id) => [
+          `https://discord.com/api/v10/channels/123/messages/${id}`,
+          "DELETE",
+        ]),
+      );
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it.each([
     { phase: "resolved", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["DELETE"] },
     {
@@ -269,12 +298,82 @@ describe("discordApprovalNativeRuntime", () => {
     },
   );
 
-  it("does not split emoji graphemes when truncating exec command previews", async () => {
-    const prefix = "a".repeat(999);
-
-    await expect(buildExecApprovalPayloadText(`${prefix}😀x`)).resolves.toContain(`${prefix}...`);
-    await expect(buildExecApprovalPayloadText(`${prefix}🇺🇸x`)).resolves.toContain(`${prefix}...`);
+  it("keeps ordinary pending command tails and Allow in the same message", async () => {
+    const command = `${"a".repeat(3038)}😀🇺🇸; echo complete-tail`;
+    const pending = await buildExecApprovalPayload(command);
+    expect(JSON.stringify(pending.body)).toContain(command);
+    expect(JSON.stringify(pending.body)).toContain(
+      "execapproval:kind=exec;id=approval-1;action=allow-once",
+    );
+    expect(pending.detailBodies).toBeUndefined();
   });
+
+  it.each([false, true, "unconfirmed"] as const)(
+    "delivers complete overflow before controls; interrupted=%s",
+    async (interrupt) => {
+      const command = `${"x`😀".repeat(4000)}TAIL`;
+      const pendingPayload = await buildExecApprovalPayload(command);
+      const detailText: string[] = [];
+      for (const body of pendingPayload.detailBodies ?? []) {
+        const contents: string[] = [];
+        JSON.stringify(body, (key, value: unknown) => {
+          if (key === "content" && typeof value === "string") contents.push(value);
+          return value;
+        });
+        expect(contents.join("").length).toBeLessThanOrEqual(4000);
+        detailText.push(
+          contents[0]!
+            .split("\n```\n")[1]!
+            .split("\n```")[0]!
+            .replace(/\u200b`/g, "`"),
+        );
+        expect(JSON.stringify(body)).not.toContain("custom_id");
+      }
+      expect(detailText.join("")).toBe(command);
+      const bodies: unknown[] = [];
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        if (interrupt && bodies.length === 2) {
+          return interrupt === "unconfirmed"
+            ? Response.json({})
+            : Response.json({ message: "Forbidden" }, { status: 403 });
+        }
+        return Response.json({ id: String(bodies.length) });
+      });
+      const uncertain = vi.fn();
+      try {
+        const delivery = discordApprovalNativeRuntime.transport.deliverPending({
+          ...handlerContext,
+          request: request("approval-1", { command }),
+          approvalKind: "exec",
+          view: {} as never,
+          plannedTarget: { surface: "origin", reason: "preferred", target: { to: "123" } },
+          preparedTarget: { discordChannelId: "123" },
+          pendingPayload,
+          onDeliveryUncertain: uncertain,
+        });
+        if (interrupt) {
+          if (interrupt === "unconfirmed") {
+            await expect(delivery).resolves.toBeNull();
+          } else {
+            await expect(delivery).rejects.toThrow();
+          }
+          expect(bodies).toHaveLength(2);
+          expect(JSON.stringify(bodies)).not.toContain("custom_id");
+          expect(uncertain).toHaveBeenCalledTimes(interrupt === "unconfirmed" ? 1 : 0);
+        } else {
+          const entry = await delivery;
+          expect(entry?.detailMessageIds).toHaveLength(detailText.length);
+          expect(JSON.stringify(bodies.slice(0, -1))).not.toContain("custom_id");
+          expect(JSON.stringify(bodies.at(-1))).toContain(
+            "execapproval:kind=exec;id=approval-1;action=allow-once",
+          );
+        }
+      } finally {
+        fetch.mockRestore();
+      }
+    },
+  );
 
   it("routes origin approval updates to the Discord thread channel when threadId is present", async () => {
     const prepared = await discordApprovalNativeRuntime.transport.prepareTarget({

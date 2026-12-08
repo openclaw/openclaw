@@ -144,7 +144,7 @@ Configure the tunnel ingress rules to route only the webhook path:
 5. DM access is pairing by default. Unknown senders receive a pairing code. Approve with:
    - `openclaw pairing approve googlechat <code>`
 6. Group spaces require @-mention by default. Mentions are detected from Chat `USER_MENTION` annotations targeting the app. Set `botUser` (e.g., `users/1234567890`) if detection needs the app's user resource name.
-7. When an exec or plugin approval starts from Google Chat and a stable `users/<id>` approver is configured, OpenClaw posts a native approval card (`cardsV2`) in the originating space or thread. Card buttons carry opaque callback tokens. The manual `/approve <id> <decision>` prompt appears only when native delivery is unavailable.
+7. When an exec or plugin approval starts from Google Chat and a stable `users/<id>` approver is configured, OpenClaw posts a native approval card (`cardsV2`) in the originating space or thread. Command approvals show the complete command. If it exceeds the card size limit, OpenClaw sends numbered details with the same approval ID before sending the decision card. Review every part before choosing **Allow**. Card buttons carry opaque callback tokens. The manual `/approve <id> <decision>` prompt appears only when native delivery is unavailable.
 
 ### Inbound durability
 

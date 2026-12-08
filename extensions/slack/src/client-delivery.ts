@@ -276,7 +276,7 @@ export async function postSlackMessageBestEffort(params: {
     ...(params.unfurl?.unfurlMedia !== undefined
       ? { unfurl_media: params.unfurl.unfurlMedia }
       : {}),
-    ...(params.literalText ? buildSlackLiteralText(params.text) : {}),
+    ...(params.literalText ? buildSlackLiteralText(params.text, params.blocks) : {}),
   };
   const postChatMessage = params.client.chat.postMessage.bind(params.client.chat);
   const post = async (payload: SlackPostMessagePayload, identity?: SlackPostMessageIdentity) => ({

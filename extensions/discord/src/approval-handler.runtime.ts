@@ -17,6 +17,7 @@ import { formatChannelApprovalResolvedLabel } from "openclaw/plugin-sdk/approval
 import type { DiscordExecApprovalConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logDebug, logError } from "openclaw/plugin-sdk/logging-core";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
 import { buildExecApprovalCustomId, DISCORD_APPROVAL_DECISIONS } from "./approval-custom-id.js";
 import {
@@ -34,6 +35,7 @@ import {
 import { createUserDmChannel } from "./internal/api.users.js";
 import { colorToNumber } from "./internal/components.base.js";
 import { serializePayload, type MessagePayloadObject } from "./internal/payload.js";
+import { DiscordError } from "./internal/rest-errors.js";
 import {
   createDiscordClient,
   createDiscordMessageNonce,
@@ -46,9 +48,11 @@ export { buildExecApprovalCustomId };
 type PendingApproval = {
   discordMessageId: string;
   discordChannelId: string;
+  detailMessageIds?: string[];
 };
 type DiscordPendingDelivery = {
   body: ReturnType<typeof stripUndefinedFields>;
+  detailBodies?: ReturnType<typeof stripUndefinedFields>[];
 };
 type PreparedDeliveryTarget = {
   discordChannelId: string;
@@ -101,18 +105,26 @@ function formatCommandPreview(commandText: string, maxChars: number): string {
   return preview.replace(/`/g, "\u200b`");
 }
 
-function createApprovalContainer(view: ApprovalViewModel): APIContainerComponent {
+function createApprovalContainer(
+  view: ApprovalViewModel,
+  completeExec = false,
+): APIContainerComponent {
   const plugin = view.approvalKind === "plugin";
   const systemAgent = view.approvalKind === "system-agent";
   const pending = view.phase === "pending";
   const approvalLabel = plugin ? "Plugin" : systemAgent ? "OpenClaw Change" : "Exec";
-  const commandPreview = formatCommandPreview(
-    plugin ? view.title : view.commandText,
-    plugin ? 700 : pending ? 1000 : 500,
-  );
+  const commandPreview =
+    completeExec && view.approvalKind === "exec"
+      ? view.commandText.replace(/`/g, "\u200b`")
+      : formatCommandPreview(
+          plugin ? view.title : view.commandText,
+          plugin ? 700 : pending ? 1000 : 500,
+        );
   const secondaryText = plugin ? view.description : view.commandPreview;
   const commandSecondaryPreview = secondaryText
-    ? formatCommandPreview(secondaryText, plugin ? 1000 : pending ? 500 : 300)
+    ? completeExec
+      ? secondaryText.replace(/`/g, "\u200b`")
+      : formatCommandPreview(secondaryText, plugin ? 1000 : pending ? 500 : 300)
     : null;
   const decisionLabel =
     view.phase === "resolved"
@@ -186,6 +198,65 @@ function createApprovalContainer(view: ApprovalViewModel): APIContainerComponent
   return { type: ComponentType.Container, components, accent_color: colorToNumber(accentColor) };
 }
 
+function approvalTextLength(container: APIContainerComponent): number {
+  return container.components.reduce(
+    (length, component) =>
+      length + (component.type === ComponentType.TextDisplay ? component.content.length : 0),
+    0,
+  );
+}
+
+function serializeApprovalContainer(container: APIContainerComponent) {
+  if (approvalTextLength(container) > 4000) {
+    throw new Error("Discord approval exceeds the provider text limit");
+  }
+  return stripUndefinedFields(serializePayload(buildExecApprovalPayload(container)));
+}
+
+function buildPendingExecDelivery(view: PendingApprovalView): DiscordPendingDelivery {
+  if (view.approvalKind !== "exec") {
+    return {
+      body: stripUndefinedFields(
+        serializePayload(buildExecApprovalPayload(createApprovalContainer(view))),
+      ),
+    };
+  }
+  const complete = createApprovalContainer(view, true);
+  if (approvalTextLength(complete) <= 4000) {
+    return { body: serializeApprovalContainer(complete) };
+  }
+  // Every read-only part precedes the one actionable message for this exact ID.
+  // The raw chunk budget also leaves room for escaped backticks and card labels.
+  const parts = [
+    { label: "Command", text: view.commandText },
+    ...(view.commandPreview && view.commandPreview !== view.commandText
+      ? [{ label: "Shell Preview", text: view.commandPreview }]
+      : []),
+  ].flatMap(({ label, text }) =>
+    chunkTextForOutbound(text, 1500, { preserveWhitespace: true }).map((part) => ({ label, part })),
+  );
+  const detailBodies = parts.map(({ label, part }, index) =>
+    serializeApprovalContainer({
+      type: ComponentType.Container,
+      components: [
+        {
+          type: ComponentType.TextDisplay,
+          content: `### Exec Approval Detail ${index + 1}/${parts.length}\nID: ${formatDiscordApprovalDisplayValue(view.approvalId)}\n${label}\n\`\`\`\n${part.replace(/`/g, "\u200b`")}\n\`\`\``,
+        },
+      ],
+    }),
+  );
+  const actionable = createApprovalContainer(
+    {
+      ...view,
+      commandText: `Review all ${parts.length} preceding detail messages for this approval before deciding.`,
+      commandPreview: null,
+    },
+    true,
+  );
+  return { body: serializeApprovalContainer(actionable), detailBodies };
+}
+
 function buildTerminalApprovalResult(
   params: ChannelApprovalCapabilityHandlerContext & {
     view: ResolvedApprovalView | ExpiredApprovalView;
@@ -233,10 +304,7 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       if (!resolved) {
         return { body: {} };
       }
-      const container = createApprovalContainer(view);
-      return {
-        body: stripUndefinedFields(serializePayload(buildExecApprovalPayload(container))),
-      };
+      return buildPendingExecDelivery(view);
     },
     buildResolvedResult: buildTerminalApprovalResult,
     buildExpiredResult: buildTerminalApprovalResult,
@@ -290,6 +358,7 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       plannedTarget,
       preparedTarget,
       pendingPayload,
+      onDeliveryUncertain,
     }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {
@@ -302,16 +371,35 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       });
       // Each destination is a distinct logical create. Reuse its nonce only across
       // retries so multi-target approvals cannot deduplicate into the wrong channel.
-      const body = {
-        ...pendingPayload.body,
-        nonce: createDiscordMessageNonce(),
-        enforce_nonce: true,
-      };
-      const message = await discordRequest(
-        () => createChannelMessage(rest, preparedTarget.discordChannelId, { body }),
-        plannedTarget.surface === "origin" ? "send-approval-channel" : "send-approval",
-        { safety: "nonce-protected-create" },
-      );
+      const detailMessageIds: string[] = [];
+      let message: Awaited<ReturnType<typeof createChannelMessage>> | undefined;
+      try {
+        for (const pendingBody of [...(pendingPayload.detailBodies ?? []), pendingPayload.body]) {
+          const body = { ...pendingBody, nonce: createDiscordMessageNonce(), enforce_nonce: true };
+          message = await discordRequest(
+            () => createChannelMessage(rest, preparedTarget.discordChannelId, { body }),
+            plannedTarget.surface === "origin" ? "send-approval-channel" : "send-approval",
+            { safety: "nonce-protected-create" },
+          );
+          if (!message?.id) {
+            onDeliveryUncertain?.();
+            return null;
+          }
+          detailMessageIds.push(message.id);
+        }
+      } catch (error) {
+        if (
+          !(
+            error instanceof DiscordError &&
+            error.status >= 400 &&
+            error.status < 500 &&
+            error.status !== 408
+          )
+        ) {
+          onDeliveryUncertain?.();
+        }
+        throw error;
+      }
       if (!message?.id) {
         if (plannedTarget.surface === "origin") {
           logError("discord approvals: failed to send to channel");
@@ -325,6 +413,7 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
       return {
         discordMessageId: message.id,
         discordChannelId: preparedTarget.discordChannelId,
+        ...(detailMessageIds.length > 1 ? { detailMessageIds: detailMessageIds.slice(0, -1) } : {}),
       };
     },
     updateEntry: async ({ cfg, accountId, context, entry, payload, phase }) => {
@@ -359,6 +448,20 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
           await discordApprovalMessageUpdates.enqueue(discordMessageId, () =>
             discordRequest(request, `${operation}-approval`),
           );
+          if (operation === "delete") {
+            for (const detailId of entry.detailMessageIds ?? []) {
+              try {
+                await discordApprovalMessageUpdates.enqueue(detailId, () =>
+                  discordRequest(
+                    () => deleteChannelMessage(rest, discordChannelId, detailId),
+                    "delete-approval-detail",
+                  ),
+                );
+              } catch (error) {
+                logError(`discord approvals: failed to delete detail message: ${String(error)}`);
+              }
+            }
+          }
           return;
         } catch (err) {
           logError(`discord approvals: failed to ${operation} message: ${String(err)}`);

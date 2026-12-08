@@ -26,6 +26,7 @@ import { logError } from "openclaw/plugin-sdk/logging-core";
 import { inspectTlsCertificateError } from "openclaw/plugin-sdk/provider-http";
 import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { asBoolean, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { SLACK_APPROVAL_HEADER_BLOCK_ID } from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
 import {
@@ -35,6 +36,7 @@ import {
 import { getSlackListenerWriteClient } from "./client.js";
 import { normalizeSlackApproverId } from "./exec-approvals.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
+import { buildSlackLiteralText } from "./literal-text.js";
 import { resolveSlackReplyBlocks } from "./reply-blocks.js";
 import { sendMessageSlack } from "./send.js";
 import { setSlackSessionStatus } from "./session-status.js";
@@ -99,18 +101,10 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext):
   return { accountId, context };
 }
 
-function buildSlackCodeBlock(text: string): string {
-  let fence = "```";
-  while (text.includes(fence)) {
-    fence += "`";
-  }
-  return `${fence}\n${text}\n${fence}`;
-}
-
 function formatSlackApprover(resolvedBy?: string | null): string | null {
   const normalized = resolvedBy ? normalizeSlackApproverId(resolvedBy) : undefined;
   if (normalized) {
-    return `<@${normalized}>`;
+    return normalized;
   }
   const trimmed = normalizeOptionalString(resolvedBy);
   return trimmed ? trimmed : null;
@@ -120,12 +114,14 @@ function buildSlackMetadataContextBlock(lines: readonly string[]): SlackBlock | 
   const visibleLineCount =
     lines.length > SLACK_CONTEXT_ELEMENTS_MAX ? SLACK_CONTEXT_ELEMENTS_MAX - 1 : lines.length;
   const elements = lines.slice(0, visibleLineCount).map((line) => ({
-    type: "mrkdwn" as const,
+    type: "plain_text" as const,
+    emoji: false,
     text: truncateSlackText(line, SLACK_TEXT_OBJECT_MAX, "preserve"),
   }));
   if (lines.length > SLACK_CONTEXT_ELEMENTS_MAX) {
     elements.push({
-      type: "mrkdwn",
+      type: "plain_text",
+      emoji: false,
       text: `…+${lines.length - visibleLineCount} more`,
     });
   }
@@ -141,7 +137,7 @@ function buildSlackApprovalSection(text: string, blockId?: string): SlackBlock {
   return {
     type: "section",
     ...(blockId ? { block_id: blockId } : {}),
-    text: { type: "mrkdwn", text },
+    text: { type: "plain_text", text, emoji: false },
   };
 }
 
@@ -153,7 +149,7 @@ function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendin
   let heading: string;
   let description: string;
   if (phase === "pending") {
-    heading = `*${approvalName} approval required*`;
+    heading = `${approvalName} approval required`;
     description =
       view.approvalKind === "plugin"
         ? (normalizeOptionalString(view.description) ?? "A plugin action needs your approval.")
@@ -162,27 +158,25 @@ function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendin
           : "A command needs your approval.";
   } else if (phase === "resolved") {
     const decisionLabel = formatChannelApprovalResolvedLabel(view);
-    heading = `*${approvalName} approval: ${decisionLabel}*`;
+    heading = `${approvalName} approval: ${decisionLabel}`;
     const resolvedBy = formatSlackApprover(view.resolvedBy);
     description = resolvedBy ? `Resolved by ${resolvedBy}.` : "Resolved.";
   } else {
-    heading = `*${approvalName} approval expired*`;
+    heading = `${approvalName} approval expired`;
     description = "This approval request expired before it was resolved.";
   }
 
-  const metadata = isPlugin
-    ? [{ label: "Approval ID", value: view.approvalId }, ...view.metadata]
-    : view.metadata;
-  const bodyLabel = isPlugin ? "*Request*" : isSystemAgent ? "*Change*" : "*Command*";
+  const metadata =
+    isPlugin || phase === "pending"
+      ? [{ label: "Approval ID", value: view.approvalId }, ...view.metadata]
+      : view.metadata;
+  const bodyLabel = isPlugin ? "Request" : isSystemAgent ? "Change" : "Command";
   const bodyText = isPlugin ? view.title : view.commandText;
-  const renderBody = (text: string) => (isPlugin ? text : buildSlackCodeBlock(text));
   const includeMetadata = isPlugin || phase === "pending";
   const metadataLines = includeMetadata
-    ? metadata.map(({ label, value }) => `*${label}:* ${value}`)
+    ? metadata.map(({ label, value }) => `${label}: ${value}`)
     : [];
-  const text = [heading, description, "", bodyLabel, renderBody(bodyText), ...metadataLines].join(
-    "\n",
-  );
+  const text = [heading, description, "", bodyLabel, bodyText, ...metadataLines].join("\n");
 
   const headerDescription =
     isPlugin && phase === "pending"
@@ -193,9 +187,15 @@ function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendin
       `${heading}\n${headerDescription}`,
       phase === "pending" ? SLACK_APPROVAL_HEADER_BLOCK_ID : undefined,
     ),
-    buildSlackApprovalSection(
-      `${bodyLabel}\n${renderBody(truncateSlackText(bodyText, 2600, "preserve"))}`,
-    ),
+    ...(phase === "pending" && view.approvalKind === "exec"
+      ? chunkTextForOutbound(`${bodyLabel}\n${bodyText}`, SLACK_TEXT_OBJECT_MAX, {
+          preserveWhitespace: true,
+        }).map((part) => buildSlackApprovalSection(part))
+      : [
+          buildSlackApprovalSection(
+            `${bodyLabel}\n${truncateSlackText(bodyText, 2600, "preserve")}`,
+          ),
+        ]),
   ];
   const metadataBlock = buildSlackMetadataContextBlock(metadataLines);
   if (metadataBlock) {
@@ -305,6 +305,8 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
         accountId: resolved.accountId,
         threadTs: preparedTarget.threadTs,
         blocks: pendingPayload.blocks,
+        literalText: true,
+        authoredTextPlacement: "blocks",
         eventScope,
         onPlatformSendDispatch: async () => {
           dispatched = true;
@@ -336,6 +338,7 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
       const client = resolveApprovalClient(resolved.context, entry.teamId);
       const { channelId, messageTs } = entry;
       const { text, blocks } = payload;
+      const literal = buildSlackLiteralText(text, blocks);
       try {
         await runSlackApprovalMessageUpdate(
           { accountId: resolved.accountId, channelId, messageTs },
@@ -343,7 +346,14 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
             client.chat.update({
               channel: channelId,
               ts: messageTs,
-              text: truncateSlackTextByUtf8Bytes(text, SLACK_EDIT_TEXT_MAX_BYTES),
+              // chat.update uses parse=full to disable mrkdwn in its fallback.
+              parse: "full",
+              link_names: false,
+              // Do not display a partial &amp;, &lt;, or &gt; at the byte boundary.
+              text: truncateSlackTextByUtf8Bytes(literal.text, SLACK_EDIT_TEXT_MAX_BYTES).replace(
+                /&[a-z]{0,3}…$/u,
+                "…",
+              ),
               blocks,
             }),
         );

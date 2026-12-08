@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
+import { GoogleChatApiError } from "./api.js";
 import {
   shouldSuppressGoogleChatManualExecApprovalFollowupText,
   unregisterGoogleChatManualApprovalFollowupSuppression,
@@ -137,17 +138,77 @@ async function preparePendingDelivery(view = createPendingView(), context = hand
   return { pendingPayload, request, view, deliver };
 }
 
-it("keeps truncated pending command card text UTF-16 well formed", async () => {
+it("keeps the complete ordinary command and its Allow action", async () => {
   const view = createPendingView();
-  view.commandText = `${"a".repeat(1796)}😀${"b".repeat(100)}`;
-
+  view.commandText = `${"a".repeat(3038)}😀; echo complete-tail`;
   const { pendingPayload } = await preparePendingDelivery(view);
-  const commandText = getTextParagraphText(pendingPayload, "Command");
+  expect(getTextParagraphText(pendingPayload, "Command")).toBe(view.commandText);
+  expect(pendingPayload.detailCards).toEqual([]);
+  expect(pendingPayload.allowedDecisions).toContain("allow-once");
+});
 
-  expect(commandText.length).toBeLessThanOrEqual(1800);
-  expect(commandText.endsWith("...")).toBe(true);
-  expect(commandText.isWellFormed()).toBe(true);
-  expect(JSON.stringify(pendingPayload.cardsV2)).not.toContain("\\ud83d");
+it("delivers complete encoded overflow details before the only actionable card", async () => {
+  const view = createPendingView();
+  view.commandText = `${"<&😀".repeat(4000)}TAIL`;
+  const { pendingPayload, deliver } = await preparePendingDelivery(view);
+  expect(pendingPayload.detailCards.length).toBeGreaterThan(1);
+  const encoded = pendingPayload.detailCards
+    .map((cardsV2) => getTextParagraphText({ cardsV2 }, "Command"))
+    .join("");
+  expect(encoded).toBe(view.commandText.replace(/&/g, "&amp;").replace(/</g, "&lt;"));
+  for (const cardsV2 of [...pendingPayload.detailCards, pendingPayload.cardsV2]) {
+    expect(Buffer.byteLength(JSON.stringify(cardsV2))).toBeLessThanOrEqual(30_000);
+  }
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+  }));
+  const entry = await deliver();
+  const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => JSON.stringify(payload.cardsV2));
+  expect(sent.slice(0, -1).every((payload) => !payload.includes("buttonList"))).toBe(true);
+  expect(sent.at(-1)).toContain("buttonList");
+  expect(sent.at(-1)).toContain(view.approvalId);
+  expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
+});
+
+it("does not send controls after an unconfirmed detail", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  sendGoogleChatMessage
+    .mockResolvedValueOnce({ messageName: "spaces/AAA/messages/detail-1" })
+    .mockResolvedValueOnce(null);
+  const { deliver } = await preparePendingDelivery(view);
+  await expect(deliver()).resolves.toBeNull();
+  expect(sendGoogleChatMessage).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+});
+
+it("retries a rate-limited overflow part without repeating confirmed details", async () => {
+  vi.useFakeTimers();
+  try {
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    let calls = 0;
+    sendGoogleChatMessage.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 2) throw new GoogleChatApiError(429, "quota");
+      return { messageName: `spaces/AAA/messages/${calls}` };
+    });
+    const { pendingPayload, deliver } = await preparePendingDelivery(view);
+    const delivery = deliver();
+    await vi.runAllTimersAsync();
+    const entry = await delivery;
+    const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload.cardsV2);
+    expect(sent).toEqual([
+      pendingPayload.detailCards[0],
+      pendingPayload.detailCards[1],
+      pendingPayload.detailCards[1],
+      ...pendingPayload.detailCards.slice(2),
+      pendingPayload.cardsV2,
+    ]);
+    expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("sends pending cards and updates the delivered message without buttons", async () => {
