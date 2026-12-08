@@ -113,8 +113,8 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
       if (existing !== undefined) {
         // Merge duplicate grants of one canonical tool: alias names stay matchable,
         // and the restrict-only target survives only when every grantor pins it.
-        if (aliasName && !existing.aliasName) {
-          existing.aliasName = aliasName;
+        if (aliasName) {
+          addCronCreatorToolAlias(existing, aliasName);
         }
         if (existing.execTarget && !projection?.execTarget) {
           delete existing.execTarget;
@@ -136,7 +136,7 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
         name,
         ...(pluginId ? { pluginId } : {}),
         ...(meta?.ownerUnverified ? { ownerUnverified: true } : {}),
-        ...(presentedName && presentedName !== name ? { aliasName: presentedName } : {}),
+        ...(presentedName && presentedName !== name ? { aliasNames: [presentedName] } : {}),
         ...(name === "exec" ? { execOrigin: "openclaw" as const } : {}),
         ...(projection?.execTarget ? { execTarget: { ...projection.execTarget } } : {}),
       });
@@ -148,14 +148,18 @@ export function replaceWithEffectiveCronCreatorToolAllowlist<T extends { name: s
   // existing alias entry (and any target pin it carries) stays authoritative.
   assertNativeCronCreatorCapabilities(options.canonicalToolNames ?? []);
   for (const name of options.canonicalToolNames ?? []) {
-    if (captured.has(name)) {
-      continue;
-    }
     const alias = options.canonicalToolAliases?.[name];
     const aliasName = alias ? normalizeToolPolicyName(alias) : undefined;
+    const existing = captured.get(name);
+    if (existing) {
+      if (aliasName) {
+        addCronCreatorToolAlias(existing, aliasName);
+      }
+      continue;
+    }
     captured.set(name, {
       name,
-      ...(aliasName && aliasName !== name ? { aliasName } : {}),
+      ...(aliasName && aliasName !== name ? { aliasNames: [aliasName] } : {}),
       ...(name === "exec"
         ? {
             execOrigin: "native" as const,
@@ -179,6 +183,12 @@ export function captureFinalEffectiveCronCreatorToolAllowlist<T extends { name: 
   captureRef.value = { version: 1, source: "final-executable-surface" };
 }
 
+function addCronCreatorToolAlias(tool: NormalizedCronCreatorTool, aliasName: string): void {
+  if (aliasName !== tool.name && !tool.aliasNames?.includes(aliasName)) {
+    tool.aliasNames = [...(tool.aliasNames ?? []), aliasName];
+  }
+}
+
 function normalizeCronCreatorToolsAllow(
   values: readonly CronCreatorToolAllowlistEntry[],
 ): NormalizedCronCreatorTool[] {
@@ -193,8 +203,13 @@ function normalizeCronCreatorToolsAllow(
     seen.add(name);
     const pluginId =
       typeof tool.pluginId === "string" ? normalizeToolPolicyName(tool.pluginId) : undefined;
-    const aliasName =
-      typeof tool.aliasName === "string" ? normalizeToolPolicyName(tool.aliasName) : undefined;
+    const aliasNames = [
+      ...new Set(
+        (Array.isArray(tool.aliasNames) ? tool.aliasNames : [])
+          .map((alias) => (typeof alias === "string" ? normalizeToolPolicyName(alias) : ""))
+          .filter((alias) => alias && alias !== name),
+      ),
+    ];
     const execOrigin: NormalizedCronCreatorTool["execOrigin"] =
       tool.execOrigin === "openclaw" || tool.execOrigin === "native" ? tool.execOrigin : undefined;
     const execTarget: NormalizedCronCreatorTool["execTarget"] =
@@ -208,7 +223,7 @@ function normalizeCronCreatorToolsAllow(
       name,
       ...(pluginId ? { pluginId } : {}),
       ...(tool.ownerUnverified ? { ownerUnverified: true } : {}),
-      ...(aliasName && aliasName !== name ? { aliasName } : {}),
+      ...(aliasNames.length > 0 ? { aliasNames } : {}),
       ...(execOrigin ? { execOrigin } : {}),
       ...(execTarget ? { execTarget } : {}),
     });
@@ -285,7 +300,7 @@ function explicitFiniteToolsNeedResolution(
   }
   const creatorNames = new Set(
     normalizeCronCreatorToolsAllow(creatorToolAllowlist ?? []).flatMap((tool) =>
-      tool.aliasName ? [tool.name, tool.aliasName] : [tool.name],
+      [tool.name].concat(tool.aliasNames ?? []),
     ),
   );
   return expandToolGroups(
@@ -393,7 +408,7 @@ function capCronJobToolsAllow(params: {
         expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
       );
       const tools = creatorToolsAllow.filter(
-        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+        (tool) => matches(tool.name) || (tool.aliasNames ?? []).some(matches),
       );
       if (tools.length === 0) {
         throw new Error(

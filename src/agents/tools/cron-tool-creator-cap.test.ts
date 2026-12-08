@@ -175,7 +175,7 @@ describe("cron tool creator cap", () => {
 
   const native = { name: "exec", execOrigin: "native" } as const;
   const direct = { name: "exec", execOrigin: "openclaw" } as const;
-  const aliased = { ...direct, aliasName: "gateway_exec" };
+  const aliased = { ...direct, aliasNames: ["gateway_exec"] };
   const pin = { host: "gateway", ask: "always" } as const;
   const makeAlias = (ask?: "always") => gatewayExecAlias(testTool("exec"), ask);
   const read = { name: "read" };
@@ -197,6 +197,13 @@ describe("cron tool creator cap", () => {
     ["later unpinned grant", [makeAlias(), testTool("exec")], [aliased]],
     ["earlier unpinned grant", [testTool("exec"), makeAlias()], [aliased]],
     ["alias beside native shell", [makeAlias("always")], [pinned, processTool], nativeTools, pin],
+    [
+      "alias beside a Codex-presented native shell",
+      [makeAlias("always")],
+      [{ ...pinned, aliasNames: ["gateway_exec", "exec_command"] }, processTool],
+      { ...nativeTools, canonicalToolAliases: { exec: "exec_command" } },
+      pin,
+    ],
     [
       "attested native shell",
       [testTool("read")],

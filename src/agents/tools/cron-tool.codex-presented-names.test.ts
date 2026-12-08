@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { captureFinalCodexCronCreatorToolAllowlist } from "../../plugin-sdk/codex-mcp-projection.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import type { AnyAgentTool } from "./common.js";
 import {
   callGatewayMock,
@@ -107,3 +108,27 @@ it("refuses a Codex `mcp__*` glob, without saving a subset, when Codex rewrites 
   );
   expect(callGatewayMock.mock.calls.filter(([call]) => call?.method === "cron.add")).toEqual([]);
 });
+
+it.each([["exec_command"], ["gateway_exec"]])(
+  "saves %s as exec when the Codex creator turn also has the Gateway shell",
+  async (selector) => {
+    const exec = {
+      name: "exec",
+      label: "exec",
+      description: "exec",
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [], details: {} }),
+    } satisfies AnyAgentTool;
+    const gatewayExec = createCronScheduledToolProjection(exec, () => {}, "exec", {
+      kind: "exec",
+      name: "gateway_exec",
+      description: "Gateway shell",
+      followupText: "Use gateway_process for follow-up.",
+    });
+    await executeCron(
+      { action: "add", job: job([selector]) },
+      await codexCreator([gatewayExec, mcpTool("crm", "orders_query")]),
+    );
+    expect(readGatewayCall().params).toMatchObject({ payload: { toolsAllow: ["exec"] } });
+  },
+);

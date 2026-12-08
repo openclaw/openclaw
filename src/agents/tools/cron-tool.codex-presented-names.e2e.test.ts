@@ -9,6 +9,7 @@ import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import type { CronJob } from "../../cron/types.js";
 import { captureFinalCodexCronCreatorToolAllowlist } from "../../plugin-sdk/codex-mcp-projection.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import type { AnyAgentTool } from "./common.js";
 import { createCronTool } from "./cron-tool.js";
 import type { CronToolOptions } from "./cron-tool.types.js";
@@ -110,6 +111,30 @@ it("saves Codex-presented tool names under canonical names through a real Gatewa
       expect(glob?.payload).toMatchObject({
         toolsAllow: ["crm__orders_query", "crm__orders_summary"],
       });
+
+      const execTool = {
+        name: "exec",
+        label: "exec",
+        description: "exec",
+        parameters: Type.Object({}),
+        execute: async () => ({ content: [], details: {} }),
+      } satisfies AnyAgentTool;
+      const withGatewayShell = await codexAutomationsTool([
+        createCronScheduledToolProjection(execTool, () => {}, "exec", {
+          kind: "exec",
+          name: "gateway_exec",
+          description: "Gateway shell",
+          followupText: "Use gateway_process for follow-up.",
+        }),
+        mcpTool("crm", "orders_query"),
+      ]);
+      await withGatewayShell.execute("presented-shell-beside-gateway-shell", {
+        action: "add",
+        ...gateway,
+        job: job("orders shell", ["exec_command"]),
+      });
+      const shell = (await list()).find((entry) => entry.name === "orders shell");
+      expect(shell?.payload).toMatchObject({ toolsAllow: ["exec"] });
 
       const before = (await list()).length;
       for (const selector of ["mcp__other__orders_query", "mcp__crm__orders_delete"]) {

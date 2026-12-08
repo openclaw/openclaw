@@ -72,7 +72,7 @@ describe("codex MCP projection", () => {
 
     expect(tools).toEqual([
       { name: "read" },
-      { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+      { name: "exec", aliasNames: ["exec_command"], execOrigin: "native" },
     ]);
   });
 
@@ -116,7 +116,7 @@ describe("codex MCP projection", () => {
     return tool;
   };
   const captureMcp = async (mcpTools: AnyAgentTool[], nativeMcpServerNames: string[]) => {
-    const tools: Array<string | { name: string; pluginId?: string; aliasName?: string }> = [];
+    const tools: Array<string | { name: string; pluginId?: string; aliasNames?: string[] }> = [];
     const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
     await projection.captureFinalCodexCronCreatorToolAllowlist(tools, captureRef, mcpTools, {
       nativeToolSurfaceEnabled: true,
@@ -136,11 +136,11 @@ describe("codex MCP projection", () => {
         ["crm", "billing"],
       ),
     ).toEqual([
-      { name: "crm__orders_query", pluginId: "bundle-mcp", aliasName: "mcp__crm__orders_query" },
-      { name: "billing__status", pluginId: "bundle-mcp", aliasName: "mcp__billing__status" },
+      { name: "crm__orders_query", pluginId: "bundle-mcp", aliasNames: ["mcp__crm__orders_query"] },
+      { name: "billing__status", pluginId: "bundle-mcp", aliasNames: ["mcp__billing__status"] },
       { name: "dynamic__lookup", pluginId: "bundle-mcp" },
       { name: "read" },
-      { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+      { name: "exec", aliasNames: ["exec_command"], execOrigin: "native" },
     ]);
   });
 
@@ -172,7 +172,7 @@ describe("codex MCP projection", () => {
         { name: "billing__status", pluginId: "bundle-mcp" },
         { name: unmapped.name, pluginId: "bundle-mcp" },
         { name: "read" },
-        { name: "exec", aliasName: "exec_command", execOrigin: "native" },
+        { name: "exec", aliasNames: ["exec_command"], execOrigin: "native" },
       ]);
     },
   );
