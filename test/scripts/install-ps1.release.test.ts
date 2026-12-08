@@ -70,7 +70,7 @@ const outputs = {
   "git --version": "git version 2.50.0.windows.1",
   "npm --version": "11.15.0",
   "npm root -g": path.join(root, "prefix", "node_modules"),
-  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true }, gateway: { port: 19437, portSource: "service args" } }),
+  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true, command: { startupEntryPaths: [path.join(root, "Startup", "openclaw.cmd")] } }, gateway: { port: 19437, portSource: "service args" } }),
   "openclaw --version": "2026.9.19",
 };
 if (Object.hasOwn(outputs, command)) {
@@ -205,7 +205,7 @@ function Get-OpenClawCommandPath { return 'openclaw' }
 function Invoke-OpenClawCommand {
     $command = $args -join ' '
     switch ($command) {
-        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ enabled = $script:Enabled; state = $script:State } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
+        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = @{ startupEntryPaths = $script:StartupEntryPaths } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
         'gateway install --force --port 19437' { $script:Enabled = $true }
         'gateway start' { $script:State = 'Running' }
         'gateway status --json' { $script:Ready = $true }
@@ -214,15 +214,67 @@ function Invoke-OpenClawCommand {
         default { throw "unexpected command: $command" }
     }
 }
-foreach ($scenario in @(@{ enabled = $false; state = 'Disabled' }, @{ enabled = $false; state = 'Running' }, @{ enabled = $true; state = 'Running' })) {
-    $script:Enabled = $scenario.enabled
-    $script:State = $scenario.state
-    $script:Installed = $script:Migrated = $script:Ready = $false
-    Main | Out-Null
-    if ($script:Enabled -ne $scenario.enabled) { throw 'Installer changed the disabled task policy' }
-    if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
-    if ($script:Ready -ne $scenario.enabled) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
+function New-Object {
+    param([string]$TypeName, [string]$ComObject)
+    if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
+    if ($ComObject -ne 'Schedule.Service') { throw "unexpected COM object: $ComObject" }
+    $scheduler = [pscustomobject]@{}
+    $scheduler | Add-Member ScriptMethod Connect {
+        if ($script:ProbeError -eq 'connect') { throw 'fixture connection failure' }
+    }
+    $scheduler | Add-Member ScriptMethod GetFolder {
+        param($path)
+        if ($path -cne '\') { throw "unexpected folder: $path" }
+        $folder = [pscustomobject]@{}
+        $folder | Add-Member ScriptMethod GetTask {
+            param($name)
+            $script:SelectedTask = $name
+            if ($name -cne $script:ExpectedTask) { throw "unexpected task: $name" }
+            if ($script:ProbeError -eq 'lookup') { throw 'fixture task lookup failure' }
+            return [pscustomobject]@{ Enabled = $script:Enabled }
+        }
+        return $folder
+    }
+    return $scheduler
 }
+$scenarios = @(
+    @{ enabled = $false; state = 'Disabled'; expectedTask = 'OpenClaw Gateway' },
+    @{ enabled = $false; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)' },
+    @{ enabled = $true; state = 'Ready'; profile = ' DeFaUlT '; expectedTask = 'OpenClaw Gateway'; activate = $true },
+    @{ enabled = $true; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)'; activate = $true },
+    @{ enabled = $true; state = 'Ready'; profile = ' '; taskName = ' '; expectedTask = 'OpenClaw Gateway'; activate = $true },
+    @{ enabled = $false; state = 'Running'; profile = 'work'; taskName = ' \Custom\Gateway '; expectedTask = '\Custom\Gateway' },
+    @{ enabled = $true; state = 'Ready'; profile = 'work'; taskName = ' Custom\Gateway '; expectedTask = 'Custom\Gateway'; activate = $true },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'connect' },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'lookup'; expectedTask = 'OpenClaw Gateway' },
+    @{ state = 'Running'; expectedTask = 'OpenClaw Gateway' },
+    @{ enabled = $false; state = 'Running'; startup = $true; activate = $true }
+)
+$previousProfile = $env:OPENCLAW_PROFILE
+$previousTaskName = $env:OPENCLAW_WINDOWS_TASK_NAME
+try {
+    foreach ($scenario in $scenarios) {
+        $env:OPENCLAW_PROFILE = $scenario.profile
+        $env:OPENCLAW_WINDOWS_TASK_NAME = $scenario.taskName
+        $script:ExpectedTask = $scenario.expectedTask
+        $script:SelectedTask = $null
+        $script:ProbeError = $scenario.probeError
+        $script:StartupEntryPaths = if ($scenario.startup) { @('C:\Users\fixture\Startup\gateway.cmd') } else { @() }
+        $script:Enabled = $scenario.enabled
+        $script:State = $scenario.state
+        $script:Installed = $script:Migrated = $script:Ready = $false
+        $output = Main 6>&1 | Out-String
+        if (-not $scenario.activate -and ($script:Enabled -ne $scenario.enabled -or $script:State -ne $scenario.state)) { throw 'Installer changed the disabled task policy or activity' }
+        if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
+        if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
+        if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
+        if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
+    }
+} finally {
+    $env:OPENCLAW_PROFILE = $previousProfile
+    $env:OPENCLAW_WINDOWS_TASK_NAME = $previousTaskName
+}
+
 `,
     ),
     "private-node-update": installerFixture(

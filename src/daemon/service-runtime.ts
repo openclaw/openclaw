@@ -34,7 +34,6 @@ type GatewayServiceSystemdRuntime = {
 
 export type GatewayServiceRuntime = {
   inspectionReason?: ServiceInspectionReason;
-  enabled?: boolean;
   status?: string;
   state?: string;
   subState?: string;

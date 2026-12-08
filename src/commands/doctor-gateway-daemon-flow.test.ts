@@ -55,6 +55,13 @@ const service = vi.hoisted(() => ({
   install: vi.fn(),
   readCommand: vi.fn(),
 }));
+const task = vi.hoisted(() =>
+  vi.fn<(typeof import("../daemon/schtasks-state-probe.js"))["probeScheduledTaskState"]>(),
+);
+vi.mock("../daemon/schtasks-state-probe.js", async (original) => ({
+  ...(await original<typeof import("../daemon/schtasks-state-probe.js")>()),
+  probeScheduledTaskState: task,
+}));
 const note = vi.hoisted(() => vi.fn());
 const sleep = vi.hoisted(() => vi.fn(async () => {}));
 const healthCommand = vi.hoisted(() => vi.fn(async () => {}));
@@ -92,7 +99,8 @@ vi.mock("../config/paths.js", async (original) => ({
   isDefaultInstallIdentity,
 }));
 
-vi.mock("../daemon/constants.js", () => ({
+vi.mock("../daemon/constants.js", async (original) => ({
+  ...(await original<typeof import("../daemon/constants.js")>()),
   resolveGatewayLaunchAgentLabel: vi.fn(() => "ai.openclaw.gateway"),
   resolveNodeLaunchAgentLabel: vi.fn(() => "ai.openclaw.node"),
 }));
@@ -194,6 +202,7 @@ describe("maybeRepairGatewayDaemon", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setPlatform("linux");
+    task.mockReturnValue({ status: "missing" });
     mockDoctorRuntimeFacts(runExec);
     readPin.mockReset().mockReturnValue({ revision: "empty", stored: false });
     formatGatewayClosedDiagnostic.mockReset().mockReturnValue(undefined);
@@ -256,9 +265,10 @@ describe("maybeRepairGatewayDaemon", () => {
     return runAutoRepair({ repair: true, nonInteractive: true }, params);
   }
 
-  it("does not activate a disabled task during automatic repair", async () => {
+  it.each([1, 4])("does not activate a disabled task in native state %s", async (state) => {
     setPlatform("win32");
-    service.readRuntime.mockResolvedValue({ status: "stopped", enabled: false });
+    task.mockReturnValue({ status: "found", state, enabled: false });
+    service.readRuntime.mockResolvedValue({ status: state === 4 ? "unknown" : "stopped" });
     await runNonInteractiveRepair();
     expect(service.install).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();
