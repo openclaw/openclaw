@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { projectPlacedBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
-  isPendingBackgroundResultMessage,
-  projectPlacedBackgroundResultMessage,
-  readBackgroundResultPlacement,
-} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
-import { isIndexedSessionEntry } from "./session-entry-codec.js";
+  collectSessionContextEntryFact,
+  iterateSessionContextEntryFacts,
+  type SessionContextEntryFact,
+} from "../../../packages/agent-core/src/harness/session/session.js";
+import type { SessionTreeEntry } from "../../../packages/agent-core/src/harness/types.js";
 import { selectRecentUserAssistantReplayRecords } from "./transcript-replay.js";
 import { selectSessionTranscriptLeafControlledPath } from "./transcript-tree.js";
 
@@ -48,51 +48,25 @@ export function createSessionResetBoundaryId(): string {
   return randomUUID();
 }
 
+/** Select the kept window from context facts; reset navigation rows carry no message bodies. */
 function projectLatestBoundaryWindow(entries: readonly unknown[]): unknown[] {
-  if (
-    entries.some(
-      (entry) =>
-        readBackgroundResultPlacement(entry) ||
-        isPendingBackgroundResultMessage(asOptionalRecord(entry)?.message),
-    )
-  ) {
-    return Array.from(
-      iterateSessionContextEntries(entries.filter(isIndexedSessionEntry)),
-      ({ entry, placement }) =>
-        placement && entry.type === "message"
-          ? {
-              ...placement,
-              type: "message",
-              message: projectPlacedBackgroundResultMessage(entry.message),
-            }
-          : entry,
-    );
+  const rows = new Map<SessionContextEntryFact, SessionTreeEntry>();
+  for (const entry of entries) {
+    if (recordId(entry) && typeof asOptionalRecord(entry)?.type === "string") {
+      const row = entry as SessionTreeEntry;
+      rows.set(collectSessionContextEntryFact(row), row);
+    }
   }
-  const boundaryIndex = entries.findLastIndex((entry) => {
-    const type = asOptionalRecord(entry)?.type;
-    return type === "compaction" || type === "reset";
+  return Array.from(iterateSessionContextEntryFacts([...rows.keys()]), ({ entry, placement }) => {
+    const row = rows.get(entry)!;
+    return placement && row.type === "message"
+      ? {
+          ...rows.get(placement),
+          type: "message",
+          message: projectPlacedBackgroundResultMessage(row.message),
+        }
+      : row;
   });
-  if (boundaryIndex < 0) {
-    return [...entries];
-  }
-  const boundary = entries[boundaryIndex] as {
-    type?: unknown;
-    firstKeptEntryId?: unknown;
-  };
-  const firstKeptIndex =
-    typeof boundary.firstKeptEntryId === "string"
-      ? entries.findIndex(
-          (entry, index) => index < boundaryIndex && recordId(entry) === boundary.firstKeptEntryId,
-        )
-      : -1;
-  const kept =
-    firstKeptIndex < 0
-      ? []
-      : entries.slice(firstKeptIndex, boundaryIndex).filter((entry) => {
-          const role = (entry as { message?: { role?: unknown } } | null)?.message?.role;
-          return role === "user" || role === "assistant";
-        });
-  return [...kept, ...entries.slice(boundaryIndex + 1)];
 }
 
 export function buildSessionResetBoundaryEvent(

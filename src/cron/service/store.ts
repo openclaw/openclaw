@@ -1,5 +1,5 @@
-/** Loads, normalizes, quarantines, and persists cron service store state. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+/** Loads, normalizes, quarantines, and persists cron service store state. */
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
@@ -29,7 +29,7 @@ import { CronRunReceiptRevisionError } from "../store/run-receipt-store.js";
 import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
-import type { CronJob, CronStoreFile } from "../types.js";
+import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
 import { prepareCronStreamMutationAdmission } from "./config-mutation.js";
 import { assertTimeScheduleSatisfiable } from "./jobs-validation.js";
 import { dispatchCronNotification } from "./notification-dispatch.js";
@@ -44,6 +44,14 @@ import {
   type CronServiceState,
   type DeferredCronNotifications,
 } from "./state.js";
+
+function warnJobLoadOnce(state: CronServiceState, job: CronStoredJob, warning: string | undefined) {
+  const key = `host:${job.id}`;
+  if (warning && !state.warnedInvalidPersistedJobKeys.has(key)) {
+    state.warnedInvalidPersistedJobKeys.add(key);
+    state.deps.log.warn({ jobId: job.id, name: job.name }, warning);
+  }
+}
 
 const loadedCronStoreRevisions = new WeakMap<CronServiceState, { revision: number }>();
 
@@ -191,14 +199,11 @@ export async function ensureLoaded(
       continue;
     }
     const hydrated = hydratedRaw;
-    const loadWarning =
-      describeCronHostExecutionRestriction(hydrated, state.deps.hostExecutionDisabled) ??
-      state.deps.describeJobLoadWarning?.(hydrated);
-    const loadWarningKey = `host:${hydrated.id}`;
-    if (loadWarning && !state.warnedInvalidPersistedJobKeys.has(loadWarningKey)) {
-      state.warnedInvalidPersistedJobKeys.add(loadWarningKey);
-      state.deps.log.warn({ jobId: hydrated.id, name: hydrated.name }, loadWarning);
-    }
+    warnJobLoadOnce(
+      state,
+      hydrated,
+      describeCronHostExecutionRestriction(hydrated, state.deps.hostExecutionDisabled),
+    );
     jobs.push(hydrated);
     durableNextRunAtMsByJobId.set(hydrated.id, hydrated.state.nextRunAtMs);
   }

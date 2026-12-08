@@ -230,6 +230,8 @@ context, and replies to the source room remain unchanged.
 
 Incognito sessions are available only from the Control UI's **New thread** screen. Turn on **Incognito** before starting the thread to keep its session entry, transcript, and compaction state in process memory instead of on disk. The thread expires 24 hours after creation or when the Gateway restarts, whichever comes first. Finishing a turn does not close the thread, and activity does not extend its lifetime. Expiry stops active work and deletes the session and transcript without an archive. Incognito does not run OpenClaw's automatic memory flush, and does not create a transcript archive when you reset or delete it. Codex-backed runs also start their harness thread in ephemeral mode, so Codex writes no rollout or local session-state files; other model providers use HTTP APIs and keep no local provider transcript in OpenClaw.
 
+Incognito agent turns use the same in-memory session owner from command preparation through execution, so the first turn can produce a reply without switching to the durable session store.
+
 <Warning>
 On the Codex runtime, the Codex app-server still writes each message you submit to its own diagnostic log database (`logs_2.sqlite` in that agent's Codex home), including messages in incognito threads. Codex currently offers no setting that turns this log off, so OpenClaw cannot prevent it. For conversations that must not reach disk, use an agent on the OpenClaw runtime.
 </Warning>
@@ -282,7 +284,7 @@ Sessions are reused until you reset them manually or opt into an automatic reset
   interaction, including browser Talk consults. Heartbeat, cron, and exec system
   events do not keep the session alive.
 - **Manual reset** - type `/new` or `/reset` in chat. `/new <model>` also
-  switches the model.
+  switches the model, and `/new default` clears a pinned model.
 
 When both daily and idle resets are configured, whichever expires first wins.
 The message that triggers an automatic reset continues in the new conversation.
@@ -326,9 +328,10 @@ This includes channel threads and non-default agents; replies retain the session
 recorded channel and thread. Marker persistence uses the process shutdown deadline.
 Shutdown and startup log per-agent marked/resumed counts and skip reasons.
 
-Running children stop quietly and do not resume independently. Their root requester
-receives the single resume input and can inspect results, send new instructions,
-or spawn replacements. Cron occurrence sessions and ACP/external-harness sessions
+A running child resumes on its own after a graceful restart; its parent is woken once
+with the resumed run's result. After a crash, or when the resume is refused, the child
+stops and its parent is woken once with an interrupted outcome. Cron occurrence
+sessions and ACP/external-harness sessions
 keep their own lifecycle owners.
 
 The input uses the recorded human owner's current authority, or the human creator
@@ -338,9 +341,11 @@ A session without a human principal uses ordinary system-event authority. Saved
 operator or requester snapshots do not grant permissions.
 
 The marker records the IDs of accepted user messages still queued at shutdown.
-Only those messages follow the resume input in FIFO order, each under its recorded
-sender's current authority. Older crash-left queued rows remain inert. A sender that
-cannot be admitted gets an ordinary failed send and can resend. New messages during
+Only those messages follow the resume input in FIFO order. Each retains its original
+app grant, ID membership, and scope and model limits, revalidated against current
+authority before replay and tool effects. Another sign-in by the same person cannot
+replace that source. Older crash-left queued rows remain inert. Missing or revoked
+sources produce an ordinary failed send that the sender can resend. New messages during
 the resumed run use normal steering and queue rules; they do not wait behind a
 special recovery predecessor.
 
@@ -560,7 +565,8 @@ If you previously used DM isolation and later returned `session.dmScope` to
 `main`, preview stale peer-keyed DM rows with
 `openclaw sessions cleanup --dry-run --fix-dm-scope`. Applying the same flag
 retires those old direct-DM rows and keeps their transcripts as deleted
-archives.
+archives. DM rows still produced by a route binding's `session.dmScope` override
+are kept, even when the global scope is `main`.
 
 Preview any maintenance run with `openclaw sessions cleanup --dry-run`.
 

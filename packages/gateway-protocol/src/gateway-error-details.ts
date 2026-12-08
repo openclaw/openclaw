@@ -1,14 +1,18 @@
 import type { Static } from "typebox";
+import type { ClawHubRiskAcknowledgementRequiredErrorDetails } from "./clawhub-trust-error-details.js";
 import {
   ErrorCodes,
   SETUP_ADMISSION_BUSY_ERROR_CODE,
-  TASK_WORKTREE_SOURCE_REQUIRED_ERROR_CODE,
   WIZARD_NOT_FOUND_ERROR_CODE,
 } from "./gateway-error-codes.js";
 import { MISSING_SCOPE_ERROR_CODE, type MissingScopeErrorDetails } from "./missing-scope-error.js";
 import { asProtocolRecord } from "./protocol-value-normalization.js";
 import type * as ErrorSchemas from "./schema/error-codes.js";
 
+export {
+  readClawHubRiskAcknowledgementRequiredError,
+  type ClawHubRiskAcknowledgementRequiredErrorDetails,
+} from "./clawhub-trust-error-details.js";
 export { ErrorCodes, type ErrorCode } from "./gateway-error-codes.js";
 export {
   readMissingScopeError,
@@ -40,7 +44,7 @@ export const GatewayErrorDetailCodes = {
   SETUP_ADMISSION_BUSY: SETUP_ADMISSION_BUSY_ERROR_CODE,
   GITHUB_PUBLICATION_SELECTION_REJECTED,
   SESSION_WORKSPACE_RECOVERY_REQUIRED: "SESSION_WORKSPACE_RECOVERY_REQUIRED",
-  TASK_WORKTREE_SOURCE_REQUIRED: TASK_WORKTREE_SOURCE_REQUIRED_ERROR_CODE,
+  TASK_WORKTREE_SOURCE_REQUIRED: "TASK_WORKTREE_SOURCE_REQUIRED",
   TASK_HISTORY_PREVIEW_CAPACITY: "TASK_HISTORY_PREVIEW_CAPACITY",
   CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
   TEMPLATE_REVIEW_REQUIRED,
@@ -109,10 +113,6 @@ export type TaskWorktreeSourceRequiredErrorDetails = Static<
   typeof ErrorSchemas.TaskWorktreeSourceRequiredErrorDetailsSchema
 >;
 
-export type ClawHubRiskAcknowledgementRequiredErrorDetails = Static<
-  typeof ErrorSchemas.ClawHubRiskAcknowledgementRequiredErrorDetailsSchema
->;
-
 export type TemplateReviewRequiredErrorDetails = Static<
   typeof ErrorSchemas.TemplateReviewRequiredErrorDetailsSchema
 >;
@@ -141,19 +141,6 @@ export type GatewayErrorDetails =
   | PendingInputNotRetiredErrorDetails
   | { code: typeof GatewayErrorDetailCodes.TASK_HISTORY_PREVIEW_CAPACITY }
   | { code: typeof GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY };
-
-export function readClawHubRiskAcknowledgementRequiredError(
-  error: unknown,
-): ClawHubRiskAcknowledgementRequiredErrorDetails | null {
-  const record = asProtocolRecord(error);
-  const details = asProtocolRecord(record?.details);
-  const warning = typeof details?.warning === "string" ? details.warning.trim() : "";
-  return record?.code === ErrorCodes.INVALID_REQUEST &&
-    details?.code === CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED &&
-    warning
-    ? { code: CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED, warning }
-    : null;
-}
 
 export function readTemplateReviewRequiredError(
   error: unknown,

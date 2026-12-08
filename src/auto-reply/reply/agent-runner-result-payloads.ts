@@ -1,4 +1,5 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
@@ -13,6 +14,7 @@ import {
   isSyntheticSourceReplyTurn,
   resolveClaimedReplyExpectation,
   resolveReplyCompletion,
+  resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
 import {
@@ -29,7 +31,8 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { estimateAggregateUsageCost } from "../../utils/usage-format.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import {
   buildFallbackClearedNotice,
   buildFallbackNotice,
@@ -44,6 +47,7 @@ import {
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { appendCyberAccessProgramNotice } from "./access-program-notice.js";
 import {
   buildSilentFallbackFailurePayload,
   hasSuccessfulSourceReplyDelivery,
@@ -125,25 +129,28 @@ export async function prepareReplyAgentPayloads(state: {
     usage,
   } = accounting;
   let { activeSessionEntry } = accounting;
-  const terminalReplyExpectation =
-    followupRun.run.terminalReplyExpectation ??
-    resolveSourceReplyExpectation({
-      ctx: {
-        ...sessionCtx,
-        InboundEventKind: followupRun.currentInboundEventKind,
-        InputProvenance: followupRun.run.inputProvenance,
-      },
-      cfg,
-      scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
-    });
-  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice({
+  const replyPolicy = {
     ...followupRun.run,
+    replyOperation,
     scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     config: cfg,
-    terminalReplyExpectation,
+    terminalReplyExpectation:
+      followupRun.run.terminalReplyExpectation ??
+      resolveSourceReplyExpectation({
+        ctx: {
+          ...sessionCtx,
+          InboundEventKind: followupRun.currentInboundEventKind,
+          InputProvenance: followupRun.run.inputProvenance,
+        },
+        cfg,
+        scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
+      }),
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
-  });
+  } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
+  // A person who steered into this automatic turn turns its optional policy into an owed answer.
+  const terminalReplyExpectation = resolveReplyExpectation(replyPolicy);
+  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(replyPolicy);
   const backgroundMissingReply =
     !missingReplyNoticeAllowed &&
     (!runResult.meta?.error ||
@@ -293,6 +300,7 @@ export async function prepareReplyAgentPayloads(state: {
     // always gets a diagnostic, even when the retry produced no final text.
     const recovery = resolveStrandedReplyRecovery({
       base: followupRun,
+      replyOperation,
       payloads: [],
       finalText: "",
       terminalReply: runResult.meta?.terminalReply,
@@ -306,7 +314,12 @@ export async function prepareReplyAgentPayloads(state: {
   if (sourceReplyDelivery === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
-  const currentMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
+  // WebChat links resolve against saved transcript entries, not RPC run IDs.
+  const recorder = followupRun.userTurnTranscriptRecorder;
+  const currentMessageId =
+    isInternalMessageChannel(replyToChannel) && recorder
+      ? recorder.getAdmissionReceipt()?.entryId
+      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
   // A terminal fallback is built separately after normal payload filtering.
   // Share this state across deliverable lanes so replyToMode=first still threads
   // at most one visible payload without hidden reasoning/commentary consuming it.
@@ -432,7 +445,9 @@ export async function prepareReplyAgentPayloads(state: {
       ? normalizeChatType(sessionCtx.ChatType)
       : undefined;
   const shouldDeliverFallbackNotice =
-    fallbackNoticeChatType !== "group" && fallbackNoticeChatType !== "channel";
+    fallbackNoticeChatType !== "group" &&
+    fallbackNoticeChatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member";
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
     ? buildProviderPolicyRetryNotice({
         provider: successfulProviderPolicyRetry.provider,
@@ -486,6 +501,10 @@ export async function prepareReplyAgentPayloads(state: {
       });
     }
   }
+  // Silent finals drop notices, so leave the one-time claim for a visible reply.
+  if (!authoredSilence && !automationNoChange) {
+    fallbackNoticeText = appendCyberAccessProgramNotice(fallbackNoticeText, context, accounting);
+  }
   const fallbackNoticePayloads: ReplyPayload[] = fallbackNoticeText
     ? [
         setReplyPayloadMetadata(
@@ -508,12 +527,9 @@ export async function prepareReplyAgentPayloads(state: {
       promptTokens,
       usage,
     });
-    const costUsd = estimateAggregateUsageCost({
+    const costUsd = await estimateAggregateUsageCostAsync({
       usage: diagnosticUsage,
-      provider: providerUsed,
-      model: modelUsed,
-      config: cfg,
-      agentDir: followupRun.run.agentDir,
+      prepareCost: async () => (await accounting.preparePricing()).resolve(providerUsed, modelUsed),
     });
     emitTrustedDiagnosticEvent({
       type: "model.usage",
@@ -549,7 +565,8 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
-  const quietFinal = authoredSilence || automationNoChange;
+  // An authored NO_REPLY or no-change ending is no answer to a person who is owed one.
+  const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     payloadArray,
     automationNoChange,
@@ -650,22 +667,33 @@ export async function prepareReplyAgentPayloads(state: {
   }
 
   const successfulCronAdds = runResult.successfulCronAdds ?? 0;
+  // The built-in harness omits its summary when no tools ran. Other harnesses may
+  // not report tool use. A winning fallback may omit earlier calendar or shell calls.
+  const checkCompletion =
+    fallbackAttempts.length === 0 &&
+    runResult.meta?.executionTrace?.fallbackUsed !== true &&
+    runResult.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
+    runResult.successfulCronAdds === 0 &&
+    (runResult.meta.toolSummary === undefined || runResult.meta.toolSummary.calls === 0);
   const hasReminderCommitment = replyPayloads.some(
     (payload) =>
       !payload.isError &&
       !isReplyPayloadStatusNotice(payload) &&
       typeof payload.text === "string" &&
-      hasUnbackedReminderCommitment(payload.text),
+      hasUnbackedReminderCommitment(payload.text, checkCompletion),
   );
   // Suppress the guard note when an existing cron job (created in a prior
-  // turn) already covers the commitment — avoids false positives (#32228).
+  // turn) already covers the commitment — avoids false positives.
   const coveredByExistingCron =
     hasReminderCommitment && successfulCronAdds === 0
       ? await hasSessionRelatedCronJobs(sessionKey)
       : false;
   const guardedReplyPayloads =
     hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron
-      ? appendUnscheduledReminderNote(replyPayloads)
+      ? appendUnscheduledReminderNote(
+          replyPayloads,
+          checkCompletion && coveredByExistingCron === false,
+        )
       : replyPayloads;
 
   const statusPayload = guardedReplyPayloads.find(
@@ -683,9 +711,9 @@ export async function prepareReplyAgentPayloads(state: {
   const responseUsageSessionRaw =
     activeSessionEntry?.responseUsage ??
     (sessionKey ? activeSessionStore?.[sessionKey]?.responseUsage : undefined);
-  const responseUsageLine = resolveResponseUsageLine({
+  const responseUsageLine = await resolveResponseUsageLine({
+    preparePricing: accounting.preparePricing,
     config: cfg,
-    agentDir: followupRun.run.agentDir,
     sessionRaw: responseUsageSessionRaw,
     channel: replyToChannel,
     usage,

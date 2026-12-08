@@ -9,7 +9,7 @@ import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
-import { readImageMetadataFromHeader } from "../media/media-services.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import type { ImageCompressionModelPolicy } from "../media/web-media.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -425,28 +425,41 @@ it("uses explicit image models even when the active model supports vision", asyn
   expect(ctx.Body).not.toContain("attachment limit reached");
 });
 
-it("lets per-request image prompts override entry prompts", async () => {
-  let seenPrompt: string | undefined;
+it("does not pass the image server's authorization to a different model endpoint", async () => {
+  const baseUrl = "https://fallback.example";
+  const describeImage = describeSentinel();
+  const result = await runImage({
+    cfg: imageConfig([{ provider: "ollama", model: "vision", capabilities: ["image"], baseUrl }]),
+    config: { baseUrl: "https://vision.example", headers: { Authorization: "Bearer vision-only" } },
+    providerRegistry: imageRegistry(imageProvider("ollama", describeImage)),
+  });
+  expectImageOutput(result, "ollama", "vision");
+  const [request] = describeImage.mock.calls[0]!;
+  expect(request).toHaveProperty("requestEndpoint.baseUrl", baseUrl);
+  expect(request).not.toHaveProperty("requestEndpoint.headers.Authorization");
+});
+
+it("uses the requested image prompt and timeout ahead of the model entry", async () => {
+  const describeImage = describeSentinel();
   const result = await runImage({
     cfg: imageConfig([
       {
         provider: "openrouter",
         model: "google/gemini-2.5-flash",
         prompt: "entry prompt",
+        timeoutSeconds: 10,
         capabilities: ["image"],
       },
     ]),
-    providerRegistry: imageRegistry(
-      imageProvider("openrouter", async ({ prompt, model }) => {
-        seenPrompt = prompt;
-        return { text: "request prompt ok", model };
-      }),
-    ),
-    request: { prompt: "Use this request prompt" },
+    providerRegistry: imageRegistry(imageProvider("openrouter", describeImage)),
+    request: { prompt: "Use this request prompt", timeoutMs: 120_123 },
     activeModel: activeVisionModel,
   });
   expect(result.decision.outcome).toBe("success");
-  expect(seenPrompt).toBe("Use this request prompt");
+  expect(describeImage.mock.calls[0]?.[0]).toMatchObject({
+    prompt: "Use this request prompt",
+    timeoutMs: 120_123,
+  });
 });
 
 it("skips malformed image defaults and runs providerless fallbacks on their configured provider", async () => {
@@ -624,7 +637,7 @@ describe("image resizing", () => {
         await expect(run()).rejects.toMatchObject({
           name: "MediaUnderstandingSkipError",
           reason: "maxBytes",
-          message: `Attachment 1 exceeds maxBytes ${maxBytes}`,
+          message: `Attachment 1 exceeds the size limit of ${maxBytes} bytes.`,
         });
         expect(describeImage).not.toHaveBeenCalled();
       },

@@ -16,20 +16,19 @@ import { resolvePluginActivationSourceConfig } from "./activation-source-config.
 import { resolvePendingPluginCapabilityReview } from "./capability-consent.js";
 import {
   buildPluginCapabilitySummary,
-  computeDeclaredSurfaceHash,
   resolvePluginInstallRecordIntegrity,
   resolvePluginInstallRecordTrust,
   resolvePluginPackageDeclaredSurface,
 } from "./capability-summary.js";
 import { projectClawHubPluginInspection } from "./catalog-discovery.js";
-import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import {
   appendPluginControlPlaneWorkspaceDiagnostic,
   resolvePluginControlPlaneWorkspace,
 } from "./control-plane-workspace.js";
 import { resolvePluginCredentialDescriptors } from "./credential-descriptors.js";
-import { inspectPluginCredentialValue } from "./credential-inspection.js";
+import { inspectPluginCredentialPresence } from "./credential-inspection.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   emptyInstalledPluginComponents,
   projectInstalledPluginComponents,
@@ -90,8 +89,7 @@ import {
   loadPluginMetadataSnapshot,
   type PluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
-import { resolveManifestProviderAuthChoices } from "./provider-auth-choices.js";
-import { listRecommendedToolInstalls } from "./recommended-tool-installs.js";
+import { hasProviderModelSignIn } from "./provider-login-options.js";
 import { projectPluginInstallHealth } from "./status-snapshot.js";
 
 const CLAWHUB_CATEGORY_BATCH_LIMIT = 200;
@@ -182,29 +180,7 @@ export const resolveManagedPluginActivityIconSource = withManagedPluginCache(
   },
 );
 
-/** Resolve only URLs currently owned by a manifest or bundled presentation catalog. */
-export function resolveManagedSetupCatalogIconUrl(params: {
-  config: OpenClawConfig;
-  iconUrl: string;
-}): string | undefined {
-  const requested = normalizeCatalogIconUrl(normalizeOptionalString(params.iconUrl) ?? "");
-  if (!requested) {
-    return undefined;
-  }
-  const allowedUrls = [
-    ...resolveManifestProviderAuthChoices({
-      config: params.config,
-      includeUntrustedWorkspacePlugins: false,
-      includeWorkspacePlugins: false,
-    }).map((choice) => choice.icon),
-    ...listRecommendedToolInstalls().map((install) => install.icon),
-  ];
-  return allowedUrls.some(
-    (iconUrl) => normalizeCatalogIconUrl(normalizeOptionalString(iconUrl) ?? "") === requested,
-  )
-    ? requested
-    : undefined;
-}
+export { resolveManagedSetupCatalogIconUrl } from "./management-catalog.js";
 
 /** Build cold installed state merged with the hosted official catalog and bundled curation. */
 export const listManagedPlugins = withManagedPluginCache(
@@ -369,6 +345,14 @@ export const listManagedPlugins = withManagedPluginCache(
       }
       if (catalog?.order !== undefined) {
         plugin.order = catalog.order;
+      }
+      if (localCatalog?.sidebar) {
+        plugin.sidebar = true;
+      }
+      // Bundled plugins arrive with OpenClaw; only external install records carry a time.
+      const installedAt = Date.parse(installRecord?.installedAt ?? "");
+      if (record.origin !== "bundled" && Number.isSafeInteger(installedAt) && installedAt >= 0) {
+        plugin.installedAt = installedAt;
       }
       const normalizedPluginId = metadata.normalizePluginId(record.pluginId);
       // Icon lookup uses the first normalized record, even when that record has no icon.
@@ -590,6 +574,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         components: projectInstalledPluginComponents({
           manifest,
           declared: pendingReview.declared,
+          config: params.config,
         }),
         grants: pendingReview.grants,
         reviewToken: pendingReview.reviewToken,
@@ -630,6 +615,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         manifest: manifest ?? {},
         origin: record.origin,
         entryConfig: params.config.plugins?.entries?.[pluginId],
+        conversationAccessAccepted: manifest?.trust?.conversationAccessAccepted,
       });
       const declared = ownership.ok
         ? resolvePluginPackageDeclaredSurface(ownership.value, metadata.byPluginId)
@@ -642,6 +628,10 @@ export const inspectManagedPlugin = withManagedPluginCache(
       const mcpAuth = enabled
         ? await readPluginMcpAuthStatus({ config: params.config, pluginId, metadata })
         : undefined;
+      const providerSignIn =
+        enabled &&
+        manifest?.providerAuthChoices?.length &&
+        hasProviderModelSignIn({ ...params, pluginId, env, metadataSnapshot: metadata });
       return {
         ok: true,
         plugin: {
@@ -660,25 +650,15 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...(source ? { source } : {}),
         ...summary,
         declared,
-        components: projectInstalledPluginComponents({ manifest, declared }),
+        components: projectInstalledPluginComponents({ manifest, declared, config: params.config }),
         overview: readInstalledPluginOverview(manifest),
         credentials: manifest
-          ? resolvePluginCredentialDescriptors(manifest).map((descriptor) => {
-              const credential = inspectPluginCredentialValue(params.config, descriptor, env);
-              // Public inspection carries presence only. Private values and reference
-              // identifiers remain behind the administrator credential editor.
-              const status: NonNullable<PluginsInspectResult["credentials"]>[number]["status"] =
-                credential.kind === "reference"
-                  ? credential.unresolved
-                    ? "unresolved"
-                    : "configured"
-                  : credential.kind === "literal" || credential.kind === "environment"
-                    ? "configured"
-                    : credential.kind;
-              return Object.assign({}, descriptor, { status });
-            })
+          ? resolvePluginCredentialDescriptors(manifest).map((descriptor) =>
+              inspectPluginCredentialPresence(params.config, descriptor, env),
+            )
           : [],
         ...(mcpAuth ? { mcpAuth } : {}),
+        ...(providerSignIn ? { providerSignIn: true } : {}),
         reviewToken: computeDeclaredSurfaceHash(declared),
         ...(trust ? { trust } : {}),
       };
@@ -700,6 +680,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
       manifest: manifest ?? {},
       origin: "official",
       entryConfig: params.config.plugins?.entries?.[pluginId],
+      conversationAccessAccepted: "if-declared",
     });
     return {
       ok: true,

@@ -2,10 +2,10 @@ import {
   buildMediaGenerationNormalizationMetadata,
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { createMediaProviderLookup } from "../media-generation/provider-registry.js";
 import {
   getVideoGenerationProvider,
   listVideoGenerationProviders,
@@ -15,6 +15,7 @@ import {
   runMediaGenerationCandidates,
 } from "../media-generation/runtime-shared.js";
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
+import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import { resolveVideoGenerationModeCapabilities } from "./capabilities.js";
 import {
@@ -42,6 +43,8 @@ type VideoGenerationRuntimeDeps = {
   listProviders?: typeof listVideoGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "debug" | "warn">;
+  /** The requester's admitted authority for tool and Gateway callers. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateVideoParams, GenerateVideoRuntimeResult } from "./runtime-types.js";
@@ -112,7 +115,7 @@ export async function generateVideo(
   return withAcquiredPluginCapabilityProviders(
     { key: "videoGenerationProviders", cfg: params.cfg },
     (providers) => {
-      const lookup = createMediaProviderLookup(providers);
+      const lookup = createCapabilityProviderLookup(providers);
       return runVideoGeneration(params, {
         ...deps,
         getProvider: deps.getProvider ?? lookup.getProvider,
@@ -148,6 +151,7 @@ async function runVideoGeneration(
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "video",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       logger.warn(
         `video-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,
@@ -170,6 +174,7 @@ async function runVideoGeneration(
             agentDir: params.agentDir,
             authStore: params.authStore,
             timeoutMs: MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
+            inputImageRoles: params.inputImages?.map((image) => image.role),
           });
           if (!modelCapabilities) {
             return provider;

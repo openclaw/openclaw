@@ -12,6 +12,7 @@ import {
   registerEmbeddingCapabilityCliTests,
 } from "./capability-cli.embedding.test-support.js";
 import { registerCapabilityCli } from "./capability-cli.js";
+import { registerMediaPathCapabilityCliTests } from "./capability-cli.media-paths.test-support.js";
 import {
   invalidModelRunOptionCases,
   preparedModel,
@@ -41,7 +42,6 @@ const closeEmbeddingProviderMock = vi.hoisted(() => vi.fn(async () => {}));
 const mocks = await vi.hoisted(async () => ({
   runtime: (await import("./test-runtime-mock.js")).createInertRuntime(vi),
   loadConfig: vi.fn(() => ({})),
-  getRuntimeConfigSourceSnapshot: vi.fn(() => null),
   setRuntimeConfigSnapshot: vi.fn(),
   loadAuthProfileStoreForRuntime: vi.fn<
     typeof import("../agents/auth-profiles.js").loadAuthProfileStoreForRuntime
@@ -55,19 +55,7 @@ const mocks = await vi.hoisted(async () => ({
     throw new Error("no auth profile");
   }),
   resolveAgentDir: vi.fn((_cfg: unknown, agentId: string) => `/tmp/agent-${agentId}`),
-  updateAuthProfileStoreWithLock: vi.fn(
-    async ({ updater }: { updater: (store: any) => boolean }) => {
-      const store = {
-        version: 1,
-        profiles: {},
-        order: {},
-        lastGood: {},
-        usageStats: {},
-      };
-      updater(store);
-      return store;
-    },
-  ),
+
   resolveMemorySearchConfig: vi.fn<
     typeof import("../agents/memory-search.js").resolveMemorySearchConfig
   >(() => null),
@@ -105,17 +93,21 @@ const mocks = await vi.hoisted(async () => ({
     }
     return {};
   }),
-  describeImageFile: vi.fn(async () => ({
-    text: "friendly lobster",
-    provider: "openai",
-    model: "gpt-4.1-mini",
-  })),
+  describeImageFile: vi.fn<typeof import("../media-understanding/runtime.js").describeImageFile>(
+    async () => ({
+      text: "friendly lobster",
+      provider: "openai",
+      model: "gpt-4.1-mini",
+    }),
+  ),
   prepareImageDescriptionInput: vi.fn(async () => ({
     buffer: Buffer.from("image"),
     fileName: "photo.jpg",
     mime: "image/jpeg",
   })),
-  describePreparedImageWithModel: vi.fn(async () => ({
+  describePreparedImageWithModel: vi.fn<
+    typeof import("../media-understanding/runtime.js").describePreparedImageWithModel
+  >(async () => ({
     text: "friendly lobster",
     model: "gpt-4.1-mini",
   })),
@@ -129,6 +121,8 @@ const mocks = await vi.hoisted(async () => ({
   transcribeAudioFile: vi.fn<
     typeof import("../media-understanding/runtime.js").transcribeAudioFile
   >(async () => ({ text: "meeting notes" })),
+  runMediaFileWithModel:
+    vi.fn<typeof import("../media-understanding/runtime.js").runMediaFileWithModel>(),
   textToSpeech: vi.fn(async () => ({
     success: true,
     audioPath: "/tmp/tts-source.mp3",
@@ -197,7 +191,6 @@ const mocks = await vi.hoisted(async () => ({
     typeof import("../web-search/runtime.js").isWebSearchProviderConfigured
   >(() => false),
   isWebFetchProviderConfigured: vi.fn(() => false),
-  getModelsCommandSecretTargetIds: vi.fn(() => new Set(["models.providers.*.apiKey"])),
   getMemoryEmbeddingCommandSecretTargetIds: vi.fn(() => new Set(["models.providers.*.apiKey"])),
   getTtsCommandSecretTargetIds: vi.fn(() => new Set(["models.providers.*.apiKey"])),
   getCapabilityWebSearchCommandSecretTargets: vi.fn(
@@ -263,7 +256,8 @@ vi.mock("../secrets/provider-env-vars.js", () => ({
 vi.mock("../config/config.js", async () => {
   const { createTestConfigReadMocks } = await import("../commands/test-runtime-config-helpers.js");
   return {
-    getRuntimeConfigSourceSnapshot: mocks.getRuntimeConfigSourceSnapshot,
+    getRuntimeConfigSnapshot: () => null,
+    getRuntimeConfigSourceSnapshot: () => null,
     ...createTestConfigReadMocks(mocks, "loadConfig"),
     setRuntimeConfigSnapshot: mocks.setRuntimeConfigSnapshot,
   };
@@ -273,11 +267,11 @@ vi.mock("./command-config-resolution.js", () => ({
   resolveCommandConfigWithSecrets: mocks.resolveCommandConfigWithSecrets,
 }));
 
+// mock-isolation: Web, memory and TTS command wiring uses fixture discovery targets.
 vi.mock("./command-secret-targets.js", () => ({
   getCapabilityWebFetchCommandSecretTargets: mocks.getCapabilityWebFetchCommandSecretTargets,
   getCapabilityWebSearchCommandSecretTargets: mocks.getCapabilityWebSearchCommandSecretTargets,
   getMemoryEmbeddingCommandSecretTargetIds: mocks.getMemoryEmbeddingCommandSecretTargetIds,
-  getModelsCommandSecretTargetIds: mocks.getModelsCommandSecretTargetIds,
   getTtsCommandSecretTargetIds: mocks.getTtsCommandSecretTargetIds,
 }));
 
@@ -330,7 +324,6 @@ vi.mock("../agents/model-auth.js", () => ({
 
 vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/auth-profiles/store-runtime.js")>()),
-  updateAuthProfileStoreWithLock: mocks.updateAuthProfileStoreWithLock,
   ensureAuthProfileStoreWithoutExternalProfilesAsync: vi.fn(async () => ({
     version: 1,
     profiles: {},
@@ -354,15 +347,18 @@ vi.mock("../gateway/call.js", () => ({
   randomIdempotencyKey: () => "run-1",
 }));
 
+// mock-isolation: Media CLI cases use fixture results without provider uploads or credential lookup.
 vi.mock("../media-understanding/runtime.js", () => ({
   describeImageFile: mocks.describeImageFile,
   prepareImageDescriptionInput: mocks.prepareImageDescriptionInput,
   describePreparedImageWithModel: mocks.describePreparedImageWithModel,
   describeVideoFile: mocks.describeVideoFile,
   transcribeAudioFile: mocks.transcribeAudioFile,
+  runMediaFileWithModel: mocks.runMediaFileWithModel,
 }));
 
-vi.mock("../media-understanding/provider-registry.js", () => ({
+vi.mock("../media-understanding/provider-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../media-understanding/provider-registry.js")>()),
   buildMediaUnderstandingRegistry: mocks.buildMediaUnderstandingRegistry,
 }));
 
@@ -532,12 +528,11 @@ describe("capability cli", () => {
   const firstPreparedModelParams = () =>
     callArg<Record<string, unknown>>(mocks.acquireSimpleCompletionModelForAgent);
   const firstJsonOutput = () => callArg<Record<string, unknown>>(mocks.runtime.writeJson);
-  const imageDescribeCall = (index = 0) =>
-    callArg<ImageDescribeParams>(mocks.describeImageFile, index);
+  const imageDescribeCall = (index = 0) => mocks.describeImageFile.mock.calls[index]?.[0];
   const firstImagePrepareCall = () =>
     callArg<ImageDescribeParams>(mocks.prepareImageDescriptionInput);
   const firstImageDescribeWithModelCall = () =>
-    callArg<ImageDescribeParams>(mocks.describePreparedImageWithModel);
+    mocks.describePreparedImageWithModel.mock.calls[0]?.[0];
   const firstImageGenerationCall = () => callArg<Record<string, unknown>>(mocks.generateImage);
   const firstVideoGenerationCall = () => callArg<Record<string, unknown>>(mocks.generateVideo);
 
@@ -596,12 +591,6 @@ describe("capability cli", () => {
     });
   }
 
-  function primeMediaRegistry(id: string, capability: "audio" | "video", model: string) {
-    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
-      new Map([[id, { id, capabilities: [capability], defaultModels: { [capability]: model } }]]),
-    );
-  }
-
   function primeChatGptModel(provider: string, modelId: string) {
     mocks.acquireSimpleCompletionModelForAgent.mockResolvedValueOnce(
       preparedModel({ provider, modelId, chatGpt: true, release: mocks.releaseSimpleCompletion }),
@@ -647,30 +636,19 @@ describe("capability cli", () => {
   }
 
   it.each(["list", "inspect"])("queries capability metadata through %s", async (action) => {
-    await runCap(
-      "capability",
-      action,
-      ...(action === "inspect" ? ["--name", "image.edit"] : []),
-      "--json",
-    );
+    const nameOption = action === "inspect" ? ["--name", "image.edit"] : [];
+    await runCap("capability", action, ...nameOption, "--json");
     if (action === "inspect") {
       expect(firstJsonOutput()).toMatchObject({ id: "image.edit", transports: ["local"] });
+      const unknown = runCap("capability", "inspect", "--name", "no-such", "--json");
+      await expect(unknown).rejects.toBeInstanceOf(ExpectedCliError);
+      await expect(unknown).rejects.toThrow("Unknown capability: no-such");
     } else {
       const payload = (firstJsonOutput() as unknown as Array<{ id: string }> | undefined) ?? [];
       const ids = payload.map((entry) => entry.id);
       expect(ids).toContain("model.run");
       expect(ids).toContain("image.describe");
     }
-  });
-
-  it("renders an explicit empty model list without changing JSON output", async () => {
-    mocks.loadModelCatalog.mockResolvedValue([]);
-
-    await runCapability("model", "list", "--json");
-    expect(mocks.runtime.writeJson).toHaveBeenCalledWith([]);
-
-    await runCapability("model", "list");
-    expect(mocks.runtime.log).toHaveBeenCalledWith("No results found.");
   });
 
   it.each([
@@ -872,8 +850,9 @@ describe("capability cli", () => {
   it.each(invalidModelRunOptionCases)(
     "rejects invalid model run options $args before dispatch",
     async ({ args, error }) => {
-      await expect(runModelProbe(...args)).rejects.toThrow("exit 1");
-      expectRuntimeErrorContains(error);
+      const run = runModelProbe(...args);
+      await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+      await expect(run).rejects.toThrow(error);
       expect(mocks.acquireSimpleCompletionModelForAgent).not.toHaveBeenCalled();
       expect(mocks.completeWithPreparedSimpleCompletionModel).not.toHaveBeenCalled();
       expect(mocks.callGateway).not.toHaveBeenCalled();
@@ -958,21 +937,63 @@ describe("capability cli", () => {
     },
   );
 
-  it.each([false, true])("cancels pending model execution (Gateway: %s)", async (gateway) => {
-    await interruptCapability((waitForAbort) => {
-      if (gateway) {
-        mocks.callGateway.mockImplementationOnce(({ signal }) => waitForAbort(signal));
-      } else {
-        mocks.completeWithPreparedSimpleCompletionModel.mockImplementationOnce(({ options }) =>
-          waitForAbort(options?.signal),
-        );
-      }
-      return runModelProbe(...(gateway ? ["--gateway"] : []));
+  const ttsGatewayKinds = ["tts status", "tts providers", "tts personas", "tts disable"];
+  it.each(["local", "gateway", "audio", "tts", "image", "image-model", ...ttsGatewayKinds])(
+    "cancels pending %s execution",
+    async (kind) => {
+      await interruptCapability((waitForAbort) => {
+        if (kind === "gateway" || kind.startsWith("tts")) {
+          mocks.callGateway.mockImplementationOnce(({ signal }) => waitForAbort(signal));
+        } else if (kind === "local") {
+          mocks.completeWithPreparedSimpleCompletionModel.mockImplementationOnce(({ options }) =>
+            waitForAbort(options?.signal),
+          );
+        } else if (kind === "audio") {
+          mocks.transcribeAudioFile.mockImplementationOnce((_params, execution) =>
+            waitForAbort(execution?.signal),
+          );
+          return runCap("infer", "audio", "transcribe", "--file", "memo.m4a", "--json");
+        } else if (kind === "image" || kind === "image-model") {
+          const describeImage =
+            kind === "image" ? mocks.describeImageFile : mocks.describePreparedImageWithModel;
+          describeImage.mockImplementationOnce((_params, execution) =>
+            waitForAbort(execution?.signal),
+          );
+          const model = kind === "image-model" ? ["--model", "ollama/vision"] : [];
+          return runCapability("image", "describe", "--file", "photo.jpg", ...model, "--json");
+        }
+        if (kind.startsWith("tts")) {
+          const command = kind === "tts" ? ["convert", "--text", "hello"] : [kind.slice(4)];
+          return runCap("capability", "tts", ...command, "--gateway", "--json");
+        }
+        return runModelProbe(...(kind === "gateway" ? ["--gateway"] : []));
+      });
+      expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+      expect(mocks.runtime.log).not.toHaveBeenCalled();
+      expect(mocks.runtime.error).not.toHaveBeenCalled();
+      expect(mocks.releaseSimpleCompletion).toHaveBeenCalledTimes(kind === "local" ? 1 : 0);
+    },
+  );
+
+  it("cancels pending audio probe execution before transcription", async () => {
+    const scope = new AsyncWorkScope();
+    const probe = await import("../media/media-probe.js");
+    const { spawnCommand } = await import("../process/exec-spawn.js");
+    let canceled = false;
+    vi.spyOn(probe, "probeAudioWebmMime").mockImplementationOnce(async () => {
+      const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+        reject: false,
+        stdio: "ignore",
+        timeout: 2_000,
+      });
+      scope.beginClose();
+      canceled = (await child).isCanceled;
+      return undefined;
     });
+    await scope.track(() => runCapability("audio", "transcribe", "--file", "memo.webm", "--json"));
+    expect(canceled).toBe(true);
+    expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
     expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
-    expect(mocks.runtime.log).not.toHaveBeenCalled();
-    expect(mocks.runtime.error).not.toHaveBeenCalled();
-    expect(mocks.releaseSimpleCompletion).toHaveBeenCalledTimes(gateway ? 0 : 1);
   });
 
   it("defaults tts status to gateway transport", async () => {
@@ -995,15 +1016,6 @@ describe("capability cli", () => {
     expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   });
 
-  it("prints anonymous video descriptions with their input path", async () => {
-    await runCapability("video", "describe", "--file", "clip.mp4");
-    const output = mocks.runtime.log.mock.calls.at(-1)?.[0];
-    expect(output).toContain(path.resolve("clip.mp4"));
-    expect(output).toContain("friendly lobster");
-    expect(output).not.toContain("provider:");
-    expect(output).not.toContain("model:");
-  });
-
   it.each<[string, string[], string?, string?, number?]>([
     ["describe", ["https://cdn.example.com/clip%2Emp4?download=1#preview"]],
     [
@@ -1020,13 +1032,7 @@ describe("capability cli", () => {
       await runCapability(
         "image",
         action,
-        ...cliOptions({
-          file: files,
-          model,
-          prompt,
-          "timeout-ms": timeoutMs,
-          json: true,
-        }),
+        ...cliOptions({ file: files, model, prompt, "timeout-ms": timeoutMs, json: true }),
       );
       if (model) {
         expect(firstImagePrepareCall()).toMatchObject({ filePath: files[0], mediaUrl: files[0] });
@@ -1058,6 +1064,43 @@ describe("capability cli", () => {
     },
   );
 
+  it("resolves the configured vision header before describing the image", async () => {
+    const ref = { source: "env", provider: "default", id: "TEST_VISION_HEADER" } as const;
+    mocks.loadConfig.mockReturnValue({
+      tools: { media: { image: { request: { headers: { Authorization: ref } } } } },
+    });
+    const { resolveCommandConfigWithSecrets } = await vi.importActual<
+      typeof import("./command-config-resolution.js")
+    >("./command-config-resolution.js");
+    const resolver = await import("./command-config-resolution.js");
+    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementationOnce((params) =>
+      resolveCommandConfigWithSecrets({ ...params, localGatewayAbsent: true }),
+    );
+    const { redactCaptureText } = await import("../proxy-capture/header-redaction.js");
+    const { captureSecretRedactionRegistrySnapshot, installSecretRedactionRegistrySnapshot } =
+      await import("../logging/secret-redaction-registry.js");
+    const previous = captureSecretRedactionRegistrySnapshot();
+    vi.stubEnv("TEST_VISION_HEADER", "Bearer fixture-vision-header");
+    try {
+      await runCapability(
+        "image",
+        "describe",
+        "--file",
+        "photo.jpg",
+        "--model",
+        "ollama/vision",
+        "--json",
+      );
+      expect(
+        firstImageDescribeWithModelCall()?.cfg.tools?.media?.image?.request?.headers?.Authorization,
+      ).toBe("Bearer fixture-vision-header");
+      expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
+    } finally {
+      installSecretRedactionRegistrySnapshot(previous);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("prepares input once before retrying explicit image models", async () => {
     primeImageFallback();
     mocks.describePreparedImageWithModel
@@ -1073,10 +1116,14 @@ describe("capability cli", () => {
       }),
     );
     expect(mocks.prepareImageDescriptionInput).toHaveBeenCalledTimes(1);
-    const calls = mocks.describePreparedImageWithModel.mock.calls as unknown as Array<
-      [ImageDescribeParams]
-    >;
-    expect(calls.map(([call]) => `${String(call.provider)}/${String(call.model)}`)).toEqual([
+    expect(firstImagePrepareCall()).toMatchObject({
+      modelCandidates: [
+        { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
+        { provider: "openrouter", model: "google/gemma-4-31b-it" },
+      ],
+    });
+    const calls = mocks.describePreparedImageWithModel.mock.calls;
+    expect(calls.map(([call]) => `${call.provider}/${call.model}`)).toEqual([
       "openrouter/google/gemma-4-31b-it:free",
       "openrouter/google/gemma-4-31b-it",
     ]);
@@ -1094,6 +1141,30 @@ describe("capability cli", () => {
       ],
       outputs: [{ text: "fallback description", model: "google/gemma-4-31b-it" }],
     });
+  });
+
+  it("does not start an image fallback after interruption", async () => {
+    primeImageFallback();
+    const scope = new AsyncWorkScope();
+    mocks.describePreparedImageWithModel.mockImplementationOnce(async () => {
+      scope.beginClose(new DOMException("interrupted", "AbortError"));
+      throw new Error("upstream 429 rate limit");
+    });
+    await scope.track(() =>
+      runCapability(
+        "image",
+        "describe",
+        ...cliOptions({
+          file: "photo.jpg",
+          model: "openrouter/google/gemma-4-31b-it:free",
+          json: true,
+        }),
+      ),
+    );
+    await scope.drain();
+    expect(mocks.describePreparedImageWithModel).toHaveBeenCalledTimes(1);
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    expect(mocks.runtime.error).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1494,54 +1565,7 @@ describe("capability cli", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([
-    ["audio", "transcribe", "memo.wav"],
-    ["video", "describe", "clip.mp4"],
-  ] as const)("reads the selected %s through a symlink parent", async (kind, action, name) => {
-    const root = await fs.realpath(tempDirs.make("infer-media-parent-"));
-    const physical = path.join(root, "physical");
-    const selected = path.join(physical, name);
-    await fs.mkdir(path.join(physical, "nested"), { recursive: true });
-    await fs.symlink(path.join(physical, "nested"), path.join(root, "link"), "dir");
-    await fs.writeFile(path.join(physical, "payload.bin"), "selected input bytes");
-    await fs.symlink("payload.bin", selected);
-    await fs.writeFile(path.join(root, name), "lexical decoy bytes");
-    const runtime = kind === "audio" ? mocks.transcribeAudioFile : mocks.describeVideoFile;
-    runtime.mockImplementationOnce(async ({ filePath }) => ({
-      text: await fs.readFile(filePath, "utf8"),
-    }));
-    await runCap("infer", kind, action, "--file", `${root}/link/../${name}`, "--json");
-    expect(firstJsonOutput()).toMatchObject({
-      outputs: [{ path: selected, text: "selected input bytes" }],
-    });
-  });
-  it("reports actual audio attribution and forwards request hints", async () => {
-    mocks.transcribeAudioFile.mockResolvedValueOnce({
-      text: "meeting notes",
-      provider: "fixture-asr",
-      model: "fixture-actual-model",
-    });
-    await runCap(
-      "infer",
-      "audio",
-      "transcribe",
-      ...cliOptions({
-        file: "memo.m4a",
-        model: "openai/whisper-1",
-        language: "en",
-        prompt: "Focus on names",
-      }),
-    );
-    expect(mocks.transcribeAudioFile).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ language: "en", prompt: "Focus on names" }),
-    );
-    const output = mocks.runtime.log.mock.calls.at(-1)?.[0];
-    expect(output).toContain("provider: fixture-asr");
-    expect(output).toContain("model: fixture-actual-model");
-    expect(output).toContain(path.resolve("memo.m4a"));
-    expect(output).toContain("meeting notes");
-  });
+  registerMediaPathCapabilityCliTests({ mocks, tempDirs, firstJsonOutput });
 
   it.each([
     {
@@ -1649,11 +1673,9 @@ describe("capability cli", () => {
   });
 
   it("rejects conflicting TTS provider and model selections", async () => {
-    await expect(
-      convertTts("--provider", "xiaomi", "--model", "openai/gpt-4o-mini-tts"),
-    ).rejects.toThrow("exit 1");
-
-    expectRuntimeErrorContains("TTS --provider must match the provider in --model.");
+    const run = convertTts("--provider", "xiaomi", "--model", "openai/gpt-4o-mini-tts");
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toThrow("TTS --provider must match the provider in --model.");
   });
 
   it("fails clearly when gateway TTS output is requested against a remote gateway", async () => {
@@ -1724,7 +1746,7 @@ describe("capability cli", () => {
       expect(firstGatewayCall()?.params?.voiceId).toBe("alloy");
       if (mode === "normal") {
         expect(firstJsonOutput()).toMatchObject({
-          outputs: [{ path: fixture.outputPath, format: "wav" }],
+          outputs: [{ path: fixture.outputPath, mimeType: "audio/wav", size: 64, format: "wav" }],
         });
         expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
       } else {
@@ -1750,63 +1772,9 @@ describe("capability cli", () => {
     expectError: expectRuntimeErrorContains,
   });
 
-  it.each(["populated", "lock-failed"])(
-    "logs out provider profiles when the store is %s",
-    async (state) => {
-      const store = {
-        version: 1,
-        profiles: {
-          "openai:default": { id: "openai:default" },
-          "openai:secondary": { id: "openai:secondary" },
-          "anthropic:default": { id: "anthropic:default" },
-        },
-        order: { openai: ["openai:default", "openai:secondary"] },
-        lastGood: { openai: "openai:secondary" },
-        usageStats: {
-          "openai:default": { errorCount: 2 },
-          "openai:secondary": { errorCount: 1 },
-          "anthropic:default": { errorCount: 3 },
-        },
-      };
-      const profiles =
-        state === "populated" ? ["openai:default", "openai:secondary"] : ["openai:default"];
-      mocks.listProfilesForProvider.mockReturnValue(profiles);
-      if (state === "populated") {
-        mocks.loadAuthProfileStoreForRuntime.mockReturnValue(store as never);
-        mocks.updateAuthProfileStoreWithLock.mockImplementationOnce(async ({ updater }) => {
-          updater(store);
-          return store;
-        });
-      } else if (state === "lock-failed") {
-        mocks.updateAuthProfileStoreWithLock.mockResolvedValueOnce(null as never);
-      }
-      const run = runCapability("model", "auth", "logout", "--provider", "openai", "--json");
-      if (state === "lock-failed") {
-        await expect(run).rejects.toThrow("exit 1");
-        expectRuntimeErrorContains("Failed to remove saved auth profiles for provider openai.");
-        return;
-      }
-      await run;
-      expect(mocks.runtime.writeJson).toHaveBeenCalledWith({
-        provider: "openai",
-        removedProfiles: profiles,
-      });
-      if (state === "populated") {
-        expect(store.profiles).toEqual({ "anthropic:default": { id: "anthropic:default" } });
-        expect(store.order).toEqual({});
-        expect(store.lastGood).toEqual({});
-        expect(store.usageStats).toEqual({ "anthropic:default": { errorCount: 3 } });
-        expect(mocks.updateAuthProfileStoreWithLock).toHaveBeenCalledWith(
-          expect.objectContaining({ agentDir: "/tmp/agent-main" }),
-        );
-      }
-    },
-  );
-
   it.each([
     ["parent", "login", "beta", undefined],
     ["leaf", "status", "beta", undefined],
-    ["parent", "status", "", "--agent must not be blank"],
     ["leaf", "status", "retired", 'Unknown agent id "retired"'],
   ] as const)("routes %s model auth %s for agent %j", async (position, action, agent, error) => {
     mocks.loadConfig.mockReturnValue({
@@ -1828,86 +1796,6 @@ describe("capability cli", () => {
       ),
       action === "login" ? mocks.runtime : expect.any(Object),
     );
-  });
-
-  it.each(["image", "tts"])("marks env-backed %s providers as configured", async (domain) => {
-    const image = domain === "image";
-    const envVar = image ? "FAL_KEY" : "XAI_API_KEY";
-    vi.stubEnv(envVar, image ? "fal-test-key" : "xai-test-key");
-    mocks.getProviderEnvVarsCore.mockReturnValueOnce([envVar]);
-    if (image) {
-      mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
-        { id: "fal", label: "fal", defaultModel: "fal-ai/flux", models: [] },
-      ] as never);
-    } else {
-      mocks.listSpeechProviders.mockReturnValueOnce([
-        { id: "xai", label: "xAI", models: [], voices: [] },
-      ] as never);
-    }
-    await runCap("capability", domain, "providers", ...(image ? [] : ["--local"]), "--json");
-    expect(firstJsonOutput()).toMatchObject(
-      image
-        ? [{ id: "fal", available: true, configured: true, selected: false }]
-        : { providers: [{ id: "xai", configured: true, selected: false }] },
-    );
-  });
-
-  it("marks env-backed video generation and description providers as configured", async () => {
-    vi.stubEnv("RUNWAYML_API_SECRET", "runway-test-key");
-    vi.stubEnv("GEMINI_API_KEY", "gemini-test-key");
-    mocks.getProviderEnvVarsCore.mockImplementation((providerId: string) =>
-      providerId === "runway" ? ["RUNWAYML_API_SECRET"] : ["GEMINI_API_KEY"],
-    );
-    mocks.listRuntimeVideoGenerationProviders.mockReturnValueOnce([
-      { id: "runway", label: "Runway", defaultModel: "gen4", models: [] },
-    ] as never);
-    primeMediaRegistry("google", "video", "gemini-3-flash-preview");
-
-    await runCap("capability", "video", "providers", "--json");
-
-    expect(firstJsonOutput()).toMatchObject({
-      generation: [{ id: "runway", configured: true }],
-      description: [{ id: "google", configured: true }],
-    });
-  });
-
-  it("distinguishes the local STT fallback winner from global provider selection", async () => {
-    vi.stubEnv("DEEPGRAM_API_KEY", "deepgram-test-key");
-    primeMediaRegistry("deepgram", "audio", "nova-3");
-    const candidate = {
-      id: "whisper-cli" as const,
-      command: "whisper-cli",
-      resolvedCommand: "/opt/homebrew/bin/whisper-cli",
-      available: true,
-      ready: true,
-      capableBackend: "metal" as const,
-      evidence: "Apple Silicon Homebrew whisper-cpp runtime with Metal support",
-      selected: true,
-      entry: {
-        type: "cli" as const,
-        command: "whisper-cli",
-        args: ["{{MediaPath}}"],
-      },
-    };
-    mocks.inspectLocalAudioSelection.mockResolvedValueOnce({
-      candidates: [candidate],
-      entries: [candidate.entry],
-      selected: candidate,
-    });
-
-    await runCapability("audio", "providers", "--json");
-
-    expect(firstJsonOutput()).toMatchObject([
-      { id: "deepgram", available: true, configured: true, selected: false },
-      {
-        id: "local/whisper-cli",
-        available: true,
-        configured: true,
-        selected: false,
-        localFallbackSelected: true,
-        observedBackend: "unknown",
-      },
-    ]);
   });
 
   it.each([true, false])(
@@ -2029,23 +1917,19 @@ describe("capability cli", () => {
     },
   );
 
-  it.each([undefined, "firecrawl"])(
-    "rejects disabled web fetch with provider %s",
-    async (provider) => {
-      mocks.loadConfig.mockReturnValue({ tools: { web: { fetch: { enabled: false } } } });
-
-      const args = [
-        "--url",
-        "https://example.com",
-        ...(provider ? ["--provider", provider] : []),
-        "--json",
-      ];
-      await expect(runCapability("web", "fetch", ...args)).rejects.toThrow("exit 1");
-
-      expect(runtimeErrorMessages().join("\n")).toContain("tools.web.fetch.enabled");
-      expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    { enabled: false, provider: undefined },
+    { enabled: false, provider: "firecrawl" },
+    { enabled: true, provider: "nosuch" },
+  ])("rejects fetch preflight ($enabled, $provider)", async ({ enabled, provider }) => {
+    mocks.loadConfig.mockReturnValue({ tools: { web: { fetch: { enabled } } } });
+    const args = cliOptions({ url: "https://example.com", provider, json: true });
+    const run = runCapability("web", "fetch", ...args);
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toThrow(enabled ? "not available" : "tools.web.fetch.enabled");
+    expect(mocks.runtime.error).not.toHaveBeenCalled();
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+  });
 
   it.each([
     {
@@ -2115,42 +1999,193 @@ describe("capability cli", () => {
     },
   );
 
-  it("includes selected custom generic embedding provider aliases", async () => {
-    mocks.loadConfig.mockReturnValue({
-      models: {
-        providers: {
-          "tenant-embeddings": {
-            api: "openai-responses",
-            baseUrl: "http://127.0.0.1:1234/v1",
-            models: [],
+  it("includes capabilitiesByModel in infer image providers output", async () => {
+    const h3Capabilities = {
+      generate: { maxCount: 10, supportsSize: true, supportsResolution: true },
+      edit: { enabled: true, maxCount: 10, maxInputImages: 16, supportsSize: true },
+    };
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      {
+        id: "minimax",
+        label: "MiniMax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilities: {
+          generate: { maxCount: 9, supportsSize: false },
+          edit: { enabled: true, maxCount: 9, maxInputImages: 1, supportsSize: false },
+        },
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+      } as never,
+    ]);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({
+        id: "minimax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+      }),
+    ]);
+  });
+
+  it("lists image providers in the runtime's order with the runtime's readiness", async () => {
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      { id: "alpha", defaultModel: "a-1", capabilities: {}, isConfiguredAsync: async () => false },
+      { id: "zeta", defaultModel: "z-1", capabilities: {}, isConfiguredAsync: async () => true },
+    ] as never);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    // The generation runtime would try only zeta, so zeta is first, selected and available.
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: true }),
+      expect.objectContaining({ id: "alpha", available: false, selected: false }),
+    ]);
+  });
+
+  it("lists audio providers in the order automatic transcription tries them", async () => {
+    // alpha has the best priority but no credentials; beta owns its transport but reports
+    // itself unconfigured; zeta owns its transport and is ready.
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["alpha", { id: "alpha", capabilities: ["audio"], autoPriority: { audio: 10 } }],
+        [
+          "beta",
+          {
+            id: "beta",
+            capabilities: ["audio"],
+            autoPriority: { audio: 15 },
+            transcribeAudioWithContext: async () => ({ text: "" }),
+            isAudioConfigured: async () => false,
           },
+        ],
+        [
+          "zeta",
+          {
+            id: "zeta",
+            capabilities: ["audio"],
+            autoPriority: { audio: 20 },
+            transcribeAudioWithContext: async () => ({ text: "" }),
+          },
+        ],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: true }),
+      expect.objectContaining({ id: "alpha", available: false, selected: false }),
+      expect.objectContaining({ id: "beta", available: false, selected: false }),
+    ]);
+  });
+
+  it("lists the configured audio model's provider first, as transcription does", async () => {
+    mocks.loadConfig.mockReturnValue({
+      tools: { media: { models: [{ provider: "mistral", model: "voxtral-mini" }] } },
+    });
+    const ready = {
+      capabilities: ["audio"],
+      transcribeAudioWithContext: async () => ({ text: "" }),
+    };
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["openai", { id: "openai", autoPriority: { audio: 10 }, ...ready }],
+        ["mistral", { id: "mistral", autoPriority: { audio: 50 }, ...ready }],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    // A configured entry means transcription never reaches automatic discovery.
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "mistral", available: true, selected: true }),
+      expect.objectContaining({ id: "openai", available: false, selected: false }),
+    ]);
+  });
+
+  it("selects no provider row when a configured CLI entry runs first", async () => {
+    mocks.loadConfig.mockReturnValue({
+      tools: {
+        media: {
+          models: [
+            { type: "cli", command: "node", args: ["{{MediaPath}}"], capabilities: ["audio"] },
+            { provider: "zeta", model: "z-1" },
+          ],
         },
       },
     });
-    mocks.resolveMemorySearchConfig.mockReturnValue({
-      provider: "tenant-embeddings",
-      model: "text-embedding-bge-m3",
-    } as never);
-    mocks.listMemoryEmbeddingProviders.mockReturnValue([
-      { id: "openai", defaultModel: "text-embedding-3-small", transport: "remote" },
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        [
+          "zeta",
+          {
+            id: "zeta",
+            capabilities: ["audio"],
+            transcribeAudioWithContext: async () => ({ text: "" }),
+          },
+        ],
+      ]) as never,
+    );
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "zeta", available: true, selected: false }),
     ]);
-    mocks.listEmbeddingProviders.mockReturnValue([
-      { id: "openai-compatible", transport: "remote" },
+  });
+
+  it("skips an unusable configured video CLI entry when selecting the description provider", async () => {
+    mocks.loadConfig.mockReturnValue({
+      models: {
+        providers: { vid: { baseUrl: "https://vid.example.test", apiKey: "test-key", models: [] } }, // pragma: allowlist secret
+      },
+      tools: {
+        media: {
+          models: [
+            { type: "cli", command: " ", capabilities: ["video"] },
+            { provider: "vid", model: "v-1" },
+          ],
+        },
+      },
+    });
+    mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
+      new Map([
+        ["vid", { id: "vid", capabilities: ["video"], describeVideo: async () => ({ text: "" }) }],
+      ]) as never,
+    );
+
+    await runCapability("video", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual(
+      expect.objectContaining({
+        description: [expect.objectContaining({ id: "vid", available: true, selected: true })],
+      }),
+    );
+  });
+
+  it("marks a media model configured through a provider alias as the selected provider", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: { defaults: { mediaModels: { image: { primary: "alias-a/fixture-model" } } } },
+    });
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      {
+        id: "alpha",
+        aliases: ["alias-a"],
+        defaultModel: "a-1",
+        capabilities: {},
+        isConfiguredAsync: async () => false,
+      },
+      { id: "zeta", defaultModel: "z-1", capabilities: {}, isConfiguredAsync: async () => true },
     ] as never);
 
-    await runCapability("embedding", "providers", "--json");
+    await runCap("infer", "image", "providers", "--json");
 
-    expect(firstJsonOutput()).toMatchObject([
-      { id: "openai", configured: false, selected: false },
-      { id: "openai-compatible", configured: false, selected: false },
-      {
-        id: "tenant-embeddings",
-        configured: true,
-        selected: true,
-        defaultModel: "text-embedding-bge-m3",
-        transport: "remote",
-      },
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "alpha", available: true, selected: true }),
+      expect.objectContaining({ id: "zeta", available: true, selected: false }),
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -56,7 +56,7 @@ export declare class Endpoint {
 export declare class HomeRelayWatcher {
   /**
    * Resolves with the status: at once on the first call, then after each change.
-   * Resolves null once the endpoint is gone.
+   * Resolves null once the endpoint is closed.
    */
   next(): Promise<Array<HomeRelayStatus> | null>
 }
@@ -89,21 +89,22 @@ export declare class SendStream {
   reset(code: number): Promise<void>
 }
 
-/** Binds an endpoint with the Minimal preset (no pkarr, no n0 DNS, no n0 relays) and our relay only. */
 export declare function bind(opts: BindOptions): Promise<Endpoint>
 
 /** Options for `bind`. */
 export interface BindOptions {
   /** 32 secret key bytes. */
   secretKey: Uint8Array
-  /** The only relay in the relay map; omitted means relays disabled. */
   relayUrl?: string
+  relayUrls?: Array<string>
   /** ALPNs this endpoint accepts (needed only to accept connections). */
   alpns?: Array<Uint8Array>
   /** Local UDP socket address (`host:port`); default is iroh's default. */
   bindAddr?: string
   /** When false, no IP transports are bound: relay-only (like the browser). Default true. */
   ipTransports?: boolean
+  /** QUIC connection keep-alive interval in milliseconds (nonzero). */
+  keepAliveMs?: number
 }
 
 /** How a connection ended, as returned by `Connection.closed()`. */

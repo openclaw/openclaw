@@ -1,3 +1,4 @@
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
 import type { ApplicationUpdateOverlaySnapshot } from "../../app/overlays-types.ts";
 
@@ -13,14 +14,14 @@ export type UpdatesViewProps = {
   update: ApplicationUpdateOverlaySnapshot;
   statusRead: Promise<boolean> | null;
   commandScope?: object;
+  /** Present when this operator may read update history. */
+  historyClient?: GatewayBrowserClient | null;
   captureCommandPresentation: () => UpdatesCommandPresentation;
   nativeDeviceSettings?: NativeDeviceSettingsCapability | null;
   configObject: Record<string, unknown>;
   gatewayVersion: string | null;
   gatewayBuildId?: string | null;
   controlUiCommit: string | null;
-  controlUiCommitAt: string | null;
-  controlUiBuiltAt: string | null;
   connected: boolean;
   configBusy: boolean;
   canAdmin: boolean;
@@ -34,6 +35,7 @@ export type UpdatesViewProps = {
   onChannelChange: (channel: UpdatesChannel) => void;
   onUpdateChecksChange: (enabled: boolean) => void;
   onAutomaticUpdatesChange: (enabled: boolean) => void;
+  onAutomaticScheduleChange: (expression: string | undefined) => void;
   onUpdateNow: () => Promise<void>;
   onHoldUpdate: () => Promise<boolean>;
   onCheckStatus: () => Promise<boolean>;

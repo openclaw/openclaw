@@ -37,7 +37,10 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.AppScaffold
+import androidx.wear.compose.material3.Text
 import androidx.wear.input.RemoteInputIntentHelper
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -120,6 +123,7 @@ class MainActivity : ComponentActivity() {
       screenshotScene = parseWearScreenshotModeIntent(intent)
     }
     launchState = WearLaunchState.initial(intent)
+    openNotificationSession(intent)
     setContent {
       val scene = screenshotScene
       if (scene == null) {
@@ -148,6 +152,19 @@ class MainActivity : ComponentActivity() {
       return
     }
     launchState = launchState.next(intent)
+    openNotificationSession(intent)
+  }
+
+  private fun openNotificationSession(intent: Intent?) {
+    val sessionKey = intent?.getStringExtra(EXTRA_SESSION_KEY)?.takeIf { it.isNotBlank() }
+    val phoneNodeId = intent?.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() }
+    val gatewayRoute = intent?.getStringExtra(EXTRA_GATEWAY_ROUTE)?.takeIf { it.isNotBlank() }
+    intent?.removeExtra(EXTRA_SESSION_KEY)
+    intent?.removeExtra(EXTRA_PHONE_NODE_ID)
+    intent?.removeExtra(EXTRA_GATEWAY_ROUTE)
+    if (sessionKey != null && phoneNodeId != null && gatewayRoute != null) {
+      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute)
+    }
   }
 
   override fun onStart() {
@@ -165,6 +182,12 @@ class MainActivity : ComponentActivity() {
   }
 }
 
+private data class AwaitedReply(
+  val sessionKey: String,
+  val runId: String,
+  val previousAssistantKey: String?,
+)
+
 @Composable
 internal fun OpenClawWearApp(
   viewModel: WearViewModel,
@@ -175,7 +198,7 @@ internal fun OpenClawWearApp(
   onNavigationRequestHandled: (Int) -> Unit = {},
   onMessageSubmitted: () -> Unit = {},
 ) {
-  val state by viewModel.state.collectAsState()
+  val state = viewModel.state.collectAsState().value
   val snapshot = state.toConversationSnapshot()
   val speaking by speaker.isSpeaking.collectAsState()
   val speechFailed by speaker.failed.collectAsState()
@@ -183,7 +206,7 @@ internal fun OpenClawWearApp(
   val lifecycleOwner = LocalLifecycleOwner.current
   val activity = LocalActivity.current
   val initialSettings = remember(settingsStore) { settingsStore.read() }
-  var interaction by remember { mutableStateOf(WearInteractionState.READY) }
+  var interaction by remember(state.draftTarget) { mutableStateOf(WearInteractionState.READY) }
   var themeMode by remember { mutableStateOf(initialSettings.themeMode) }
   var autoSpeak by remember { mutableStateOf(initialSettings.autoSpeak) }
 
@@ -197,9 +220,7 @@ internal fun OpenClawWearApp(
   }
   var microphoneDenied by remember { mutableStateOf(false) }
   var microphoneSettingsRequired by remember { mutableStateOf(false) }
-  var expectedAssistantKey by remember { mutableStateOf<String?>(null) }
-  var awaitingReplySessionId by remember { mutableStateOf<String?>(null) }
-  var awaitingReplyRunId by remember { mutableStateOf<String?>(null) }
+  var awaitingReply by remember(state.draftTarget) { mutableStateOf<AwaitedReply?>(null) }
   var previousRealtimeSnapshot by remember { mutableStateOf(snapshot) }
   var realtimeThinkingTurnId by remember { mutableStateOf<String?>(null) }
   val speakPrompt = stringResource(R.string.speak_to_agent)
@@ -210,49 +231,77 @@ internal fun OpenClawWearApp(
   val modelSearchTitle = stringResource(R.string.search_models_title)
   val searchLabel = stringResource(R.string.search)
 
-  fun submitMessage(rawMessage: String) {
-    val message = rawMessage.trim()
-    // System input can return after the composition that registered its callback.
-    val currentState = viewModel.state.value
-    val currentSnapshot = currentState.toConversationSnapshot()
-    val sessionId = currentSnapshot?.activeSessionId
-    if (message.isEmpty()) {
-      interaction = WearInteractionState.READY
-      return
+  val drafts by viewModel.drafts.collectAsState()
+  val target = state.draftTarget
+  val draft = drafts[target]
+  val pending = state.pendingReply
+  val retryAttempt = draft?.attempt?.takeIf { pending == null || (pending.retryable && pending.runId == it.idempotencyKey) }
+
+  LaunchedEffect(state.draftNotice) {
+    if (state.draftNotice == WearDraftNotice.Sent) onMessageSubmitted()
+  }
+
+  fun beginInput(): Boolean {
+    if (draft != null) {
+      onMessageSubmitted() // The original chat already has an editable composer.
+      return false
     }
-    if (
-      !currentState.canSubmitReply || !currentState.connected || sessionId == null ||
-      !viewModel.sendReply(message) { awaitingReplyRunId = it }
-    ) {
-      interaction = WearInteractionState.READY
-      view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-      return
-    }
-    expectedAssistantKey = currentSnapshot.latestAssistantMessage()?.stableKey()
-    awaitingReplySessionId = sessionId
-    interaction = WearInteractionState.SENDING
-    speaker.stop()
-    onMessageSubmitted()
+    return viewModel.beginInput(state)
+  }
+
+  fun cancelInput() {
+    viewModel.finishInput()
+    interaction = WearInteractionState.READY
+  }
+
+  fun submitMessage(
+    origin: WearDraftTarget?,
+    message: String,
+    recoveryDraft: WearComposerDraft? = null,
+  ) {
+    interaction = WearInteractionState.READY
+    val previous = awaitingReply
+    val admitted =
+      viewModel.sendReply(
+        origin,
+        message,
+        recoveryDraft,
+        onOriginalRestored = { runId -> awaitingReply = previous?.takeIf { it.runId == runId } },
+      ) { runId ->
+        awaitingReply =
+          origin?.let {
+            AwaitedReply(
+              it.sessionKey,
+              runId,
+              viewModel.state.value
+                .toConversationSnapshot()
+                .latestAssistantMessage()
+                ?.stableKey(),
+            )
+          }
+        interaction = WearInteractionState.SENDING
+        speaker.stop()
+        onMessageSubmitted()
+      }
+    if (!admitted) view.performHapticFeedback(HapticFeedbackConstants.REJECT)
   }
 
   val speechLauncher =
     rememberTextInputLauncher(
-      onText = ::submitMessage,
-      onCanceled = { interaction = WearInteractionState.READY },
+      onText = { submitMessage(viewModel.finishInput(it), it) },
+      onCanceled = ::cancelInput,
       readText = { it.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() },
     )
   val textLauncher =
     rememberTextInputLauncher(
-      onText = ::submitMessage,
-      onCanceled = { interaction = WearInteractionState.READY },
+      onText = { submitMessage(viewModel.finishInput(it), it) },
+      onCanceled = ::cancelInput,
     )
   val sessionSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchSessions)
   val modelSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchModels)
 
   fun leaveConversationContext() {
-    awaitingReplySessionId = null
-    awaitingReplyRunId = null
-    expectedAssistantKey = null
+    awaitingReply = null
     interaction = WearInteractionState.READY
     speaker.stop()
   }
@@ -331,19 +380,18 @@ internal fun OpenClawWearApp(
     }
   }
 
-  LaunchedEffect(state.phoneNodeId, state.activeAgentId, state.selectedSession?.key, state.connected) {
+  LaunchedEffect(state.phoneNodeId, state.activeAgentId, state.selectedSession?.key, state.selectedSession?.gatewayRoute, state.connected) {
     speaker.stop()
   }
 
   WearReplyCompletionEffect(
     state = state,
     snapshot = snapshot,
-    awaitingReplySessionId = awaitingReplySessionId,
-    awaitingReplyRunId = awaitingReplyRunId,
-    expectedAssistantKey = expectedAssistantKey,
+    awaitingReplySessionId = awaitingReply?.sessionKey,
+    awaitingReplyRunId = awaitingReply?.runId,
+    expectedAssistantKey = awaitingReply?.previousAssistantKey,
   ) { reply ->
-    awaitingReplySessionId = null
-    expectedAssistantKey = null
+    awaitingReply = null
     interaction = WearInteractionState.READY
     if (reply != null) {
       view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
@@ -386,6 +434,30 @@ internal fun OpenClawWearApp(
       else -> interaction
     }
 
+  val actionBusy = state.loading || state.sending || state.contextChangeBusy || state.hasActiveStream
+  val inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply
+  val editor = state.copyEditor?.takeIf { it.target == target }
+  val original = editor?.original ?: retryAttempt
+  val draftText = draft?.text.orEmpty()
+  val recoveryActions: (@Composable () -> Unit)? =
+    if (original != null && target != null) {
+      {
+        WearMessageRecoveryActions(
+          original = original.message,
+          draft = draftText,
+          editing = editor != null,
+          originalUnconfirmed = original === retryAttempt,
+          enabled = inputEnabled && !actionBusy,
+          onStartEdit = { draft?.let { viewModel.beginDraftCopy(target, it) } },
+          onEdit = { viewModel.editDraft(target, it) },
+          onSend = { submitMessage(target, it, draft) },
+        )
+      }
+    } else {
+      null
+    }
+  val recoveryNotice = (state.draftNotice as? WearDraftNotice.Unconfirmed)?.attempt
+  val dialogActions = recoveryActions.takeIf { editor != null || recoveryNotice === retryAttempt }
   OpenClawWearTheme(themeMode = themeMode) {
     AppScaffold {
       OpenClawWearScreens(
@@ -411,12 +483,12 @@ internal fun OpenClawWearApp(
           }
         },
         realtimeThinkingOverride = realtimeThinkingTurnId != null,
-        actionBusy =
-          state.loading ||
-            state.sending ||
-            state.contextChangeBusy ||
-            state.hasActiveStream,
-        inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply,
+        actionBusy = actionBusy,
+        inputEnabled = inputEnabled,
+        recoveryActions = recoveryActions.takeIf { dialogActions == null },
+        draftText = draft?.text.takeUnless { state.sending },
+        onDraftChange = { text -> target?.let { viewModel.editDraft(it, text) } },
+        onSendDraft = { if (draft != null) submitMessage(target, draft.text) },
         canAbort = state.hasActiveStream || state.pendingReply != null,
         themeMode = themeMode,
         autoSpeak = autoSpeak,
@@ -425,7 +497,7 @@ internal fun OpenClawWearApp(
         navigationRequest = navigationRequest,
         onNavigationRequestHandled = onNavigationRequestHandled,
         onTalk = {
-          if (!state.connected || snapshot?.activeSessionId == null) return@OpenClawWearScreens
+          if (!beginInput()) return@OpenClawWearScreens
           interaction = WearInteractionState.LISTENING
           val intent =
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -435,14 +507,20 @@ internal fun OpenClawWearApp(
           try {
             speechLauncher.launch(intent)
           } catch (_: ActivityNotFoundException) {
+            viewModel.finishInput()
             interaction = WearInteractionState.ERROR
             view.performHapticFeedback(HapticFeedbackConstants.REJECT)
           }
         },
         onType = {
-          if (!state.connected || snapshot?.activeSessionId == null) return@OpenClawWearScreens
+          if (!beginInput()) return@OpenClawWearScreens
           interaction = WearInteractionState.TYPING
-          textLauncher.launch(wearTextInputIntent(messageLabel, messageTitle, sendLabel))
+          try {
+            textLauncher.launch(wearTextInputIntent(messageLabel, messageTitle, sendLabel))
+          } catch (_: ActivityNotFoundException) {
+            cancelInput()
+            interaction = WearInteractionState.ERROR
+          }
         },
         onRealtimeTalk = ::toggleRealtimeTalk,
         onAbort = {
@@ -516,6 +594,24 @@ internal fun OpenClawWearApp(
         },
         onStopSpeaking = speaker::stop,
       )
+      if (dialogActions != null) {
+        WearMessageRecoveryDialog(
+          edited = editor != null && (retryAttempt == null || draftText.trim() != editor.original.message),
+          onDismiss = if (editor == null) viewModel::dismissDraftNotice else viewModel::closeDraftCopy,
+          content = dialogActions,
+        )
+      } else {
+        state.draftNotice?.let { notice ->
+          AlertDialog(
+            visible = true,
+            onDismissRequest = viewModel::dismissDraftNotice,
+            title = { Text(stringResource(notice.title)) },
+            text = { Text(stringResource(notice.detail)) },
+            confirmButton = { AlertDialogDefaults.ConfirmButton(onClick = viewModel::dismissDraftNotice) },
+            dismissButton = {},
+          )
+        }
+      }
     }
   }
 }

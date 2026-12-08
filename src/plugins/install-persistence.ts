@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { readDeferredPluginMigrationsAsync } from "../infra/deferred-plugin-migrations.js";
+import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
@@ -129,8 +130,13 @@ function shouldPreserveReplacedInstallPath(params: {
   removalTarget: string;
   nextInstallPath: string;
 }) {
-  const removalTarget = resolveUserPath(params.removalTarget);
-  const nextInstallPath = resolveUserPath(params.nextInstallPath);
+  // Two spellings of one directory (state-dir alias vs real path) must count as overlapping,
+  // or replacing a plugin deletes the directory that was just installed.
+  const removalTarget = realpathViaExistingPrefixSync(resolveUserPath(params.removalTarget));
+  const nextInstallPath = realpathViaExistingPrefixSync(resolveUserPath(params.nextInstallPath));
+  if (!removalTarget || !nextInstallPath) {
+    return true;
+  }
   return (
     isPathInside(removalTarget, nextInstallPath) || isPathInside(nextInstallPath, removalTarget)
   );
@@ -199,6 +205,7 @@ type PluginInstallPersistenceParams = {
   pluginId: string;
   install: Omit<PluginInstallUpdate, "pluginId">;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   invalidateRuntimeCache?: boolean;
   successMessage?: string;
   warningMessage?: string;
@@ -383,10 +390,11 @@ async function persistPluginInstallOwned(
 
       let next = reconciledConfig;
       const enabledPluginIds: string[] = [];
-      const policyEntries = normalizePluginsConfig(reconciledConfig.plugins).entries;
+      const policy = normalizePluginsConfig(reconciledConfig.plugins);
       for (const pluginId of ownedPluginIds) {
         const configEnablement = enablementByPluginId.get(pluginId) ?? { mode: "ready" as const };
-        const explicitlyDisabled = policyEntries[normalizePluginId(pluginId)]?.enabled === false;
+        const policyId = normalizePluginId(pluginId);
+        const { enabled: policyEnabled, ...settings } = policy.entries[policyId] ?? {};
         if (configEnablement.mode === "missing") {
           next = prepareConfigForDisabledInstall(next, pluginId);
         }
@@ -398,7 +406,14 @@ async function persistPluginInstallOwned(
           next = ensurePluginAllowlisted(next, pluginId);
         }
         next = removeInstalledPluginFromDenylist(next, pluginId);
-        if (configEnablement.mode !== "ready" || explicitlyDisabled) {
+        // Uninstall leaves only enabled:false and drops the package record. A direct
+        // install supersedes that marker, not settings for an existing or denied plugin.
+        const replaceMarker =
+          params.replaceUninstallMarker &&
+          !previousInstall &&
+          !policy.deny.includes(policyId) &&
+          Object.values(settings).every((value) => value === undefined);
+        if (configEnablement.mode !== "ready" || (policyEnabled === false && !replaceMarker)) {
           continue;
         }
         const enabled = enablePluginInConfig(next, pluginId, { updateChannelConfig: false });
@@ -539,6 +554,7 @@ async function persistPluginInstallOwned(
           write: receipt.configWrite,
           pluginIds: ownedPluginIds,
           reason: "install",
+          ...(!previousInstall ? { newInstall: true as const } : {}),
           assertInvokerOwned: params.beforePersistentApply,
         });
       }

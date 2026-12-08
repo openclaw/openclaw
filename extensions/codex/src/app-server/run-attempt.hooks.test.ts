@@ -32,7 +32,10 @@ import {
   queueActiveRunMessageForTest,
   runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
+  tempDir,
 } from "./run-attempt-test-harness.js";
+import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
 
 type ReplyBackend = Parameters<
   Parameters<Parameters<typeof withAdmittedSessionTurnForTest>[1]>[0]["attachBackend"]
@@ -423,6 +426,60 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     });
   });
 
+  it.each([
+    ["subscription", "subscription", "openai-chatgpt-responses"],
+    ["API-key", "api-key", "openai-responses"],
+    ["unknown auth", undefined, "openai-responses"],
+  ] as const)("attributes model-call diagnostics for %s auth", async (_label, mode, api) => {
+    const { find } = captureDiagnostics();
+    const harness = createStartedThreadHarness();
+    const params = diagnosticParams();
+    params.model = { ...params.model, api: "openai-responses" };
+    params.agentDir = tempDir;
+    if (mode) {
+      const profileId = "openai:attribution";
+      params.authProfileStore = {
+        version: 1,
+        profiles: {
+          [profileId]: {
+            ...createCodexTestOAuthProfile("account-attribution"),
+            expires: Date.now() + 60 * 60_000,
+          },
+        },
+      };
+      const runtimePlan = createCodexRuntimePlanFixture();
+      params.runtimePlan = {
+        ...runtimePlan,
+        auth: {
+          ...runtimePlan.auth,
+          providerForAuth: "openai",
+          authProfileProviderForAuth: "openai",
+          selectedAuthMode: mode,
+          ...(mode === "subscription" ? { forwardedAuthProfileId: profileId } : {}),
+          modelRoute: {
+            provider: "openai",
+            modelId: "gpt-5.4-codex",
+            api: mode === "api-key" ? "openai-responses" : "openai-chatgpt-responses",
+            baseUrl:
+              mode === "api-key"
+                ? "https://api.openai.com/v1"
+                : "https://chatgpt.com/backend-api/codex",
+            authRequirement: mode,
+            requestTransportOverrides: "none",
+          },
+        },
+      };
+      params.resolvedApiKey = "prepared-platform-key";
+    }
+    const run = runCodexAppServerAttempt(params, { nativeHookRelay: { enabled: false } });
+    await run.waitForTurnAccepted();
+    await harness.notify(agentMessage("msg-attr", "done", { status: "completed" }));
+    await complete(harness);
+    await run;
+    await vi.waitFor(() => expect(find("model.call.started")).toBeDefined(), fastWait);
+    expect(find("model.call.started")?.api).toBe(api);
+  });
+
   it("freezes native terminal success locally before agent_end", async () => {
     const { agentEnd, releaseAgentEnd, harness, run, turnSettled, backend, onAgentEvent } =
       await heldAttempt();
@@ -470,12 +527,13 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       prompt: "real user request",
       suppressNextUserMessagePersistence: true,
       userTurnTranscriptRecorder: {
-        message: persistedUser,
-        getAdmissionReceipt: () => undefined,
+        ...createSteeringRecorder(
+          persistedUser,
+          async () => undefined,
+          () => true,
+        ),
         getPersistedMessage: () => persistedUser,
-      } as unknown as NonNullable<
-        ReturnType<typeof createTestParams>["userTurnTranscriptRecorder"]
-      >,
+      },
     });
     await run.waitForTurnAccepted();
     await harness.notify(agentMessage("msg-final", "Done.", { status: "completed" }));
@@ -507,12 +565,13 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       suppressNextUserMessagePersistence: true,
       pluginRuntimeRefreshPending: () => pendingRefresh,
       userTurnTranscriptRecorder: {
-        message: persistedUser,
-        getAdmissionReceipt: () => undefined,
+        ...createSteeringRecorder(
+          persistedUser,
+          async () => undefined,
+          () => true,
+        ),
         getPersistedMessage: () => persistedUser,
-      } as unknown as NonNullable<
-        ReturnType<typeof createTestParams>["userTurnTranscriptRecorder"]
-      >,
+      },
     });
     await run.waitForTurnAccepted();
     expect(

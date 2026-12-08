@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createApiKeyCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Context, Model, ProviderStreamOptions } from "../llm/types.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
@@ -40,9 +41,14 @@ function describeImage(provider: string, model: string, overrides: Partial<Image
   return describeImageWithModelCore({ ...imageRequestDefaults(), provider, model, ...overrides });
 }
 function mockGoogleCompletion(text: string) {
-  mockImageModel({ provider: "google", id: "gemini-2.5-flash", api: "google-generative-ai" });
+  mockImageModel({
+    provider: "google",
+    id: "gemini-2.5-flash",
+    api: "google-interactions",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  });
   completeMock.mockResolvedValue(
-    imageCompletion("google-generative-ai", "google", "gemini-2.5-flash", text),
+    imageCompletion("google-interactions", "google", "gemini-2.5-flash", text),
   );
 }
 
@@ -61,23 +67,35 @@ describe("describeImageWithModelCore", () => {
   });
 
   it("normalizes deprecated google flash ids and keeps profile model/auth selection", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const findMock = vi.fn((provider: string, modelId: string) => {
       expect([provider, modelId]).toEqual(["google", "gemini-3-flash-preview"]);
       return {
         provider: "google",
         id: "gemini-3-flash-preview",
+        api: "google-interactions",
         input: ["text", "image"],
         baseUrl: "https://generativelanguage.googleapis.com/v1beta",
       };
     });
     discoverModelsMock.mockReturnValue({ find: findMock });
     completeMock.mockResolvedValue(
-      imageCompletion("google-generative-ai", "google", "gemini-3-flash-preview", "flash ok"),
+      imageCompletion("google-interactions", "google", "gemini-3-flash-preview", "flash ok"),
     );
+    getApiKeyForModelMock.mockResolvedValueOnce({
+      apiKey: "test-token",
+      source: "profile:google:default",
+      mode: "api_key",
+      profileId: "google:default",
+    });
 
     const result = await describeImage("google", "gemini-3.1-flash-preview", {
       profile: "google:default",
       preferredProfile: "google:preferred",
+      authStore: {
+        version: 1,
+        profiles: { "google:default": createApiKeyCredential("google", "test-token") },
+      },
     });
 
     expect(result).toEqual({ text: "flash ok", model: "gemini-3-flash-preview" });
@@ -92,7 +110,7 @@ describe("describeImageWithModelCore", () => {
       1,
       expect.objectContaining({
         profileId: "google:default",
-        preferredProfile: "google:preferred",
+        lockedProfile: true,
       }),
     );
     expect(setRuntimeApiKeyMock).toHaveBeenCalledWith("google", "test-token");
@@ -116,6 +134,7 @@ describe("describeImageWithModelCore", () => {
     };
     resolveModelAsyncMock
       .mockResolvedValueOnce({ model: hintedModel, authStorage, modelRegistry })
+      .mockResolvedValueOnce({ model: hintedModel, authStorage, modelRegistry })
       .mockResolvedValueOnce({ model: authoritativeModel, authStorage, modelRegistry });
     getApiKeyForModelMock.mockResolvedValueOnce({
       [API_KEY_FIELD]: "test-token",
@@ -130,10 +149,8 @@ describe("describeImageWithModelCore", () => {
 
     await describeImage("github-copilot", "gpt-5.6-sol", { profile: "github-copilot:preferred" });
 
-    expect(resolveModelAsyncMock).toHaveBeenCalledTimes(2);
-    expect(resolveModelAsyncMock.mock.calls[1]?.[4]).toMatchObject({
-      authStorage,
-      modelRegistry,
+    expect(resolveModelAsyncMock).toHaveBeenCalledTimes(3);
+    expect(resolveModelAsyncMock.mock.calls[2]?.[4]).toMatchObject({
       authProfileId: "github-copilot:backup",
     });
     const [model, , options] = expectDefined(completeMock.mock.calls[0], "completion");
@@ -144,6 +161,45 @@ describe("describeImageWithModelCore", () => {
     }
     expect(options.signal).toBe(requestSignal);
     expect(model).toMatchObject({ contextWindow: 1_050_000, maxTokens: 128_000 });
+  });
+
+  it("rematerializes image metadata for the profile auth selects when none was requested", async () => {
+    const authStorage = preparedAuthStorage;
+    const modelRegistry = {};
+    // Two Copilot-like accounts: the unscoped catalog describes the first, auth selects the second.
+    const unscopedModel = {
+      provider: "github-copilot",
+      id: "gpt-5.6-sol",
+      api: "openai-responses",
+      input: ["text", "image"],
+      contextWindow: 200_000,
+      maxTokens: 64_000,
+    };
+    const secondAccountModel = { ...unscopedModel, contextWindow: 1_050_000, maxTokens: 2048 };
+    resolveModelAsyncMock
+      .mockResolvedValueOnce({ model: unscopedModel, authStorage, modelRegistry })
+      .mockResolvedValueOnce({ model: unscopedModel, authStorage, modelRegistry })
+      .mockResolvedValueOnce({ model: secondAccountModel, authStorage, modelRegistry });
+    getApiKeyForModelMock.mockResolvedValueOnce({
+      [API_KEY_FIELD]: "test-token",
+      source: "profile:github-copilot:second",
+      mode: "token",
+      profileId: "github-copilot:second",
+    });
+    shouldPreferProviderRuntimeResolvedModelMock.mockReturnValue(true);
+    completeMock.mockResolvedValue(
+      imageCompletion("openai-responses", "github-copilot", "gpt-5.6-sol", "ok"),
+    );
+
+    await describeImage("github-copilot", "gpt-5.6-sol", { maxTokens: 8192 });
+
+    expect(resolveModelAsyncMock.mock.calls[2]?.[4]).toMatchObject({
+      authProfileId: "github-copilot:second",
+      authProfileMode: "token",
+    });
+    const [model, , options] = expectDefined(completeMock.mock.calls[0], "completion");
+    expect(model).toMatchObject({ contextWindow: 1_050_000, maxTokens: 2048 });
+    expect(options.maxTokens).toBe(2048);
   });
 
   it("places image prompt in user content for github-copilot provider", async () => {
@@ -214,6 +270,14 @@ describe("describeImageWithModelCore", () => {
           };
       const text = supplied ? "parent runtime" : "workspace ok";
       mockGoogleCompletion(text);
+      if (supplied) {
+        getApiKeyForModelMock.mockResolvedValueOnce({
+          apiKey: "test-token",
+          source: "profile:google:default",
+          mode: "api_key",
+          profileId: "google:default",
+        });
+      }
       const preparedModelRuntime = supplied
         ? {
             agentDir,
@@ -231,6 +295,10 @@ describe("describeImageWithModelCore", () => {
               agentDir: "/tmp/request-agent",
               workspaceDir: "/tmp/request-workspace",
               preparedModelRuntime,
+              authStore: {
+                version: 1,
+                profiles: { "google:default": createApiKeyCredential("google", "test-token") },
+              },
             }
           : { agentId: "vision-agent" }),
       });

@@ -2,7 +2,7 @@ import { WORKBOARD_STATUSES } from "@openclaw/workboard-contract";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
-import { installMockGateway } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 import {
   cardFitsWithinWorkboardContent,
@@ -21,6 +21,46 @@ const suite = createControlUiE2eSuite({
 const baseTime = Date.parse("2026-06-01T18:00:00.000Z");
 
 suite.define(() => {
+  it("returns to the same place in a linked card until the reader closes it", async () => {
+    await suite.withPage({ viewport: { height: 874, width: 402 } }, async ({ page }) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+      const cards = createMobileScrollCards(baseTime);
+      const card = cards[0]!;
+      card.notes = "Synthetic detail paragraph.\n\n".repeat(80);
+      const boards = [makeBoard("default", { total: cards.length, active: cards.length })];
+      await installNativePluginMockGateway(page, {
+        ...workboardUi,
+        sessions: [],
+        methodResponses: {
+          "config.get": configSnapshot("workboard-reading"),
+          "workboard.boards.list": { boards },
+          "workboard.cards.list": { boards, cards, statuses: WORKBOARD_STATUSES },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}workboard/default?p.cardId=${card.id}`);
+      const body = page.locator(".workboard-detail__body");
+      const top = () => body.evaluate((el) => el.scrollTop);
+      await body.evaluate(async (el) => {
+        const scrolled = new Promise((resolve) => {
+          el.addEventListener("scroll", resolve, { once: true });
+        });
+        el.scrollTo(0, 500);
+        await scrolled;
+      });
+      expect(await top()).toBe(500);
+      await page.reload();
+      await expect.poll(top).toBe(500);
+      await page.getByRole("tab", { name: "Activity" }).click();
+      await page.reload();
+      await page.getByRole("tab", { name: "Activity", selected: true }).waitFor();
+      await page.locator(".workboard-detail__close").click();
+      await page.locator(".workboard-card").first().click();
+      await page.getByRole("tab", { name: "Overview", selected: true }).waitFor();
+      expect(await top()).toBe(0);
+    });
+  });
+
   it("updates scroll fades after growth, column expansion, and detail tab changes", async () => {
     await suite.withPage({ viewport: { height: 700, width: 390 } }, async ({ page }) => {
       const cards = createMobileScrollCards(baseTime);
@@ -31,7 +71,7 @@ suite.define(() => {
         statuses: WORKBOARD_STATUSES,
       });
       const initial = response(cards.slice(0, 1));
-      const gateway = await installMockGateway(page, {
+      const gateway = await installNativePluginMockGateway(page, {
         ...workboardUi,
         sessions: [],
         methodResponses: {
@@ -171,7 +211,7 @@ suite.define(() => {
         position: (index + 1) * 1000,
       }));
       const board = makeBoard("default", { total: cards.length, active: cards.length });
-      await installMockGateway(page, {
+      await installNativePluginMockGateway(page, {
         ...workboardUi,
         sessions: [],
         methodResponses: {
@@ -216,7 +256,7 @@ suite.define(() => {
     await suite.withPage({}, async ({ page }) => {
       const cards = createMobileScrollCards(baseTime);
       await page.setViewportSize({ height: 700, width: 390 });
-      await installMockGateway(page, {
+      await installNativePluginMockGateway(page, {
         ...workboardUi,
         sessions: [],
         methodResponses: {

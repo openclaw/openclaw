@@ -80,7 +80,6 @@ it.runIf("__vitest_browser__" in globalThis)("inherits theme colors", async () =
         {renderSidebarIdentityMenu({
           position: { x: 16, bottom: 16, width: 250 },
           nativeGatewaySnapshot: null,
-          canPairDevice: true,
           basePath: "",
           gatewayVersion: "test",
           updateAvailable: true,
@@ -89,7 +88,6 @@ it.runIf("__vitest_browser__" in globalThis)("inherits theme colors", async () =
           triggerWidth: 250,
           onClose() {},
           onNavigate() {},
-          onPairMobile() {},
         })}
         <Picker
           params={{

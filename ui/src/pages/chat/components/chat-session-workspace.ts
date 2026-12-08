@@ -3,13 +3,13 @@ import {
   parseManagedOutgoingArtifactId,
 } from "../../../../../src/gateway/managed-outgoing-artifact-id.ts";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
+import { SESSION_FILES_DISPLAY_DEFAULTS } from "../../../app/settings-contract.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
-import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import type { WorkspaceFileSearchTarget } from "./chat-message-media-actions.ts";
@@ -18,7 +18,6 @@ import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.
 import { openWorkspaceItem } from "./chat-session-workspace-preview.ts";
 import {
   captureSessionWorkspaceNavigation,
-  loadSessionWorkspaceDirectory,
   clearWorkspaceTimer,
   getSessionWorkspace,
   isCurrentSessionWorkspace,
@@ -33,9 +32,6 @@ import type {
   SessionWorkspaceState,
 } from "./chat-session-workspace-types.ts";
 import type {
-  FileReaderView,
-  SessionWorkspaceFilter,
-  SessionWorkspaceMobileNavigation,
   SidebarSelection,
   TranscriptAttachments,
   WorkspaceFileLinkTarget,
@@ -49,19 +45,28 @@ export { retireSessionWorkspaceCheckout } from "./chat-session-workspace-state.t
 export type { SessionWorkspaceHost } from "./chat-session-workspace-types.ts";
 
 export function refreshSessionWorkspace(state: SessionWorkspaceHost, refreshFiles: boolean) {
-  if (refreshSessionWorkspaceState(state, refreshFiles)) {
-    state.sidebarContent = resolveSessionDiffSidebarContent(state);
-    sessionWorkspaceForHost(state).publish();
+  const retired = refreshSessionWorkspaceState(state, refreshFiles);
+  if (retired) {
+    const next = resolveSessionDiffSidebarContent(state);
+    // The same workspace keeps its accepted totals until the replacement read lands.
+    if (next?.kind === "session-diff" && next.owner === retired.owner) {
+      next.uncommitted = retired.uncommitted;
+    }
+    if (state.sidebarContent === retired) {
+      state.sidebarContent = next;
+    }
   }
+  sessionWorkspaceForHost(state).publish();
 }
 
-async function readWorkspaceContent<T>(
+export async function readWorkspaceContent<T>(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   read: (runtime: typeof import("./chat-session-workspace-content.runtime.ts")) => Promise<T>,
 ): Promise<T | null> {
   const client = state.client;
   const {
+    checkFileLinkAvailability,
     downloadSessionFile,
     loadSessionWorkspaceArtifactContent,
     loadSessionWorkspaceFileContent,
@@ -69,6 +74,7 @@ async function readWorkspaceContent<T>(
   // Loading code cannot transfer an admitted preview to a replacement connection or checkout.
   return state.connected && state.client === client && isCurrentSessionWorkspace(state, workspace)
     ? read({
+        checkFileLinkAvailability,
         downloadSessionFile,
         loadSessionWorkspaceArtifactContent,
         loadSessionWorkspaceFileContent,
@@ -125,7 +131,6 @@ function openFile(
           () => refreshSessionWorkspace(state, true),
         ),
       ),
-    (result) => result.content,
     `Couldn’t load ${path}. Check that the file still exists.`,
     {
       line: opts.line,
@@ -134,13 +139,6 @@ function openFile(
       label: pathDisplayName(path),
       revalidate: true,
       revalidateBeforeSelect: Boolean(opts.relativeTo),
-      resolveLabel: ({ result }) => result.file?.name,
-      resolveKey: ({ result }) => {
-        const canonicalPath = result.file?.workspacePath || result.file?.path;
-        return canonicalPath
-          ? sessionWorkspaceFileKey(result.sessionKey, result.root, canonicalPath)
-          : undefined;
-      },
       resolveError: (error) =>
         error instanceof GatewayRequestError &&
         typeof error.details === "object" &&
@@ -194,8 +192,23 @@ export function openSessionWorkspaceFile(
   });
 }
 
+/** Turns settled transcript file links that `openSessionWorkspaceFile` cannot open into text. */
+function checkSessionWorkspaceFileLinks(
+  state: SessionWorkspaceHost,
+  links: HTMLElement[],
+  scope: string,
+) {
+  const workspace = getSessionWorkspace(state);
+  readWorkspaceContent(state, workspace, (runtime) =>
+    runtime.checkFileLinkAvailability(state, workspace, links, scope),
+  ).catch(() => {
+    // Links stay usable when the check cannot load. main.ts owns lazy-chunk fetch
+    // recovery through the Vite preload-error listener.
+  });
+}
+
 /** Resolve a chat reference without moving the original attachment's history ownership. */
-export function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: string) {
+function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: string) {
   if (!isManagedOutgoingMediaSource(href)) {
     return false;
   }
@@ -241,70 +254,16 @@ export function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost,
           )
         : null;
     },
-    (result) => result.content,
     t("chat.detailPanel.attachmentUnavailable"),
     {
       label: t("chat.workspaceFiles.artifacts"),
       revalidate: true,
-      resolveLabel: (result) => result.artifact?.title,
-      resolveKey: (result) => `artifact:${result.artifact.id}`,
     },
   );
   return true;
 }
 
-/** Deliver a mode only to the exact retained preview settled by this native open. */
-export async function openSessionWorkspaceFileView(
-  state: SessionWorkspaceHost,
-  path: string,
-  view: FileReaderView,
-) {
-  const workspace = getSessionWorkspace(state);
-  const client = state.client;
-  const epoch = state.connectionEpoch;
-  const order = (workspace.navigationOrder = (workspace.navigationOrder ?? 0) + 1);
-  const preview = await openFile(state, workspace, path);
-  if (
-    !preview ||
-    !state.connected ||
-    state.client !== client ||
-    state.connectionEpoch !== epoch ||
-    !isCurrentSessionWorkspace(state, workspace) ||
-    workspace.navigationOrder !== order ||
-    workspace.activePreviewId !== preview.id ||
-    !workspace.previews.includes(preview) ||
-    preview.content.kind !== "file"
-  ) {
-    return;
-  }
-  const file = preview.content;
-  const navigation = { view: { file, view } };
-  preview.navigation = navigation;
-  preview.navigationOrder = order;
-  file.navigation = navigation;
-  workspace.previews = [...workspace.previews];
-  sessionWorkspaceForHost(state).publish();
-}
-
-export function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
-  const workspace = getSessionWorkspace(state);
-  clearWorkspaceTimer(workspace);
-  const normalizedPath = path.replaceAll("\\", "/");
-  const separator = normalizedPath.lastIndexOf("/");
-  workspace.browserPath = separator > 0 ? normalizedPath.slice(0, separator) : "";
-  workspace.browserSearch = "";
-  workspace.filter = "all";
-  workspace.tree!.treeVisible = true;
-  workspace.tree!.searchOpen = false;
-  // Selecting Files must restore the explicit reveal, not the previous catalog filter.
-  workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
-  selectSessionWorkspacePreview(state, null);
-  workspace.activeId = `file:${path}`;
-  loadSessionWorkspace(state, workspace, true);
-  sessionWorkspaceForHost(state).publish();
-}
-
-export function createSessionWorkspaceProps(
+export function prepareSessionWorkspace(
   state: SessionWorkspaceHost,
   options?: {
     presentation?: "desktop" | "mobile";
@@ -368,13 +327,6 @@ export function createSessionWorkspaceProps(
     }, 160);
     publish();
   };
-  const closeSearch = () => {
-    clearWorkspaceTimer(workspace);
-    workspace.browserSearch = "";
-    workspace.tree!.searchOpen = false;
-    loadSessionWorkspace(state, workspace);
-    publish();
-  };
   return {
     presentation: options?.presentation,
     folderView:
@@ -382,66 +334,11 @@ export function createSessionWorkspaceProps(
       workspace.previews.some(
         (preview) => preview.id === workspace.activePreviewId && preview.catalogVisible === true,
       ),
-    transcriptAttachments: options?.transcriptAttachments,
-    connected: state.connected,
-    navigation,
     mobileNavigation: mobile
       ? { expandedGroups: { ...mobile.expandedGroups }, scrollTop: mobile.scrollTop }
       : undefined,
-    onToggleMobileGroup: (kind: keyof SessionWorkspaceMobileNavigation["expandedGroups"]) => {
-      if (!mobile) {
-        return;
-      }
-      mobile.expandedGroups[kind] = !mobile.expandedGroups[kind];
-      publish();
-    },
-    onMobileScroll: (top: number) => {
-      if (mobile) {
-        mobile.scrollTop = top;
-      }
-    },
     directories: workspace.directories,
-    onToggleDirectory: (path: string) => {
-      const tree = workspace.tree!;
-      const expanded = tree.expandedPaths.includes(path);
-      tree.expandedPaths = expanded
-        ? tree.expandedPaths.filter((entry) => entry !== path)
-        : [...tree.expandedPaths, path];
-      if (!expanded) {
-        void loadSessionWorkspaceDirectory(state, path);
-      }
-      publish();
-    },
-    onSearchOpenChange: (open: boolean) => {
-      if (!open) {
-        closeSearch();
-        return;
-      }
-      workspace.tree!.searchOpen = true;
-      workspace.tree!.treeVisible = true;
-      publish();
-    },
-    onTreeVisibleChange: (visible: boolean) => {
-      workspace.tree!.treeVisible = visible;
-      if (!visible) {
-        closeSearch();
-      } else {
-        publish();
-      }
-    },
-    onSessionExpandedChange: (expanded: boolean) => {
-      workspace.tree!.sessionExpanded = expanded;
-      publish();
-    },
-    onNavigationScroll: (area: "tree" | "session", top: number) => {
-      if (area === "tree") {
-        workspace.tree!.treeScroll = top;
-      } else {
-        workspace.tree!.sessionScroll = top;
-      }
-    },
-    sessionKey: state.sessionKey,
-    readState: workspace,
+    sessionFilesDisplay: state.settings?.sessionFilesDisplay ?? SESSION_FILES_DISPLAY_DEFAULTS,
     readResult: workspace.readResult,
     list: workspace.list?.sessionKey === state.sessionKey ? workspace.list : null,
     loading: workspace.loading,
@@ -451,76 +348,11 @@ export function createSessionWorkspaceProps(
     browserPath: workspace.browserPath,
     browserSearch: workspace.browserSearch,
     connectionEpoch: state.connectionEpoch,
-    onDownloadFile: (path: string, origin: "session" | "workspace", signal: AbortSignal) =>
-      readWorkspaceContent(state, workspace, (runtime) =>
-        runtime.downloadSessionFile(
-          state,
-          {
-            sessionKey: workspace.sessionKey,
-            agentId: workspace.agentId,
-            path:
-              origin === "workspace" ? workspaceBrowserFilePath(workspace.list?.root, path) : path,
-          },
-          signal,
-        ),
-      ),
-    onSetFilter: (filter: SessionWorkspaceFilter) => {
-      workspace.filter = filter;
-      if (mobile && filter !== "all") {
-        mobile.expandedGroups[filter] = true;
-      }
-      if (options?.presentation === "desktop" && (filter === "changed" || filter === "read")) {
-        const paths = new Set(workspace.tree!.expandedPaths);
-        for (const file of workspace.list?.files ?? []) {
-          if (file.kind !== (filter === "changed" ? "modified" : "read")) {
-            continue;
-          }
-          const path = file.workspacePath;
-          if (!path || path.startsWith("/") || /^[a-z]:/i.test(path)) {
-            continue;
-          }
-          const parts = path.split("/").slice(0, -1);
-          parts.forEach((_, index) => paths.add(parts.slice(0, index + 1).join("/")));
-        }
-        workspace.tree!.expandedPaths = [...paths];
-        workspace.tree!.sessionExpanded = true;
-      }
-      if (options?.presentation === "desktop" && filter === "all") {
-        // Activity reveals ancestors without listing siblings. All fills only expanded paths.
-        for (const path of workspace.tree!.expandedPaths) {
-          void loadSessionWorkspaceDirectory(state, path);
-        }
-      }
-      sessionWorkspaceForHost(state).publish();
-    },
-    onRetry: () => {
-      clearWorkspaceTimer(workspace);
-      loadSessionWorkspace(state, workspace, true);
-    },
-    onBrowsePath: (path: string) => {
-      clearWorkspaceTimer(workspace);
-      if (mobile) {
-        mobile.locations[workspace.browserPath] = {
-          search: workspace.browserSearch,
-          filter: workspace.filter,
-          scrollTop: mobile.scrollTop,
-        };
-      }
-      const destination = mobile?.locations[path];
-      workspace.browserPath = path;
-      workspace.browserSearch = destination?.search ?? "";
-      workspace.tree!.searchOpen = Boolean(workspace.browserSearch);
-      workspace.filter = destination?.filter ?? "all";
-      if (mobile) {
-        mobile.scrollTop = destination?.scrollTop ?? 0;
-      }
-      workspace.tree!.treeScroll = 0;
-      if (!mobile && !workspace.tree!.expandedPaths.includes(path)) {
-        workspace.tree!.expandedPaths.push(path);
-      }
-      loadSessionWorkspace(state, workspace);
-      publish();
-    },
+    transcriptAttachments: options?.transcriptAttachments,
+    connected: state.connected,
+    navigation,
+    sessionKey: state.sessionKey,
+    readState: workspace,
     onOpenFile: (
       path: string,
       origin: "session" | "workspace",
@@ -579,7 +411,6 @@ export function createSessionWorkspaceProps(
           readWorkspaceContent(state, workspace, (runtime) =>
             runtime.loadSessionWorkspaceArtifactContent(state, workspace, artifactId, signal),
           ),
-        (result) => result.content,
         `Couldn’t load artifact ${artifactId}. Check that the artifact is still available.`,
         {
           disposition: artifactDisposition,
@@ -587,12 +418,15 @@ export function createSessionWorkspaceProps(
           label:
             workspace.list?.artifacts?.find((artifact) => artifact.id === artifactId)?.title ||
             t("chat.workspaceFiles.artifacts"),
-          resolveLabel: (result) => result.artifact?.title,
-          resolveKey: (result) => `artifact:${result.artifact.id}`,
         },
       );
     },
-    onOpenDiff: diffContent ? () => state.handleOpenSidebar(diffContent) : undefined,
+    onOpenDiff: diffContent
+      ? () =>
+          state.handleOpenSidebar(
+            state.sessionWorktreeRemoved ? null : resolveSessionDiffSidebarContent(state),
+          )
+      : undefined,
   };
 }
 
@@ -636,4 +470,25 @@ export function resolveSessionDiffSidebarContent(
       }
     },
   );
+}
+
+/** One permission scope drives both retained Markdown restoration and availability answers. */
+export function sessionWorkspaceFileLinkProps(
+  state: SessionWorkspaceHost,
+  session: { permissionMode?: string | null } | null | undefined,
+  picker: { defaultMode?: string | null } | undefined,
+) {
+  const scope = JSON.stringify([
+    session?.permissionMode,
+    picker?.defaultMode,
+    state.sessionWorkspaceState?.fileLinksRevision ?? 0,
+  ]);
+  return {
+    workspaceFileLinkScope: scope,
+    onWorkspaceFileLinks: (links: HTMLElement[]) =>
+      checkSessionWorkspaceFileLinks(state, links, scope),
+    onOpenWorkspaceFile: (target: WorkspaceFileLinkTarget) =>
+      void openSessionWorkspaceFile(state, target),
+    onOpenManagedArtifact: (href: string) => openSessionWorkspaceManagedArtifact(state, href),
+  };
 }

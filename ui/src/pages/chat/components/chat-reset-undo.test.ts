@@ -42,18 +42,24 @@ it("offers reset Undo only for the current explicit boundary and refreshes its a
     undo()!.click();
     expect(originalUndo).toHaveBeenCalledExactlyOnceWith("current-boundary");
 
+    const retainedUndo = undo();
     props.onUndoReset = currentUndo;
+    rerender();
+    await waitForSolid(() => expect(undo()).toBe(retainedUndo));
+    undo()!.click();
+    expect(currentUndo).toHaveBeenCalledExactlyOnceWith("current-boundary");
+
     props.undoResetPending = true;
     rerender();
     await waitForSolid(() => expect(undo()?.disabled).toBe(true));
     undo()!.click();
-    expect(currentUndo).not.toHaveBeenCalled();
+    expect(currentUndo).toHaveBeenCalledTimes(1);
 
     props.undoResetPending = false;
     rerender();
     await waitForSolid(() => expect(undo()?.disabled).toBe(false));
     undo()!.click();
-    expect(currentUndo).toHaveBeenCalledExactlyOnceWith("current-boundary");
+    expect(currentUndo).toHaveBeenCalledTimes(2);
     expect(originalUndo).toHaveBeenCalledTimes(1);
 
     // A legacy reset still retires the earlier receipt; its display ID is not an Undo receipt.

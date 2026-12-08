@@ -1,6 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
+import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
+import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
@@ -14,16 +18,18 @@ import {
   buildSessionListParams,
   DEFAULT_SESSION_LIST_QUERY,
   normalizeManagedSessionListQuery,
+  type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
   hasSessionChangedAncestorCoverage,
-  matchesExistingSession,
+  createExistingSessionMatcher,
   parseSessionChangedEvent,
   reconcileParsedSessionChangedRow,
   sessionChangedSnapshots,
 } from "./session-row-reconcile.ts";
 import type {
   SessionGateway,
+  SessionConnectionScope,
   SessionListOptions,
   SessionListScope,
   SessionListSnapshot,
@@ -32,6 +38,28 @@ import type {
 } from "./session-types.ts";
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
+
+function changesOwnerExecution(reason: string | null | undefined, phase: unknown): boolean {
+  return (
+    phase === "start" ||
+    phase === "end" ||
+    phase === "error" ||
+    reason === "run-capacity" ||
+    reason === "subagent-status" ||
+    reason === "agent.run.started" ||
+    reason === "agent.input.settled"
+  );
+}
+
+/** Config and profile-targeted pin writes can move a window boundary without a row event. */
+export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
+  if (event.event !== "users.prefs.changed") {
+    return isConversationConfigChange(event);
+  }
+  // The Gateway targets the authenticated connection, including aliases of the canonical profile.
+  const keys = asOptionalRecord(event.payload)?.keys;
+  return Array.isArray(keys) && keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY);
+}
 
 /** Held members and certified query exclusions can replace a list read. */
 export function canApplySessionListSnapshot(
@@ -58,6 +86,7 @@ export function canApplySessionListSnapshot(
       hasBoard: undefined,
       boardFace: undefined,
       spawnedBy: undefined,
+      subagentView: undefined,
       includeOwnerSessionCounts: false,
       involvingMe: false,
       ownerId: undefined,
@@ -67,7 +96,7 @@ export function canApplySessionListSnapshot(
   ) {
     return false;
   }
-  const [, event] = parsed;
+  const [change, event] = parsed;
   if (
     !asOptionalRecord(event.session) ||
     event.catalogChanged === true ||
@@ -78,6 +107,7 @@ export function canApplySessionListSnapshot(
   }
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
+  const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
     const parsedSnapshot = parseSessionChangedEvent(snapshot);
@@ -93,10 +123,15 @@ export function canApplySessionListSnapshot(
     ) {
       continue;
     }
+    // A worker or a readable ancestor is in scope. Another descriptor can already
+    // hold the new execution state while the count still reflects the old one.
+    if (ownerExecutionChanged) {
+      return false;
+    }
     // The owner-count adapter consumes the aggregate, not the single sampled row.
     let existing =
-      result.sessions.find((row) =>
-        matchesExistingSession(row, info.key, info.agentId ?? options.agentId ?? null),
+      result.sessions.find(
+        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
       ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
@@ -105,6 +140,7 @@ export function canApplySessionListSnapshot(
       if (snapshot === payload) {
         const children = source.childSessions;
         if (
+          options.subagentView ||
           !complete ||
           result.hasMore !== false ||
           !Array.isArray(source.childOwnerSessionKeys) ||
@@ -144,7 +180,7 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded) {
+    if (subagentExcluded && !countsOnly) {
       covered = true;
       continue;
     }
@@ -153,10 +189,11 @@ export function canApplySessionListSnapshot(
     if (countsOnly && !existing) {
       return false;
     }
+    const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;
     const excluded =
       !existing &&
       complete &&
-      reconcileParsedSessionChangedRow(observedRow?.(info.key, info.agentId), parsedSnapshot, {
+      reconcileParsedSessionChangedRow(previous, parsedSnapshot, {
         resultAgentId: options.agentId,
         archivedFilter: "all",
         admitSnapshot: true,
@@ -176,8 +213,29 @@ export function canApplySessionListSnapshot(
         !sessionMatchesArchivedFilter(excluded, options.archivedFilter ?? "active") ||
         (options.involvingMe === true && excluded.hiddenFromInvolvingMe === true))
     ) {
+      // An off-page child can leave a filtered view without changing any
+      // loaded row. A new exclusion alone cannot preserve its total or cursor.
+      if (
+        parent &&
+        options.subagentView &&
+        (result.hasMore === true || (result.totalCount ?? 0) > result.sessions.length) &&
+        !(
+          previous &&
+          previous.sessionId === excluded.sessionId &&
+          ((previous.childOwnerSessionKeys !== undefined &&
+            !previous.childOwnerSessionKeys.includes(parent)) ||
+            !sessionMatchesArchivedFilter(previous, options.archivedFilter ?? "active"))
+        )
+      ) {
+        return false;
+      }
       covered = true;
       continue;
+    }
+    // A certified different parent cannot affect either child view. For this
+    // parent, only the Gateway can admit membership across a lifecycle change.
+    if (options.subagentView) {
+      return false;
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;
@@ -228,6 +286,8 @@ export function canApplySessionListSnapshot(
       (existing.archived === true) !== (next.archived === true) ||
       (existing.pinned === true) !== (next.pinned === true) ||
       existing.pinnedAt !== next.pinnedAt ||
+      // A row event cannot replace the Gateway wake deadline for the whole list.
+      existing.snoozedUntil !== next.snoozedUntil ||
       JSON.stringify(existing.owner) !== JSON.stringify(next.owner) ||
       JSON.stringify(existing.createdActor) !== JSON.stringify(next.createdActor) ||
       existing.spawnedBy !== next.spawnedBy ||
@@ -249,6 +309,7 @@ export function canApplySessionListSnapshot(
         (existing.hasActiveRun !== next.hasActiveRun ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
+          existing.subagentRunState !== next.subagentRunState ||
           existing.visibility !== next.visibility ||
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||
@@ -344,13 +405,24 @@ function sessionListSnapshotMatcher(payload: unknown) {
     source?.parentSessionKey,
     event?.parentSessionKey,
   ];
+  // A patch reports the current sidebar placement, without listing the fields that changed.
+  // Persistent workers can leave or rejoin their requester's running total when promoted or nested.
+  const possibleWorkerPlacement =
+    info?.reason === "patch" &&
+    !isSubagentSessionKey(info.key) &&
+    typeof source?.sidebarRoot === "boolean" &&
+    (source.sidebarRoot || owners.some((owner) => typeof owner === "string" && owner.length > 0));
+  const countWithoutAncestry =
+    !Array.isArray(event?.ancestorSessions) &&
+    (possibleWorkerPlacement || changesOwnerExecution(info?.reason, event?.phase));
   return (scope: SessionListScope, result?: SessionsListResult | null): boolean => {
     const parent = scope.spawnedBy;
     if (parent && info && areUiSessionKeysEquivalent(info.key, parent)) {
       return true;
     }
     if (!matchesAgent(scope.agentId)) {
-      return false;
+      // A worker may contribute to a different agent's owner count through an unreported ancestor.
+      return scope.includeOwnerSessionCounts === true && countWithoutAncestry;
     }
     if (!parent || !info) {
       return true;
@@ -457,6 +529,39 @@ export type ManagedSessionListRefresh = {
   background?: true;
 };
 
+export type PrimarySessionListPresentation = {
+  isCurrent: () => boolean;
+  finishWindowRead: (error?: unknown) => void;
+  accept: (
+    result: SessionsListResult | null,
+    failure?: { error: unknown },
+  ) => SessionRefreshAttempt | null;
+};
+export type PrimarySessionListRead = {
+  options: SessionRefreshOptions;
+  completion: ReturnType<typeof createDeferredCore<SessionRefreshAttempt | null>>;
+  queued: QueuedSessionRefresh | null;
+  snapshot: SessionGateway["snapshot"];
+  presentation?: PrimarySessionListPresentation;
+};
+type ManagedRead = {
+  refresh: ManagedSessionListRefresh;
+  finishWindowRead: (error?: unknown) => void;
+  completion: ReturnType<typeof createDeferredCore<void>>;
+};
+/** One admitted transport attempt, independent of either consumer's publication lifetime. */
+export type SessionListRead = {
+  entry: ManagedSessionList;
+  issuedAt: number;
+  expiry?: SessionWindowExpiry;
+  params: Readonly<ReturnType<typeof buildSessionListParams> & { pageSize?: number }>;
+  scope: SessionConnectionScope;
+  revision: number;
+  generation: number;
+  managed?: ManagedRead;
+  primary: Set<PrimarySessionListRead>;
+};
+
 export type ObservedSessionList = {
   scope: SessionListScope;
   connectionEpoch: number | null;
@@ -465,6 +570,8 @@ export type ObservedSessionList = {
 };
 
 export type ManagedSessionList = ObservedSessionList & {
+  /** Managed refreshes retain their snapshot until a subscriber or warm lease retires it. */
+  retainSnapshot: boolean;
   /** A live primary window may be reused for selection until its next invalidation. */
   warmPrimary?: boolean;
   key: string;
@@ -479,6 +586,8 @@ export type ManagedSessionList = ObservedSessionList & {
   readRevision: number;
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
   pending: Promise<void> | null;
+  /** Admitted reads may serve primary presentation and observed membership independently. */
+  reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
 };
 
@@ -530,9 +639,12 @@ export function sessionListReadNeedsEventRefresh(
       if (rowRevision(row) <= issuedRevision) {
         return false;
       }
+      const matchesKey = createExistingSessionMatcher(
+        row.key,
+        options.agentId ?? row.agentId ?? null,
+      );
       const matches = (candidate: GatewaySessionRow) =>
-        candidate.sessionId === row.sessionId &&
-        matchesExistingSession(candidate, row.key, options.agentId ?? row.agentId ?? null);
+        candidate.sessionId === row.sessionId && matchesKey(candidate);
       const accepted = response?.sessions.find(matches);
       const latest = result?.sessions.find(matches);
       return (
@@ -553,6 +665,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   return (
     query.archived === undefined &&
     !query.spawnedBy &&
+    !query.subagentView &&
     (query.boardFace ?? query.hasBoard) === undefined &&
     !query.activeMinutes &&
     !query.search &&

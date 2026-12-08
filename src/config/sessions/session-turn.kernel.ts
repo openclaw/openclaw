@@ -5,6 +5,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import {
   applySessionGoalOperation,
+  createSessionTurnGoalIntent,
   prepareSessionTurnGoalMessage,
 } from "./goals-operation-policy.js";
 import {
@@ -41,7 +42,10 @@ import type {
   TranscriptMessageAppendResult,
   ResolvedSessionTranscriptRuntimeTarget,
 } from "./session-accessor.types.js";
+import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
+import type { SessionMentionInvitationCommit } from "./session-sharing-authority.types.js";
 import {
   readTranscriptAppendPostimage,
   type TranscriptAppendPostimage,
@@ -158,6 +162,14 @@ export function createSessionTranscriptTurnKernel(
           return { result: resultForTarget(result) };
         }
         assertSessionTurnAcceptedResult(resolved.sessionKey, currentEntry, options);
+        // A session created here has no entry until the write below. Its resident actor must
+        // own it before the first row, or it keeps an empty transcript and reuses seq 0.
+        const actor = initialEntry
+          ? readSessionActorTransactionState(transactionDb, { sessionKey: resolved.sessionKey })
+          : undefined;
+        if (actor && !actor.hot.entry) {
+          actor.hot.entry = structuredClone(currentEntry);
+        }
         let predicateSkipped = false;
         const goal = mutation
           ? applySessionGoalOperation(currentEntry, mutation.operation, Date.now())
@@ -166,6 +178,8 @@ export function createSessionTranscriptTurnKernel(
           goal.id = options.preparedGoalId;
         }
         const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
+        const deferredInvitations: SessionMentionInvitationCommit[] = [];
+        let membershipChanged = false;
         let postimage: TranscriptAppendPostimage | undefined;
         const batch =
           !mutation && !options.assertCurrent
@@ -226,8 +240,12 @@ export function createSessionTranscriptTurnKernel(
             },
             undefined,
             projection,
+            undefined,
+            initialEntry ? (invitation) => deferredInvitations.push(invitation) : undefined,
+            mutation && goal ? createSessionTurnGoalIntent(mutation.operation, goal.id) : undefined,
           );
           if (appended) {
+            membershipChanged ||= appended.membershipChanged === true;
             appendedMessages.push(appended.result);
             postimage = readTranscriptAppendPostimage(appended);
           }
@@ -301,7 +319,7 @@ export function createSessionTranscriptTurnKernel(
         if (mutation) {
           sessionPatch.goal = goal;
         }
-        const next =
+        let next =
           Object.keys(sessionPatch).length > 0
             ? mergeSessionEntry(appendedEntry, sessionPatch)
             : appendedEntry;
@@ -349,6 +367,17 @@ export function createSessionTranscriptTurnKernel(
           }
           identity = { previous: previousIdentity, current: currentIdentity };
         }
+        for (const invitation of deferredInvitations) {
+          membershipChanged =
+            applySessionMentionInvitationsInTransaction(transactionDb, resolved, invitation) ||
+            membershipChanged;
+        }
+        if (membershipChanged && deferredInvitations.length) {
+          // Include the first session's committed involvement in its publication receipt.
+          next = readEntry(transactionDb, true, resolved)!.entry;
+          identity?.current.set(resolved.sessionKey, next);
+          postimages.delete(resolved.sessionKey);
+        }
         const sessionTurnMutationResult = mutation
           ? {
               result: writeSessionGoalOperationReceipt(
@@ -369,7 +398,7 @@ export function createSessionTranscriptTurnKernel(
           sessionEntry: structuredClone(next),
           sessionFile: options.sessionFile,
         };
-        return { result: resultForTarget(result), identity, postimages };
+        return { result: resultForTarget(result), identity, postimages, membershipChanged };
       };
       return runtimeTarget
         ? withSqliteDatabaseWriteScope(

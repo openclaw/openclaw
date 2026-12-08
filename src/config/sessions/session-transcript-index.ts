@@ -6,7 +6,7 @@
 // same transaction, anything ambiguous (leaf controls, branch switches)
 // marks the session dirty for its write or maintenance owner to rebuild from
 // the canonical visible-path resolver.
-import { sql, type Expression } from "kysely";
+import { expressionBuilder, sql, type Expression } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -24,6 +24,7 @@ import {
   readSessionActorTransactionState,
   writableSessionActorMap,
 } from "./session-actor-transaction.js";
+import { createSessionTranscriptActiveFactsInserter } from "./session-transcript-active-facts.js";
 import {
   createSessionTranscriptFtsInserter,
   deleteSessionTranscriptFtsRowsInTransaction,
@@ -36,6 +37,7 @@ import {
 import {
   prepareSessionTranscriptProjectionAppend,
   type SessionTranscriptProjectionState,
+  type TranscriptIndexAppend,
   type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
 import {
@@ -48,19 +50,13 @@ type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
   | "session_transcript_active_events"
+  | "session_transcript_cold_archives"
   | "session_transcript_fts_rows"
   | "session_transcript_index_state"
   | "transcript_events"
 >;
 
 export type { SessionTranscriptProjectionState } from "./session-transcript-projection-append.js";
-
-type TranscriptIndexAppend = {
-  seq: number;
-  event: unknown;
-  eventId: string | null;
-  createdAt: number;
-};
 
 type SessionTranscriptIndexProjectionRow =
   PreparedSessionTranscriptProjection["activeRows"][number] & {
@@ -78,6 +74,7 @@ export type SessionTranscriptIndexProjection = {
 // work near a 250 ms event-loop stall and leave larger projections to the reconcile worker.
 export const SYNC_REBUILD_MAX_ROWS = 4_000;
 export const SYNC_REBUILD_MAX_BYTES = 4 * 1024 * 1024;
+const REBUILD_FTS_BATCH_MAX_BYTES = 256 * 1024;
 
 function getIndexKysely(db: EngineConnection) {
   return getNodeSqliteKysely<TranscriptIndexDatabase>(db);
@@ -106,7 +103,8 @@ export function shouldRebuildSessionTranscriptIndexSynchronously(
       )
       .select((eb) => [
         eb.fn.countAll<number>().as("event_count"),
-        eb.fn.sum<number>("stored.event_bytes").as("event_bytes"),
+        // PostgreSQL SUM(bigint) returns numeric text unless cast back to an integer.
+        eb.cast<number | null>(eb.fn.sum("stored.event_bytes"), "bigint").as("event_bytes"),
       ]),
   );
   if ((stored?.event_count ?? 0) + events.length > SYNC_REBUILD_MAX_ROWS) {
@@ -178,10 +176,42 @@ function readSessionTranscriptProjectionState(
   };
 }
 
+/** Maintenance checks the saved position bounds with index seeks. */
+function hasInvalidProjectionPositions(
+  db: EngineConnection,
+  sessionId: string | Expression<string>,
+  eventCount: Expression<number | null>,
+  messageCount: Expression<number | null>,
+) {
+  const kysely = getIndexKysely(db);
+  const eb = expressionBuilder<TranscriptIndexDatabase>();
+  const active = kysely
+    .selectFrom("session_transcript_active_events")
+    .select("session_id")
+    .where("session_id", "=", sessionId);
+  return eb.and([
+    eb.or([
+      eb.and([eb(eventCount, ">", 0), eb.not(eb.exists(active.where("active_position", "=", 0)))]),
+      eb.exists(active.where("active_position", ">=", eventCount)),
+      eb.exists(active.where("message_position", ">=", messageCount)),
+    ]),
+    // Cold bodies cannot serve a hot rebuild. Restore owns making them available again.
+    eb.not(
+      eb.exists(
+        kysely
+          .selectFrom("session_transcript_cold_archives")
+          .select("session_id")
+          .where("session_id", "=", sessionId),
+      ),
+    ),
+  ]);
+}
+
 /** The projection owner supplies the same readiness predicate to compound readers. */
 export function selectSessionTranscriptIndexStatus(
   db: EngineConnection,
   sessionId: string | Expression<string>,
+  options: { checkPositions?: boolean } = {},
 ) {
   const kysely = getIndexKysely(db);
   const postgres = isPostgresSqlConnection(db);
@@ -206,6 +236,16 @@ export function selectSessionTranscriptIndexStatus(
           eb("state.needs_rebuild", distinct, 0),
           eb("state.indexed_seq", distinct, eb.ref("latest.seq")),
           eb("state.has_unclassified", "=", postgres ? sql.lit(true) : 1),
+          ...(options.checkPositions
+            ? [
+                hasInvalidProjectionPositions(
+                  db,
+                  sessionId,
+                  eb.ref("state.active_event_count"),
+                  eb.ref("state.active_message_count"),
+                ),
+              ]
+            : []),
         ])
         .as("needs_reconcile"),
     );
@@ -272,6 +312,7 @@ function createActiveEventInserter(db: EngineConnection, sessionId: string) {
         ),
     );
   const inserts = new Map<number, ReturnType<typeof prepare>>();
+  const insertFacts = createSessionTranscriptActiveFactsInserter(db, sessionId);
   return (rows: readonly ActiveRow[]) => {
     for (let offset = 0; offset < rows.length; offset += TRANSCRIPT_INSERT_BATCH_SIZE) {
       const chunk = rows.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE);
@@ -279,7 +320,10 @@ function createActiveEventInserter(db: EngineConnection, sessionId: string) {
       if (!inserts.has(chunk.length)) {
         inserts.set(chunk.length, write);
       }
-      withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => write(chunk));
+      withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => {
+        write(chunk);
+        insertFacts(chunk);
+      });
     }
   };
 }
@@ -605,6 +649,7 @@ function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessio
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
   const pendingFtsRows: TranscriptIndexEntry[] = [];
+  let pendingFtsBytes = 0;
   const projection = visitSessionTranscriptProjection(db, sessionId, {
     activeRow: (row) => {
       pendingActiveRows.push(row);
@@ -614,11 +659,19 @@ function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessio
       }
     },
     ftsRow: (row) => {
-      pendingFtsRows.push(row);
-      if (pendingFtsRows.length === TRANSCRIPT_INSERT_BATCH_SIZE) {
+      const bytes = Buffer.byteLength(row.text);
+      // Bound retained payloads, not just row count; oversized messages remain whole.
+      if (
+        pendingFtsRows.length &&
+        (pendingFtsRows.length === TRANSCRIPT_INSERT_BATCH_SIZE ||
+          pendingFtsBytes + bytes > REBUILD_FTS_BATCH_MAX_BYTES)
+      ) {
         insertFts(pendingFtsRows);
         pendingFtsRows.length = 0;
+        pendingFtsBytes = 0;
       }
+      pendingFtsRows.push(row);
+      pendingFtsBytes += bytes;
     },
   });
   insertActive(pendingActiveRows);
@@ -704,6 +757,12 @@ function selectSessionsNeedingTranscriptIndexReconcile(db: EngineConnection) {
                 .where("pending.context_eligible", "is", null),
             ),
           ]),
+          hasInvalidProjectionPositions(
+            db,
+            eb.ref("session_windows.session_id"),
+            eb.ref("st.active_event_count"),
+            eb.ref("st.active_message_count"),
+          ),
         ]),
       )
       // Ordering keeps the session-window scan and one latest-row index seek per session.

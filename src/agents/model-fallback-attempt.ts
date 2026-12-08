@@ -13,13 +13,16 @@ import { isOpenClawAbortableWrapper } from "./embedded-agent-runner/run/abortabl
 import {
   FailoverError,
   buildFailoverRemediationHint,
+  coerceToFailoverError,
   describeFailoverError,
   hasModelFallbackStop,
   isFailoverError,
   resolveModelFallbackError,
   type FallbackAttemptRecord,
 } from "./failover-error.js";
+import type { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import {
   MissingAgentHarnessError,
   isAgentHarnessPreflightError,
@@ -34,11 +37,13 @@ import {
   type ModelFallbackChainStopReason,
   type ModelFallbackStepFields,
 } from "./model-fallback-observation.js";
-import type {
-  FallbackAttempt,
-  ModelCandidate,
-  ModelFallbackAttemptProvenance,
-  ModelFallbackResultClassification,
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+  type ModelCandidate,
+  type ModelFallbackCandidate,
+  type ModelFallbackAttemptProvenance,
+  type ModelFallbackResultClassification,
 } from "./model-fallback.types.js";
 import { modelKey } from "./model-ref-shared.js";
 import { isCliRuntimeAlias } from "./model-runtime-aliases.js";
@@ -77,6 +82,7 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
 export type ModelFallbackRunOptions = {
   allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;
+  configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
 };
 
@@ -518,6 +524,8 @@ function buildFailedCandidateAttempt(
         : described.message,
     reason: described.reason ?? "unknown",
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    rateLimitResetAt: described.rateLimitResetAt,
+    rateLimitAccounts: described.rateLimitAccounts,
     authMode: described.authMode,
     status: described.status,
     code: described.code,
@@ -594,20 +602,37 @@ export function hasDifferentLiveSessionRuntimeSelection(params: {
   );
 }
 
+export function hasDifferentLiveSessionAuthProfileSelection(params: {
+  error: LiveSessionModelSwitchError;
+  currentUserLockedAuthProfileId?: string;
+}): boolean {
+  const currentLocked = normalizeOptionalString(params.currentUserLockedAuthProfileId);
+  const nextLocked =
+    params.error.authProfileIdSource === "user"
+      ? normalizeOptionalString(params.error.authProfileId)
+      : undefined;
+  return currentLocked !== nextLocked;
+}
+
 export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
-  candidates: ModelCandidate[];
+  candidates: ModelFallbackCandidate[];
   lastError: unknown;
+  requestedModelMemoryNotice?: typeof MODEL_MEMORY_FAILURE_NOTICE;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
   soonestCooldownExpiry?: number | null;
+  rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   attribution?: FailoverAttribution;
   cfg?: OpenClawConfig;
   agentId?: string;
   agentDir?: string;
 }): never {
   if (params.attempts.length <= 1 && params.lastError) {
-    throw toErrorObject(params.lastError, "Non-Error thrown");
+    const error = params.lastError;
+    throw params.rateLimitAccounts && isFailoverError(error) && error.reason === "rate_limit"
+      ? (coerceToFailoverError(error, { rateLimitAccounts: params.rateLimitAccounts }) ?? error)
+      : toErrorObject(error, "Non-Error thrown");
   }
   if (params.attribution?.sessionId) {
     void suspendSession({
@@ -629,6 +654,17 @@ export function throwFallbackFailureSummary(params: {
     reason: attempt.reason ?? "unknown",
   }));
   const lastAttempt = attempts.at(-1);
+  const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
+  // Reply copy describes the requested route, so a fallback leg's public copy stays off it.
+  const lastPublicError =
+    params.lastError instanceof FailoverError &&
+    lastAttempt &&
+    lastAttempt.provider === params.lastError.provider &&
+    lastAttempt.code !== MODEL_FALLBACK_SKIPPED_CODE &&
+    (!requested ||
+      (lastAttempt.provider === requested.provider && lastAttempt.model === requested.model))
+      ? params.lastError
+      : undefined;
   throw withAgentTerminalSnapshot(
     new FailoverError(message, {
       reason: lastAttempt?.reason ?? "unknown",
@@ -638,26 +674,34 @@ export function throwFallbackFailureSummary(params: {
       authMode: lastAttempt?.authMode,
       status: lastAttempt?.status,
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
+      rateLimitResetAt: lastAttempt?.rateLimitResetAt,
       code: lastAttempt?.code,
+      userMessage: lastPublicError?.userMessage ?? params.requestedModelMemoryNotice,
+      providerAuthoredUserMessage: lastPublicError?.providerAuthoredUserMessage,
       cause: params.lastError instanceof Error ? params.lastError : undefined,
       sessionId: params.attribution?.sessionId,
       lane: params.attribution?.lane,
       attempts,
+      requested: requested && { provider: requested.provider, model: requested.model },
       soonestCooldownExpiry: params.soonestCooldownExpiry ?? null,
     }),
     readAgentTerminalSnapshot(params.lastError),
   );
 }
 
-export async function resolveFallbackSoonestCooldownExpiry(params: {
+export async function resolveFallbackCooldownSummary(params: {
+  singleModelError: unknown;
+  accountReset: ReturnType<
+    typeof import("./model-fallback-rate-limit.js").prepareModelFallbackRateLimit
+  >["cooldownReset"];
   authRuntime: ModelFallbackAuthRuntime | null;
   userLockedAuthProfileId?: string;
   agentDir?: string;
   cfg: OpenClawConfig | undefined;
-  profileIdsByCandidate: ReadonlyMap<ModelCandidate, string[]>;
-}): Promise<number | null> {
+  profileIdsByCandidate: ReadonlyMap<ModelFallbackCandidate, string[]>;
+}) {
   if (!params.authRuntime || params.profileIdsByCandidate.size === 0) {
-    return null;
+    return { soonestCooldownExpiry: null };
   }
   // Reload attempt-written cooldowns without losing the admitted profile scope.
   const refreshedStore = await params.authRuntime.loadAuthProfileStoreForRuntimeAsync(
@@ -672,7 +716,16 @@ export async function resolveFallbackSoonestCooldownExpiry(params: {
     },
   );
   let soonest: number | null = null;
+  let rateLimitAccounts: FailoverError["rateLimitAccounts"];
   for (const [candidate, ids] of params.profileIdsByCandidate) {
+    const error = params.singleModelError;
+    if (
+      isFailoverError(error) &&
+      error.reason === "rate_limit" &&
+      error.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE
+    ) {
+      rateLimitAccounts = params.accountReset(candidate, refreshedStore).rateLimitAccounts;
+    }
     const candidateSoonest = params.authRuntime.getSoonestCooldownExpiry(refreshedStore, ids, {
       forModel: candidate.model,
     });
@@ -680,7 +733,7 @@ export async function resolveFallbackSoonestCooldownExpiry(params: {
       soonest = candidateSoonest;
     }
   }
-  return soonest;
+  return { soonestCooldownExpiry: soonest, rateLimitAccounts };
 }
 
 export function shouldDiscardDeferredSessionSuspension(params: {

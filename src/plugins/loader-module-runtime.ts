@@ -1,4 +1,8 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { isMainThread } from "node:worker_threads";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
 import { runPluginRegistration } from "./api-lifecycle.js";
@@ -14,8 +18,9 @@ import { PluginInstance } from "./plugin-instance.js";
 import { withProfile } from "./plugin-load-profile.js";
 import { getCachedPluginModuleLoader } from "./plugin-module-loader-cache.js";
 import { nativeAdmissionStateFor } from "./plugin-native-admission-state.js";
+import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import { installOpenClawPluginSdkNativeResolver } from "./plugin-sdk-native-resolver.js";
-import { resolveBundledPluginStateOperationCapture } from "./plugin-state-operation-module-loader.js";
+import { resolveBundledPluginStateOperationCaptureAsync } from "./plugin-state-operation-module-loader.js";
 import {
   getPluginRegistryInspectionResources,
   type PluginRegistryInspectionResources,
@@ -142,6 +147,28 @@ export function createDeferredGatewayNodesRuntime(runtime: PluginRuntime): Plugi
   };
 }
 
+async function prepareBundledIdentity(
+  pluginId: string,
+  rootDir: string,
+): Promise<BundledPluginRuntimeIdentity> {
+  try {
+    const { runFsSafeFilesystemTask } = await import("../infra/fs-safe-filesystem-worker.js");
+    const reply = await runFsSafeFilesystemTask({
+      type: "bundled-plugin-identity",
+      pluginId,
+      rootDir,
+      nativeMode: getFsSafeNativeConfig().mode,
+    });
+    if (reply.type === "failed") {
+      throw new Error(reply.message);
+    }
+    return reply.identity;
+  } catch (error) {
+    const root = await fs.realpath(rootDir).catch(() => path.resolve(rootDir));
+    return { root, warning: formatErrorMessage(error) };
+  }
+}
+
 export function createPluginModuleLoader(options: {
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
@@ -250,35 +277,35 @@ export function createPluginModuleLoader(options: {
       }
       await withPluginCache(cache, async () => {
         const bundledCodeReload = reloadsBundledCode(owner);
-        const bundledCapture =
-          owner.record.origin === "bundled" && !bundledCodeReload
-            ? resolveBundledPluginStateOperationCapture({
-                rootDir: owner.rootDir,
-                source: modulePath,
-              })
-            : undefined;
-        if (owner.record.origin === "bundled" && !bundledCapture && !bundledCodeReload) {
-          return;
-        }
-        const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
-        const preparedArtifact = await preparePluginGenerationArtifact(
-          bundledCapture ?? {
-            rootDir: owner.rootDir,
-            source: modulePath,
-            standalone: owner.standalone,
-            bundledReload: bundledCodeReload,
-          },
-        );
-        if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
-          await preparedArtifact.artifact.disposeAsync();
-          throw new PluginInventoryRetiredError();
-        }
+        const sharedBundled = owner.record.origin === "bundled" && !bundledCodeReload;
+        const capture = sharedBundled
+          ? await resolveBundledPluginStateOperationCaptureAsync({
+              rootDir: owner.rootDir,
+              source: modulePath,
+            })
+          : {
+              rootDir: owner.rootDir,
+              source: modulePath,
+              standalone: owner.standalone,
+              bundledReload: bundledCodeReload,
+            };
+        const preparedBundledIdentity = sharedBundled
+          ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+          : undefined;
+        const preparedArtifact = capture
+          ? await (
+              await import("./plugin-generation-worker.js")
+            ).preparePluginGenerationArtifact(capture)
+          : undefined;
         try {
+          if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
+            throw new PluginInventoryRetiredError();
+          }
           // Reentrant loading may have installed this exact owner while acquisition
           // yielded, or a concurrent inspection retained the same native ESM artifact.
           // Never replace its module identity with a second capture.
           if (getPluginInstance(owner.record) || retained()) {
-            await preparedArtifact.artifact.disposeAsync();
+            await preparedArtifact?.artifact.disposeAsync();
             return;
           }
           const instance = new PluginInstance(owner.record.id, owner);
@@ -286,10 +313,12 @@ export function createPluginModuleLoader(options: {
             bindPluginInstanceModuleLoader({
               ...binding(modulePath, owner, instance),
               preparedArtifact,
+              preparedBundledIdentity,
+              stateOperations: sharedBundled && !capture ? false : undefined,
             }),
           );
         } catch (error) {
-          await preparedArtifact.artifact.disposeAsync();
+          await preparedArtifact?.artifact.disposeAsync();
           throw error;
         }
       });
@@ -324,6 +353,7 @@ export function createLazyPluginRuntime(params: {
   const cache = params.inspectionResources ? new WeakRef(getPluginCache()) : getPluginCache();
   type RuntimeModule = {
     createPluginRuntime?: PluginRuntimeFactory;
+    enqueueSessionEventForHost?: Parameters<typeof createRuntimeBase>[0];
   };
   const resolveRuntimeModule = (): RuntimeModule => {
     const resolution = resolvePluginRuntimeModulePathWithDiagnostics({
@@ -357,7 +387,21 @@ export function createLazyPluginRuntime(params: {
     });
   };
 
-  const base = createRuntimeBase();
+  let enqueueSessionEventForHost: RuntimeModule["enqueueSessionEventForHost"];
+  const base = createRuntimeBase((...args) => {
+    if (!enqueueSessionEventForHost) {
+      const owner = cache instanceof WeakRef ? cache.deref() : cache;
+      if (!owner) {
+        throw new PluginInventoryRetiredError();
+      }
+      const runtime = withPluginCache(owner, resolveRuntimeModule);
+      if (typeof runtime.enqueueSessionEventForHost !== "function") {
+        throw new Error("Plugin runtime module missing enqueueSessionEventForHost export");
+      }
+      enqueueSessionEventForHost = runtime.enqueueSessionEventForHost;
+    }
+    return enqueueSessionEventForHost(...args);
+  });
   let resolvedRuntime: PluginRuntime | null = null;
   const resolveRuntime = (): PluginRuntime => {
     if (resolvedRuntime) {

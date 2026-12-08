@@ -2,7 +2,9 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
 import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
+import { stageLaunchAgentBunRuntime } from "./launchd-service-files.js";
 import {
+  hasInstalledLaunchAgentDefinition,
   installLaunchAgent,
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
@@ -239,6 +241,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartLaunchAgent,
     isLoaded: isLaunchAgentLoaded,
     isEnabled: isLaunchAgentEnabled,
+    hasInstalledDefinition: hasInstalledLaunchAgentDefinition,
     readCommand: readLaunchAgentProgramArguments,
     readRuntime: readLaunchAgentRuntime,
   },
@@ -288,6 +291,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartScheduledTask,
     isLoaded: isScheduledTaskInstalled,
     isEnabled: isScheduledTaskEnabled,
+    hasInstalledDefinition: (args) => isScheduledTaskInstalled({ ...args, requireEffective: true }),
     readCommand: readScheduledTaskCommand,
     readRuntime: readScheduledTaskRuntime,
   },
@@ -297,7 +301,7 @@ function guardGatewayServiceMutation<
   TArgs extends {
     env?: GatewayServiceEnv;
     assertCurrent?: () => void;
-    beforeMutation?: () => Promise<void>;
+    beforeMutation?: () => void | Promise<void>;
   },
   TResult,
 >(
@@ -354,6 +358,13 @@ function guardGatewayServiceMutation<
     });
   };
 }
+
+export const stageGatewayBunLaunchAgent = guardGatewayServiceMutation(
+  "gateway",
+  "refresh the Gateway runtime",
+  true,
+  stageLaunchAgentBunRuntime,
+);
 
 function withGatewayServiceMutationGuards(
   service: GatewayService,
@@ -446,7 +457,7 @@ function withGatewayServiceMutationGuards(
         commitDaemonRuntimePin(scope, { expected }, null);
       },
     ),
-    start: guardGatewayServiceMutation(kind, `start the ${kind} service`, true, service.start),
+    start: guardGatewayServiceMutation(kind, `start the ${kind} service`, false, service.start),
     stop: guardGatewayServiceMutation(kind, `stop the ${kind} service`, false, async (args) => {
       const stalled = kind === "gateway" ? await captureStalledGatewayStartup(args.env) : undefined;
       await service.stop(args);
@@ -457,7 +468,7 @@ function withGatewayServiceMutationGuards(
     restart: guardGatewayServiceMutation(
       kind,
       `restart the ${kind} service`,
-      true,
+      false,
       async (args) => {
         if (kind === "gateway" && args.preserveDefinition) {
           await recoverForegroundGatewayForService(service, args);

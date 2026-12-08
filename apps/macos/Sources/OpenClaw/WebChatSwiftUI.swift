@@ -184,23 +184,30 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        let target = self.sessionTarget(for: sessionKey)
-        return try await self.connection.chatHistory(
-            sessionKey: target.sessionKey,
-            agentID: target.agentID)
+        try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: [])
     }
 
     func requestHistory(
         sessionKey: String,
         cursor: String) async throws -> OpenClawChatHistoryPayload
     {
-        guard let route = await self.connection.captureRoute() else { throw CancellationError() }
+        try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: [])
+    }
+
+    func requestHistory(
+        sessionKey: String,
+        cursor: String?,
+        inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
+    {
+        let route = cursor == nil ? nil : await self.connection.captureRoute()
+        if cursor != nil, route == nil { throw CancellationError() }
         let target = self.sessionTarget(for: sessionKey)
         return try await self.connection.chatHistory(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             cursor: cursor,
-            maxBytes: 256 * 1024,
+            maxBytes: cursor == nil ? nil : 256 * 1024,
+            inputRunIDs: inputRunIDs,
             ifCurrentRoute: route)
     }
 
@@ -264,7 +271,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
 
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage? {
         let target = self.sessionTarget(for: sessionKey)
-        let request = try Self.fullMessageRequest(
+        let request = OpenClawChatGatewayRequests.fullMessage(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             messageID: messageID)
@@ -274,23 +281,6 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
         return try JSONDecoder().decode(
             OpenClawChatMessage.self,
             from: JSONEncoder().encode(encodedMessage))
-    }
-
-    static func fullMessageRequest(
-        sessionKey: String,
-        agentID: String?,
-        messageID: String) throws -> OpenClawChatGatewayRequest
-    {
-        let params = ChatMessageGetParams(
-            sessionkey: sessionKey,
-            agentid: agentID,
-            messageid: messageID,
-            maxchars: 500_000)
-        let encoded = try JSONEncoder().encode(params)
-        return try OpenClawChatGatewayRequest(
-            method: "chat.message.get",
-            params: JSONDecoder().decode([String: AnyCodable].self, from: encoded),
-            timeoutMs: 15000)
     }
 
     func resolveInlineWidgetResource(
@@ -575,6 +565,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                 thinking: thinking,
                 idempotencyKey: idempotencyKey,
                 attachments: attachments,
+                replyToId: sendTarget.replyToId,
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: true)
         }
@@ -628,15 +619,17 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                         thinking: thinking,
                         idempotencyKey: id,
                         attachments: attachments,
+                        replyToId: target.replyToId,
                         ifCurrentRoute: route,
                         distinguishPreDispatchRouteChange: true)
                 }
             },
-            requestTargetedHistory: { sessionKey, agentID in
+            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
                 try await self.requireCurrentOutboxGateway()
                 return try await self.connection.chatHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
+                    inputRunIDs: runIDs,
                     ifCurrentRoute: route)
             },
             sessionRoutingContract: routingContract,
@@ -733,7 +726,8 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                     webChatSwiftLogger.error("gateway refresh failed \(error.localizedDescription, privacy: .public)")
                 }
 
-                let stream = await self.connection.subscribe()
+                let stream = await self.connection.subscribe(
+                    matching: { OpenClawChatGatewayPayloadCodec.acceptsEvent($0) })
                 var previousLease: GatewayConnection.ServerLease?
                 for await delivery in stream {
                     if Task.isCancelled {
@@ -790,7 +784,7 @@ private enum MacChatMessageSpeechError: LocalizedError {
 }
 
 @MainActor
-private struct MacChatSurface: View {
+struct MacChatSurface: View {
     let windowCommands: OpenClawChatWindowCommands
     let sidebarPresence: MacGatewaySidebarPresence?
     let gatewayTarget: DashboardGatewayTarget?
@@ -842,7 +836,12 @@ private struct MacChatSurface: View {
             displayOptions: self.displayOptions,
             emptyAssistantIntro: Self.emptyAssistantIntro,
             emptyAssistantPrompts: Self.emptyAssistantPrompts,
-            talkControl: self.talkControl,
+            talkControl: Self.talkControl(
+                usesPrimaryAppRuntime: self.usesPrimaryAppRuntime,
+                appState: self.appState,
+                talkController: self.talkController,
+                audioInputCatalog: self.audioInputCatalog,
+                isGatewayConnected: self.viewModel.healthOK),
             voiceNoteControl: self.voiceNoteControl,
             speech: self.speech,
             mediaPlaybackAllowed: {
@@ -869,29 +868,50 @@ private struct MacChatSurface: View {
             .onDisappear { self.audioInputCatalog.stop() }
     }
 
-    private var talkControl: OpenClawChatTalkControl? {
-        guard self.usesPrimaryAppRuntime else { return nil }
+    static func talkControl(
+        usesPrimaryAppRuntime: Bool,
+        appState: AppState,
+        talkController: TalkModeController,
+        audioInputCatalog: MacChatAudioInputCatalog,
+        isGatewayConnected: Bool) -> OpenClawChatTalkControl?
+    {
+        guard usesPrimaryAppRuntime else { return nil }
+        let statusText = if !appState.talkEnabled {
+            String(localized: "Talk mode off")
+        } else if talkController.isPaused {
+            String(localized: "Talk mode paused")
+        } else {
+            switch talkController.phase {
+            case .idle: String(localized: "Talk mode ready")
+            case .listening: String(localized: "Listening")
+            case .thinking: String(localized: "Thinking")
+            case .speaking: String(localized: "Speaking")
+            }
+        }
         return OpenClawChatTalkControl(
-            isEnabled: self.appState.talkEnabled,
-            isListening: !self.talkController.isPaused && self.talkController.phase == .listening,
-            isSpeaking: !self.talkController.isPaused && self.talkController.phase == .speaking,
-            isGatewayConnected: self.viewModel.healthOK,
-            statusText: self.talkStatusText,
+            isEnabled: appState.talkEnabled,
+            isListening: !talkController.isPaused && talkController.phase == .listening,
+            isSpeaking: !talkController.isPaused && talkController.phase == .speaking,
+            isGatewayConnected: isGatewayConnected,
+            statusText: statusText,
             // macOS exposes live phase but not the runtime's resolved TTS provider.
             // An empty label avoids presenting stale config as current state.
             providerLabel: "",
-            level: self.talkController.level,
-            partialTranscript: self.talkController.partialTranscript,
-            recentTranscript: self.talkController.recentTranscripts,
-            inputDevices: self.audioInputCatalog.chatDevices,
-            selectedInputDeviceID: self.appState.voiceWakeMicID.isEmpty ? nil : self.appState.voiceWakeMicID,
+            levelProvider: { talkController.level },
+            partialTranscript: talkController.partialTranscript,
+            recentTranscript: talkController.recentTranscripts,
+            inputDevices: audioInputCatalog.chatDevices,
+            selectedInputDeviceID: appState.voiceWakeMicID.isEmpty ? nil : appState.voiceWakeMicID,
             selectInputDevice: { deviceID in
-                self.audioInputCatalog.select(deviceID, state: self.appState)
+                audioInputCatalog.select(deviceID, state: appState)
             },
             toggle: { sessionKey in
-                WebChatManager.shared.recordActiveSessionKey(sessionKey)
+                let enableTalk = !AppStateStore.shared.talkEnabled
+                if enableTalk {
+                    WebChatManager.shared.recordActiveSessionKey(sessionKey)
+                }
                 Task {
-                    await AppStateStore.shared.setTalkEnabled(!AppStateStore.shared.talkEnabled)
+                    await AppStateStore.shared.setTalkEnabled(enableTalk)
                 }
             })
     }
@@ -913,22 +933,6 @@ private struct MacChatSurface: View {
             // Enabled Talk Mode owns microphone admission through teardown,
             // even while its visible phase is thinking or speaking.
             isTalkActive: self.appState.talkEnabled)
-    }
-
-    private var talkStatusText: String {
-        guard self.usesPrimaryAppRuntime else {
-            return String(localized: "Talk mode uses the primary Gateway window")
-        }
-        guard self.appState.talkEnabled else { return String(localized: "Talk mode off") }
-        if self.talkController.isPaused {
-            return String(localized: "Talk mode paused")
-        }
-        return switch self.talkController.phase {
-        case .idle: String(localized: "Talk mode ready")
-        case .listening: String(localized: "Listening")
-        case .thinking: String(localized: "Thinking")
-        case .speaking: String(localized: "Speaking")
-        }
     }
 
     private static let emptyAssistantIntro = String(localized: "What would you like to work on?")
@@ -969,6 +973,10 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
     func showCommandPalette() {
         guard self.isKeyChatWindow, self.window?.attachedSheet == nil else { return }
         self.windowCommands.isCommandPalettePresented = true
+    }
+
+    func persistComposerDraft() async {
+        await self.viewModel.persistComposerDraft()
     }
 
     private let conversationController: NativeConversationController?
@@ -1312,6 +1320,9 @@ final class WebChatSwiftUIWindowController: NSObject, NSWindowDelegate {
         self.windowCommands.setSessionMenuConnection(nil)
         self.conversationController?.close()
         self.viewModel.detachTransport()
+        // AppKit can retain the closed window. Its chat view and SwiftUI toolbar both capture the profile transport.
+        self.window?.contentViewController = nil
+        self.window?.toolbar = nil
         self.window = nil
         self.onVisibilityChanged?(false)
         let onClosed = self.onClosed

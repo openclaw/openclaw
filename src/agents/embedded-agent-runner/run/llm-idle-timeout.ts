@@ -6,7 +6,6 @@ import {
 import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
-import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import {
   asPositiveFiniteNumber,
   finiteSecondsToTimerSafeMilliseconds,
@@ -22,12 +21,20 @@ import { SESSION_WATCHDOG_WARNING_MS } from "../../../sessions/session-controlle
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import { getLastToolActivityMs, onToolActivity } from "../../../shared/tool-activity-heartbeat.js";
+import {
+  EXPLICIT_LOCAL_HOSTNAMES,
+  isBareLocalProviderHostname,
+  isLocalProviderHostname,
+  isSelfHostedProviderId,
+} from "../../model-provider-local.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
+import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
 import type { MutableAssistantMessageEventStream } from "../../stream-compat.js";
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
 import { abortable, createAbortableError } from "./abortable.js";
+import { EMBEDDED_ABORT_SETTLE_TIMEOUT_MS } from "./attempt-subscription-cleanup.js";
 
 const DEFAULT_LLM_IDLE_TIMEOUT_MS = 120_000;
 const SELF_HOSTED_LLM_IDLE_TIMEOUT_MS = 300_000;
@@ -36,67 +43,6 @@ const LOCAL_LLM_FIRST_EVENT_TIMEOUT_MS = 300_000;
 // Cron has its own outer watchdog; stream stalls must fail early enough for
 // the existing model fallback chain to try the next configured candidate.
 const CRON_LLM_IDLE_TIMEOUT_MS = 60_000;
-const LOCAL_PROVIDER_AUTH_MARKERS = new Set(["custom-local", "ollama-local"]);
-const SELF_HOSTED_PROVIDER_ID_PREFIXES = ["ollama", "lmstudio", "vllm", "sglang", "llama-cpp"];
-const EXPLICIT_LOCAL_HOSTNAMES = new Set([
-  "docker.orb.internal",
-  "host.docker.internal",
-  "host.orb.internal",
-]);
-
-/**
- * Local endpoints can stay silent during prompt evaluation. Classify the URL
- * hostname without DNS on this hot path. IPv4-mapped IPv6 deliberately covers
- * loopback only, matching the cron model preflight policy.
- */
-function isLocalProviderHostname(hostname: string): boolean {
-  let host = hostname;
-  if (host.startsWith("[") && host.endsWith("]")) {
-    host = host.slice(1, -1);
-  }
-  if (
-    host === "localhost" ||
-    host === "0.0.0.0" ||
-    isLoopbackIpAddress(host) ||
-    host.endsWith(".local")
-  ) {
-    return true;
-  }
-  // Require a full first hextet: fc::1 expands to 00fc, outside fc00::/7.
-  if (/^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host)) {
-    return true;
-  }
-  // parseInt alone would accept 10.0.0.5evil and disable its watchdog.
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-    return false;
-  }
-  const octets = host.split(".").map((part) => Number.parseInt(part, 10));
-  if (octets.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
-    return false;
-  }
-  const [a, b] = octets;
-  // Include RFC 1918 and shared CGNAT/Tailscale addresses.
-  return (
-    a === 10 ||
-    (a === 172 && b !== undefined && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b !== undefined && b >= 64 && b <= 127)
-  );
-}
-
-function isBareProviderHostname(hostname: string): boolean {
-  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(hostname);
-}
-
-function isSelfHostedProviderId(provider: string | undefined): boolean {
-  const normalized = provider?.trim().toLowerCase();
-  if (!normalized || normalized === "ollama-cloud") {
-    return false;
-  }
-  return SELF_HOSTED_PROVIDER_ID_PREFIXES.some(
-    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}-`),
-  );
-}
 
 function findConfiguredProviderConfig(
   cfg: OpenClawConfig | undefined,
@@ -110,10 +56,6 @@ function findConfiguredProviderConfig(
   return (
     providers?.[normalizedProvider] || findNormalizedProviderValue(providers, normalizedProvider)
   );
-}
-
-function hasLocalProviderAuthMarker(apiKey: unknown): boolean {
-  return typeof apiKey === "string" && LOCAL_PROVIDER_AUTH_MARKERS.has(apiKey.trim().toLowerCase());
 }
 
 type LlmTimeoutParams = {
@@ -145,9 +87,11 @@ function resolveRuntimeModelLocality(params?: LlmTimeoutParams) {
         Boolean(
           hostname &&
           (EXPLICIT_LOCAL_HOSTNAMES.has(hostname) ||
-            (isBareProviderHostname(hostname) &&
-              (providerConfig?.localService ||
-                hasLocalProviderAuthMarker(providerConfig?.apiKey)))),
+            isBareLocalProviderHostname(
+              hostname,
+              providerConfig?.apiKey,
+              Boolean(providerConfig?.localService),
+            )),
         )),
   };
 }
@@ -348,7 +292,7 @@ export function streamWithIdleTimeout(
       sourceSignal?.addEventListener("abort", abortFromSourceSignal, { once: true });
     }
     const cleanupSourceSignal = () => {
-      endWatchdogRequest?.();
+      endWatchdogRequest?.(Date.now() + SESSION_WATCHDOG_WARNING_MS);
       clearRequestDeadline();
       sourceSignal?.removeEventListener("abort", abortFromSourceSignal);
     };
@@ -399,11 +343,25 @@ export function streamWithIdleTimeout(
         let watchdogLastProgressAt = Date.now();
         let rejectIdleTimeout: ((error: Error) => void) | undefined;
         const pendingAborts = new Set<(error: Error) => void>();
+        let restartAbortTimer: NodeJS.Timeout | undefined;
+        let restartAbortExpired = false;
         const abortIteration = () => {
-          if (sourceSignal) {
-            for (const reject of pendingAborts) {
-              reject(createAbortableError(sourceSignal));
+          if (!sourceSignal) {
+            return;
+          }
+          // Allow the terminal partial reply, but never refresh this grace on chunks
+          // or heartbeats: a provider ignoring cancellation must not keep next() alive.
+          if (isAgentRunRestartAbortReason(sourceSignal.reason) && !restartAbortExpired) {
+            if (!settled) {
+              restartAbortTimer ??= setTimeout(() => {
+                restartAbortExpired = true;
+                abortIteration();
+              }, EMBEDDED_ABORT_SETTLE_TIMEOUT_MS).unref();
             }
+            return;
+          }
+          for (const reject of pendingAborts) {
+            reject(createAbortableError(sourceSignal));
           }
         };
         sourceSignal?.addEventListener("abort", abortIteration, { once: true });
@@ -423,7 +381,7 @@ export function streamWithIdleTimeout(
           clearTimers();
           rejectIdleTimeout?.(error);
         };
-        const armTimer = (progress = true) => {
+        const armTimer = (progress = false) => {
           if (!guardIterationGaps || settled || (!producerCompletion && !rejectIdleTimeout)) {
             clearTimers();
             return;
@@ -494,6 +452,8 @@ export function streamWithIdleTimeout(
             return;
           }
           settled = true;
+          // A completed native producer may still have a queued terminal reply.
+          clearTimeout(restartAbortTimer);
           rejectIdleTimeout = undefined;
           clearTimers();
           unsubscribeLlmActivity();
@@ -508,6 +468,7 @@ export function streamWithIdleTimeout(
         let iteratorFinished = false;
         const releaseAbortListener = () => {
           if (iteratorFinished && pendingAborts.size === 0) {
+            clearTimeout(restartAbortTimer);
             sourceSignal?.removeEventListener("abort", abortIteration);
           }
         };
@@ -531,12 +492,12 @@ export function streamWithIdleTimeout(
                     pendingAborts.add(reject);
                   }
                   armTimer(false);
-                  // Cancellation rejects this wait synchronously, before a provider's
+                  // Ordinary cancellation rejects this wait before a provider's
                   // mirrored-signal rejection can replace the caller's abort reason.
                   pendingNext = streamIterator.next();
                   void pendingNext.then(resolve, reject);
                   if (sourceSignal?.aborted) {
-                    reject(createAbortableError(sourceSignal));
+                    abortIteration();
                   }
                 },
               );

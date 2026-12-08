@@ -116,10 +116,13 @@ Standard files OpenClaw expects inside the workspace:
     Persona, tone, and boundaries. Loaded every session. Guide: [SOUL.md personality guide](/concepts/soul).
   </Accordion>
   <Accordion title="USER.md - directive-based user model (optional)">
-    Stable preferences, communication style, relationships, and active-project context. Write entries as dated active or superseded directives. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
+    Stable preferences, communication style, relationships, and active-project context. Write current directives without date/status metadata; keep preference history in daily memory. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
   </Accordion>
   <Accordion title="IDENTITY.md - name, vibe, emoji">
     The agent's name, vibe, and emoji. Created/updated during the bootstrap ritual. Template: [IDENTITY.md](/reference/templates/IDENTITY).
+
+    Fields are parsed as `- Label: value` lines (labels are case-insensitive); empty fields and placeholder text such as `(pick something you like)` are ignored. For avatars, use a workspace-relative path like `avatars/openclaw.png`, an `http(s)` URL, or a data URI. `Theme`, `Creature`, and `Vibe` all feed the same identity value when `openclaw agents set-identity` reads this file, preferred in that order. The CLI writes identity to agent config; Gateway identity updates may write `Name`, `Theme`, `Emoji`, and `Avatar` back into this file. `Creature` and `Vibe` are read-only inputs.
+
   </Accordion>
   <Accordion title="AGENTS.md Tools section - local tool conventions">
     The `## Tools` section holds local environment notes and conventions. It does not control tool availability; it is only guidance. Template: [AGENTS.md Tools section](/reference/templates/AGENTS#tools).

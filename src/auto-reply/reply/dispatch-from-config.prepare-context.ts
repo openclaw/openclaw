@@ -2,8 +2,13 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
+import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import {
+  combineAgentRunTerminalOutcomes,
+  recordAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { logVerbose } from "../../globals.js";
@@ -45,6 +50,7 @@ import {
 } from "./source-turn-id.js";
 import {
   isReplyOperationStalledBeforeOutput,
+  resolveStalledTurnErrorText,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
 
@@ -106,10 +112,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     if (recorder.hasPersisted()) {
       return blockedOwner();
     }
-    const assertCurrent = () => {
-      state.getPreDispatchAbortSignal()?.throwIfAborted();
-      params.replyOptions?.operatorAuthority?.assertCurrent();
-    };
+    const assertCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
     let lastOwner: PluginBindingTranscriptOwner | undefined;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const targetSessionStoreEntry = await resolveSessionStoreLookup(
@@ -469,10 +472,25 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
     markIdle("message_completed");
     state.completeDispatchReplyOperation();
-    return attachSourceReplyDeliveryMode({
+    throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
+    const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
+    // A run that started before this abort was stopped, unless the operation
+    // recorded a failure first (a watchdog stall) or the run already failed.
+    const agentRunOutcome = state.getAgentRunTerminalOutcome();
+    if (agentRunOutcome) {
+      recordAgentRunTerminalOutcome(
+        result,
+        combineAgentRunTerminalOutcomes(
+          agentRunOutcome,
+          operation?.result?.kind === "failed" ? "failed" : "aborted",
+        ),
+        resolveStalledTurnErrorText(operation),
+      );
+    }
+    return result;
   };
 
   const bindingState: {

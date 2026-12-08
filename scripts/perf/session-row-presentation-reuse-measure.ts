@@ -129,7 +129,7 @@ function present(index: number, context = rowContext) {
     projectedSubagentActivity: context.projectedSubagentActivity,
     preparedRunState,
     childActivity,
-    backgroundProcessCount: 0,
+    backgroundProcessActivity: { count: 0, waiting: false },
   });
 }
 let runReads = 0;
@@ -137,9 +137,9 @@ const countedContext = {
   ...rowContext,
   subagentRuns: {
     ...subagentRuns,
-    getDisplaySubagentRun(...args: Parameters<typeof subagentRuns.getDisplaySubagentRun>) {
+    getSessionDisplayFacts(...args: Parameters<typeof subagentRuns.getSessionDisplayFacts>) {
       runReads++;
-      return subagentRuns.getDisplaySubagentRun(...args);
+      return subagentRuns.getSessionDisplayFacts(...args);
     },
   },
 };

@@ -4,6 +4,10 @@ import { MAX_CODE_MODE_PENDING_TOOL_CALLS } from "./code-mode-worker-types.js";
 /** Console is guest-only diagnostic text, not a host logging capability. */
 export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
 (() => {
+  // Stack-trace call sites expose frame functions (QuickJS: every frame; V8:
+  // sloppy frames). Strict mode and a closed hook keep the bridge below private.
+  "use strict";
+  Object.defineProperty(Error, "prepareStackTrace", { value: undefined, writable: false, configurable: false });
   const output = [];
   const pending = new Map();
   const queued = new Map();
@@ -554,7 +558,10 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       describe: {
         value: isMcp
           ? () => request("namespace", [binding.namespaceId, [path[0], "$api"], [path.slice(1).join("."), { schema: true }]])
-          : () => request("describe", [callableName]),
+          : (options) => request("describe", [
+              callableName,
+              options?.includeRarelyNeededOutputSchema === true ? "outputSchema" : undefined,
+            ]),
         enumerable: true,
       },
       toJSON: { value: () => {

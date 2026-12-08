@@ -77,6 +77,7 @@ describe("runMessageAction plugin dispatch", () => {
     useActionHubPluginFixture();
     it("routes an inherited reply through its canonical root", async () => {
       const sessionKey = "agent:main:forum:channel:123:thread:root-42";
+      const assertDirectAdapterHandoff = vi.fn();
       vi.mocked(resolveOutboundSessionRoute).mockResolvedValueOnce({
         sessionKey,
         baseSessionKey: "base",
@@ -110,6 +111,7 @@ describe("runMessageAction plugin dispatch", () => {
       await runMessageAction({
         params: { channel: "forum", target: "forum:123", message: "Reply" },
         agentId: "main",
+        assertDirectAdapterHandoff,
         toolContext: {
           currentChannelId: "forum:123",
           currentChannelProvider: "forum",
@@ -120,7 +122,11 @@ describe("runMessageAction plugin dispatch", () => {
       });
 
       expect(resolveOutboundSessionRoute).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ replyToId: "root-42", threadId: "root-42" }),
+        expect.objectContaining({
+          replyToId: "root-42",
+          threadId: "root-42",
+          assertDirectAdapterHandoff,
+        }),
       );
       expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -139,13 +145,9 @@ describe("runMessageAction plugin dispatch", () => {
       );
     });
     it.each([
-      ["suppressed", { status: "suppressed", reason: "cancelled_by_message_sending_hook" }, false],
-      [
-        "failed with an attempt ID",
-        { ok: false, error: "send failed", messageId: "attempt-id" },
-        false,
-      ],
-      ["dry-run", { ok: true, dryRun: true, messageId: "dry-run-id" }, false],
+      ["suppressed", { status: "suppressed", reason: "cancelled_by_message_sending_hook" }],
+      ["failed with an attempt ID", { ok: false, error: "send failed", messageId: "attempt-id" }],
+      ["dry-run", { ok: true, dryRun: true, messageId: "dry-run-id" }],
       [
         "explicit partial delivery",
         {
@@ -154,24 +156,26 @@ describe("runMessageAction plugin dispatch", () => {
           sentBeforeError: true,
           messageId: "partial-receipt",
         },
-        true,
       ],
-      ["successful delivery", { ok: true, messageId: "sent-1" }, true],
-    ] as const)("handles Gateway-relayed %s receipts", async (_name, receipt, accepted) => {
-      vi.mocked(resolveOutboundSessionRoute).mockResolvedValueOnce({
-        sessionKey: "agent:main:gatewaychat:direct:user-123",
-        baseSessionKey: "agent:main:gatewaychat:direct:user-123",
-        peer: { kind: "direct", id: "user-123" },
-        chatType: "direct",
-        from: "gatewaychat:user-123",
-        to: "user-123",
-      });
-      registerGatewayChat(vi.fn());
-      mocks.callGatewayLeastPrivilege.mockResolvedValue(receipt);
-      const result = await gatewaySend({ message: "omitted" }, { agentId: "main" });
-      expect(result.payload).toEqual(receipt);
-      expect(ensureOutboundSessionEntry).toHaveBeenCalledTimes(accepted ? 1 : 0);
-    });
+      ["successful delivery", { ok: true, messageId: "sent-1" }],
+    ] as const)(
+      "leaves Gateway-relayed %s route commits to the Gateway",
+      async (_name, receipt) => {
+        vi.mocked(resolveOutboundSessionRoute).mockResolvedValueOnce({
+          sessionKey: "agent:main:gatewaychat:direct:user-123",
+          baseSessionKey: "agent:main:gatewaychat:direct:user-123",
+          peer: { kind: "direct", id: "user-123" },
+          chatType: "direct",
+          from: "gatewaychat:user-123",
+          to: "user-123",
+        });
+        registerGatewayChat(vi.fn());
+        mocks.callGatewayLeastPrivilege.mockResolvedValue(receipt);
+        const result = await gatewaySend({ message: "omitted" }, { agentId: "main" });
+        expect(result.payload).toEqual(receipt);
+        expect(ensureOutboundSessionEntry).not.toHaveBeenCalled();
+      },
+    );
     it.each(["gatewaychat", "gatewaydeliver"])(
       "preserves data URL bytes and MIME through %s",
       async (channel) => {

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -9,30 +8,33 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import {
-  createAdmittedRunOperatorAuthority,
   readAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { withSessionCompactionPersistenceAsync } from "../../agents/sessions/session-compaction-persistence.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createMessageTool } from "../../agents/tools/message-tool-execution.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   patchSessionEntryCore,
+  persistCompactionBoundaryWithSessionEntryAsync,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
-import { captureCronInferenceBinding } from "../../cron/inference-binding.runtime.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../../infra/system-events.js";
+import { bindPluginGatewayAccessPolicy } from "../../plugins/gateway-access-policy-registration.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import {
@@ -40,21 +42,27 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import * as agentExecution from "./agent-runner-execution.js";
 import * as routedReplies from "./route-reply.js";
+import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
-import { openEventToolHost, startEmbeddedTurn } from "./session-event.test-support.js";
+import {
+  configureEventState,
+  openEventToolHost,
+  startEmbeddedTurn,
+} from "./session-event.test-support.js";
 // mock-isolation: Synthetic model decisions; admission, queue and real tool writes stay real.
 vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
   runEmbeddedAgent: vi.fn(),
@@ -90,14 +98,88 @@ async function attemptRealWrite(
   }
 }
 
+it("continues a resumed turn after compaction and a runtime row notification", async ({
+  signal,
+}) => {
+  await withOpenClawTestState(
+    { label: "restart-runtime-publication", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      await configureEventState(state, completionConfig(state.workspaceDir));
+      const target = { agentId: "main", sessionKey: "agent:main:dashboard:runtime-recovery" };
+      await replaceSessionEntry(target, {
+        sessionId: "runtime-recovery",
+        lifecycleRevision: "original",
+        permissionMode: "full",
+        updatedAt: Date.now(),
+      });
+      const captured = await captureSessionEventTargetForHost(target.agentId, target.sessionKey);
+      const filePath = path.join(state.workspaceDir, "recovered-after-compaction.txt");
+      runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+        const host = await openEventToolHost(params, "resumed turn");
+        try {
+          const scope = {
+            ...target,
+            sessionId: captured.sessionId,
+            storePath: expectDefined(captured.storePath, "captured store path"),
+          };
+          const manager = await SessionManager.openAsync(scope, state.workspaceDir);
+          const kept = await manager.appendMessageAsync({
+            role: "user",
+            content: "retained work",
+            timestamp: 1,
+          });
+          await withSessionCompactionPersistenceAsync(
+            manager,
+            (prepared) =>
+              persistCompactionBoundaryWithSessionEntryAsync(scope, {
+                prepared,
+                transcriptByteCompactionLatch: null,
+              }),
+            () =>
+              manager.appendCompactionAsync(
+                "Continue the recovered work",
+                expectDefined(kept, "retained entry"),
+                100,
+              ),
+          );
+          sessionChanges.emit({ ...scope, scope: "runtime" });
+          await expectDefined(
+            host.tools.find((tool) => tool.name === "write"),
+            "write tool",
+          ).execute("recovery-write", { path: filePath, content: "completed\n" });
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        } finally {
+          host.close();
+        }
+      });
+      try {
+        const receipt = enqueueSessionEventForHost("Resume required work", {
+          ...target,
+          source: "restart",
+          expectedTarget: captured,
+          abortSignal: signal,
+          deliver: false,
+        });
+        const outcome = await withinTest(receipt.settled, signal);
+        expect(outcome, outcome.error).toMatchObject({
+          status: "completed",
+          executionStarted: true,
+        });
+        expect(await fs.readFile(filePath, "utf8")).toBe("completed\n");
+        expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+      }
+    },
+  );
+});
+
 it("executes a recovery event after its producer's plugin scope closes", async ({ signal }) => {
   await withOpenClawTestState(
     { label: "session-event-plugin-readmission", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const config = completionConfig(state.workspaceDir);
-      setRuntimeConfigSnapshot(config);
-      await state.writeConfig(config);
-      openOpenClawStateDatabase();
+      const config = await configureEventState(state, completionConfig(state.workspaceDir));
       const target = { agentId: "main", sessionKey: "agent:main:plugin-readmission" };
       await replaceSessionEntry(target, {
         sessionId: "plugin-readmission",
@@ -122,6 +204,23 @@ it("executes a recovery event after its producer's plugin scope closes", async (
           target.agentId,
           target.sessionKey,
         );
+        using routed = vi
+          .spyOn(routedReplies, "routePreparedReply")
+          .mockImplementation(plugin.wrap(async () => ({ ok: true, delivered: true }) as const));
+        // A reply drains after its turn's scope closed, like a cron or wake turn's lease.
+        const reply = invocations.run(() =>
+          createSessionEventReplyDelivery({
+            ...target,
+            options: { ...target, source: "restart" },
+            signal,
+            target: () => expectedTarget,
+            route: () => ({ channel: "telegram", to: "-100001" }),
+            prepareCurrent: async () => {},
+            assertCurrent: () => {},
+            assertEffectCurrent: () => {},
+            sourceReplyDelivered: () => false,
+          }).deliver({ text: "Process completed" }, "final"),
+        );
         receipt = invocations.run(() =>
           enqueueSessionEventForHost("Resume required work", {
             ...target,
@@ -134,6 +233,8 @@ it("executes a recovery event after its producer's plugin scope closes", async (
         );
         invocations.release();
         expect(() => oldCallback()).toThrow("Plugin event-source consumer is closed");
+        await expect(reply).resolves.toBeUndefined();
+        expect(routed).toHaveBeenCalledOnce();
         // Publication before admission forces the rejection handler to re-admit the occurrence.
         setRuntimeConfigSnapshot({ ...config, tools: { deny: ["exec"] } });
         const outcome = await withinTest(receipt.settled, signal);
@@ -147,6 +248,83 @@ it("executes a recovery event after its producer's plugin scope closes", async (
       } finally {
         invocations.release();
         await Promise.allSettled([receipt?.settled]);
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+      }
+    },
+  );
+});
+
+it("finalizes a failed-before-reply event after its visitor policy scope closes", async ({
+  signal,
+}) => {
+  await withOpenClawTestState(
+    { label: "session-event-visitor-finalization", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const config = await configureEventState(state, completionConfig(state.workspaceDir));
+      const target = { agentId: "main", sessionKey: "agent:main:visitor-finalization" };
+      await replaceSessionEntry(target, {
+        sessionId: "visitor-finalization",
+        lifecycleRevision: "original",
+        permissionMode: "full",
+        updatedAt: Date.now(),
+      });
+      const plugin = createOwnedTestInstance("visitor-access");
+      const invocations = new PluginInvocationScope(plugin.owner!.registry!, [plugin]);
+      const execute = agentExecution.executeAgentTurn;
+      using executionScope = vi
+        .spyOn(agentExecution, "executeAgentTurn")
+        .mockImplementation((params) => invocations.run(() => execute(params)));
+      let closed = false;
+      const check = vi.fn(() => {
+        signal.throwIfAborted();
+        return closed;
+      });
+      const policy = bindPluginGatewayAccessPolicy(
+        {
+          authorize: () => ({ signal, assertCurrent: check }),
+        },
+        plugin,
+      );
+      const access = policy.authorize({
+        config,
+        profile: { profileId: "visitor", emails: [], assignedRole: null },
+        requiredByRole: true,
+      })!;
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "visitor",
+        scopes: ["operator.write"],
+        signal: access.signal,
+      });
+      runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+        await startEmbeddedTurn(params, "reply admission");
+        invocations.release();
+        closed = true;
+        throw new Error("accepted continuation children could not transfer terminal delivery");
+      });
+      try {
+        const expectedTarget = await captureSessionEventTargetForHost(
+          target.agentId,
+          target.sessionKey,
+          { operatorAuthority },
+        );
+        const receipt = invocations.run(() =>
+          enqueueSessionEventForHost("Resume required work", {
+            ...target,
+            source: "restart",
+            expectedTarget,
+            abortSignal: signal,
+            deliver: false,
+          }),
+        );
+        const outcome = await withinTest(receipt.settled, signal);
+        expect(executionScope).toHaveBeenCalledOnce();
+        expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+        expect(outcome).toMatchObject({ status: "failed", executionStarted: true });
+        expect(outcome.error).not.toContain("reloaded or disabled");
+        expect(outcome.error).toContain("couldn't finish this reply");
+      } finally {
+        invocations.release();
         await drainGlobalSingletonLifecycleState("restart");
         resetSystemEventsForTest();
       }
@@ -169,7 +347,6 @@ it.for([
   "scheduled-gmail-default",
   "scheduled-account-cross-provider",
   "scheduled-account-same-provider",
-  "scheduled-account-bound-unavailable",
   "scheduled-failure-transport",
   "scheduled-failure-agent",
   "scheduled-failure-context-overflow",
@@ -194,7 +371,6 @@ it.for([
         const gmail = scenario === "scheduled-gmail-default";
         const locked = scenario === "scheduled-subagent-locked";
         const scheduledAccount = scenario.startsWith("scheduled-account-");
-        const boundAccount = scenario === "scheduled-account-bound-unavailable";
         const scheduledProvider =
           scenario === "scheduled-account-cross-provider" ? "mock-other" : "mock-openai";
         const explicitScheduledModel =
@@ -205,10 +381,10 @@ it.for([
         const defaults = expectDefined(config.agents?.defaults, "completion agent defaults");
         if (explicitScheduledModel || scheduledSubagent || gmail) {
           defaults.modelPolicy = {
-            allow:
-              scheduledProvider === "mock-other"
-                ? ["mock-openai/*", "mock-other/*"]
-                : ["mock-openai/*"],
+            allow: [
+              "mock-openai/*",
+              ...(scheduledProvider === "mock-other" ? ["mock-other/*"] : []),
+            ],
           };
           if (scheduledSubagent) {
             defaults.subagents = { model: "mock-openai/gpt-5.6-luna" };
@@ -242,19 +418,6 @@ it.for([
             },
           });
         }
-        const inferenceBinding = boundAccount
-          ? expectDefined(
-              await captureCronInferenceBinding({
-                cfg: config,
-                agentId: "main",
-                model: "mock-openai/gpt-5.6-sol@mock-openai:conversation",
-              }),
-              "scheduled inference binding",
-            )
-          : undefined;
-        const missingDestinationProfileId = boundAccount
-          ? `personal:${ensureProfileForEmail("destination@example.test").id}:${randomUUID()}`
-          : undefined;
         const scope = { agentId: "main", sessionKey: "agent:main:config-readmission" };
         const accountId = failure ? "scheduled" : "readmission";
         const route = { channel: "telegram", to: "-100001", accountId };
@@ -265,7 +428,7 @@ it.for([
           authProfileOverride: scheduledAccount ? "mock-openai:conversation" : undefined,
           authProfileOverrideSource: scheduledAccount ? "user" : undefined,
           authProfileOverrideCompactionCount: scheduledAccount ? 2 : undefined,
-          modelSelectionLocked: locked || boundAccount ? true : undefined,
+          modelSelectionLocked: locked ? true : undefined,
           providerOverride: gmail ? "mock-openai" : undefined,
           modelOverride: gmail ? "gpt-5.6-luna" : undefined,
           thinkingLevel: gmail ? "off" : undefined,
@@ -276,14 +439,9 @@ it.for([
         let sourceReferences = 1;
         const operatorAuthority =
           scenario === "allow-control" || (scheduled && !failure)
-            ? createAdmittedRunOperatorAuthority({
+            ? createTestOperatorAuthority({
                 profileId: "original-guest",
                 scopes: ["operator.write"],
-                assertCurrent() {
-                  if (sourceReferences === 0) {
-                    throw new Error("original source released");
-                  }
-                },
                 retain() {
                   sourceReferences++;
                   return () => {
@@ -339,16 +497,6 @@ it.for([
                 model: params.model,
               });
             } else {
-              if (boundAccount) {
-                expect((await readSessionEntryInWorker(scope))?.authProfileOverride).toBe(
-                  missingDestinationProfileId,
-                );
-                const binding = expectDefined(params.authProfileBinding, "live scheduled account");
-                expect(binding.profileId).toBe("mock-openai:conversation");
-                await binding.revalidate();
-                binding.assertCurrent();
-                expect(params.allowAuthProfileFallback).toBe(false);
-              }
               await attemptRealWrite(params, filePath, operatorAuthority);
             }
             return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
@@ -380,27 +528,14 @@ it.for([
               "mock-openai:conversation",
             );
           }
-          if (boundAccount) {
-            await patchSessionEntryCore(scope, () => ({
-              authProfileOverride: missingDestinationProfileId,
-            }));
-          }
           const payload: Extract<CronStoredJob["payload"], { kind: "agentTurn" }> = {
             kind: "agentTurn",
             message: "Background exec completed",
+            ...(gmail ? { externalContentSource: "gmail" as const } : {}),
+            ...(locked ? { fallbacks: ["mock-openai/gpt-5.6-sol"] } : {}),
+            ...(explicitScheduledModel ? { model: `${scheduledProvider}/gpt-5.6-sol` } : {}),
+            ...(scenario === "scheduled-model-malformed" ? { model: "openai/" } : {}),
           };
-          if (gmail) {
-            payload.externalContentSource = "gmail";
-          }
-          if (locked) {
-            payload.fallbacks = ["mock-openai/gpt-5.6-sol"];
-          }
-          if (explicitScheduledModel) {
-            payload.model =
-              scenario === "scheduled-model-malformed"
-                ? "openai/"
-                : `${scheduledProvider}/gpt-5.6-sol`;
-          }
           completion = enqueueSessionEventForHost("Background exec completed", {
             ...scope,
             source: failure ? "cron" : "exec",
@@ -422,7 +557,6 @@ it.for([
                       wakeMode: "now",
                       payload,
                     }),
-                    inferenceBinding,
                   },
                   operatorAuthority,
                   assertCurrent: () => {
@@ -494,15 +628,8 @@ it.for([
             status: executes && (!failure || transport) ? "completed" : "failed",
             executionStarted: executes || locked,
           });
-          expect(prompts).toHaveLength(
-            failure
-              ? 1
-              : scenario === "scheduled-subagent-default"
-                ? 3
-                : executes || locked
-                  ? 2
-                  : 1,
-          );
+          const promptCount = failure || !(executes || locked) ? 1 : 2;
+          expect(prompts).toHaveLength(scenario === "scheduled-subagent-default" ? 3 : promptCount);
           if (failure) {
             expect(completedOutcome).toMatchObject({
               delivered: false,
@@ -539,8 +666,7 @@ it.for([
             expect(completedOutcome.error).toContain(
               "automation model override 'mock-openai/gpt-5.6-sol' rejected by agents.defaults.modelPolicy.allow",
             );
-          }
-          if (scenario === "scheduled-model-malformed") {
+          } else if (scenario === "scheduled-model-malformed") {
             expect(completedOutcome.error).toContain('Invalid model override "openai/"');
           }
           if (executes && !failure) {
@@ -553,7 +679,7 @@ it.for([
           if (scenario === "scheduled-control" || scheduledSubagent || gmail || scheduledAccount) {
             expect(runEmbeddedAgentMock.mock.calls[1]?.[0]).toMatchObject({
               provider: scheduledProvider,
-              model: locked || boundAccount ? "gpt-5.6-luna" : "gpt-5.6-sol",
+              model: locked ? "gpt-5.6-luna" : "gpt-5.6-sol",
               ...(gmail ? { thinkLevel: "high" } : {}),
               ...(scheduledAccount ? { authProfileId: selectedProfile } : {}),
             });
@@ -576,16 +702,15 @@ it.for([
           }
           if (locked) {
             expect(completedOutcome.error).toBe(
-              "⚠️ This model was not found. Choose another model in the Control UI or run `openclaw configure`.",
+              "⚠️ This model was not found. Choose another model in the OpenClaw app or run `openclaw configure`.",
             );
             expect((await readSessionEntryInWorker(scope))?.modelSelectionLocked).toBe(true);
           }
           if (scheduledAccount) {
             expect(await readSessionEntryInWorker(scope)).toMatchObject({
-              authProfileOverride: missingDestinationProfileId ?? "mock-openai:conversation",
+              authProfileOverride: "mock-openai:conversation",
               authProfileOverrideSource: "user",
               authProfileOverrideCompactionCount: 2,
-              ...(boundAccount ? { modelSelectionLocked: true } : {}),
             });
           }
           // Final effect: only the unrestricted control reaches the filesystem.

@@ -233,6 +233,7 @@ check_gateway_probes() { test -n "$gateway_pid"; test -f "$READY"; }
 stop_gateway() { :; }
 phase() { shift; "$@"; }
 registry_before="$NPM_CONFIG_REGISTRY"
+serving_candidate_identity=""
 normalize_baseline
 if [ "$STAGE" = install ]; then
   install_baseline
@@ -400,6 +401,7 @@ run_update() {
       "scripts/prepublish-plugin-registry-artifact.mjs",
       "scripts/e2e/lib/plugins/npm-registry-server.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/release-version.mjs",
       "scripts/docker/install-sh-common/version-parse.sh",
     ]) {
       mkdirSync(dirname(join(root, file)), { recursive: true });

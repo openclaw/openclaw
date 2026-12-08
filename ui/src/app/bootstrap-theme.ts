@@ -1,13 +1,14 @@
 import {
-  BUILTIN_THEMES,
+  builtinThemeBrandingOverrides,
   resolveThemeBranding,
-} from "../../../packages/gateway-protocol/src/theme.ts";
+} from "../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
+import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
   bindUiPreferences,
@@ -21,24 +22,15 @@ import { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
-import {
-  applyChatFontSmoothing,
-  applyTypefaceOverrides,
-  resolveTypefaces,
-  syncTypefaceStylesheets,
-} from "./typography.ts";
+import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } from "./typography.ts";
 
 function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme) {
   return (
-    catalogTheme?.branding ??
-    resolveThemeBranding(BUILTIN_THEMES.find((theme) => theme.id === settings.theme))
+    catalogTheme?.branding ?? resolveThemeBranding(builtinThemeBrandingOverrides(settings.theme))
   );
 }
 
-function subscribeMediaQuery(query: string, onChange: () => void): (() => void) | undefined {
-  if (typeof globalThis.matchMedia !== "function") {
-    return undefined;
-  }
+function subscribeMediaQuery(query: string, onChange: () => void): () => void {
   return listen(globalThis.matchMedia(query), "change", onChange);
 }
 
@@ -71,7 +63,6 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
   const typefaces = resolveTypefaces(effectiveTheme, settings.fontUi, settings.fontChat);
   syncTypefaceStylesheets(typefaces);
   applyTypefaceOverrides(settings.fontUi, settings.fontChat);
-  applyChatFontSmoothing(typefaces.chat);
   syncCustomThemeStyleTag(catalogTheme?.palette ?? settings.customTheme);
   applyControlUiAccent(settings.accent);
   // Custom palette CSS can change while the theme ID and inline styles stay the same.
@@ -109,6 +100,21 @@ export function createApplicationTheme(
 ): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
+  // Embedded iOS pages belong to the native app. Keep the saved web appearance
+  // intact while presenting the device color scheme and a native sans-serif UI.
+  const nativeIOS = typeof window !== "undefined" && nativeEmbedHost()?.platform === "ios";
+  const presentationPreferences = (): UiPreferences =>
+    nativeIOS
+      ? {
+          ...settings,
+          theme: "claw",
+          themeMode: "system",
+          accent: "theme",
+          fontUi: "system",
+          fontChat: "system",
+          customTheme: undefined,
+        }
+      : settings;
   let appliedPalette: ApplicationThemePalette | null = null;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
@@ -123,19 +129,21 @@ export function createApplicationTheme(
     const generation = ++presentationGeneration;
     let preferencesPublished = false;
     const previousBranding = currentThemeBranding();
-    const branding = themeBranding(settings, catalog?.theme(settings.theme));
+    const presentation = presentationPreferences();
+    const catalogTheme = catalog?.theme(presentation.theme);
+    const branding = themeBranding(presentation, catalogTheme);
     setCurrentThemeBranding(branding);
-    syncThemePaletteStylesheet(settings.theme, () => {
+    syncThemePaletteStylesheet(presentation.theme, () => {
       // A slower palette cannot overwrite a newer selection or a disposed app.
       if (generation !== presentationGeneration) {
         return;
       }
-      applyThemePresentation(settings, catalog?.theme(settings.theme));
-      const mode = catalog?.theme(settings.theme)?.mode ?? settings.themeMode;
+      applyThemePresentation(presentation, catalogTheme);
+      const mode = catalogTheme?.mode ?? presentation.themeMode;
       appliedPalette = {
         revision: generation,
-        theme: settings.theme,
-        resolvedMode: resolveTheme(settings.theme, mode).endsWith("light") ? "light" : "dark",
+        theme: presentation.theme,
+        resolvedMode: resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark",
       };
       // Computed-style consumers need the applied palette, not just the new
       // preference. Synchronous application shares the publication below.
@@ -170,7 +178,7 @@ export function createApplicationTheme(
       catalog ||
       catalogLoading ||
       gateway.snapshot.phase !== "connected" ||
-      (!catalogRequested && !settings.theme.includes("/"))
+      (!catalogRequested && !presentationPreferences().theme.includes("/"))
     ) {
       return;
     }
@@ -178,7 +186,18 @@ export function createApplicationTheme(
     try {
       const { createThemeCatalog } = await import("./theme-catalog.ts");
       if (!disposed) {
-        catalog = createThemeCatalog(gateway, publish, listeners.publish);
+        catalog = createThemeCatalog(
+          gateway,
+          () => {
+            // Built-in and locally imported palettes do not depend on the server catalog.
+            if (settings.theme.includes("/")) {
+              publish();
+            } else {
+              listeners.publish();
+            }
+          },
+          listeners.publish,
+        );
         catalogLoadError = undefined;
       }
     } catch (error) {
@@ -201,11 +220,11 @@ export function createApplicationTheme(
 
   const syncSystemThemeListener = () => {
     detachSystemThemeListener();
-    if (settings.themeMode !== "system") {
+    if (presentationPreferences().themeMode !== "system") {
       return;
     }
     systemThemeCleanup = subscribeMediaQuery("(prefers-color-scheme: light)", () => {
-      if (settings.themeMode === "system") {
+      if (presentationPreferences().themeMode === "system") {
         publish();
       }
     });
@@ -262,7 +281,8 @@ export function createApplicationTheme(
 
   return {
     get branding() {
-      return themeBranding(settings, catalog?.theme(settings.theme));
+      const presentation = presentationPreferences();
+      return themeBranding(presentation, catalog?.theme(presentation.theme));
     },
     get catalog() {
       if (!catalogRequested) {
@@ -278,8 +298,9 @@ export function createApplicationTheme(
       return settings.themeMode;
     },
     get resolvedMode() {
-      const mode = catalog?.theme(settings.theme)?.mode ?? settings.themeMode;
-      return resolveTheme(settings.theme, mode).endsWith("light") ? "light" : "dark";
+      const presentation = presentationPreferences();
+      const mode = catalog?.theme(presentation.theme)?.mode ?? presentation.themeMode;
+      return resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark";
     },
     get appliedPalette() {
       return appliedPalette;
@@ -301,7 +322,7 @@ export function createApplicationTheme(
       stopGateway();
       presentationGeneration += 1;
       detachSystemThemeListener();
-      chromeBreakpointCleanup?.();
+      chromeBreakpointCleanup();
       listeners.clear();
     },
   };

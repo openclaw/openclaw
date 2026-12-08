@@ -1,27 +1,33 @@
 import { createContext, createSignal } from "solid-js";
 import { elementRef } from "../lib/reactive/element-ref.ts";
-import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
+import type { AppSidebarBase } from "./app-sidebar-base.ts";
 import type { SidebarSessionsScrollState } from "./app-sidebar-session-types.ts";
 import { observeScrollState } from "./scroll-state-observer.ts";
 
 export const SidebarScrollContext = createContext<{
   element(): HTMLElement | undefined;
   content(): HTMLElement | undefined;
+  observeContent(): (element: HTMLElement) => void;
+  rowFloor(): number;
+  captureRowFloor(value: number): void;
+  registerWindow(read: () => readonly string[] | undefined): () => void;
   readAnchor(): { key: string; offset: number } | undefined;
   captureAnchor(anchor: { key: string; offset: number }): void;
-  subscribeScroll(listener: () => void): () => void;
+  subscribeScroll(listener: (delta: number) => void): () => void;
 } | null>(null);
 
 /** Preserve the shared sidebar's scroll position for each destination. */
 export function createSidebarScroll(
   host: Pick<
-    AppSidebarSessionNavigationElement,
-    "isConnected" | "navigationView" | "contextualSidebar"
-  >,
+    AppSidebarBase,
+    "isConnected" | "navigationView" | "contextualSidebar" | "sidebarSnapshot"
+  > & { readonly snapshot: { capture(): void } },
 ) {
   const positions = new Map<string, number>();
   const anchors = new Map<string, { key: string; offset: number }>();
-  const scrollListeners = new Set<() => void>();
+  const scrollListeners = new Set<(delta: number) => void>();
+  const windows = new Set<() => readonly string[] | undefined>();
+  let rowFloor: number | undefined;
   const [state, setState] = createSignal<SidebarSessionsScrollState>("none");
   let presentedKey = "sessions";
   let scroller: HTMLElement | undefined;
@@ -33,8 +39,42 @@ export function createSidebarScroll(
       : host.navigationView;
   return {
     state,
+    rowFloor: () => rowFloor ?? host.sidebarSnapshot?.rowFloor ?? 32,
+    captureRowFloor(value: number) {
+      rowFloor = value;
+      host.snapshot.capture();
+    },
+    registerWindow(read: () => readonly string[] | undefined) {
+      windows.add(read);
+      return () => {
+        windows.delete(read);
+      };
+    },
+    windowKeys() {
+      const keys = new Set<string>();
+      for (const read of windows) {
+        const sessionKeys = read();
+        if (!sessionKeys) {
+          return undefined;
+        }
+        for (const sessionKey of sessionKeys) {
+          keys.add(sessionKey);
+        }
+      }
+      return [...keys];
+    },
     element: () => scroller,
     content: () => content,
+    observeContent() {
+      return elementRef((element: HTMLElement) => {
+        if (typeof ResizeObserver === "undefined") {
+          return undefined;
+        }
+        const observer = new ResizeObserver(() => observation?.schedule());
+        observer.observe(element);
+        return () => observer.disconnect();
+      });
+    },
     createContentRef() {
       return elementRef((element: HTMLElement) => {
         content = element;
@@ -47,7 +87,7 @@ export function createSidebarScroll(
     },
     readAnchor: () => anchors.get(key()),
     captureAnchor: (anchor: { key: string; offset: number }) => anchors.set(presentedKey, anchor),
-    subscribeScroll(listener: () => void) {
+    subscribeScroll(listener: (delta: number) => void) {
       scrollListeners.add(listener);
       return () => {
         scrollListeners.delete(listener);
@@ -92,10 +132,12 @@ export function createSidebarScroll(
     },
     onScroll: () => {
       if (scroller) {
-        positions.set(presentedKey, scroller.scrollTop);
+        const top = scroller.scrollTop;
+        const delta = top - (positions.get(presentedKey) ?? 0);
+        positions.set(presentedKey, top);
         anchors.delete(presentedKey);
         for (const listener of scrollListeners) {
-          listener();
+          listener(delta);
         }
       }
     },

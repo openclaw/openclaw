@@ -7,6 +7,10 @@ read_when: "You are moving, stopping, or recovering a placed session, or you nee
 
 Dispatch a session to a worker, synchronize its workspace, and move, stop, or recover it. The Gateway retains the conversation and accepted workspace results even when a worker machine is lost.
 
+If a disposable cloud worker disconnects during Stop, OpenClaw waits up to 45 seconds for its node to reconnect. One provider inspection can end that wait sooner if the lease is gone. If the node stays offline, OpenClaw retires the lease even when inspection still reports it active.
+
+The conversation and saved workspace stay intact, and staged results remain available for recovery. Send another message to continue from the last saved workspace. Paired devices and retained disks keep their existing recovery requirements.
+
 ## Retained-disk lifecycle integration
 
 Repository-only cloud profiles may opt in with
@@ -61,6 +65,13 @@ Restart recovery may interrupt only placement turn claims captured before startu
 newly admitted or replaced claims keep their live execution ownership. Gateway
 shutdown drains accepted recovery work before stopping the environment service.
 Gateway readiness does not imply that every retained worker is ready to execute.
+When a worker reconnects, the Gateway retries pending workspace recovery for that
+worker without waiting for the next periodic sweep. If the connection drops during
+final workspace verification, OpenClaw drains outstanding work and releases the old
+workspace lock before recovery verifies the result again. A new message can run once
+the interrupted turn's files are settled; reconnecting does not replay the old turn.
+Stop also retries a result already handed to recovery before waiting for its turn
+to end. If recovery remains blocked, Stop reports that error and preserves the saved result.
 
 ## Dispatch a session
 
@@ -68,7 +79,11 @@ Gateway readiness does not imply that every retained worker is ready to execute.
 
 Gateway workspace preflight has a ten-minute budget covering both Git enumeration and file inspection. Stop cancels that preparation before allocating a worker; already-started filesystem operations settle before temporary inventory files are removed.
 
-Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. The prompt is sent only after placement is active; opening an already-provisioning session also shows its progress in the conversation.
+Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. Once dispatch records its destination, the Gateway durably queues your prompt before acknowledging it. The turn waits for active placement. You can keep typing and use **Stop** to cancel the queued turn while the device starts. Provider-reported allocation, boot, repository preparation, enrollment, runtime startup, and snapshot saving appear in the conversation when observed.
+
+Queued input also waits while a prepared device is claimed or refreshed. If setup fails, the turn reports that setup error. **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+
+Once a dedicated cloud device is active, turn admission reuses the provider confirmation recorded during provisioning or reconciliation. New turns don't wait for another provider inspection or an ongoing maintenance inspection. After a Gateway restart, admission needs a new confirmation. If that inspection times out, check provider connectivity, then retry your message. Background reconciliation still detects lost leases and stops their execution authority.
 
 Session lifecycle admission refreshes its maintenance inventory once if another session's worker placement changes during preparation. A change to the admitting session's placement, or another inventory change during the retry, still rejects admission. This requires only a Gateway update and changes no stored data or worker protocol.
 
@@ -117,13 +132,27 @@ Workspace manifest downloads use gzip when the node supports it and remain compa
 
 For a Gateway-source worktree, OpenClaw sends a fresh eligible inventory at dispatch. Files created only on the Gateway afterward remain local until explicitly staged with `git add`. Before the next worker turn executes, reconciliation admits those staged paths, preserves independent worker edits, and retains conflicting worker bytes for inspection. Completed turns also reconcile workspace changes. Unstaged new inputs require a fresh dispatch.
 
+Git-backed worker captures use Git's standard ignore rules (`.gitignore`,
+`.git/info/exclude`, and global excludes). Tracked files, marker-authenticated
+staged inputs, explicit `.worktreeinclude` inputs, and exact previously captured
+paths remain eligible. Result capture also retains ordinary `.artifacts/` reports
+and screenshots referenced by saved messages, even when ignored. Other unselected
+ignored files stay worker-local, including new `dist/` and `.cache/openclaw-bun/`
+outputs. Initial source admission and prepared-project completion verification
+use Git eligibility, even when reusing prior captures. The declared disposable
+runtime and build-cache roots remain excluded. Plain workspaces retain their
+filesystem capture policy. Local managed sandboxes retain their broader authored
+file custody; see [workspace access](/gateway/sandboxing/workspace-access).
+
 ### Deliver skills to the worker
 
 Remote-exec skill bundles are private, read-only turn inputs inside the execution workspace. Transfer groups their files into bounded batches to avoid a separate network round trip for every small file. They are ignored by ordinary Git staging and excluded from workspace synchronization and reconciliation. Normal turn cleanup removes them; cleanup failures are reported. Before preparing the next turn, OpenClaw removes leftover private skill copies from that workspace, including copies whose initialization response was lost. This also runs when the new turn selects no skills. Recovery preserves attachments and unrelated directories, and a cleanup failure stops preparation with retry guidance.
 
 The skill catalog and explicit skill references point to the current turn's worker copy. Instructions and relative scripts use that same location; edits to the Gateway source apply to later turns.
 
-File-backed skills may use file symlinks such as `CLAUDE.md` pointing to `AGENTS.md`. Worker delivery copies the target's exact bytes and executable flag into a regular file at the alias path. Targets must stay inside the same skill and belong to its included files; links into excluded Git or dependency trees, directory links, broken links, cycles, and hardlinks are rejected. Managed skill library imports and published revisions remain link-free.
+File-backed skills may use file symlinks such as `CLAUDE.md` pointing to `AGENTS.md`. Worker delivery copies the target's exact bytes and executable flag into a regular file at the alias path. Targets must stay inside the same skill and belong to its included files; links into excluded Git or dependency trees, directory links, broken links, and cycles are rejected.
+
+Worker delivery accepts package-manager hardlinks in bundled skills, bundled-plugin skill trees, and the Nix store in Nix mode. Other file-backed skill trees reject hardlinks. Managed skill library imports and published revisions remain link-free.
 
 Disconnected workers have no cleanup deadline. Nodes also reclaim copies when the authoritative retention snapshot releases their workspace generation, including after restart; SSH-backed copies follow workspace/provider teardown. Restarting a node alone does not delete a retained generation. Skill-copy paths last only for their turn, so background commands must not depend on them remaining available afterward.
 
@@ -137,6 +166,10 @@ When both node and Gateway workspaces still match the accepted base, reconciliat
 skips applying files. It verifies both after the final quiescence renewal, rechecks
 the live owner before acceptance, and preserves result refs for restart recovery.
 A change on either side uses the full reconciliation path, including conflict handling.
+
+If the final check fails after worker files have been applied, the Gateway can
+finish acceptance on retry when the worker and the managed worktree still match
+the applied result. It verifies both again without undoing the files.
 
 Completed cloud turns preserve eligible, size-bounded workspace files before the turn claim is released. Repository-only sessions accept a cumulative immutable checkpoint in the Gateway's bare artifact repository. Gateway-source sessions apply those changes to their managed worktree. Worker-turn uses its terminal worker event to create the durable pending-result fence. Remote-exec waits for workspace quiescence and enters the same reconciliation flow after the local Codex attempt. Before applying the result, the Gateway stages complete authenticated base/current manifests plus each changed resulting blob as a Git ref under `refs/openclaw/worker-results/`; deletions are represented by the manifests and need no blob. This keeps the cloud delta recoverable even if the Gateway stops during the apply without duplicating unchanged baseline content. Workspace results use Git file semantics: regular files, executable bits, symlinks, additions, changes, and deletions are retained, while empty directories and other directory modes are not. Gateway-source changes remain in the managed worktree for normal review and commit; repository-only changes remain on the node and in the accepted checkpoint.
 
@@ -175,6 +208,8 @@ For repository-only sessions, checkpoints also retain bounded worker Git deltas.
 
 For each OpenClaw `worker-turn`, the Gateway binds its effective shared GitHub identity into the worker's `exec` launches, using the same [`tools.github`](/gateway/config-tools#tools-github) selection as ordinary Gateway-host exec. When that identity is available, `gh` is authenticated and HTTPS `git push` uses the `gh auth git-credential` helper. The worker checkout carries the session-owned branch name and, for GitHub repositories, an HTTPS `origin`. The agent commits and pushes directly from the worker. At every turn start, the worker fast-forwards its checkout to the session branch on `origin` when the local branch is behind, bringing in history pushed by an earlier worker; a diverged local branch is left untouched. Before advancing, the worker checks whether incoming file paths are blocked by local files or directories, including filesystem aliases. Any file-versus-directory obstruction skips the whole fast-forward and records a warning, preserving the local branch, index, and working-tree bytes even when the blocking path is tracked and clean.
 
+GitHub preparation starts from the authorized launch assignment, overlapping the Gateway connection and handshake. The turn waits for admission and checkout recovery before running tools. Failed startup cancels and joins preparation before removing temporary state.
+
 For Gateway-source worktrees, Stop and reclaim also adopt worker commits when the worker history descends from the dispatch base and the Gateway's managed branch is still at that base. Reclaim fast-forwards the branch with an expected-old-value check; it never force-updates a branch that moved. Uncommitted changes on top of worker commits remain working-tree changes, and unrelated staged changes are preserved. If the worker history diverged, the Gateway branch moved, or staged Gateway changes conflict with worker commits, OpenClaw keeps file-content reconciliation and records a visible transcript note explaining why it did not adopt commits.
 
 Commit transfer uses a Git pack limited to 256 MiB in workspace-result upload v2, selected only when both peers advertise support. Older workers and Gateways continue using v1 file-content reconciliation without adopting worker commits. Repository sessions report unavailable history and retain their file checkpoints. Normal turn reconciliation continues to apply file contents; Gateway-source commit adoption happens during reclaim, and repository-session adoption happens when restoring a checkpoint.
@@ -183,7 +218,7 @@ Codex `remote-exec` sessions and the Control UI **Publish PR** action use the Ga
 
 ### Resolve conflicts and queued follow-ups
 
-Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules.
+Stage new Gateway files with `git add` to include them in the next worker reconciliation. Unstaged local-only files remain outside the worker workspace, including files selected by worker changes to ignore rules. Creating a file on the device does not make an existing local-only Gateway file eligible. Stage that Gateway file explicitly if you want to share it.
 
 Recovery of an already accepted result preserves its accepted workspace baseline while inspecting local conflicts. A later worker deletion of a previously synchronized Gateway file still applies after recovery; staging another Gateway file does not retroactively include it in that accepted result.
 
@@ -198,6 +233,8 @@ Each recovery attempt binds the current session store once and keeps that source
 Right-click an eligible session in the sidebar or Sessions page, or open its chat-header menu. Choose **Move to cloud…** for an idle local workspace or **Move session…** for an active worker. While a completed worker reply is still saving its workspace, ordinary Move is temporarily disabled with **Finalizing worker workspace**; it becomes available after settlement. The explicit, destructive offline-device recovery described below remains separate.
 
 To continue the same session somewhere else, open the **Runs on Cloud** chip and choose **Move session…**. An operator with `operator.write` can select the Gateway or an eligible paired device; selecting a configured cloud profile requires `operator.admin`. Profiles may also offer operating systems and machine classes, with the machine list filtered to the selected system. Moving to the current profile with a different effective operating system or class replaces its worker; it is not an in-place resize, and native size overrides may take precedence over classes. The Gateway closes new admission, interrupts any active turn, reconciles the source workspace, destroys the old environment, and then activates the destination. An interrupted turn is never replayed: partial output may disappear, and you send the next turn again after the move. The exact target, including operating-system and machine overrides, and bounded errors are durable, so the Control UI shows **Moving to…** or the recovery error after a reconnect. If the Gateway restarts before the destination becomes active, request-bound authority is lost: recovery finishes safe source cleanup, marks the placement failed with a retry message, and does not provision the destination. Reconnect, then choose **Move session…** again.
+
+If the source device disconnects during a move, the Control UI shows a failed move with reconnect guidance. Reconnect the original device to the Gateway, update OpenClaw on that device if needed, then choose **Retry move**. The retry keeps the original source and destination. The placement retains `draining` ownership until the move can finish saving the workspace and handing off the source. A failed move does not confirm local execution or release of the cloud machine.
 
 An active paired-device placement stays `active` when its runner disconnects.
 Control UI shows **Device offline** and **Waiting for device to reconnect; retry
@@ -229,6 +266,8 @@ While a replacement worker is being prepared, the turn remains queued for admiss
 ### Recover a failed placement
 
 A failed placement does not always mean its worker has stopped. The sidebar, session list, and placement chip keep **Stop cloud device…** available when cleanup is still needed. Once a previously active worker is confirmed gone, send another message to continue in the same conversation. The Gateway restores its last saved workspace on the original device or cloud profile with fresh execution authority. Pending workspace results, unfinished recovery, and placement moves must settle before a replacement starts. Stop or a changed session cancels pending recovery; the interrupted turn is not replayed.
+
+For a saved repository session, continuation can adopt a ready cloud device with the same profile, pinned source commit, and previously authorized setup recipe. OpenClaw admits the repository source again and overlays your accepted checkpoint onto that prepared workspace. Prepared dependency directories such as `node_modules` survive that overlay. If no matching prepared device can be adopted, continuation keeps the ordinary checkout and checkpoint restore path without running setup again. Excluded dependencies may then be missing.
 
 The placement chip also offers **Restart session…** to choose **Gateway · local**, an eligible paired device, or a configured cloud profile. This choice is required when initial setup never completed or the original destination is unavailable. Local recovery restores the last accepted workspace checkpoint before enabling local turns, including creating a managed worktree for a repository-only session. Unsynced changes from a lost worker may be unavailable. The previous failure clears when restart begins; a failed restart reports its new error. An archived session must be unarchived before continuing.
 
@@ -270,6 +309,8 @@ Crabbox lease teardown reserves time for the CLI's full bounded release attempts
 
 On a dedicated cloud machine, each desktop cleanup phase gets up to one minute to finish in-flight computer actions and close the driver. If it fails or times out, OpenClaw logs a warning and continues provider teardown, including forced destruction. Check the provider's lease status and retry Stop if the machine remains running. Shared or unknown hosts still require confirmation that their specific worker stopped.
 
+When a dedicated cloud device is disconnected or cannot negotiate the supervisor dialect, reclaim waits for confirmed provider destruction and then completes successfully.
+
 If provider teardown fails or times out during stop or move, the request reports the bounded, redacted provider cause even if recovery subsequently finishes cleanup. Retrying Stop on a failed placement reports that cleanup attempt's cause, which can differ from the original session failure. Follow the reported recovery guidance and check the current placement before retrying. A dedicated cloud worker can remain recorded as attached while destruction is uncertain, but its closed authority cannot resume remote workspace processes.
 
 While cleanup remains pending, the placement keeps the original failure and the latest cleanup cause. Repeated recovery checks do not append another copy of the same error, and long diagnostics retain the final provider cause.
@@ -304,11 +345,15 @@ unsynced-file and in-flight-work loss boundary as the Control UI confirmation.
 
 Placement moves through a durable state machine (`local → requested → provisioning → syncing → starting → active`), with durable resource cleanup so interruption does not justify guessing or leaking a machine. In-flight provisioning is cancelled at graceful shutdown rather than replayed as execution at startup. A failed model turn keeps the active placement available for a retry. In Gateway-source worktrees, workspace path conflicts keep the local version, apply the rest of the cloud result, and preserve the staged cloud ref for inspection; other reconciliation or lifecycle failures retain their durable recovery fence and diagnostic tail until recovery can safely retry or reclaim the environment.
 
+If final workspace verification fails after local files have been applied, OpenClaw keeps the staged result for recovery. Recovery inspects those applied files and accepts the result before releasing the interrupted turn, allowing queued input to proceed.
+
 Recovery requested for one worker inspects that environment and resumes only its associated workspace results and moves, waiting for earlier operations on those sessions. Regular background sweeps reconcile all environments, then recover interrupted or unhealthy sessions one at a time. Healthy active placements without pending workspace results, moves, or journals use their committed placement and environment facts without loading workspace recovery projections. Session identity evidence refreshes after identity, placement, or store/config changes; environment-only diagnostics do not rebuild it. Sweeps skip sessions with an unfinished placement operation and retry them on the next sweep. Orphan workspace cleanup also waits until every session sharing that workspace is idle. A targeted recovery does not wait for an unrelated background sweep. These queues exist only in the running Gateway; updates do not change persisted placement state or configuration.
 
 If a turn reports `Cloud worker finished, but its workspace result could not be reconciled`, inspect the cause after the colon. A failed node manifest capture includes its bounded, redacted stderr, or its termination status when stderr is empty. Node cleanup preserves manifests needed between upload and verification, including when other workers finish simultaneously; increasing transfer timeouts does not repair a missing manifest.
 
-Reconciliation compares files with the last synchronized workspace, not the worker's current Git `HEAD`. A rebase can therefore return many upstream changes even when `git status` is clean. New results support up to 50,000 changed paths (including deletions and directories) across the two 250,000-entry inventories, 64 MiB per changed file, and 768 MiB of changed content or generated patch. A result above the changed-path limit reports the count and asks you to exclude generated output or split the work. Add unwanted output to `.gitignore`; files already tracked by Git must also be removed from the index. Previously accepted receipts remain recoverable under their original record limits. The compressed SQLite rollback snapshot remains limited to 256 MiB. Git import preparation uses temporary files so it does not buffer the entire result twice. These result limits are separate from the 4 GiB dispatch inventory and the attachment limits.
+Reconciliation compares files with the last synchronized workspace, not the worker's current Git `HEAD`. A rebase can therefore return many upstream changes even when `git status` is clean. New results support up to 50,000 changed paths (including deletions and directories) across the two 250,000-entry inventories, 64 MiB per changed file, and 768 MiB of changed content or generated patch. A result above the changed-path limit reports the count and asks you to exclude generated output or split the work. Add unwanted output to `.gitignore`; files already tracked by Git must also be removed from the index. Unapplied saved results pass the same admission limits during local reconciliation; oversized results are recorded as rejected instead of being retried automatically. Their saved files and Git result remain available for inspection. Previously applied receipts and rollback journals remain recoverable under their original record limits. Patch construction runs in the Git worker so large results do not run synchronous Git-output writes on the Gateway thread. The compressed SQLite rollback snapshot remains limited to 256 MiB. Git import preparation uses temporary files so it does not buffer the entire result twice. These result limits are separate from the 4 GiB dispatch inventory and the attachment limits.
+
+For a rejected local sandbox checkpoint, move disposable output to checkout-root `.openclaw/tmp/` or remove it, then checkpoint the corrected sandbox workspace. If rejection happened while importing canonical changes into the sandbox, correct the canonical workspace and retry workspace preparation. Unchanged rejected inputs stay parked, and the saved Git result remains available.
 
 ## What survives a dead machine
 
@@ -322,11 +367,17 @@ The Gateway records interrupted workspace recovery and waits for the node within
 
 Worker-turn transcript commits validate the session in their existing database worker, avoiding a separate session-entry read before each commit. The captured session revision is checked again before writing and retained through publication. Final replies follow durable transcript completion; workspace reconciliation and its separate conflict or recovery notices finish in the background. This optimization needs only a Gateway update; transcript storage and the worker protocol are unchanged.
 
+Cloud device turns send their initial chat-history commit and first model request together. The Gateway processes the commit first and rejects inference if that commit fails. The device waits for confirmation before exposing model output or running tools, and aborts any in-flight inference on failure. Later chat-history writes retain their normal confirmation boundary. Update the Gateway and installed worker bundle together; the protocol is unchanged.
+
 Worker-turn live previews are snapshots of the current assistant message. Corrections, shorter previews, and empty replacements update that message without replaying or erasing earlier messages in the turn. Explicit commentary is kept out of answer text, including when its phase arrives at message completion. Live previews are bounded and can be dropped after stream degradation; the committed transcript remains authoritative.
 
 With default mirrored durability, workspace state has a wider loss window. A completed turn reconciles cloud files before releasing its claim, and **Stop cloud device…**, archiving, or deleting a session performs final reconciliation before destroying an active worker. Changes made between reconciliations exist only on the box and can be lost if that box disappears. Deletion proceeds only after safe reclaim succeeds. For a Gateway-source session it snapshots the managed worktree under `refs/openclaw/snapshots/` before removing it; for a repository-only session it deletes the source owner and retained checkpoint artifacts. A failed safe reclaim retains the session and unsynced recovery state and reports an error.
 
 For repository-only sessions, the Gateway retains complete base/current file manifests, changed file contents, and bounded worker Git delta packs in immutable checkpoints. The packs exclude the pinned base and its ancestors: the Gateway does not keep a full copy of upstream Git history or unchanged base files. Replacement workers therefore need the pinned upstream commit to be fetchable or already present in the node's verified seed cache. An explicit Gateway move needs that commit available to its project clone. A moved or deleted remote branch does not change the pinned commit, but losing access to that commit can prevent restoration.
+
+Exact-commit snapshot forks for repository-only sessions reuse a prepared recovery checkpoint and publication pair when the first-claim scan matches its prepared manifest. The pair is keyed by the provider snapshot, pinned commit, and source/prepared manifests. It survives the capture source's teardown and retires through provider maintenance after the snapshot and its allocation holds end. Each session imports independent immutable refs before activation. Older snapshots or missing pairs use normal capture once; changed commits keep the normal startup path.
+
+The initial repository checkpoint is accepted before activation, including when adopting a prepared worker, so eligible setup output survives a lost machine before the first turn. Recovery and publication uploads overlap while the workspace is quiesced. Each upload retains its own transfer and cleanup owner. Checkpoint capture verifies the uploaded files at the transfer boundary, then checks the remote workspace and Git HEAD before accepting the staged result. It does not rescan the remote workspace between upload and staging. Gateway phase timings report their combined wait as `repositoryCheckpointUploads`; the Gateway log records each upload's elapsed time.
 
 After the first repository checkpoint, node transfers use the last accepted manifest as their baseline. The Gateway reuses unchanged checkpoint blobs while retaining the original pinned source in recovery metadata. An unchanged file manifest reuses the accepted checkpoint only when its publication snapshot and Git lineage also match; empty commits and changed publication bytes still create a new checkpoint. Stale or missing accepted parents are rejected.
 

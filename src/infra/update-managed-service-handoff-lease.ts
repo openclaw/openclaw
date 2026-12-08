@@ -100,7 +100,7 @@ export function createManagedHandoffLeaseStore(
 
 /** Current writers prepare cross-process admission; the synchronous factory remains for shipped readers/helpers. */
 export async function prepareManagedHandoffLeaseStore(
-  options: ManagedHandoffLeaseStoreOptions = {
+  options: PreparedStoreOptions = {
     databasePath: resolveManagedUpdateLeaseDatabasePath(),
     serviceManagerEnv: resolveServiceManagerEnv(),
   },
@@ -114,8 +114,11 @@ export async function prepareManagedHandoffLeaseStore(
   return createLeaseStore({ ...options, databasePath: database.databasePath }, logger, database);
 }
 
+type PreparedStoreOptions = ManagedHandoffLeaseStoreOptions &
+  Pick<Parameters<typeof createManagedHandoffProcessIdentityReader>[0], "readBirth">;
+
 function createLeaseStore(
-  options: ManagedHandoffLeaseStoreOptions,
+  options: PreparedStoreOptions,
   logger: SqliteTransactionOptions["logger"] | undefined,
   withDatabase: ReturnType<typeof createManagedHandoffLeaseDatabase>,
 ) {
@@ -132,6 +135,7 @@ function createLeaseStore(
     acceptSelfIdentity,
   } = createManagedHandoffProcessIdentityReader({
     env: serviceManagerEnv,
+    readBirth: options.readBirth,
     onWarning:
       options.onProcessIdentityWarning ?? ((pid, message) => logger?.warn(message, { pid })),
   });
@@ -571,9 +575,10 @@ function createLeaseStore(
     }
     const localHelper = lease.helper.pid === process.pid && processState(lease.helper) === "live";
     if (managedCommandCustody(lease)) {
-      return managedCommandCustody(lease) === "reserved"
-        ? localHelper && settledReservation
-        : !managedCommandUnsettled(lease);
+      return (
+        (managedCommandCustody(lease) === "reserved" && localHelper && settledReservation) ||
+        !managedCommandUnsettled(lease, processState)
+      );
     }
     const action = lease.action;
     const executorClosed =
@@ -694,6 +699,7 @@ function createLeaseStore(
     processIdentity,
     inspectProcessIdentity,
     isProcessIdentityCurrent,
+    processState,
     readProcessStartIdentity,
     isPidAlive,
     bootIdentity,

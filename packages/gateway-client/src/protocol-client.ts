@@ -281,7 +281,7 @@ export class GatewayProtocolClient<TPlan> {
           this.invoke("close", () => this.opts.onClose?.(context, decision));
           // A close callback can reconnect synchronously and already own the next socket or retry.
           if (decision.retry && !this.stopped && !this.socket && !this.reconnectSignal) {
-            const error = context.connectFailure?.error;
+            const error = decision.pendingError ?? context.connectFailure?.error;
             // Apply server timing only after adapter policy admits retry; a hint
             // must never turn terminal authentication failures into reconnects.
             const retryAfterMs =
@@ -354,7 +354,7 @@ export class GatewayProtocolClient<TPlan> {
       if (this.isActive(socket, generation) && !this.helloReceived) {
         socket.close(4000, "connect timeout");
       }
-    });
+    }, this.opts.connectTimeoutMs);
     let planOrPromise: TPlan | Promise<TPlan>;
     try {
       planOrPromise = this.opts.buildConnectPlan({
@@ -408,6 +408,8 @@ export class GatewayProtocolClient<TPlan> {
     this.recordTiming("connect-plan-ready", generation, plan);
     void this.requests
       .request<HelloOk>(socket, "connect", this.opts.buildConnectParams(plan), {
+        // The handshake watchdog already covers preparation and this response.
+        timeoutMs: null,
         onSent: () => {
           this.connectRequestSent = true;
           this.recordTiming("request-sent", generation, plan);

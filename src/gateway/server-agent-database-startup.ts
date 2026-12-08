@@ -7,6 +7,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -18,6 +19,7 @@ import {
 } from "../state/agent-database-startup.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import type { GatewaySessionFactsBackfillScheduler } from "./server-startup-session-migration.js";
 
 function assertAgentDatabaseConfiguration(
   cfg: OpenClawConfig,
@@ -35,14 +37,17 @@ function assertAgentDatabaseConfiguration(
 export function activateGatewayAgentDatabaseStartup(params: {
   admission: ReturnType<typeof getAgentDatabaseStartupAdmission>;
   context: GatewayRequestContext;
+  defaultWorkspaceDir: string;
   preparationReady: Promise<void>;
   waitForPostReadyWork: () => Promise<void>;
+  scheduleSessionFactsBackfill?: GatewaySessionFactsBackfillScheduler;
   getConfig: () => OpenClawConfig;
   getPluginRegistry: () => PluginRegistry;
   getPluginMetadataSnapshot: () => PluginMetadataSnapshot | undefined;
   isCurrent: () => boolean;
   log: { info: (message: string) => void; warn: (message: string) => void };
 }): void {
+  const { defaultWorkspaceDir } = params;
   const broker = getSpawnBroker();
   const createPreparationGuard = (
     agentId: string,
@@ -74,13 +79,15 @@ export function activateGatewayAgentDatabaseStartup(params: {
           await import("../state/agent-database-startup-verification.js");
         await verifyAgentDatabaseStartupIntegrity({
           ...input,
-          assertCurrent: createPreparationGuard(
-            input.agentId,
-            input.paths,
-            input.env,
-            input.signal,
-            input.assertCurrent,
-          ),
+          assertCurrent: input.configurationBound
+            ? createPreparationGuard(
+                input.agentId,
+                input.paths,
+                input.env,
+                input.signal,
+                input.assertCurrent,
+              )
+            : input.assertCurrent,
         });
       }),
     captureReadAdmission: ({ agentId, paths, env, signal, assertCurrent }) =>
@@ -153,10 +160,12 @@ export function activateGatewayAgentDatabaseStartup(params: {
                 ),
                 log: params.log,
               });
+              signal.throwIfAborted();
+              params.scheduleSessionFactsBackfill?.(databases);
             }),
         };
       }),
-    publishAgent: ({ agentId, paths, env, signal, assertCurrent, phase }) =>
+    publishAgent: ({ agentId, paths, env, signal, assertCurrent, phase, ifMissing }) =>
       runWithSpawnBroker(broker, async () => {
         phase("secrets");
         const [
@@ -164,6 +173,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
             refreshPreparedModelRuntimeSnapshots,
             getPreparedModelRuntimeSnapshot,
             getPendingPreparedModelRuntimeReplacement,
+            retirePreparedModelRuntimeAgent,
           },
           { listConfiguredOwnerInputs },
           {
@@ -171,17 +181,46 @@ export function activateGatewayAgentDatabaseStartup(params: {
             getActiveSecretsRuntimeSnapshotRevision,
             refreshActiveSecretsRuntimeSnapshotForConfig,
           },
+          { clearRuntimeAuthProfileStoreSnapshotAtDatabasePath },
         ] = await Promise.all([
           import("../agents/prepared-model-runtime.js"),
           import("../agents/prepared-model-runtime.configured.js"),
           import("../secrets/runtime.js"),
+          import("../agents/auth-profiles/runtime-snapshots.js"),
         ]);
         assertCurrent();
         const beforeConfig = params.getConfig();
         assertAgentDatabaseConfiguration(beforeConfig, agentId, paths, env);
         // Non-roster stores (ACP-only or reserved) need no native auth/model publication.
         if (!listAgentIds(beforeConfig).includes(agentId)) {
-          return;
+          return undefined;
+        }
+        if (ifMissing) {
+          const input = listConfiguredOwnerInputs(beforeConfig, defaultWorkspaceDir, true).find(
+            (candidate) => candidate.agentId === agentId,
+          );
+          if (input && getPreparedModelRuntimeSnapshot(input)) {
+            return undefined;
+          }
+          const replacement = getPendingPreparedModelRuntimeReplacement(input);
+          if (replacement) {
+            try {
+              await racePromiseWithAbortSignal(replacement, signal);
+            } catch (error) {
+              if (isPreparedModelRuntimePluginLifecycleFailure(error)) {
+                throw new AgentDatabaseStartupSupersededError(agentId, "startup");
+              }
+              throw error;
+            }
+          }
+          assertCurrent();
+          signal.throwIfAborted();
+          if (!params.isCurrent() || params.getConfig() !== beforeConfig) {
+            throw new AgentDatabaseStartupSupersededError(agentId, "startup");
+          }
+          if (input && getPreparedModelRuntimeSnapshot(input)) {
+            return undefined;
+          }
         }
         const previousSecretsRevision = getActiveSecretsRuntimeSnapshotRevision();
         const previousSecrets = getActiveSecretsRuntimeSnapshot();
@@ -209,7 +248,8 @@ export function activateGatewayAgentDatabaseStartup(params: {
         const cfg = params.getConfig();
         const secretsRevision = getActiveSecretsRuntimeSnapshotRevision();
         const secrets = getActiveSecretsRuntimeSnapshot();
-        const authDatabasePath = resolveAuthProfileDatabasePath(resolveAgentDir(cfg, agentId, env));
+        const agentDir = resolveAgentDir(cfg, agentId, env);
+        const authDatabasePath = resolveAuthProfileDatabasePath(agentDir);
         if (
           secretsRevision !== previousSecretsRevision + 1 ||
           !secrets?.authStores.some((entry) =>
@@ -235,6 +275,7 @@ export function activateGatewayAgentDatabaseStartup(params: {
         await withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
           refreshPreparedModelRuntimeSnapshots(cfg, {
             agentIds: new Set([agentId]),
+            defaultWorkspaceDir,
             catalogMode: "static",
             allowGatewaySubagentBinding: true,
             ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
@@ -250,20 +291,32 @@ export function activateGatewayAgentDatabaseStartup(params: {
           throw new AgentDatabaseStartupSupersededError(agentId, "startup");
         });
         assertPreparationCurrent();
-        const preparedInput = listConfiguredOwnerInputs(cfg, undefined, true).find(
+        const preparedInput = listConfiguredOwnerInputs(cfg, defaultWorkspaceDir, true).find(
           (input) => input.agentId === agentId,
         );
         if (!preparedInput) {
           throw new Error(`Agent ${agentId} model preparation is no longer configured`);
         }
         if (!getPreparedModelRuntimeSnapshot(preparedInput)) {
-          const replacement = getPendingPreparedModelRuntimeReplacement();
+          const replacement = getPendingPreparedModelRuntimeReplacement(preparedInput);
           if (replacement) {
-            await replacement;
+            await racePromiseWithAbortSignal(replacement, signal);
             throw new AgentDatabaseStartupSupersededError(agentId, "startup");
           }
           throw new Error(`Agent ${agentId} model preparation has not published`);
         }
+        return () => {
+          if (!params.isCurrent()) {
+            return;
+          }
+          // Retire synchronously before auth invalidation can schedule another owner build.
+          const retiring = retirePreparedModelRuntimeAgent({ agentId, agentDirs: [agentDir] });
+          // The model owner retains in-flight builds; admission only withdraws visibility.
+          void retiring.catch((error: unknown) =>
+            params.log.warn(`Agent ${agentId} model runtime retirement failed: ${String(error)}`),
+          );
+          clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(authDatabasePath, agentDir);
+        };
       }),
   });
 }

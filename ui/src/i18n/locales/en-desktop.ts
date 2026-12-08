@@ -6,6 +6,7 @@ const enDesktop = {
   desktop: {
     title: en.desktop.title,
     openWindow: en.desktop.openWindow,
+    openWindowTooltip: en.desktop.openWindowTooltip,
     unavailable: en.desktop.unavailable,
     toggle: en.desktop.toggle,
     hide: "Hide desktop panel",
@@ -28,20 +29,20 @@ const enDesktop = {
     loading: "Loading desktop sources…",
     empty: "No desktop sources yet.",
     sourceUnavailable: "This desktop is unavailable. Try again when the device is ready.",
-    hostDesktopOff:
-      "Desktop access isn’t enabled on this computer. This panel shares this computer’s screen, not the device running your browser.",
-    hostDesktopEnableHint: "Enable desktop access to view and control this computer in OpenClaw.",
+    hostDesktopOff: "Desktop access is off. This will share the Gateway host's screen.",
+    hostDesktopEnableHint:
+      "Enable it to view and control the screen of the machine running your Gateway.",
     hostScreenSharingSetupHint:
-      "On this Mac, open System Settings → General → Sharing. Turn on Screen Sharing, or allow this computer’s account to Observe and Control in Remote Management, then check again.",
+      "On the Gateway Mac, open System Settings → General → Sharing and turn on Screen Sharing. If you use Remote Management, allow the macOS account you’ll sign in with to Observe and Control.",
     hostDesktopServerSetupHint:
-      "Set up a password-protected VNC server on this computer, or configure a managed desktop on Linux, then check again.",
+      "Set up a password-protected VNC server on the Gateway host, or a managed desktop on Linux. Then check again.",
     hostScreenSharingAccount:
-      "Screen Sharing signs in with a macOS account on this computer. A sign-in prompt follows after you enable access.",
+      "After enabling access, sign in with a macOS account on the Gateway host.",
     hostDesktopServerAccount:
-      "The desktop server on this computer uses its own password. A sign-in prompt may follow after you enable access.",
-    screenSharingNetwork:
-      "Screen Sharing may also be reachable from other devices on your network.",
-    desktopServerNetwork: "The desktop server may be reachable from other devices on your network.",
+      "The desktop server uses its own password. You may be asked to sign in after enabling access.",
+    screenSharingNetwork: "Screen Sharing may also be accessible to other devices on your network.",
+    desktopServerNetwork:
+      "The desktop server may also be accessible to other devices on your network.",
     macLocked:
       "This Mac is locked. Sign in through Screen Sharing or on the Mac to use computer control.",
     macLockStateUnknown:
@@ -51,6 +52,7 @@ const enDesktop = {
     starting: "Starting your device…",
     preparing: "Preparing the desktop…",
     takeControl: "Take control",
+    copyToMyComputer: "Copy to my computer",
     clickToTakeControl: "Click to take control",
     takingControl: "Taking control…",
     switchingToViewing: "Switching to view only…",
@@ -72,7 +74,7 @@ const enDesktop = {
     audio: {
       unavailable: "Audio unavailable",
       setupUnavailable:
-        "Desktop audio setup is unavailable. Ask an admin to check that pulseaudio and pulseaudio-utils are installed, then restart the managed desktop.",
+        "Audio unavailable. Ask an admin to check PulseAudio and pulseaudio-utils, then restart this desktop.",
       reconnect: "Reconnect desktop for audio",
       connecting: "Connecting desktop audio…",
       unmute: "Unmute desktop audio",
@@ -94,8 +96,6 @@ const enDesktop = {
     match: "Match",
     sizing: "Desktop size",
     matchRequirement: "Match requires a VNC server that supports desktop resizing.",
-    fitScreen: "Fit screen",
-    actualSize: "Use actual size",
     back: "Back",
     disconnect: "Disconnect",
     reconnect: en.desktop.reconnect,

@@ -178,7 +178,7 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
                 ),
                 [...postimages.keys()],
               );
-              acknowledgeMockSubagentRegistryWrite(options?.createAdmission, write.writeId);
+              await acknowledgeMockSubagentRegistryWrite(options?.createAdmission, write.writeId);
             },
           ),
       });
@@ -292,6 +292,7 @@ export function createLifecycleControllerFixture(
     emitSubagentProgressEndedForRun: vi.fn(async () => {}),
     notifyContextEngineSubagentEnded: vi.fn(async () => {}),
     retireSupersededRun: vi.fn(async () => {}),
+    adoptDescendantReview: vi.fn(async () => {}),
     resumeSubagentRun: vi.fn(),
     confirmProvisionalKill: vi.fn(),
     callGateway: dependencies.callGateway,
@@ -343,7 +344,6 @@ export function createLifecycleControllerFixture(
     controller.startSubagentAnnounceCleanupFlow,
   );
   controller.completeCleanupBookkeeping = runOwned(controller.completeCleanupBookkeeping);
-  controller.refreshFrozenResultFromSession = runOwned(controller.refreshFrozenResultFromSession);
   controller.finalizeResumedAnnounceGiveUp = runOwned(controller.finalizeResumedAnnounceGiveUp);
   controller.markRequesterTurnYielded = runOwned(controller.markRequesterTurnYielded);
   controller.settleRequesterTurnAfterSessionSpawns = runOwned(

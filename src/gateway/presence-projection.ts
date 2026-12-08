@@ -25,6 +25,7 @@ function projectPersonPresence(row: SystemPresence, visible: ReadonlySet<string>
         identity: row.user.identity,
         ...(row.user.name ? { name: row.user.name } : {}),
         ...(row.user.avatarUrl ? { avatarUrl: row.user.avatarUrl } : {}),
+        ...(row.user.isGuest !== undefined ? { isGuest: row.user.isGuest } : {}),
       }
     : undefined;
   const watchedSessions = user ? row.watchedSessions?.filter((key) => visible.has(key)) : undefined;

@@ -1,6 +1,11 @@
 /** Registers typed feature operations on existing host-owned tools, commands, and actions. */
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { TSchema } from "typebox";
 import type { AgentToolUpdateCallback } from "../agents/runtime/index.js";
+import { bindToolPolicyNames, hasToolActionSelector } from "../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
+import { compactToolInputHint } from "../agents/tool-schema-hints.js";
 import { jsonResult } from "../agents/tools/common.js";
 import type { OpenClawPluginGatewayEvents } from "../plugins/gateway-events.js";
 import {
@@ -62,6 +67,17 @@ export type DefineFeaturePluginOptions<C extends FeatureContract> = {
   description: string;
   /** Registration is synchronous; long-lived work belongs to api.registerService. */
   setup: (api: OpenClawPluginApi, events: FeatureEventEmitter<C>) => FeatureHandlers<C>;
+  /** Return false to omit this operation's tool from the current run (not its session action). */
+  isToolAvailable?: (
+    operation: FeatureOperationName<C>,
+    context: OpenClawPluginToolContext,
+  ) => boolean;
+  /** Ordered pure argument adapters. Undefined means this input cannot select that operation. */
+  toolRoutes?: Partial<{
+    [K in FeatureOperationName<C>]: Partial<
+      Record<FeatureOperationName<C>, (input: FeatureInput<C, K>) => unknown>
+    >;
+  }>;
   commands?: Partial<{ [K in FeatureOperationName<C>]: FeatureCommandAdapter<C, K> }>;
 };
 
@@ -96,9 +112,14 @@ function validateFeatureValue(
       .map((error) => error.text)
       .join("; ")
       .slice(0, 512);
+    const hint =
+      direction === "input" && isRecord(schema) && schema.type === "object"
+        ? compactToolInputHint(schema)
+        : "unknown";
+    const recovery = hint === "unknown" ? "" : `. Use top-level input fields: ${hint}`;
     throw new FeatureValidationError(
       code,
-      `Feature ${direction} does not match its schema: ${detail}`,
+      `Feature ${direction} does not match its schema: ${detail}${recovery}`,
     );
   }
   return value;
@@ -150,6 +171,10 @@ export function defineFeaturePlugin<C extends FeatureContract>(
         });
       }
       const handlers = definition.setup(api, events);
+      const invokers = new Map<
+        string,
+        (input: unknown, context: FeatureInvocationContext) => Promise<PluginJsonValue>
+      >();
       for (const [id, operation] of operations) {
         // SAFETY: id comes from this contract's own operations entries.
         const name = id as FeatureOperationName<C>;
@@ -161,7 +186,7 @@ export function defineFeaturePlugin<C extends FeatureContract>(
           const signal = context.source === "tool" ? context.signal : undefined;
           signal?.throwIfAborted();
           const value = validateFeatureValue(
-            operation.input,
+            operation.direct?.input ?? operation.input,
             input,
             `feature:${contract.pluginId}:${id}:input`,
             "input",
@@ -176,12 +201,13 @@ export function defineFeaturePlugin<C extends FeatureContract>(
             "output",
           );
         };
+        invokers.set(id, invoke);
         const requiredScope = operation.kind === "query" ? "operator.read" : "operator.write";
         api.session.controls.registerSessionAction({
           id,
           description: operation.description,
           // SAFETY: registerSessionAction validates the schema as bounded JSON before retaining it.
-          schema: operation.input as PluginJsonValue,
+          schema: (operation.direct?.input ?? operation.input) as PluginJsonValue,
           requiredScopes: [requiredScope],
           async handler(action) {
             try {
@@ -193,31 +219,101 @@ export function defineFeaturePlugin<C extends FeatureContract>(
               if (error instanceof FeatureValidationError) {
                 return { ok: false, error: error.message, code: error.code };
               }
-              throw error;
+              const message = String(asOptionalObjectRecord(error)?.message ?? error);
+              const errorMessage = truncateUtf16Safe(message, 2000);
+              return {
+                ok: false,
+                error: errorMessage.trim() ? errorMessage : "Feature operation failed",
+                code: "OPERATION_FAILED",
+              };
             }
           },
         });
         if (operation.tool) {
           const tool = operation.tool;
+          // SAFETY: toolRoutes[name] maps operation names to adapters for this input; entries erases the key type.
+          const routes = Object.entries(definition.toolRoutes?.[name] ?? {}) as [
+            FeatureOperationName<C>,
+            (input: FeatureInput<C, typeof name>) => unknown,
+          ][];
+          const policyName = (target: string) => `${contract.pluginId}_${target}`;
+          if (
+            routes.length &&
+            (!routes.some(([target]) => target === name) ||
+              tool.name !== policyName(name) ||
+              hasToolActionSelector(operation.input) ||
+              routes.some(
+                ([target]) =>
+                  !Object.hasOwn(contract.operations, target) ||
+                  contract.operations[target]?.kind !== operation.kind ||
+                  hasToolActionSelector(
+                    contract.operations[target]?.direct?.input ??
+                      contract.operations[target]?.input,
+                  ),
+              ))
+          ) {
+            throw new Error(
+              "Group only declared operations of the same kind, without nested action selectors",
+            );
+          }
           api.registerTool(
-            (toolContext) => ({
-              name: tool.name,
-              label: tool.label ?? tool.name,
-              description: operation.description,
-              parameters: operation.input,
-              outputSchema: operation.output,
-              execute: async (toolCallId, input, signal, onUpdate) =>
-                jsonResult(
-                  await invoke(input, {
-                    source: "tool",
+            (toolContext) => {
+              if (definition.isToolAvailable?.(name, toolContext) === false) {
+                return null;
+              }
+              const availableRoutes = routes.filter(
+                ([target]) =>
+                  target === name || definition.isToolAvailable?.(target, toolContext) !== false,
+              );
+              const registered = {
+                name: tool.name,
+                label: tool.label ?? tool.name,
+                description: operation.description,
+                parameters: operation.input,
+                outputSchema: operation.output,
+                execute: async (
+                  toolCallId: string,
+                  input: unknown,
+                  signal?: AbortSignal,
+                  onUpdate?: AgentToolUpdateCallback,
+                ) => {
+                  const context = {
+                    source: "tool" as const,
                     tool: toolContext,
                     toolCallId,
                     signal,
                     onUpdate,
                     api,
-                  }),
-                ),
-            }),
+                  };
+                  if (!routes.length) {
+                    return jsonResult(await invoke(input, context));
+                  }
+                  const value = validateFeatureValue(
+                    operation.input,
+                    input,
+                    `feature:${contract.pluginId}:${id}:tool-input`,
+                    "input",
+                  );
+                  for (const [target, project] of availableRoutes) {
+                    if (!isToolOperationAdmitted(policyName(target))) {
+                      continue;
+                    }
+                    // SAFETY: the presentation schema was validated above. Each target validates its own canonical input.
+                    const args = project(value as FeatureInput<C, typeof name>);
+                    if (args !== undefined) {
+                      return jsonResult(await invokers.get(target)!(args, context));
+                    }
+                  }
+                  throw new Error(`No permitted ${tool.name} operation accepts these fields.`);
+                },
+              };
+              return routes.length
+                ? bindToolPolicyNames(
+                    registered,
+                    availableRoutes.map(([target]) => policyName(target)),
+                  )
+                : registered;
+            },
             { name: tool.name, ...(tool.optional ? { optional: true } : {}) },
           );
         }

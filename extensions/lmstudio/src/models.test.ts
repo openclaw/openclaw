@@ -160,6 +160,9 @@ describe("lmstudio-models", () => {
       })),
       { type: "embedding", key: "text-embedding-nomic-embed-text-v1.5" },
       { type: "llm", key: "   " },
+      { type: "llm", key: 5 },
+      { type: "llm", key: "invalid-name", display_name: 5 },
+      { type: "llm", key: "invalid-instances", loaded_instances: {} },
       null,
       [],
       "invalid-model",
@@ -196,7 +199,8 @@ describe("lmstudio-models", () => {
       input: ["text"],
       contextWindow: SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
       contextTokens: LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH,
-      maxTokens: SELF_HOSTED_DEFAULT_MAX_TOKENS,
+      // Half of the 64,000-token JIT load window stays available for the prompt.
+      maxTokens: 32_000,
     });
     for (const index of [1, 3]) {
       expect(models[index]?.compat).toEqual({ supportsUsageInStreaming: true });
@@ -219,14 +223,62 @@ describe("lmstudio-models", () => {
     }
   });
 
-  it("reports wrong-shaped model lists with owned errors", async () => {
-    for (const payload of [[], { models: {} }, { models: [null] }]) {
-      const result = await fetchModels(vi.fn(async () => Response.json(payload)));
-      expect(result).toMatchObject({
-        reachable: false,
-        error: { message: "LM Studio model list: malformed JSON response" },
-      });
-    }
+  it.each([
+    ["HTML", "<html>Sign in</html>"],
+    ["OpenAI list", JSON.stringify({ data: [] })],
+    ["array", "[]"],
+    ["non-array models", JSON.stringify({ models: {} })],
+    ["non-object rows", JSON.stringify({ models: [null, [], "model", 42] })],
+  ])("reports a reachable server with an invalid model list: %s", async (_name, body) => {
+    const result = await fetchModels(vi.fn(async () => new Response(body)));
+    expect(result).toMatchObject({
+      reachable: true,
+      status: 200,
+      invalidModelList: true,
+      models: [],
+      error: { message: "LM Studio model list: malformed JSON response" },
+    });
+  });
+
+  it("keeps connection failures unreachable", async () => {
+    const error = new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+    const result = await fetchModels(vi.fn().mockRejectedValue(error));
+    expect(result).toEqual({ reachable: false, models: [], error });
+  });
+
+  it.each([
+    new TypeError("terminated"),
+    new DOMException("The operation was aborted", "AbortError"),
+    new DOMException("The operation timed out", "TimeoutError"),
+  ])("keeps body transport failures unreachable: $name", async (error) => {
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(error);
+        },
+      }),
+    );
+    const result = await fetchModels(vi.fn(async () => response));
+    expect(result).toEqual({ reachable: false, models: [], error });
+  });
+
+  it("does not publish an invalid list as a successful empty discovery", async () => {
+    const onListedModels = vi.fn();
+    await expect(
+      discover(
+        vi.fn(async () => Response.json({ data: [] })),
+        { onListedModels },
+      ),
+    ).resolves.toEqual([]);
+    expect(onListedModels).not.toHaveBeenCalled();
+  });
+
+  it("does not load a model after an invalid discovery response", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ data: [] }));
+    await expect(loadModel({ fetchImpl: asFetch(fetchMock) })).rejects.toThrow(
+      "LM Studio model discovery failed: Error: LM Studio model list: malformed JSON response",
+    );
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("caps discovery timeout with guarded=%s", async (guarded) => {

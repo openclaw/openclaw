@@ -1,5 +1,5 @@
 import type {
-  SessionFileEntry,
+  SessionEntrySummary,
   SessionFileState,
   SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
@@ -10,7 +10,9 @@ import {
 import { isActiveMemoryRecallSession } from "../active-memory-recall-session.js";
 import type { MemorySourceFileStateRow } from "./manager-source-state.js";
 
-export type MemorySessionStartupFileState = SessionFileState;
+export type MemorySessionStartupFileState =
+  | SessionFileState
+  | Pick<SessionFileState, "absPath" | "path">;
 
 export function isMemorySessionIndexable(
   entry: Pick<
@@ -18,7 +20,7 @@ export function isMemorySessionIndexable(
     "generatedByDreamingNarrative" | "generatedByCronRun" | "sessionKind"
   > &
     Partial<Pick<SessionTranscriptCorpusEntry, "sessionId" | "sessionKey" | "pluginOwnerId">> &
-    Partial<Pick<SessionFileEntry, "lineProvenance">>,
+    Partial<Pick<SessionEntrySummary, "lineOriginClasses">>,
   archivedSessionKey?: string,
 ): boolean {
   return !(
@@ -36,9 +38,9 @@ export function isMemorySessionIndexable(
       (isDreamingNarrativeSessionStoreKey(archivedSessionKey) ||
         isCronRunSessionKey(archivedSessionKey) ||
         archivedSessionKey.endsWith(":heartbeat"))) ||
-    (entry.lineProvenance !== undefined &&
-      entry.lineProvenance.length > 0 &&
-      entry.lineProvenance.every((line) => line.originClass === "system"))
+    (entry.lineOriginClasses !== undefined &&
+      entry.lineOriginClasses.length > 0 &&
+      entry.lineOriginClasses.every((originClass) => originClass === "system"))
   );
 }
 
@@ -52,7 +54,7 @@ export function resolveMemorySessionStartupState(params: {
   const dirtyFiles: string[] = [];
   for (const file of params.files) {
     const existing = indexedRows.get(file.path);
-    if (!existing || existing.hash === "") {
+    if (!existing || existing.hash === "" || !("size" in file)) {
       dirtyFiles.push(file.absPath);
       continue;
     }

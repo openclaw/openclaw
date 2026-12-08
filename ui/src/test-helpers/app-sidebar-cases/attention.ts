@@ -529,6 +529,7 @@ describe("AppSidebar session attention", () => {
       createGateway({} as GatewayBrowserClient),
       sessions.sessions,
     );
+    sidebar.setSessionSortMode("created");
     const dom = domProbe(sidebar);
 
     dom.query<HTMLButtonElement>(`[data-child-session-toggle="${parentKey}"]`)?.click();
@@ -539,6 +540,8 @@ describe("AppSidebar session attention", () => {
       expect(dom.query(`[data-session-key="${childKeys[5]}"]`)).not.toBeNull();
     });
     expect(dom.query(`[data-session-key="${childKeys[4]}"]`)).toBeNull();
-    expect(dom.text("[data-show-more-children]")?.trim()).toBe("Show 1 more");
+    expect(dom.query("[data-show-more-children]")?.getAttribute("aria-description")).toBe(
+      "Show 1 more",
+    );
   });
 });

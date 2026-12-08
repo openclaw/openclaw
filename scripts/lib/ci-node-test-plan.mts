@@ -1,14 +1,13 @@
 // Builds CI node/Vitest shard plans from the full suite configuration.
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { isAbsolute, matchesGlob, relative, resolve } from "node:path";
+import { isAbsolute, matchesGlob, relative } from "node:path";
 import {
   agentVitestProjectOwners,
   embeddedAgentVitestProjectOwners,
 } from "../../test/vitest/vitest.agents-paths.mjs";
-import {
-  databaseWorkerCoreTestFiles,
-  isDatabaseWorkerCoreTestFile,
-} from "../../test/vitest/vitest.database-worker-core-paths.mjs";
+import { cliProcessTestFiles } from "../../test/vitest/vitest.cli-process-paths.mjs";
+import { databaseWorkerCoreTestFiles } from "../../test/vitest/vitest.database-worker-core-paths.mjs";
 import {
   gatewayDatabaseWorkerTestFiles,
   gatewayPluginTestFiles,
@@ -18,6 +17,7 @@ import {
   isGatewayServerBackedHttpTestFile,
   isGatewayServerTestFile,
 } from "../../test/vitest/vitest.gateway-server-paths.mjs";
+import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
 import { startupCorpusTestFiles } from "../../test/vitest/vitest.startup-corpus-paths.mjs";
 import {
   autoReplyReplySubtreeTestInclude,
@@ -29,11 +29,9 @@ import {
   controlUiE2eTestGlobs,
   isPluginControlUiPath,
   isUiBrowserTestFile,
-  isUiTestTarget,
   resolveUiTypeScriptPath,
   uiTypeScriptPathGlob,
   uiTimingTestFiles,
-  uiE2ePrebuiltParallelTestFiles,
   uiE2eRealGatewayTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import {
@@ -52,7 +50,6 @@ import {
   isTestFileTarget,
   isToolingTestOwnerPath,
   resolveAffectedTestsFromImportGraph,
-  resolveChangedTestTargetPlan,
 } from "../test-projects.test-support.mts";
 import {
   COMMANDS_PARALLEL_TIMING_SUFFIX,
@@ -71,25 +68,34 @@ import {
   EXTRA_LARGE_NODE_TEST_RUNNER,
   TOOLING_CONFIG,
   TOOLING_LARGE_CAPACITY_TEST_FILES,
+  routeBoatNodeTestJobs,
   resolveCompactNodeTestRunner,
   resolveSelectedNodeTestRunner,
 } from "./ci-node-test-capacity.mts";
+import { nodeTestVolumeEnvironment } from "./ci-node-test-groups-codec.mts";
 import {
   COMPACT_EMBEDDED_BASE_GROUP_NAME,
   canSplitWholeConfigGroup,
   listScopedOwnerTestFiles,
   listNodeTestConfigFiles,
+  listNodeTestVolumeConfigFiles,
   listWholeConfigFiles,
   listWholeConfigSplitFiles,
+  summarizeNodeTestFiles,
+  type NodeTestVolume,
 } from "./ci-node-test-inventory.mts";
 import { resolvePolicyTestTargets } from "./ci-policy-test-watch.mts";
+import {
+  isRuntimeTestFileIncluded,
+  type RuntimeTestSelection,
+} from "./ci-runtime-test-eligibility.mts";
+import { rebalanceRuntimeTestJobs } from "./ci-runtime-test-placement.mts";
+import { resolveCiTestRuntimeInventory, type CiTestRuntimePolicy } from "./ci-test-runtime.mts";
 import {
   isCiProofTestFile,
   isPrExemptRuntimeTestFile,
   isReleaseOnlyRuntimeTestFile,
-  RELEASE_ONLY_UI_TEST_FILES,
-} from "./ci-proof-test-inventory.mts";
-import { rebalanceRuntimeTestJobs } from "./ci-runtime-test-placement.mts";
+} from "./ci-test-tier-policy.mts";
 import {
   NATIVE_SOLO_TIMING_PROFILE,
   createNativeSoloTimingKey,
@@ -100,7 +106,6 @@ import {
   readCompleteSplitGenerationSeconds,
   readRuntimePlacementTimings,
   readToolingFileTimings,
-  readUiE2eFileTimings,
   resolveRuntimePlacementSeconds,
 } from "./ci-test-timings.mts";
 import { UI_E2E_OWNER_WATCHES, UI_E2E_SMOKE_TEST_FILES } from "./ci-ui-e2e-owner-inventory.mts";
@@ -137,6 +142,7 @@ export type NodeTestShardGroup = {
   env?: Record<string, string>;
   fallbackMaxWorkers?: number;
   minTotalMemoryBytes?: number;
+  volume?: NodeTestVolume;
 };
 
 function compactGroupTimingKey(group: NodeTestShardGroup): string {
@@ -152,17 +158,15 @@ export type NodeTestShard = Omit<
   groups?: NodeTestShardGroup[];
   timeoutMinutes?: number;
   planConcurrency?: number;
+  cpuBudget?: number;
   predictedSeconds?: number;
   predictedTestSeconds?: number;
 };
 
-type NodeTestPlanOptions = {
-  changedPaths?: readonly string[];
+type NodeTestPlanOptions = RuntimeTestSelection & {
   includeReleaseOnlyPluginShards?: boolean;
   includeProofTests?: boolean;
   includeReleaseOnlyToolingShards?: boolean;
-  includeReleaseOnlyRuntimeTests?: boolean;
-  includePrExemptRuntimeTests?: boolean;
   compact?: boolean;
   compactMode?: CompactNodeTestPlanMode;
   compactNodeJobCap?: number;
@@ -170,73 +174,168 @@ type NodeTestPlanOptions = {
   runnerBackend?: string;
 };
 
-export type RuntimeTestSelection = Pick<
-  NodeTestPlanOptions,
-  "changedPaths" | "includeReleaseOnlyRuntimeTests" | "includePrExemptRuntimeTests"
->;
+export type NodeTestVolumeContext = {
+  readonly revision: string;
+  readonly runtimePolicy: CiTestRuntimePolicy;
+  readonly eligibility: Readonly<RuntimeTestSelection>;
+  readonly environment?: Readonly<Record<string, string | undefined>>;
+  // The manifest's unselected plan, with its original eligibility and profile.
+  readonly fullPlan?: () => readonly (NodeTestShard | CompactNodeTestShard)[];
+};
 
-const prExemptChangedTargets = new WeakMap<readonly string[], Map<string, ReadonlySet<string>>>();
+const volumeDigest = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-function resolvePrExemptChangedTargets(changedPaths: readonly string[], cwd: string) {
-  let byCwd = prExemptChangedTargets.get(changedPaths);
-  const cached = byCwd?.get(cwd);
-  if (cached) {
-    return cached;
+export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
+  const valid =
+    /^[a-f0-9]{40}$/u.test(context.revision) &&
+    Array.isArray(context.eligibility.changedPaths) &&
+    typeof context.eligibility.includeReleaseOnlyRuntimeTests === "boolean" &&
+    typeof context.eligibility.includePrExemptRuntimeTests === "boolean";
+  const inventories = new Map<string, readonly string[] | undefined>();
+  const inventoryFor = (config: string) => {
+    if (!inventories.has(config)) {
+      inventories.set(config, valid ? listNodeTestVolumeConfigFiles(config) : undefined);
+    }
+    return inventories.get(config);
+  };
+  const project = (config: string, group: NodeTestShardGroup, targets?: readonly string[]) => {
+    const owned = inventoryFor(config);
+    if (!owned || group.includePatterns?.some((file) => !isPlainRepoRelativePath(file))) {
+      return undefined;
+    }
+    const files = group.includePatterns
+      ? owned.filter((file) => group.includePatterns!.includes(file))
+      : owned;
+    // Never silently remove files that the execution envelope still includes.
+    if (
+      files.some(
+        (file) => isCiProofTestFile(file) || !isRuntimeTestFileIncluded(file, context.eligibility),
+      )
+    ) {
+      return undefined;
+    }
+    return resolveCiTestRuntimeInventory(
+      config,
+      files,
+      { ...context.environment, ...group.env },
+      context.runtimePolicy,
+      targets ? { targets } : group,
+      owned,
+    );
+  };
+  const environmentFor = (group: NodeTestShardGroup) =>
+    nodeTestVolumeEnvironment(
+      { ...context.environment, ...group.env },
+      Object.keys(group.env ?? {}),
+    ).semantic;
+  const profileFor = (config: string, group: NodeTestShardGroup) =>
+    volumeDigest([config, environmentFor(group), context.runtimePolicy]);
+  type RuntimeBaseline = {
+    files: Set<string>;
+    summary?: ReturnType<typeof summarizeNodeTestFiles>;
+  };
+  const baselines = new Map<string, Map<string, RuntimeBaseline>>();
+  const unknownProfiles = new Set<string>();
+  const pendingProfiles = new Map<string, NodeTestShardGroup[]>();
+  let groups: NodeTestShardGroup[] = [];
+  try {
+    const resolved: NodeTestShardGroup[] = [];
+    for (const job of valid ? (context.fullPlan?.() ?? []) : []) {
+      for (const group of job.groups ??
+        ("configs" in job ? [{ ...job, shard_name: job.shardName }] : [])) {
+        resolved.push({ ...group, env: { ...job.env, ...group.env } });
+      }
+    }
+    groups = resolved;
+  } catch {
+    // An unavailable full plan is unknown accounting, never an execution fallback.
   }
-  const paths = [...changedPaths];
-  // Explicit source owners cover spawned processes and filename readers;
-  // transitive imports cover subjects reached through shared integration fixtures.
-  const targets = new Set(
-    [
-      ...resolvePolicyTestTargets(paths, { cwd }),
-      ...resolveChangedTestTargetPlan(paths, {
-        broad: false,
-        combineSiblingWithImportGraph: true,
-        cwd,
-        forceFullImportGraph: true,
-        includeExtensionImpact: false,
-        resolveAliases: true,
-        runtimeOnly: true,
-      }).targets,
-      ...resolveAffectedTestsFromImportGraph(paths, cwd, {
-        tooling: true,
-        forceFull: true,
-        resolveAliases: true,
-        runtimeOnly: true,
-      }),
-    ].filter(isPrExemptRuntimeTestFile),
-  );
-  if (!byCwd) {
-    byCwd = new Map();
-    prExemptChangedTargets.set(changedPaths, byCwd);
+  for (const group of groups) {
+    for (const config of group.configs) {
+      const profile = profileFor(config, group);
+      const matchingGroups = pendingProfiles.get(profile) ?? [];
+      matchingGroups.push(group);
+      pendingProfiles.set(profile, matchingGroups);
+    }
   }
-  byCwd.set(cwd, targets);
-  return targets;
-}
-
-export function isRuntimeTestFileIncluded(
-  file: string,
-  options: RuntimeTestSelection,
-  cwd = process.cwd(),
-): boolean {
-  const releaseOnly =
-    options.includeReleaseOnlyRuntimeTests === false && isReleaseOnlyRuntimeTestFile(file);
-  const prExempt = options.includePrExemptRuntimeTests === false && isPrExemptRuntimeTestFile(file);
-  if (!releaseOnly && !prExempt) {
-    return true;
-  }
-  if (statSync(resolve(cwd, file), { throwIfNoEntry: false })?.isFile() !== true) {
-    return false;
-  }
-  const changedPaths = options.changedPaths ?? [];
-  if (changedPaths.includes(file)) {
-    return true;
-  }
-  return (
-    !releaseOnly &&
-    changedPaths.length > 0 &&
-    resolvePrExemptChangedTargets(changedPaths, cwd).has(file)
-  );
+  const prepareBaseline = (config: string, profile: string) => {
+    const matchingGroups = pendingProfiles.get(profile);
+    if (!matchingGroups) {
+      return;
+    }
+    // Keep every full-plan stripe for a requested profile, including unknowns.
+    // Unselected profiles need no runtime inventory projection.
+    pendingProfiles.delete(profile);
+    for (const group of matchingGroups) {
+      try {
+        const entries = project(config, group);
+        if (!entries || entries.some((entry) => !entry)) {
+          unknownProfiles.add(profile);
+          continue;
+        }
+        const runtimes = baselines.get(profile) ?? new Map<string, RuntimeBaseline>();
+        baselines.set(profile, runtimes);
+        for (const entry of entries) {
+          if (!entry) {
+            continue;
+          }
+          const key = `${entry.runtime}/${entry.engine}`;
+          const baseline = runtimes.get(key) ?? { files: new Set<string>() };
+          entry.files.forEach((file) => baseline.files.add(file));
+          runtimes.set(key, baseline);
+        }
+      } catch {
+        unknownProfiles.add(profile);
+      }
+    }
+  };
+  return (group: NodeTestShardGroup, targets?: readonly string[]): NodeTestVolume => ({
+    version: 1,
+    revision: context.revision,
+    policy: context.runtimePolicy,
+    entries: group.configs.flatMap((config) => {
+      const profile = profileFor(config, group);
+      prepareBaseline(config, profile);
+      return (project(config, group, targets) ?? []).flatMap((selection) => {
+        if (!selection || selection.files.length === 0) {
+          return [];
+        }
+        const baseline = unknownProfiles.has(profile)
+          ? undefined
+          : baselines.get(profile)?.get(`${selection.runtime}/${selection.engine}`);
+        // prepareBaseline finishes membership before any selected stripe reads it.
+        const full =
+          baseline && selection.files.every((file) => baseline.files.has(file))
+            ? (baseline.summary ??= summarizeNodeTestFiles([...baseline.files]))
+            : null;
+        return [
+          {
+            config,
+            runtime: selection.runtime,
+            engine: selection.engine,
+            profile,
+            environment: environmentFor(group),
+            argsDigest: volumeDigest([config, ...selection.args]),
+            full: full
+              ? {
+                  ...full,
+                  id: volumeDigest([
+                    context.revision,
+                    config,
+                    selection.runtime,
+                    selection.engine,
+                    profile,
+                    full.digest,
+                  ]),
+                }
+              : null,
+            selected: summarizeNodeTestFiles(selection.files),
+          },
+        ];
+      });
+    }),
+  });
 }
 
 export function resolveStartupCorpusTestFiles(options: RuntimeTestSelection = {}): string[] {
@@ -330,7 +429,7 @@ const MAX_BUNDLED_NODE_TEST_PATTERNS = 64;
 // Compact bundles trade a little serial work for fewer ephemeral runner registrations.
 // Keep runner classes and subprocess isolation intact while bounding each combined job.
 // Settle the original 360s placement before compacting only its parallel rows.
-// Serial jobs retain 200s/276s caps; expanded serial jobs retain 210s.
+// Default serial targets remain 200s/276s, or 210s for expanded serial jobs.
 const COMPACT_LARGE_NODE_TEST_JOB_SECONDS = 200;
 const COMPACT_SMALL_NODE_TEST_JOB_SECONDS = 276;
 const COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS = 360;
@@ -348,14 +447,23 @@ const COMPACT_HYBRID_RUNTIME_JOB_SECONDS =
 // Split groups above this hosted prediction before packing. Hybrid reuses the
 // hosted-derived splits so retries cannot reunite an oversized hosted group.
 const COMPACT_GITHUB_MAX_PREDICTED_SECONDS = 150;
+// Capacity retries keep the largest composite target below half the ordinary
+// 60-minute deadline: 210s * 8 = 28 minutes. Actual deadlines remain unchanged.
+const COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT = 8;
 // Hosted run 35477045216 timed out after an hour on a 203-file serial stripe;
 // its 196-file sibling took 2867s. Bound admission independently of stale costs.
 const COMPACT_HOSTED_STORAGE_STATE_MAX_FILES = 64;
 // Hourly hosted run 35983526919 spent ~25 minutes in each of these owners.
-// Bound the main-tier work independently of stale whole-owner timing estimates.
+// Bound main and full-inventory work independently of stale whole-owner timing estimates.
 const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
   ["agentic-control-plane-agent-chat", 30],
   ["agentic-gateway-methods", 96],
+  // Run 43604797931 spent 21 and 29 minutes in 235- and 305-file groups.
+  ["agentic-agents-support", 64],
+  ["core-runtime-config", 64],
+  // Run 43642761606 spent 13 and 18 minutes in 131- and 114-file command groups.
+  ["agentic-commands-status-tools", 64],
+  ["agentic-commands-doctor", 64],
 ]);
 const HOSTED_MAIN_UPDATE_TEST = "src/cli/update-cli.test.ts";
 // Trusted forks can use the GitHub profile on Blacksmith. Every compact
@@ -649,7 +757,6 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/tui/tui-last-session.test.ts", 5.299],
   ["src/worker/worker.chat-abort.test.ts", 15.867],
   ["src/agents/bash-tools.exec-background-followup.test.ts", 2.969],
-  ["src/channels/message-access/operator-authority.test.ts", 31.775],
   ["src/agents/subagents/registry/subagent-registry.persistence.test.ts", 23.639],
   ["src/auto-reply/reply/session.acp-reset-routing.test.ts", 8.938],
   ["src/templates/package-update.test.ts", 4.164],
@@ -1043,7 +1150,7 @@ function compactToolingTestSecondsLimit(
       : COMPACT_SERIAL_NODE_TEST_JOB_SECONDS;
 }
 
-function estimateParallelToolingSeconds(
+export function estimateParallelToolingSeconds(
   group: Pick<NodeTestShardGroup, "env">,
   files: readonly string[],
   runnerBackend: string | undefined,
@@ -1534,133 +1641,6 @@ export function resolveUiE2ePrTestSelection(
   return { mode: "owners", files, reasons };
 }
 
-export function createUiTestShardGroups(
-  options: RuntimeTestSelection & {
-    includeReleaseOnlyTests?: boolean;
-    includeReleaseOnlyE2eTests?: boolean;
-    uiE2eFiles?: readonly string[];
-  } = {},
-) {
-  const includeReleaseOnlyTests = options.includeReleaseOnlyTests ?? true;
-  const changedPaths = new Set(options.changedPaths ?? []);
-  const includeUiTest = (file: string) =>
-    includeReleaseOnlyTests || !RELEASE_ONLY_UI_TEST_FILES.has(file) || changedPaths.has(file);
-  const files =
-    includeReleaseOnlyTests && options.includePrExemptRuntimeTests !== false
-      ? undefined
-      : listTrackedTestFiles(".").filter(
-          (file) => includeUiTest(file) && isRuntimeTestFileIncluded(file, options),
-        );
-  const group = (config: string, ownsFile: (file: string) => boolean) => [
-    {
-      configs: [config],
-      shard_name: config,
-      ...(files ? { includePatterns: files.filter(ownsFile) } : {}),
-    },
-  ];
-  const e2eGroups = group(
-    "test/vitest/vitest.ui-e2e.config.ts",
-    (file) =>
-      controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)) ||
-      uiE2eRealGatewayTestFiles.includes(file),
-  );
-  if (options.uiE2eFiles) {
-    const retained = (files ?? listTrackedTestFiles(".")).filter((file) =>
-      uiE2eRealGatewayTestFiles.includes(file),
-    );
-    e2eGroups[0]!.includePatterns = [
-      ...new Set([
-        ...options.uiE2eFiles.filter(includeUiTest),
-        ...(options.includeReleaseOnlyE2eTests
-          ? uiE2eRealGatewayTestFiles.filter(includeUiTest)
-          : retained),
-      ]),
-    ].toSorted();
-  }
-  return {
-    ui: group("ui/vitest.config.ts", isUiTestTarget),
-    e2e: e2eGroups,
-  };
-}
-
-export const UI_REAL_GATEWAY_TEST_CONFIG = "test/vitest/vitest.ui-e2e-prebuilt.config.ts";
-
-export function createUiRealGatewayTestShards(
-  e2eGroups: ReturnType<typeof createUiTestShardGroups>["e2e"],
-  env: Readonly<Record<string, string | undefined>> = process.env,
-) {
-  const selected = new Set(
-    e2eGroups.flatMap((group) => group.includePatterns ?? uiE2eRealGatewayTestFiles),
-  );
-  const parallelFiles = new Set(uiE2ePrebuiltParallelTestFiles);
-  const desktop = resolveUiTypeScriptPath("ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts");
-  const files = uiE2eRealGatewayTestFiles.filter((file) => selected.has(file) && file !== desktop);
-  const timings = readUiE2eFileTimings();
-  // Disabled proofs still collect. An enabled DeepSeek flag retains full pricing
-  // without requiring preflight to receive the test job's credentials.
-  const optInEnabled = new Map([
-    [
-      resolveUiTypeScriptPath("ui/src/e2e/deepseek-search.real-gateway.e2e.test.ts"),
-      env.OPENCLAW_DEEPSEEK_UI_LIVE === "1",
-    ],
-    [
-      resolveUiTypeScriptPath("ui/src/e2e/chat-steer-deferred-custody.real-gateway.e2e.test.ts"),
-      Boolean(env.OPENCLAW_STEER_CUSTODY_PROOF),
-    ],
-  ]);
-  // Cold Gateway files use the observed roughly 30s file cost until two CI samples exist.
-  const seconds = (file: string) =>
-    (optInEnabled.get(file) === false ? 0 : (timings.fileSeconds[file] ?? 30)) +
-    timings.perFileOverheadSeconds;
-  const serial = files.filter((file) => !parallelFiles.has(file));
-  // The desktop driver runs outside Vitest: scheduled run 39872214487 took 120s.
-  const desktopSeconds = selected.has(desktop) ? (timings.fileSeconds[desktop] ?? 120) : 0;
-  // Each runner keeps unqualified fixtures serial. Split that work before placing
-  // qualified fixtures so one runner does not wait behind every serial file.
-  const buckets: { serialSeconds: number; workerSeconds: [number, number]; files: string[] }[] = [
-    { serialSeconds: 0, workerSeconds: [0, 0], files: [] },
-    { serialSeconds: 0, workerSeconds: [0, 0], files: [] },
-  ];
-  for (const file of serial.toSorted(
-    (left, right) => seconds(right) - seconds(left) || left.localeCompare(right),
-  )) {
-    const bucket =
-      buckets[0]!.serialSeconds <= buckets[1]!.serialSeconds ? buckets[0]! : buckets[1]!;
-    bucket.files.push(file);
-    bucket.serialSeconds += seconds(file);
-  }
-  for (const [index, bucket] of buckets.entries()) {
-    const initialSeconds = Math.max(bucket.serialSeconds, index === 0 ? desktopSeconds : 0);
-    bucket.workerSeconds = [initialSeconds, initialSeconds];
-  }
-  // Qualified fixtures use each job's existing two workers after its serial
-  // phase and, on the first runner, overlapping desktop proof have joined.
-  for (const file of files
-    .filter((candidate) => parallelFiles.has(candidate))
-    .toSorted((left, right) => seconds(right) - seconds(left) || left.localeCompare(right))) {
-    const bucket = buckets.reduce((earliest, candidate) =>
-      Math.min(...candidate.workerSeconds) < Math.min(...earliest.workerSeconds)
-        ? candidate
-        : earliest,
-    );
-    const worker = bucket.workerSeconds[0] <= bucket.workerSeconds[1] ? 0 : 1;
-    bucket.files.push(file);
-    bucket.workerSeconds[worker] += seconds(file);
-  }
-  return ([1, 2] as const).map((shard) => ({
-    shard,
-    shard_count: 2 as const,
-    run_desktop: shard === 1 && selected.has(desktop),
-    groups: [
-      {
-        configs: [UI_REAL_GATEWAY_TEST_CONFIG],
-        shard_name: `ui-e2e-real-gateway-${shard === 1 ? "desktop" : "parallel"}`,
-        includePatterns: buckets[shard - 1]!.files.toSorted(),
-      },
-    ],
-  }));
-}
-
 const RELEASE_ONLY_TOOLING_CONFIGS = new Set(
   fullSuiteVitestShards
     .filter((shard) => RELEASE_ONLY_TOOLING_SHARDS.has(shard.name))
@@ -1778,13 +1758,8 @@ function resolveAgentCoreShardName(file: string): string {
 }
 
 function createAgentCoreSplitShards(): NodeTestSplitShard[] {
-  const excludedTests = new Set(agentVitestProjectOwners.core.exclude);
   const groups = groupBy(
-    listTrackedTestFiles("src/agents").filter(
-      (file) =>
-        !relative("src/agents", file).replaceAll("\\", "/").includes("/") &&
-        !excludedTests.has(file),
-    ),
+    listScopedOwnerTestFiles(agentVitestProjectOwners.core),
     resolveAgentCoreShardName,
   );
 
@@ -2055,7 +2030,11 @@ function resolveInfraShardName(file: string): string {
 
 function createInfraSplitShards(): NodeTestSplitShard[] {
   const groups = groupBy(
-    listTrackedTestFiles("src/infra").filter((file) => !isDatabaseWorkerCoreTestFile(file)),
+    listScopedOwnerTestFiles({
+      root: "src/infra",
+      include: ["src/infra/**/*.test.ts"],
+      exclude: [...databaseWorkerCoreTestFiles, ...boundaryTestFiles, ...cliProcessTestFiles],
+    }),
     resolveInfraShardName,
   );
   groups.set("core-runtime-infra-storage-state", [
@@ -2491,7 +2470,7 @@ const canonicalNodeTestOwners = fullSuiteVitestShards.map((shard) => ({
   ...shard,
   projects: [...shard.projects],
 }));
-let canonicalMetadataConfigs: ReadonlySet<string> | undefined;
+const canonicalMetadataConfigs = new Map<string, ReadonlySet<string>>();
 type CanonicalTargetInventory = {
   configsByFile: Map<string, Set<string>>;
   configs: Set<string>;
@@ -2502,7 +2481,7 @@ const canonicalTargetInventories = new Map<
   CanonicalTargetInventory
 >();
 
-function resolveCanonicalTargetInventory(requestedConfig?: string) {
+export function resolveCanonicalTargetInventory(requestedConfig?: string) {
   const complete = canonicalTargetInventories.get(undefined);
   if (complete) {
     return complete;
@@ -2638,12 +2617,11 @@ function resolveSplitNodeShards(name: string): NodeTestSplitShard[] | undefined 
 export function nodeTestConfigRequiresCanonicalMetadata(config: string): boolean {
   // Aggregate configs can be exclusive without owning canonical shard metadata.
   // Check immutable project descriptors before discovering unrelated test files.
-  if (!canonicalNodeTestOwners.some((owner) => owner.projects.includes(config))) {
+  const owners = canonicalNodeTestOwners.filter((owner) => owner.projects.includes(config));
+  if (owners.length === 0) {
     return false;
   }
-  const toolingOwner = canonicalNodeTestOwners.some(
-    (owner) => owner.name === "core-tooling" && owner.projects.includes(config),
-  );
+  const toolingOwner = owners.some((owner) => owner.name === "core-tooling");
   if (config === TOOLING_CONFIG) {
     return toolingOwner;
   }
@@ -2662,19 +2640,23 @@ export function nodeTestConfigRequiresCanonicalMetadata(config: string): boolean
   ) {
     return false;
   }
-  canonicalMetadataConfigs ??= new Set(
-    createNodeTestShardsForOwners(canonicalNodeTestOwners, {
-      includeReleaseOnlyPluginShards: false,
-    })
-      .filter(
-        (shard) =>
-          shard.env ||
-          shard.shardName.startsWith("core-tooling") ||
-          shard.configs.some(isExclusiveCiTestConfig),
-      )
-      .flatMap((shard) => shard.configs),
-  );
-  return canonicalMetadataConfigs.has(config);
+  return owners.some((owner) => {
+    let configs = canonicalMetadataConfigs.get(owner.name);
+    if (!configs) {
+      configs = new Set(
+        createNodeTestShardsForOwners([owner], { includeReleaseOnlyPluginShards: false })
+          .filter(
+            (shard) =>
+              shard.env ||
+              shard.shardName.startsWith("core-tooling") ||
+              shard.configs.some(isExclusiveCiTestConfig),
+          )
+          .flatMap((shard) => shard.configs),
+      );
+      canonicalMetadataConfigs.set(owner.name, configs);
+    }
+    return configs.has(config);
+  });
 }
 
 function formatNodeTestShardCheckName(shardName: string): string {
@@ -3039,6 +3021,7 @@ function createStripedBatches<T>(
   batchCount: number,
   weightForValue: (value: T) => number,
   weightForBatch?: (values: T[]) => number,
+  maxBatchEntries = Number.POSITIVE_INFINITY,
 ): T[][] {
   if (batchCount < 1) {
     throw new Error("striped batch count must be positive");
@@ -3053,20 +3036,22 @@ function createStripedBatches<T>(
     totalWeight: number;
     entries: typeof entries;
   }> = Array.from({ length: batchCount }, () => ({ totalWeight: 0, entries: [] }));
-  const firstBatch = batches[0];
-  if (!firstBatch) {
-    throw new Error("striped batch allocation failed");
-  }
   for (const entry of entries) {
     const nextWeight = (batch: (typeof batches)[number]) =>
       weightForBatch
         ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
         : batch.totalWeight + entry.weight;
-    let target = firstBatch;
+    let target: (typeof batches)[number] | undefined;
     for (const batch of batches) {
-      if (nextWeight(batch) < nextWeight(target)) {
+      if (batch.entries.length >= maxBatchEntries) {
+        continue;
+      }
+      if (!target || nextWeight(batch) < nextWeight(target)) {
         target = batch;
       }
+    }
+    if (!target) {
+      throw new Error("striped batch capacity exhausted");
     }
     target.totalWeight = nextWeight(target);
     target.entries.push(entry);
@@ -3148,6 +3133,20 @@ export function createNodeTestShardBundles(options?: NodeTestPlanOptions): NodeT
 export function createNodeTestShardBundles(
   options: NodeTestPlanOptions = {},
 ): NodeTestShard[] | CompactNodeTestShard[] {
+  if (options.runnerBackend === "boat") {
+    const jobs = createNodeTestShardBundles({ ...options, runnerBackend: "hybrid" });
+    const compact = options.compactMode !== undefined || options.compact === true;
+    return routeBoatNodeTestJobs(
+      jobs,
+      compact
+        ? Math.min(
+            COMPACT_NODE_TEST_JOB_CAP,
+            (options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP) +
+              jobs.filter((job) => job.requiresDist).length,
+          )
+        : undefined,
+    );
+  }
   const compactMode =
     options.compactMode ?? (options.compact === true ? "pull-request" : undefined);
   if (compactMode !== undefined) {
@@ -3301,7 +3300,68 @@ export function createNodeTestShardBundles(
 
 const HOSTED_RELEASE_JOB_SECONDS = 720;
 
-function packHostedReleaseShards(shards: NodeTestShard[]): NodeTestShard[] {
+function balanceColdHostedReleaseShards(shards: NodeTestShard[]): NodeTestShard[] {
+  const cold = shards.filter(
+    (shard) =>
+      shard.shardName.startsWith("bundle-") &&
+      shard.predictedSeconds === undefined &&
+      !shard.requiresDist &&
+      !shard.groups &&
+      isRuntimePlacementIncludePatterns(shard.includePatterns),
+  );
+  const compatible = groupBy(cold, (shard) => {
+    const {
+      checkName: _checkName,
+      shardName: _shardName,
+      timing_key: _timingKey,
+      includePatterns: _includePatterns,
+      ...execution
+    } = shard;
+    return JSON.stringify(execution);
+  });
+  const replacements = new Map<NodeTestShard, NodeTestShard[]>();
+  for (const group of compatible.values()) {
+    if (group.length < 2) {
+      continue;
+    }
+    const slots = group.toSorted(compareFullNodeTestAdmissionOrder);
+    const files = slots.flatMap((shard) => shard.includePatterns!);
+    // Repeated targets can represent separate invocations; do not collapse them
+    // into a single process while redistributing otherwise compatible work.
+    if (new Set(files).size !== files.length) {
+      continue;
+    }
+    const stripes = createStripedBatches(
+      files,
+      slots.length,
+      stripeFileWeight,
+      undefined,
+      MAX_BUNDLED_NODE_TEST_PATTERNS,
+    );
+    const weight = (entries: readonly string[]) =>
+      entries.reduce((sum, file) => sum + stripeFileWeight(file), 0);
+    if (
+      Math.max(...stripes.map(weight)) >=
+      Math.max(...slots.map((shard) => weight(shard.includePatterns!)))
+    ) {
+      continue;
+    }
+    for (const [index, includePatterns] of stripes.entries()) {
+      const slot = slots[index]!;
+      const sorted = includePatterns.toSorted((a, b) => a.localeCompare(b));
+      if (JSON.stringify(sorted) === JSON.stringify(slot.includePatterns)) {
+        continue;
+      }
+      // Cold relative weights balance existing slots, never predict a duration.
+      // Resolve the new exact selection again so matching observations still own admission.
+      replacements.set(slot, splitHostedReleaseShard({ ...slot, includePatterns: sorted }));
+    }
+  }
+  return shards.flatMap((shard) => replacements.get(shard) ?? [shard]);
+}
+
+function packHostedReleaseShards(candidates: NodeTestShard[]): NodeTestShard[] {
+  const shards = balanceColdHostedReleaseShards(candidates);
   const unmeasured = shards.filter(
     (shard) => shard.requiresDist || !shard.predictedSeconds || shard.groups,
   );
@@ -3616,29 +3676,63 @@ function storageModuleWorkFloor(
   );
 }
 
+type CompactGroupSplitOptions = {
+  observedSeconds?: number;
+  observedRetrySeconds?: number;
+  runtimePartition?: ReturnType<typeof partitionRuntimeTestFiles>;
+  splitHostedToolingTails?: boolean;
+  hostedToolingTailBudgets?: ReadonlyMap<string, number>;
+  hostedToolingTailDonation?: HostedToolingTailDonation;
+  onHostedToolingTailDonation?: (donation: HostedToolingTailDonation) => void;
+  selectedToolingFiles?: ReadonlySet<string>;
+  hostedMain?: boolean;
+  fullInventory?: boolean;
+  hostedTimeScale?: number;
+};
+
+type CompactGroupPrice = { seconds: number; retrySeconds?: number };
+type PlannedCompactGroup = CompactGroupPrice & { group: NodeTestShardGroup };
+
 function splitOversizedCompactGroup(
   group: NodeTestShardGroup,
   runnerBackend: string | undefined,
-  observedSeconds = 0,
-  runtimePartition?: ReturnType<typeof partitionRuntimeTestFiles>,
-  splitHostedToolingTails = false,
-  hostedToolingTailBudgets?: ReadonlyMap<string, number>,
-  hostedToolingTailDonation?: HostedToolingTailDonation,
-  onHostedToolingTailDonation?: (donation: HostedToolingTailDonation) => void,
-  selectedToolingFiles?: ReadonlySet<string>,
-  hostedMain = false,
-): Array<{ group: NodeTestShardGroup; seconds: number }> {
+  {
+    observedSeconds = 0,
+    observedRetrySeconds = 0,
+    runtimePartition,
+    splitHostedToolingTails = false,
+    hostedToolingTailBudgets,
+    hostedToolingTailDonation,
+    onHostedToolingTailDonation,
+    selectedToolingFiles,
+    hostedMain = false,
+    fullInventory = false,
+    hostedTimeScale = 1,
+  }: CompactGroupSplitOptions = {},
+): PlannedCompactGroup[] {
   // Hybrid groups must fit both the first-attempt runner and hosted retries;
   // a faster retry estimate must not leave a slow first attempt unsplit.
+  const usesHostedSplits = usesExpandedRunnerProfile(runnerBackend);
+  const priceRetry = runnerBackend === "hybrid" && hostedTimeScale > 1;
   const isCliProcess = group.shard_name === "agentic-cli-process";
   const isTooling = isParallelToolingGroup(group);
+  const timeScale = usesHostedSplits && !isTooling ? hostedTimeScale : 1;
+  const splitTargetSeconds = COMPACT_GITHUB_MAX_PREDICTED_SECONDS * timeScale;
+  const childTargetSeconds = COMPACT_SERIAL_NODE_TEST_JOB_SECONDS * timeScale;
+  const usesHostedFileBounds = runnerBackend === "github" || priceRetry;
   const hostedFileLimit =
-    (hostedMain ? COMPACT_HOSTED_MAIN_MAX_FILES.get(group.shard_name) : undefined) ??
-    (runnerBackend === "github" && group.shard_name === "core-runtime-infra-storage-state"
+    // Full inventories retain the main file bounds. Gateway methods also keep
+    // their incident-backed bound in ordinary hosted compact PR layouts.
+    (hostedMain ||
+    (usesHostedFileBounds && (fullInventory || group.shard_name === "agentic-gateway-methods"))
+      ? COMPACT_HOSTED_MAIN_MAX_FILES.get(group.shard_name)
+      : undefined) ??
+    (usesHostedFileBounds && group.shard_name === "core-runtime-infra-storage-state"
       ? COMPACT_HOSTED_STORAGE_STATE_MAX_FILES
       : undefined);
   const exceedsHostedFileLimit =
     hostedFileLimit !== undefined && (group.includePatterns?.length ?? 0) > hostedFileLimit;
+  const needsExplicitHostedFiles = hostedFileLimit !== undefined && !group.includePatterns;
   const splitHostedUpdate =
     hostedMain &&
     (group.includePatterns?.length ?? 0) > 1 &&
@@ -3648,21 +3742,33 @@ function splitOversizedCompactGroup(
     observedSeconds,
     storageModuleWorkFloor(group, runnerBackend),
   );
-  const measuredHostedSeconds = Math.max(
-    estimateCompactGroupSeconds(group, "github"),
-    observedSeconds > 0
-      ? runnerBackend === "github"
-        ? observedSeconds
-        : estimateCompactStripeSeconds(group, "github") ||
-          observedSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE
-      : 0,
-  );
+  const measuredHostedSeconds = usesHostedSplits
+    ? Math.max(
+        estimateCompactGroupSeconds(group, "github"),
+        observedRetrySeconds,
+        observedSeconds > 0
+          ? runnerBackend === "github"
+            ? observedSeconds
+            : estimateCompactStripeSeconds(group, "github") ||
+              observedSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE
+          : 0,
+      )
+    : 0;
+  const pricedGroup = (
+    child: NodeTestShardGroup,
+    seconds: number,
+    retrySeconds = measuredHostedSeconds,
+  ): PlannedCompactGroup => ({
+    group: child,
+    seconds,
+    ...(priceRetry ? { retrySeconds } : {}),
+  });
   if (!canSplitWholeConfigGroup(group.shard_name)) {
-    return [{ group, seconds: measuredProfileSeconds }];
+    return [pricedGroup(group, measuredProfileSeconds)];
   }
   // These consumers share one prepared runtime; admission retains the retry budget.
   if (group.shard_name === COMMANDS_RUNTIME_GROUP && isParallelCommandsGroup(group)) {
-    return [{ group, seconds: measuredProfileSeconds }];
+    return [pricedGroup(group, measuredProfileSeconds)];
   }
   const parallelCommands = isParallelCommandsGroup(group);
   const parallelGateway = isParallelGatewayServerGroup(group);
@@ -3679,28 +3785,31 @@ function splitOversizedCompactGroup(
     blacksmith: parallelGateway
       ? (readCompactGroupSeconds({ ...group, timing_key: splitTimingParent }, "blacksmith") ?? 0)
       : 0,
-    github: parallelGateway
-      ? (readCompactGroupSeconds({ ...group, timing_key: splitTimingParent }, "github") ?? 0)
-      : 0,
+    github:
+      usesHostedSplits && parallelGateway
+        ? (readCompactGroupSeconds({ ...group, timing_key: splitTimingParent }, "github") ?? 0)
+        : 0,
   };
   const hasSplitTimingHistory =
     !isTooling &&
     (["blacksmith", "github"] as const).some(
       (profile) =>
-        splitParentSeconds[profile] > 0 ||
-        Object.keys(readCompactGroupTimings(profile)).some((key) =>
-          splitTimingPrefixes.some((prefix) => key.startsWith(prefix)),
-        ),
+        (profile !== "github" || usesHostedSplits) &&
+        (splitParentSeconds[profile] > 0 ||
+          Object.keys(readCompactGroupTimings(profile)).some((key) =>
+            splitTimingPrefixes.some((prefix) => key.startsWith(prefix)),
+          )),
     );
   if (
     !isCliProcess &&
     !exceedsHostedFileLimit &&
+    !needsExplicitHostedFiles &&
     !splitHostedUpdate &&
     !runtimePartition &&
     !hasSplitTimingHistory &&
-    Math.max(measuredProfileSeconds, measuredHostedSeconds) <= COMPACT_GITHUB_MAX_PREDICTED_SECONDS
+    Math.max(measuredProfileSeconds, measuredHostedSeconds) <= splitTargetSeconds
   ) {
-    return [{ group, seconds: measuredProfileSeconds }];
+    return [pricedGroup(group, measuredProfileSeconds)];
   }
   const includePatterns = group.includePatterns ?? listWholeConfigSplitFiles(group.shard_name);
   const buildModes = new Map(
@@ -3731,12 +3840,20 @@ function splitOversizedCompactGroup(
       : undefined;
   const splitBuildSeconds = splitBuildMode ? VITEST_PRETEST_BUILD_SECONDS[splitBuildMode] : 0;
   const hostedProfileSeconds = Math.max(measuredHostedSeconds, isCliProcess ? totalWeight : 0);
-  const splitSeconds = Math.max(
-    profileSeconds + splitBuildSeconds,
-    hostedProfileSeconds + Math.round(splitBuildSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE),
-  );
+  const splitSeconds = usesHostedSplits
+    ? Math.max(
+        profileSeconds + splitBuildSeconds,
+        hostedProfileSeconds + Math.round(splitBuildSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE),
+      )
+    : profileSeconds + splitBuildSeconds;
   if (!includePatterns || includePatterns.length < 2 || totalWeight === 0) {
-    return [{ group, seconds: profileSeconds }];
+    return [
+      pricedGroup(
+        needsExplicitHostedFiles && includePatterns ? { ...group, includePatterns } : group,
+        profileSeconds,
+        hostedProfileSeconds,
+      ),
+    ];
   }
 
   // The prerequisite is charged once per emitted job. Include it in placement
@@ -3843,20 +3960,26 @@ function splitOversizedCompactGroup(
       // The fixed build stays with its runtime child; only remaining test
       // work benefits from more stripes. Empty include lists run the whole config.
       const remainingSeconds = isTooling
-        ? estimateParallelToolingSeconds(group, files, "github")
+        ? estimateParallelToolingSeconds(group, files, packTooling ? "github" : runnerBackend)
         : runtimePartition
           ? (seconds * files.reduce((sum, file) => sum + weightForFile(file), 0)) / totalWeight
           : seconds;
+      // Apply file bounds during balancing, before slicing can strand tiny tails.
       stripes = createStripedBatches(
         files,
         Math.min(
           agentsCoreFiles
             ? Math.max(1, files.filter((file) => agentsCoreFiles.has(file)).length)
             : files.length,
-          Math.max(1, Math.ceil(remainingSeconds / COMPACT_GITHUB_MAX_PREDICTED_SECONDS)),
+          Math.max(
+            1,
+            Math.ceil(remainingSeconds / splitTargetSeconds),
+            hostedFileLimit ? Math.ceil(files.length / hostedFileLimit) : 1,
+          ),
         ),
         weightForValue,
         isCliProcess || isTooling ? batchWeight : undefined,
+        hostedFileLimit,
       );
     }
     const partitioned = runtimePartition ? [runtimePartition.runtimeFiles, ...stripes] : stripes;
@@ -3935,13 +4058,15 @@ function splitOversizedCompactGroup(
         readCompleteSplitGenerationSeconds(readCompactGroupTimings("blacksmith"), selector) ?? 0,
     ),
   );
-  const completeHostedSeconds = Math.max(
-    splitParentSeconds.github,
-    ...selectors.map(
-      (selector) =>
-        readCompleteSplitGenerationSeconds(readCompactGroupTimings("github"), selector) ?? 0,
-    ),
-  );
+  const completeHostedSeconds = usesHostedSplits
+    ? Math.max(
+        splitParentSeconds.github,
+        ...selectors.map(
+          (selector) =>
+            readCompleteSplitGenerationSeconds(readCompactGroupTimings("github"), selector) ?? 0,
+        ),
+      )
+    : 0;
   const completeMeasuredSeconds =
     runnerBackend === "github"
       ? completeHostedSeconds
@@ -3954,20 +4079,20 @@ function splitOversizedCompactGroup(
   if (
     !runtimePartition &&
     !exceedsHostedFileLimit &&
+    !needsExplicitHostedFiles &&
     !splitHostedUpdate &&
     (!parallelGateway || completeMeasuredSeconds === 0) &&
-    Math.max(splitSeconds, completeMeasuredSeconds) <= COMPACT_GITHUB_MAX_PREDICTED_SECONDS
+    Math.max(splitSeconds, completeMeasuredSeconds) <= splitTargetSeconds
   ) {
     return [
-      {
-        group: measuredGroup,
-        seconds: parallelCommands
-          ? Math.max(
-              profileSeconds,
-              runnerBackend === "github" ? completeHostedSeconds : completeBlacksmithSeconds,
-            )
-          : profileSeconds,
-      },
+      pricedGroup(
+        measuredGroup,
+        Math.max(
+          profileSeconds,
+          runnerBackend === "github" ? completeHostedSeconds : completeBlacksmithSeconds,
+        ),
+        Math.max(hostedProfileSeconds, completeHostedSeconds),
+      ),
     ];
   }
   if (completeMeasuredSeconds > splitSeconds) {
@@ -3981,7 +4106,6 @@ function splitOversizedCompactGroup(
   }
   const completeProfileSeconds =
     runnerBackend === "github" ? completeHostedSeconds : completeBlacksmithSeconds;
-  const distributedProfileSeconds = Math.max(profileSeconds, completeProfileSeconds);
   if (tailDonation) {
     onHostedToolingTailDonation?.(tailDonation);
   }
@@ -4001,22 +4125,25 @@ function splitOversizedCompactGroup(
       }).timingKeys
     : [];
   const gatewaySingletonWorkers = parallelGateway ? gatewayServerEffectiveWorkers(group) : 1;
-  const serialSeconds = parallelGateway
-    ? gatewayServerSerialSeconds(includePatterns, runnerBackend)
-    : 0;
   const parallelWeight = includePatterns.reduce(
     (sum, file) => sum + (gatewayServerSerialTestFiles.includes(file) ? 0 : weightForFile(file)),
     0,
   );
-  const mixedPhaseSeconds = (patterns: string[]) => {
-    const childSerialSeconds = gatewayServerSerialSeconds(patterns, runnerBackend);
+  const mixedPhaseSeconds = (
+    patterns: string[],
+    backend: string | undefined,
+    parentSeconds: number,
+    distributedSeconds: number,
+  ) => {
+    const parentSerialSeconds = gatewayServerSerialSeconds(includePatterns, backend);
+    const childSerialSeconds = gatewayServerSerialSeconds(patterns, backend);
     const childParallelWeight = patterns.reduce(
       (sum, file) => sum + (gatewayServerSerialTestFiles.includes(file) ? 0 : weightForFile(file)),
       0,
     );
     if (parallelWeight === 0) {
       return (
-        (Math.max(profileSeconds, distributedProfileSeconds) * childSerialSeconds) / serialSeconds
+        (Math.max(parentSeconds, distributedSeconds) * childSerialSeconds) / parentSerialSeconds
       );
     }
     const fraction = childParallelWeight / parallelWeight;
@@ -4024,16 +4151,14 @@ function splitOversizedCompactGroup(
     return (
       childSerialSeconds +
       Math.max(
-        (Math.max(0, profileSeconds - serialSeconds) * gatewaySingletonWorkers) / childWorkers,
-        Math.max(0, distributedProfileSeconds - serialSeconds),
+        (Math.max(0, parentSeconds - parentSerialSeconds) * gatewaySingletonWorkers) / childWorkers,
+        Math.max(0, distributedSeconds - parentSerialSeconds),
       ) *
         fraction
     );
   };
   const serialChildSeconds = new Map<string, number>();
-  const childTimings = readCompactGroupTimings(
-    runnerBackend === "github" ? "github" : "blacksmith",
-  );
+  const nativeProfile = runnerBackend === "github" ? "github" : "blacksmith";
   if (isParallelAgentsCoreGroup(group)) {
     const { OPENCLAW_VITEST_MAX_WORKERS: _workers, ...env } = group.env ?? {};
     const legacy = createCompactSplitTimingGeneration({
@@ -4042,16 +4167,21 @@ function splitOversizedCompactGroup(
       parentShardName: group.shard_name,
       stripes,
     });
-    for (const [key, seconds] of Object.entries(childTimings)) {
-      if (parseCompactSplitTimingKey(key)?.selectorKey !== legacy.selectorKey) {
-        continue;
+    const timingProfiles: Array<"blacksmith" | "github"> = priceRetry
+      ? [nativeProfile, "github"]
+      : [nativeProfile];
+    for (const profile of timingProfiles) {
+      for (const [key, seconds] of Object.entries(readCompactGroupTimings(profile))) {
+        if (parseCompactSplitTimingKey(key)?.selectorKey !== legacy.selectorKey) {
+          continue;
+        }
+        // Unchanged child membership retains its sample when sibling stripes merge.
+        const membership = `${profile}:${key.slice(key.lastIndexOf("#include-"))}`;
+        serialChildSeconds.set(
+          membership,
+          Math.max(serialChildSeconds.get(membership) ?? 0, seconds),
+        );
       }
-      // Unchanged child membership retains its sample when sibling stripes merge.
-      const membership = key.slice(key.lastIndexOf("#include-"));
-      serialChildSeconds.set(
-        membership,
-        Math.max(serialChildSeconds.get(membership) ?? 0, seconds),
-      );
     }
   }
   return stripes.flatMap((patterns, index) => {
@@ -4065,15 +4195,65 @@ function splitOversizedCompactGroup(
     };
     if (isTooling) {
       return [
-        { group: child, seconds: estimateParallelToolingSeconds(child, patterns, runnerBackend) },
+        pricedGroup(
+          child,
+          estimateParallelToolingSeconds(child, patterns, runnerBackend),
+          priceRetry ? estimateParallelToolingSeconds(child, patterns, "github") : 0,
+        ),
       ];
     }
+    const projectSeconds = (
+      backend: string | undefined,
+      parentSeconds: number,
+      completeSeconds: number,
+    ) => {
+      const distributedSeconds = Math.max(parentSeconds, completeSeconds);
+      const childWorkers = isAutoReplyReplyGroup(child)
+        ? compactEffectiveFileWorkers(child, patterns.length)
+        : effectiveAgentsCoreWorkers(child);
+      const weight = patterns.reduce((seconds, file) => seconds + weightForFile(file), 0);
+      return parallelGateway
+        ? gatewayServerSerialSeconds(includePatterns, backend) > 0
+          ? mixedPhaseSeconds(patterns, backend, parentSeconds, distributedSeconds)
+          : (Math.max(
+              distributedSeconds,
+              patterns.length === 1 ? parentSeconds * gatewaySingletonWorkers : 0,
+            ) *
+              weight) /
+            totalWeight
+        : Math.max(
+            // Parent walls and complete child generations have different worker costs.
+            ((parentSeconds * weight) / totalWeight) * (parentWorkers / childWorkers),
+            (completeSeconds * weight) / totalWeight,
+            ((serialChildSeconds.get(
+              `${backend === "github" ? "github" : "blacksmith"}:${timingKey.slice(timingKey.lastIndexOf("#include-"))}`,
+            ) ?? 0) *
+              (backend === "hybrid" ? COMPACT_HYBRID_GROUP_SECONDS_SCALE : 1)) /
+              childWorkers,
+          );
+    };
+    const retrySeconds = priceRetry
+      ? Math.max(
+          estimateCompactStripeSeconds(child, "github"),
+          projectSeconds("github", hostedProfileSeconds, completeHostedSeconds),
+          parallelCommands ? commandFileSecondsFloor(patterns, "github") : 0,
+          legacyCommandTimingKeys[index]
+            ? estimateLegacyCommandStripeSeconds(patterns, legacyCommandTimingKeys[index], "github")
+            : 0,
+          previousWorkerTimingKeys[index]
+            ? estimateCompactStripeSeconds(
+                { ...group, timing_key: previousWorkerTimingKeys[index] },
+                "github",
+              )
+            : 0,
+        )
+      : 0;
     const measuredChild = estimateCompactStripeSeconds(child, runnerBackend);
     const fileWorkFloor = storageModuleWorkFloor(child, runnerBackend);
     const childFloor = Math.max(measuredChild, fileWorkFloor);
     if (childFloor > 0) {
       if (
-        childFloor > COMPACT_SERIAL_NODE_TEST_JOB_SECONDS &&
+        childFloor > childTargetSeconds &&
         !child.requiresDist &&
         !child.pretestBuildMode &&
         patterns.length > 1 &&
@@ -4088,41 +4268,19 @@ function splitOversizedCompactGroup(
         return splitOversizedCompactGroup(
           { ...child, env: { ...child.env, ...PINNED_COMPACT_GROUP_ENV } },
           runnerBackend,
-          childFloor,
+          { observedSeconds: childFloor, observedRetrySeconds: retrySeconds, hostedTimeScale },
         );
       }
       if (measuredChild > 0) {
-        return [{ group: child, seconds: childFloor }];
+        return [pricedGroup(child, childFloor, retrySeconds)];
       }
     }
-    const childWorkers = isAutoReplyReplyGroup(child)
-      ? compactEffectiveFileWorkers(child, patterns.length)
-      : effectiveAgentsCoreWorkers(child);
-    const weight = patterns.reduce((seconds, file) => seconds + weightForFile(file), 0);
-    const projectedSeconds = parallelGateway
-      ? serialSeconds > 0
-        ? mixedPhaseSeconds(patterns)
-        : (Math.max(
-            distributedProfileSeconds,
-            patterns.length === 1 ? profileSeconds * gatewaySingletonWorkers : 0,
-          ) *
-            weight) /
-          totalWeight
-      : Math.max(
-          // Convert parent wall back to work before projecting a child's worker budget.
-          // Complete-generation totals already sum child walls and must not be multiplied.
-          ((profileSeconds * weight) / totalWeight) * (parentWorkers / childWorkers),
-          (completeProfileSeconds * weight) / totalWeight,
-          ((serialChildSeconds.get(timingKey.slice(timingKey.lastIndexOf("#include-"))) ?? 0) *
-            (runnerBackend === "hybrid" ? COMPACT_HYBRID_GROUP_SECONDS_SCALE : 1)) /
-            childWorkers,
-        );
     return [
-      {
-        group: child,
+      pricedGroup(
+        child,
         // Round once at the job boundary; per-child rounding can duplicate a build
         // when many small consumers together still fit one preparation budget.
-        seconds: Math.max(
+        Math.max(
           parallelCommands ? commandFileSecondsFloor(patterns, runnerBackend) : 0,
           legacyCommandTimingKeys[index]
             ? estimateLegacyCommandStripeSeconds(
@@ -4131,7 +4289,7 @@ function splitOversizedCompactGroup(
                 runnerBackend,
               )
             : 0,
-          projectedSeconds,
+          projectSeconds(runnerBackend, profileSeconds, completeProfileSeconds),
           fileWorkFloor,
           previousWorkerTimingKeys[index]
             ? estimateCompactStripeSeconds(
@@ -4140,7 +4298,8 @@ function splitOversizedCompactGroup(
               )
             : 0,
         ),
-      },
+        retrySeconds,
+      ),
     ];
   });
 }
@@ -4150,7 +4309,7 @@ function splitOversizedCompactGroup(
 export function packNodeTestGroups<Group>(
   orderedGroups: readonly Group[],
   canShareJob: (bin: readonly [Group, ...Group[]], group: Group) => boolean,
-  allowGroupExchange = false,
+  allowGroupExchange: boolean | ((group: Group) => boolean) = false,
 ): Array<[Group, ...Group[]]> {
   const bins: Array<[Group, ...Group[]]> = [];
   const admits = ([first, ...rest]: [Group, ...Group[]]) => {
@@ -4168,6 +4327,10 @@ export function packNodeTestGroups<Group>(
   const exchange = (group: Group) => {
     for (const [leftIndex, left] of bins.entries()) {
       for (const right of bins.slice(leftIndex + 1)) {
+        // Swapping singletons only repeats the failed direct-placement checks.
+        if (left.length === 1 && right.length === 1) {
+          continue;
+        }
         for (const [leftSlot, leftGroup] of left.entries()) {
           for (const [rightSlot, rightGroup] of right.entries()) {
             const nextLeft: [Group, ...Group[]] = [...left];
@@ -4195,7 +4358,12 @@ export function packNodeTestGroups<Group>(
     const bin = bins.find((candidate) => canShareJob(candidate, group));
     if (bin) {
       bin.push(group);
-    } else if (!allowGroupExchange || !exchange(group)) {
+    } else if (
+      !(typeof allowGroupExchange === "function"
+        ? allowGroupExchange(group)
+        : allowGroupExchange) ||
+      !exchange(group)
+    ) {
       bins.push([group]);
     }
   }
@@ -4209,8 +4377,17 @@ export function createSelectedNodeTestShardBundles(
     RuntimeTestSelection & {
       onFallback?: (reason: string) => void;
       preparedTestPlans?: ReadonlyMap<string, ReturnType<typeof buildVitestRunPlans>>;
+      volumeContext?: NodeTestVolumeContext;
+      onVolumePrepared?: (describe: ReturnType<typeof prepareNodeTestVolumes>) => void;
     } = {},
 ): CompactNodeTestShard[] | null {
+  if (options.runnerBackend === "boat") {
+    const selected = createSelectedNodeTestShardBundles(targets, {
+      ...options,
+      runnerBackend: "hybrid",
+    });
+    return selected && routeBoatNodeTestJobs(selected, COMPACT_NODE_TEST_JOB_CAP);
+  }
   if (options.runnerBackend === "runson") {
     const selected = createSelectedNodeTestShardBundles(targets, {
       ...options,
@@ -4292,6 +4469,12 @@ export function createSelectedNodeTestShardBundles(
       ? createCompactNodeTestShardBundles(shards, { ...options, groupSeconds }, "pull-request")
       : [];
   const canonicalGroups = full.flatMap((shard) => shard.groups);
+  const describeVolume = options.volumeContext
+    ? prepareNodeTestVolumes(options.volumeContext)
+    : undefined;
+  if (describeVolume) {
+    options.onVolumePrepared?.(describeVolume);
+  }
   const isWholeToolingPair = (group: NodeTestShardGroup) =>
     group.shard_name === "core-tooling-isolated" &&
     group.configs.length === 2 &&
@@ -4329,17 +4512,18 @@ export function createSelectedNodeTestShardBundles(
       if (!files?.length) {
         return [];
       }
-      // Artifact descriptors and opaque paired configs retain their complete owner.
-      if (group.requiresDist || isWholeToolingPair(group)) {
+      const selectedConfigs = group.configs.filter((config) =>
+        files.some((file) => configs.get(file) === config),
+      );
+      // A shared include file would cross config boundaries for mixed pairs.
+      // Single-config selections retain that config's isolation and process policy.
+      if (group.requiresDist || (isWholeToolingPair(group) && selectedConfigs.length !== 1)) {
         retainedSeconds += seconds;
         canonicalFamilies.set(group, compactStripeFamily(group));
         return [group];
       }
       const includePatterns =
         group.includePatterns?.filter((file) => files.includes(file)) ?? files;
-      const selectedConfigs = group.configs.filter((config) =>
-        files.some((file) => configs.get(file) === config),
-      );
       const inventory =
         group.includePatterns ??
         listWholeConfigFiles(group.shard_name) ??
@@ -4382,22 +4566,44 @@ export function createSelectedNodeTestShardBundles(
         ...group,
         configs: selectedConfigs,
         includePatterns,
+        pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
         timing_key: timingKeys[0]!,
       };
       groupSeconds.set(projectedGroup, selectedSeconds);
       canonicalFamilies.set(projectedGroup, compactStripeFamily(group));
       return [projectedGroup];
     });
+    // A full-plan default is redundant only when every selected child is already as narrow.
+    const env = { ...shard.env };
+    if (
+      groups.every(
+        (group) =>
+          group.env?.OPENCLAW_VITEST_MAX_WORKERS !== undefined &&
+          Number(group.env.OPENCLAW_VITEST_MAX_WORKERS) <= Number(env.OPENCLAW_VITEST_MAX_WORKERS),
+      )
+    ) {
+      delete env.OPENCLAW_VITEST_MAX_WORKERS;
+    }
+    const pretestBuildMode = mergeVitestPretestBuildModes(
+      groups.map((group) => group.pretestBuildMode),
+    );
+    // The whole-config timeout belongs to an unselected whole group; exact files keep the default.
+    const { timeoutMinutes, ...job } = shard;
+    const keepsTimeout =
+      timeoutMinutes !== COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES ||
+      groups.some((group) => !group.includePatterns);
     return groups.length
       ? [
           {
-            ...shard,
+            ...job,
+            ...(keepsTimeout && timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
+            env: Object.keys(env).length > 0 ? env : undefined,
             checkName: `checks-node-changed-${shard.shardName}`,
             shardName: `changed-${shard.shardName}`,
             groups,
+            pretestBuildMode,
             predictedSeconds: Math.ceil(
-              retainedSeconds +
-                compactPreparationSeconds(shard.pretestBuildMode, options.runnerBackend),
+              retainedSeconds + compactPreparationSeconds(pretestBuildMode, options.runnerBackend),
             ),
           },
         ]
@@ -4412,20 +4618,48 @@ export function createSelectedNodeTestShardBundles(
           tooling,
         )
       : []),
-    ...packSelectedNodeTestJobs(projected, options.runnerBackend, canonicalFamilies, groupSeconds),
+    // Keep parallel bundles before compacting their remaining serial singletons.
+    ...packSelectedNodeTestJobs(
+      packSelectedNodeTestJobs(
+        projected,
+        options.runnerBackend,
+        canonicalFamilies,
+        groupSeconds,
+      ).map(normalizeSingletonNodeTestJob),
+      options.runnerBackend,
+      canonicalFamilies,
+      groupSeconds,
+    ),
   ];
   for (const job of selectedJobs) {
     normalizeSingletonNodeTestJob(job);
     job.runner = resolveSelectedNodeTestRunner(job, options.runnerBackend);
   }
-  return applyNativeSoloTimings(selectedJobs, options.runnerBackend);
+  const result = applyNativeSoloTimings(selectedJobs, options.runnerBackend);
+  if (describeVolume && !options.onVolumePrepared) {
+    for (const job of result) {
+      for (const group of job.groups) {
+        try {
+          group.volume = describeVolume({ ...group, env: { ...job.env, ...group.env } });
+        } catch {
+          group.volume = {
+            version: 1,
+            revision: options.volumeContext!.revision,
+            policy: options.volumeContext!.runtimePolicy,
+            entries: [],
+          };
+        }
+      }
+    }
+  }
+  return result;
 }
 
 export function normalizeSingletonNodeTestJob<
   T extends Pick<NodeTestShard, "planConcurrency" | "groups" | "env">,
 >(job: T): T {
   if (job.planConcurrency === 2 && job.groups?.length === 1) {
-    // Packing is settled: no sibling can overlap this child. Explicit group
+    // No sibling can overlap this child. Explicit group
     // limits survive projection; unpinned groups still need the two-worker ceiling.
     job.planConcurrency = 1;
     if (job.groups[0]?.env?.OPENCLAW_VITEST_MAX_WORKERS === undefined) {
@@ -4479,7 +4713,7 @@ function packSelectedNodeTestJobs(
       job.planConcurrency,
       job.groups.some(isExclusiveCompactGroup),
       Object.entries(job.env ?? {}).toSorted(([a], [b]) => a.localeCompare(b)),
-      job.timeoutMinutes,
+      job.planConcurrency === 1 ? undefined : job.timeoutMinutes,
     ]);
   const seconds = (bin: readonly CompactNodeTestShard[]) =>
     bin.reduce(
@@ -4489,6 +4723,8 @@ function packSelectedNodeTestJobs(
         compactPreparationSeconds(job.pretestBuildMode, runnerBackend),
       0,
     ) + compactPreparationSeconds(bin[0]!.pretestBuildMode, runnerBackend);
+  const timeoutMinutes = (bin: readonly CompactNodeTestShard[]) =>
+    Math.min(...bin.map((job) => job.timeoutMinutes ?? 60));
   const testSeconds = (bin: readonly CompactNodeTestShard[]) =>
     bin[0]!.planConcurrency === 2
       ? estimateParallelTestSeconds(
@@ -4541,6 +4777,7 @@ function packSelectedNodeTestJobs(
         groups.length <= COMPACT_NODE_TEST_JOB_GROUPS &&
         (job.planConcurrency === 1 || new Set(families).size === families.length) &&
         seconds(combined) <= cap(combined) &&
+        seconds(combined) <= timeoutMinutes(combined) * 60 &&
         (job.planConcurrency !== 2 || testSeconds(combined) <= COMPACT_SERIAL_NODE_TEST_JOB_SECONDS)
       );
     },
@@ -4550,6 +4787,9 @@ function packSelectedNodeTestJobs(
         groups: bin.flatMap((job) => job.groups),
         predictedSeconds: Math.ceil(seconds(bin)),
         predictedTestSeconds: testSeconds(bin),
+        ...(bin.some((job) => job.timeoutMinutes !== bin[0]!.timeoutMinutes)
+          ? { timeoutMinutes: timeoutMinutes(bin) }
+          : {}),
       }),
     )
     .toSorted((a, b) => a.checkName.localeCompare(b.checkName));
@@ -4561,7 +4801,9 @@ export function packCompactNodeTestJobsToCapacity(
   options: {
     compactJobCap: number;
     runnerBackend: string;
+    mainValidation?: boolean;
     estimateGroupSeconds: (group: NodeTestShardGroup) => number;
+    canShare?: (groups: NodeTestShardGroup[], timeoutMinutes: number) => boolean;
   },
 ): CompactNodeTestShard[] {
   if (jobs.length <= options.compactJobCap) {
@@ -4597,6 +4839,7 @@ export function packCompactNodeTestJobsToCapacity(
           continue;
         }
         const groups = [...first.groups, ...second.groups];
+        const timeoutMinutes = Math.min(first.timeoutMinutes ?? 60, second.timeoutMinutes ?? 60);
         const parallel = first.planConcurrency === 2 && second.planConcurrency === 2;
         const families = groups.map(compactStripeFamily).filter((family) => family !== undefined);
         const seconds = Math.ceil(
@@ -4615,9 +4858,14 @@ export function packCompactNodeTestJobsToCapacity(
             (parallel
               ? COMPACT_FINAL_PARALLEL_NODE_TEST_JOB_SECONDS
               : groups.every(isParallelToolingGroup)
-                ? compactToolingTestSecondsLimit(groups, options.runnerBackend)
+                ? compactToolingTestSecondsLimit(
+                    groups,
+                    options.runnerBackend,
+                    options.mainValidation,
+                  )
                 : COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS) ||
           (parallel && testSeconds > COMPACT_SERIAL_NODE_TEST_JOB_SECONDS) ||
+          (options.canShare && !options.canShare(groups, timeoutMinutes)) ||
           (best && seconds >= best.merged.predictedSeconds!)
         ) {
           continue;
@@ -4633,7 +4881,7 @@ export function packCompactNodeTestJobsToCapacity(
             planConcurrency: parallel ? 2 : 1,
             env: { ...first.env, ...PINNED_COMPACT_GROUP_ENV },
             // A merge must not extend either contributing job's deadline.
-            timeoutMinutes: Math.min(first.timeoutMinutes ?? 60, second.timeoutMinutes ?? 60),
+            timeoutMinutes,
           },
         };
       }
@@ -4724,7 +4972,10 @@ function routeRunsOnJobs(
 
 function createCompactNodeTestShardBundles(
   sourceShards: readonly NodeTestShard[],
-  options: NodeTestPlanOptions & { groupSeconds?: Map<NodeTestShardGroup, number> },
+  options: NodeTestPlanOptions & {
+    groupSeconds?: Map<NodeTestShardGroup, number>;
+    hostedTimeScale?: number;
+  },
   compactMode: CompactNodeTestPlanMode,
   selectedToolingFiles?: ReadonlySet<string>,
   splitHostedToolingTails = false,
@@ -4752,6 +5003,12 @@ function createCompactNodeTestShardBundles(
     options.runnerBackend === "github"
       ? COMPACT_GITHUB_NODE_TEST_JOB_CAP
       : COMPACT_NODE_TEST_JOB_CAP;
+  const hostedTimeScale = usesExpandedRunnerProfile(options.runnerBackend)
+    ? (options.hostedTimeScale ?? 1)
+    : 1;
+  const priceRetry = options.runnerBackend === "hybrid" && hostedTimeScale > 1;
+  const hostedSeconds = (seconds: number) =>
+    seconds * (options.runnerBackend === "github" ? hostedTimeScale : 1);
   const compactNodeJobCap = options.compactNodeJobCap ?? profileJobCap;
   if (!Number.isSafeInteger(compactNodeJobCap) || compactNodeJobCap < 1) {
     throw new Error("compact Node job cap must be a positive integer");
@@ -4791,7 +5048,11 @@ function createCompactNodeTestShardBundles(
       ),
   );
   const groupsByRunner = new Map<string, [NodeTestShardGroup, ...NodeTestShardGroup[]]>();
-  const synthesizedSplitSeconds = new Map<string, number>();
+  const plannedGroupPrices = new Map<string, CompactGroupPrice>();
+  const selectedToolingTimings =
+    selectedToolingFiles && (isBlacksmithProfile || options.runnerBackend === "hybrid")
+      ? readToolingFileTimings("blacksmith")
+      : undefined;
   const runnerRank = (group: Pick<NodeTestShardGroup, "runner">) =>
     [BUNDLED_NODE_TEST_RUNNER, DEFAULT_NODE_TEST_RUNNER, EXTRA_LARGE_NODE_TEST_RUNNER].indexOf(
       group.runner,
@@ -4822,7 +5083,7 @@ function createCompactNodeTestShardBundles(
       partition?.runtimeFiles.length && partition.otherFiles.length ? partition : undefined;
     // Resolve whole-config ownership before splitting so ordinary files do not
     // inherit a runtime build. Keep consumers together and split the remaining work.
-    let plannedGroups =
+    let plannedGroups: PlannedCompactGroup[] =
       usesExpandedRunnerProfile(options.runnerBackend) ||
       COMPACT_BLACKSMITH_SPLIT_OWNERS.has(group.shard_name) ||
       (isParallelToolingGroup(group) &&
@@ -4832,19 +5093,27 @@ function createCompactNodeTestShardBundles(
       isParallelCommandsGroup(group) ||
       runtimePartition !== undefined ||
       (group.pretestBuildMode !== undefined && group.includePatterns === undefined)
-        ? splitOversizedCompactGroup(
-            group,
-            options.runnerBackend,
-            0,
+        ? splitOversizedCompactGroup(group, options.runnerBackend, {
             runtimePartition,
             splitHostedToolingTails,
             hostedToolingTailBudgets,
             hostedToolingTailDonation,
-            collectTailDonation,
+            onHostedToolingTailDonation: collectTailDonation,
             selectedToolingFiles,
-            compactMode === "push" && options.runnerBackend === "github",
-          )
-        : [{ group, seconds: estimateCompactGroupSeconds(group, options.runnerBackend) }];
+            hostedMain:
+              (options.runnerBackend === "github" ||
+                (options.runnerBackend === "hybrid" && hostedTimeScale > 1)) &&
+              (compactMode === "push" || options.mainValidation === true),
+            fullInventory: options.includeReleaseOnlyRuntimeTests === true,
+            hostedTimeScale,
+          })
+        : [
+            {
+              group,
+              seconds: estimateCompactGroupSeconds(group, options.runnerBackend),
+              ...(priceRetry ? { retrySeconds: estimateCompactGroupSeconds(group, "github") } : {}),
+            },
+          ];
     const reducedToolingTier =
       !includeTooling &&
       (shard.configs.every((config) => RELEASE_ONLY_TOOLING_CONFIGS.has(config)) ||
@@ -4856,12 +5125,11 @@ function createCompactNodeTestShardBundles(
     const selectedTooling =
       (selectedToolingFiles && group.configs.includes(TOOLING_CONFIG)) || reducedToolingTier;
     if (selectedTooling) {
-      // Keep the parent's admission cost and partition policy, but never report
-      // a precise subset as a sample of the complete canonical stripe.
+      // Keep partition and timing identity separate from precise file selection.
       plannedGroups = plannedGroups.flatMap((planned) => {
-        const includePatterns = (
-          planned.group.includePatterns ?? listToolingGroupFiles(planned.group.configs)
-        )?.filter(
+        const originalPatterns =
+          planned.group.includePatterns ?? listToolingGroupFiles(planned.group.configs);
+        const includePatterns = originalPatterns?.filter(
           (file) =>
             (!selectedToolingFiles || selectedToolingFiles.has(file)) &&
             (includeTooling ||
@@ -4869,9 +5137,65 @@ function createCompactNodeTestShardBundles(
                 !isReleaseOnlyToolingTestFile(file)) ||
               keepPrExemptRuntimeFile(file)),
         );
-        return includePatterns?.length
-          ? [{ ...planned, group: { ...planned.group, includePatterns } }]
-          : [];
+        if (!includePatterns?.length) {
+          return [];
+        }
+        const measuredSelection =
+          selectedToolingTimings &&
+          isParallelToolingGroup(planned.group) &&
+          !planned.group.requiresDist &&
+          !planned.group.pretestBuildMode &&
+          includePatterns.every((file) => selectedToolingTimings[file] !== undefined);
+        // Known files need not reserve the discarded siblings' wall time.
+        // Retain startup headroom per process; unknown selections keep the parent floor.
+        let seconds = measuredSelection
+          ? Math.max(
+              DEFAULT_WHOLE_GROUP_SECONDS,
+              estimateParallelToolingSeconds(
+                planned.group,
+                includePatterns,
+                options.runnerBackend,
+                selectedToolingTimings,
+              ),
+            )
+          : planned.seconds;
+        if (
+          options.runnerBackend === "github" &&
+          compactMode === "push" &&
+          reducedToolingTier &&
+          selectedToolingFiles === undefined &&
+          isParallelToolingGroup(planned.group) &&
+          planned.group.configs.length === 1 &&
+          planned.group.configs[0] === TOOLING_CONFIG &&
+          !planned.group.requiresDist &&
+          planned.group.pretestBuildMode === undefined &&
+          originalPatterns !== undefined &&
+          includePatterns.length < originalPatterns.length
+        ) {
+          const githubTimings = readToolingFileTimings("github");
+          const blacksmithTimings = readToolingFileTimings("blacksmith");
+          const complete = includePatterns.every((file) => {
+            const value = githubTimings[file] ?? blacksmithTimings[file];
+            return typeof value === "number" && Number.isFinite(value) && value >= 0;
+          });
+          if (complete) {
+            // Use the canonical GitHub estimator so Blacksmith fallback keeps its scale.
+            const reducedSeconds = Math.max(
+              DEFAULT_WHOLE_GROUP_SECONDS,
+              estimateParallelToolingSeconds(planned.group, includePatterns, "github"),
+            );
+            if (Number.isFinite(reducedSeconds) && reducedSeconds < planned.seconds) {
+              seconds = reducedSeconds;
+            }
+          }
+        }
+        return [
+          {
+            ...planned,
+            group: { ...planned.group, includePatterns },
+            seconds,
+          },
+        ];
       });
       const generation = createCompactSplitTimingGeneration({
         configs: group.configs,
@@ -4906,19 +5230,21 @@ function createCompactNodeTestShardBundles(
         !planned.group.requiresDist &&
         !isExclusiveCompactGroup(planned.group) &&
         runnerRank(planned.group) >= 0;
-      const dedicatedHostedMainGroup =
-        compactMode === "push" &&
+      const dedicatedHostedGroup =
         options.runnerBackend === "github" &&
-        (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||
-          (/^agentic-gateway-methods(?:-hosted-\d+)?$/u.test(planned.group.shard_name) &&
-            (planned.group.includePatterns?.length ?? 0) > 32) ||
-          planned.group.includePatterns?.includes(HOSTED_MAIN_UPDATE_TEST));
+        // Hourly main validation keeps its separately bounded 77-row packing.
+        (((compactMode === "push" || !options.mainValidation) &&
+          /^agentic-gateway-methods(?:-hosted-\d+)?$/u.test(planned.group.shard_name) &&
+          (planned.group.includePatterns?.length ?? 0) > 32) ||
+          (compactMode === "push" &&
+            (/^agentic-control-plane-agent-chat(?:-hosted-\d+)?$/u.test(planned.group.shard_name) ||
+              planned.group.includePatterns?.includes(HOSTED_MAIN_UPDATE_TEST))));
       const key = JSON.stringify([
         sharesOrdinaryCapacity ? "ordinary" : planned.group.runner,
         shard.requiresDist,
         // Keep measured heavy children alone despite their stale packing estimates.
         // Small Gateway tails and its runtime prerequisite keep ordinary packing.
-        dedicatedHostedMainGroup ? planned.group.shard_name : undefined,
+        dedicatedHostedGroup ? planned.group.shard_name : undefined,
       ]);
       const groups = groupsByRunner.get(key);
       if (groups) {
@@ -4926,15 +5252,9 @@ function createCompactNodeTestShardBundles(
       } else {
         groupsByRunner.set(key, [planned.group]);
       }
-      // Exact child measurements replace parent projections. Changed membership
-      // keeps its parent floor until the new workload has an observation.
-      if (
-        selectedTooling ||
-        isParallelCommandsGroup(group) ||
-        planned.group.shard_name !== group.shard_name
-      ) {
-        synthesizedSplitSeconds.set(compactGroupTimingKey(planned.group), planned.seconds);
-      }
+      // A reunited owner can still carry a higher complete-generation floor.
+      // Preserve the split owner's price even when its shard name is unchanged.
+      plannedGroupPrices.set(compactGroupTimingKey(planned.group), planned);
     }
   }
 
@@ -4942,13 +5262,14 @@ function createCompactNodeTestShardBundles(
   // Keep facts within this plan's timing inputs and partitions.
   const stripeFacts = new Map<
     NodeTestShardGroup,
-    { seconds: number; family: string | undefined }
+    CompactGroupPrice & { family: string | undefined }
   >();
   const prepareStripe = (group: NodeTestShardGroup) => {
     let facts = stripeFacts.get(group);
     if (!facts) {
+      const planned = plannedGroupPrices.get(compactGroupTimingKey(group));
       const seconds = Math.max(
-        synthesizedSplitSeconds.get(compactGroupTimingKey(group)) ?? 0,
+        planned?.seconds ?? 0,
         estimateCompactStripeSeconds(group, options.runnerBackend),
         storageModuleWorkFloor(group, options.runnerBackend),
       );
@@ -4970,6 +5291,14 @@ function createCompactNodeTestShardBundles(
             )
           : seconds,
         family: compactStripeFamily(group),
+        ...(priceRetry
+          ? {
+              retrySeconds: Math.max(
+                planned?.retrySeconds ?? estimateCompactGroupSeconds(group, "github"),
+                estimateCompactStripeSeconds(group, "github"),
+              ),
+            }
+          : {}),
       };
       stripeFacts.set(group, facts);
     }
@@ -4982,6 +5311,22 @@ function createCompactNodeTestShardBundles(
       groups.reduce((seconds, group) => seconds + estimateStripeSeconds(group), 0) +
       compactPreparationSeconds(mode, options.runnerBackend)
     );
+  };
+  const fitsRetryDeadline = (groups: NodeTestShardGroup[], timeoutMinutes?: number) => {
+    if (!priceRetry) {
+      return true;
+    }
+    const deadline =
+      timeoutMinutes ??
+      (groups.some((group) => !group.includePatterns)
+        ? COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES
+        : 60);
+    const mode = mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode));
+    // A hosted retry executes these children serially, even when native work overlaps.
+    const seconds =
+      groups.reduce((total, group) => total + prepareStripe(group).retrySeconds!, 0) +
+      compactPreparationSeconds(mode, "github");
+    return seconds <= deadline * 60;
   };
   const isHostedToolingGroup = (group: NodeTestShardGroup) =>
     !group.requiresDist &&
@@ -5005,6 +5350,7 @@ function createCompactNodeTestShardBundles(
     (sharedFamily || hasDistinctStripeFamilies(groups)) &&
     (parallel || groups.length <= COMPACT_NODE_TEST_JOB_GROUPS) &&
     seconds(groups) <= secondsCap &&
+    fitsRetryDeadline(groups) &&
     (!parallel ||
       estimateParallelTestSeconds(groups, estimateStripeSeconds) <=
         COMPACT_SERIAL_NODE_TEST_JOB_SECONDS);
@@ -5019,8 +5365,8 @@ function createCompactNodeTestShardBundles(
     COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS,
     compactToolingTestSecondsLimit([], options.runnerBackend, options.mainValidation),
     COMPACT_HYBRID_SERIAL_CLI_JOB_SECONDS,
-    COMPACT_EXCLUSIVE_JOB_SECONDS,
-    COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS,
+    hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS),
+    hostedSeconds(COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS),
     COMPACT_LARGE_NODE_TEST_JOB_SECONDS,
     COMPACT_SMALL_NODE_TEST_JOB_SECONDS,
   );
@@ -5028,7 +5374,7 @@ function createCompactNodeTestShardBundles(
     const usesBlacksmithRunner = usesBlacksmithCapacity(groups[0].runner);
     // Admit the final groups with their shared prerequisite. Rebalancing after
     // this check can break build sharing and exceed a bin's admitted cap.
-    // Retry over-cap hybrid plans with Gateway first; leave successful cost-first
+    // Retry over-cap plans with Gateway first; leave successful cost-first
     // placement and its runtime recipients intact.
     const sortedGroups = groups
       .flatMap((group) => expandCompactGroup(group, options.runnerBackend))
@@ -5093,9 +5439,9 @@ function createCompactNodeTestShardBundles(
         : combined.every(isParallelToolingGroup)
           ? compactToolingTestSecondsLimit(combined, options.runnerBackend, options.mainValidation)
           : exclusive && !sharesHostedBuild
-            ? COMPACT_EXCLUSIVE_JOB_SECONDS
+            ? hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS)
             : usesExpandedRunnerProfile(options.runnerBackend)
-              ? COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS
+              ? hostedSeconds(COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS)
               : resolveCiNodeTestRunnerClass(group.runner).secondsCap;
       const parallel =
         usesBlacksmithRunner &&
@@ -5137,7 +5483,7 @@ function createCompactNodeTestShardBundles(
   const hostedBinBudget = (groups: NodeTestShardGroup[]) =>
     groups.every(isParallelToolingGroup)
       ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
-      : COMPACT_EXCLUSIVE_JOB_SECONDS;
+      : hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS);
   if (packsHostedTooling) {
     const anchors = packedBins;
     const hostedGroups = hostedToolingGroups.toSorted(
@@ -5168,7 +5514,9 @@ function createCompactNodeTestShardBundles(
       const combined = [...groups, ...unit];
       return estimateBinSeconds(combined) <= hostedBinBudget(combined);
     };
-    packedBins = packNodeTestGroups(units, canShareHostedUnit, true).map(
+    // Anchors can receive hosted work, but can never join another bin.
+    const canExchangeHostedUnit = ([group]: HostedUnit) => isHostedToolingGroup(group);
+    packedBins = packNodeTestGroups(units, canShareHostedUnit, canExchangeHostedUnit).map(
       (bin) => bin.flat() as HostedUnit,
     );
     // Preserve successful plans; compare one alternate only after tail splitting still overflows.
@@ -5184,9 +5532,11 @@ function createCompactNodeTestShardBundles(
           )
           .map((group) => [group]),
       ] as HostedUnit[];
-      const alternateBins = packNodeTestGroups(alternateUnits, canShareHostedUnit, true).map(
-        (bin) => bin.flat() as HostedUnit,
-      );
+      const alternateBins = packNodeTestGroups(
+        alternateUnits,
+        canShareHostedUnit,
+        canExchangeHostedUnit,
+      ).map((bin) => bin.flat() as HostedUnit);
       if (alternateBins.length < packedBins.length) {
         packedBins = alternateBins;
       }
@@ -5247,7 +5597,7 @@ function createCompactNodeTestShardBundles(
   }
 
   const compactJobCap = effectiveJobCap(packedBins);
-  if (packsHostedTooling && compactJobs.length > compactJobCap) {
+  if (packsHostedTooling && compactJobs.length > compactJobCap && hostedTimeScale === 1) {
     if (!splitHostedToolingTails) {
       // Repartition once at the file owner so timing identities and build costs
       // describe the smaller tails before the same admission checks pack them.
@@ -5553,13 +5903,19 @@ function createCompactNodeTestShardBundles(
                       ),
                   }),
               canShare: (groups) =>
-                groups.length <= COMPACT_NODE_TEST_JOB_GROUPS && hasDistinctStripeFamilies(groups),
+                groups.length <= COMPACT_NODE_TEST_JOB_GROUPS &&
+                hasDistinctStripeFamilies(groups) &&
+                fitsRetryDeadline(groups),
             }),
           finalJobs,
         )
       : finalJobs;
   if (measuredJobs.length > compactJobCap) {
-    if (options.runnerBackend === "hybrid" && !prioritizeSerialGateway) {
+    if (
+      (options.runnerBackend === "hybrid" ||
+        (options.runnerBackend === "github" && options.mainValidation)) &&
+      !prioritizeSerialGateway
+    ) {
       // Rebuild from source so the alternate order passes every admission and
       // runtime-placement check before any rows are published.
       return createCompactNodeTestShardBundles(
@@ -5573,11 +5929,38 @@ function createCompactNodeTestShardBundles(
         true,
       );
     }
+    if (
+      usesExpandedRunnerProfile(options.runnerBackend) &&
+      hostedTimeScale < COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT
+    ) {
+      // Fresh measured work can exceed the short targets without exceeding
+      // execution capacity. Rebuild its stripes and bins together; retain the
+      // settled tooling partitions and every resource/file admission rule.
+      const nextScale =
+        hostedTimeScale === 1
+          ? Math.min(
+              COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT,
+              Math.max(2, Math.ceil(measuredJobs.length / compactJobCap)),
+            )
+          : COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT;
+      return createCompactNodeTestShardBundles(
+        sourceShards,
+        { ...options, hostedTimeScale: nextScale },
+        compactMode,
+        selectedToolingFiles,
+        splitHostedToolingTails,
+        hostedToolingTailBudgets,
+        hostedToolingTailDonation,
+        prioritizeSerialGateway,
+      );
+    }
     if (options.runnerBackend === "hybrid") {
       measuredJobs = packCompactNodeTestJobsToCapacity(measuredJobs, {
         compactJobCap,
         runnerBackend: options.runnerBackend,
+        mainValidation: options.mainValidation,
         estimateGroupSeconds: estimateStripeSeconds,
+        canShare: fitsRetryDeadline,
       });
     } else {
       throw new Error(
@@ -5596,6 +5979,18 @@ function createCompactNodeTestShardBundles(
       continue;
     }
     job.predictedTestSeconds = estimateParallelTestSeconds(job.groups, estimateStripeSeconds);
+  }
+  if (hostedTimeScale > 1) {
+    const overdue = measuredJobs.find(
+      (job) =>
+        job.predictedSeconds! > (job.timeoutMinutes ?? 60) * 60 ||
+        !fitsRetryDeadline(job.groups, job.timeoutMinutes ?? 60),
+    );
+    if (overdue) {
+      throw new Error(
+        `compact ${options.runnerBackend} node test plan exceeds the existing ${overdue.checkName} deadline`,
+      );
+    }
   }
   if (options.groupSeconds) {
     for (const job of measuredJobs) {

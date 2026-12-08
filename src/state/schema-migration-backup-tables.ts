@@ -43,6 +43,19 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     39: ["transcript_events"],
     // New receipt table only; existing session data is not rewritten.
     40: ["session_creation_operations"],
+    // Empty companion only; transcript payloads and the active projection stay untouched.
+    41: ["session_transcript_active_event_facts"],
+    // Empty ranking table; migration does not scan or rewrite transcripts.
+    42: ["agent_tool_usage"],
+    // Pending input columns and legacy retirement facts change together.
+    43: ["session_pending_inputs"],
+    44: ["session_members"],
+    // Only the node definition changes; existing nodes are not rewritten.
+    45: ["session_nodes"],
+    // PostgreSQL-only transcript trigger replacement; SQLite advances metadata only.
+    46: [],
+    // PostgreSQL search-only migration; SQLite advances metadata only.
+    47: [],
   },
   state: {
     [CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION]: [
@@ -100,5 +113,8 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     37: ["worker_environments"],
     38: ["session_repository_workspaces", "worker_workspace_pending_results"],
     39: ["worker_environments"],
+    40: ["worker_environments"],
+    41: ["operator_approvals"],
+    42: ["worker_session_placements"],
   },
 };

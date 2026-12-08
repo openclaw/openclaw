@@ -35,24 +35,40 @@ Send `Accept: application/json` and an identifying User-Agent, e.g.
    release record; reuse it on resume. Record version, ref, and observed head.
    The API supports beta/stable channels: represent extended-stable as `stable`
    with its track explicit in `releaseKey`, `name`, and `gitRef`.
-2. **Discover:** load candidates, target assessments, and blocked carry-forward
-   work. Continue pinned-main, sibling-release, P0/P1, and authorized security
-   discovery. Prior assessments and automation suggestions are evidence, not
-   completeness or applicability proof for this baseline.
+2. **Discover:** load candidates, target assessments, and the same-line
+   two previous releases' assessments. Pin the baseline and main intake window.
+   Continue pinned-main, sibling-release, P0/P1, and authorized security discovery without
+   substituting a shortlist for the [scoped review](#scoped-ledger-review).
 3. **Assess/select:** deduplicate by canonical main commit `sourceUnitKey` and
    source refs; record the smallest complete fix/group, impact, eligibility,
    dependencies, and evidence.
-   Upsert its target-release assessment at the assessed SHA. Keep existing
-   selection authority; eligibility or clean application is not approval.
-4. **Apply/verify:** follow the approved backport flow; record destination commits
-   and proof. Update the observed head and review stale assessments rather than
-   merely replacing their SHA. Keep deferred/blocked work for the next owner.
+   Upsert an in-scope target-release assessment at the assessed SHA. Keep
+   existing selection authority; eligibility or clean application is not approval.
+4. **Apply/verify:** update the target assessment immediately after **every
+   backport adaptation**, not at batch completion or handoff. Record conflicts,
+   deviations, dependencies, new validation errors, repairs, destination commits
+   when available, and proof as it arrives. Other release owners often port the
+   same fixes concurrently and may consult the ledger at any time. Share useful
+   findings without assuming another baseline needs the same adaptation. Update
+   the observed head and review stale assessments rather than merely replacing
+   their SHA. Keep deferred/blocked work for the next owner.
 5. **Checkpoint:** after every release-branch change and immediately before
    handoff, complete the release-owner checkpoint below. A branch push, local
    candidate, or old assessment is not a checkpoint receipt.
 6. **Handoff:** link the release ID, assessed SHA, checkpoint receipt,
    scan/selection evidence, and unresolved decisions. Archive inactive releases
    rather than deleting history.
+
+## Parallel release lines
+
+Beta, stable, and extended-stable releases often run at the same time in
+separate sessions that do not talk to each other. Each release owner works only
+from two things: the shared hotfix records, which describe fixes on `main` and
+release-only fixes made on other lines, and
+its own release record and assessments, which say what this line did with each
+fix. Another release's assessment is useful evidence, never this release's
+decision. Anything a later owner of the same line needs, including deferred and
+unshipped fixes, goes into the ledger rather than a message.
 
 ## Enforced release-owner checkpoint
 
@@ -66,21 +82,87 @@ publication or handoff.
 1. Resolve the configured release ref from the remote and record its exact SHA.
    GET the release record, then PATCH `observedHeadSha` with its current
    `expectedRevision`. A remote/ref mismatch or 409 stops the checkpoint.
-2. List every assessment for the release, including stale records. Reassess each
-   stale or newly relevant identity against the observed head using actual commit
-   ancestry, destination lineage, diff/coverage evidence, and applicable release
-   proof. Updating only `assessedSha` is not reassessment.
+2. Reconcile missing or stale assessments against the pinned [review set](#scoped-ledger-review).
+   Reassess them against the observed head using actual commit ancestry,
+   destination lineage, diff/coverage evidence, and applicable release proof.
+   Updating only `assessedSha` is not reassessment. Do not create or refresh
+   historical rows outside the scope.
 3. Revision-check each assessment write and record one explicit disposition:
    proposed/queued (`needed` plus notes), included (`already_present` plus exact
    destination or ancestry evidence), deferred (`needed` or `not_affected` with
-   `applicabilityReason: deferred` and an owner), or blocked (`handling: blocked`
-   plus the blocker and owner). Preserve genuine release-only identities; never
+   `applicabilityReason: deferred`, an owner, and what would let it resume), or
+   blocked (`handling: blocked` only when a named decision is needed, such as a
+   schema, config, public-contract, permission, or policy change, plus who
+   decides). A missing test environment is a deferral, not a block. Count a
+   destination only if it is on the release branch, and mark a partial `-x`
+   pick `adaptation_required`. Preserve genuine release-only identities; never
    infer a canonical main commit from titles or PR-number similarity.
 4. Re-read the release and assessments. The receipt records the remote ref and
    SHA, release revision, assessment revisions/counts by disposition, remaining
    stale count, unresolved decisions, mutation request IDs, and rollback/export
    evidence. Completion requires the stored head to match the remote head and no
-   unexplained stale assessment or unsynchronized decision.
+   unexplained stale in-scope assessment or unsynchronized decision. Before
+   freezing, report the in-scope count, decided count, and any blocked decisions
+   to the release operator. A candidate is not ready to freeze while any
+   in-scope hotfix is unassessed or `unknown`.
+
+## Scoped ledger review
+
+Pin the two most recent earlier releases on the same line (P1 and P2),
+including any fast-track or hotfix release, regardless of channel. The baseline
+(B) is P1's shipped head. Record this release's head (H) and the main commit used
+to start preparation as the intake cutoff (K), unless the operator sets another.
+Start the intake window at P2's recorded cutoff; if it is unknown or there is
+only one earlier release, use P1's recorded cutoff. If neither cutoff is known,
+record an evidence-backed window start. With no earlier release, use the branch
+point on main as both the baseline and window start.
+
+Review these fixes:
+
+- **Previous releases:** every fix assessed on P1 or P2 that is not in B. Their
+  decisions are evidence, not exclusions. Decide again even if the earlier row
+  was deferred, policy-excluded, not affected, unknown, or blocked.
+- **Main intake:** every eligible main fix after the window start through K
+  (by commit reachability, not ledger dates) that is not in B. Stable and
+  extended-stable include `beta_and_stable` and `needs_review`; beta also includes `beta`.
+
+Fixes this release ships are not review items: their rows come from applying
+them (see Apply/verify), including release-only fixes.
+
+Ancestry, `-x` provenance, and patch equivalence establish baseline coverage.
+Do not create rows just to restate historical baseline coverage. Outside the
+window, a fix absent from P1 and P2 enters review before selection when backport
+discovery flags it as P0/P1, a security fix, or a confirmed release blocker.
+This includes newly found sibling release-only fixes without a main commit or
+release destination; do not wait for them to ship before recording a decision.
+The [release-track thresholds](backport-discovery.md#select-by-release-track)
+choose which `needed` fixes are picked, not which in-scope fixes are assessed.
+
+Review the full window, not a shortlist or the entire historical ledger: a
+shortlist leaves eligible fixes undecided, and a whole-ledger review creates
+thousands of rows for fixes the baseline already contains.
+
+Freeze and closeout require zero missing or `unknown` in-scope assessments.
+Only the release operator can waive specific named hotfixes; record each
+waiver on its row.
+
+## Final closeout integrity check
+
+At closeout, review branch history from the recorded baseline through the
+published release SHA—not just existing ledger rows. Confirm the
+[review set](#scoped-ledger-review) is complete using the same previous releases
+and intake window, with the published SHA as H. Reconcile all landed hotfixes,
+including release blockers and release-first fixes, with source/destination
+commits, disposition, adaptations,
+dependencies/exclusions, and proof. Account for reverts and partial or
+superseding fixes; don't count later branch commits as shipped. Leave every
+unshipped in-scope `needed` fix with a `deferred` or `policy_excluded` reason
+for the next release on the same line.
+
+Use the existing checkpoint flow for corrections. Note the checked range and any
+unresolved gaps in closeout evidence; if access is unavailable, use the
+[fallback](#fallback-and-privacy). This is an agent judgment pass, not a new
+validator or publication gate.
 
 ## Manager opportunity intake
 
@@ -95,10 +177,12 @@ canonical main commit can be established; do not guess lineage from titles.
    fix group. Create or revision-check the shared hotfix record with impact,
    urgency, scope, dependencies, and evidence.
 2. Enumerate active releases and the manager's current owner/session map. For
-   each plausibly affected active branch, freeze its observed head and upsert an
+   each plausibly affected active branch where the fix is in the
+   [review scope](#scoped-ledger-review), freeze its observed head and upsert an
    assessment. Use `unknown` when the release owner still needs to determine
    applicability or handling; do not manufacture certainty from PR-number
-   absence or a clean cherry-pick.
+   absence or a clean cherry-pick. Keep out-of-scope opportunities on the shared
+   candidate for later routing; do not add a row to this release solely to route them.
 3. After the ledger write succeeds, notify the corresponding ongoing release
    session with the hotfix ID, canonical SHA, optional PR, impact, target release
    and assessed head, requested disposition, timing, and authority. Ledger-first
@@ -136,7 +220,7 @@ assessment for the target release:
   not just to clear a stale flag.
 
 Deferral is not necessarily blocked; one release's exclusion does not make a fix
-globally `not_a_hotfix`. Keep P0/P1 priority in rationale/evidence, separate from
+globally `not_a_hotfix`. Keep P0/P1/P2 priority in rationale/evidence, separate from
 API severity.
 
 ## API essentials

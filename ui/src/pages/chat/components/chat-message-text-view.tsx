@@ -3,6 +3,7 @@ import {
   children,
   createMemo,
   createSignal,
+  createUniqueId,
   createRoot,
   getOwner,
   latest,
@@ -10,6 +11,7 @@ import {
   Show,
   useContext,
 } from "solid-js";
+import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import {
   createMarkdownRef,
   type MarkdownContentValue,
@@ -31,6 +33,7 @@ import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import type { LinkFaviconFetcher } from "../link-favicon-cache.ts";
 import { hydrateLinkFavicons, releaseLinkFavicons } from "../link-favicon-loader.ts";
+import { openInlineChatImage } from "./chat-image-lightbox.ts";
 import type { MarkdownMedia } from "./chat-message-media-markdown.ts";
 import { messageOverflowRef, shouldCollapseUserMessage } from "./chat-message-overflow.ts";
 import {
@@ -79,13 +82,14 @@ export type MessageMarkdownProps = {
   options: MessageTextOptions;
   markdownOptions: MarkdownRenderOptions;
   media?: MarkdownMedia;
+  onOpenImage?: (item: ImageLightboxItem, index: number) => void;
 };
 
 export function MessageMarkdown(props: MessageMarkdownProps) {
   const streaming = createMemo(
     () =>
       props.options.isStreaming
-        ? (loadStreamingMarkdown.peek() ?? loadStreamingMarkdown())
+        ? (loadStreamingMarkdown.peek() ?? loadStreamingMarkdown().catch(() => undefined))
         : loadStreamingMarkdown.peek(),
     { loadingValue: undefined },
   );
@@ -111,6 +115,7 @@ export function MessageMarkdown(props: MessageMarkdownProps) {
           <MarkdownText
             content={presentation()}
             media={props.media}
+            onOpenImage={props.onOpenImage}
             direction={detectTextDirection(props.media?.text ?? presentation().source)}
             elementRef={elementRef}
             fetchLinkFavicon={props.options.fetchLinkFavicon}
@@ -165,44 +170,136 @@ function TextDisclosure(props: {
   const expanded = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
   return (
     <Show when={collapsed()} fallback={content()}>
-      <div
-        class={[
-          "chat-message-disclosure",
-          {
-            "chat-message-disclosure--forwarded": props.options.isForwarded,
-            "is-expanded": expanded(),
-          },
-        ]}
-      >
-        <DisclosureContent
-          parts={props.parts}
-          expanded={expanded()}
-          forwarded={Boolean(props.options.isForwarded)}
-          getNodes={getNodes}
-        >
+      <div class={["chat-message-disclosure", { "is-expanded": expanded() }]}>
+        <DisclosureContent parts={props.parts} expanded={expanded()} getNodes={getNodes}>
           {content()}
         </DisclosureContent>
-        <button
-          class="chat-message-disclosure__toggle"
-          ref={(element) => {
+        <DisclosureToggle
+          expanded={expanded()}
+          buttonRef={(element) => {
             toggle = element;
           }}
-          type="button"
-          aria-expanded={expanded() ? "true" : "false"}
-          onClick={() => props.options.onToggleUserMessageExpanded?.(disclosureId())}
-        >
-          {t(expanded() ? "chat.messages.showLess" : "chat.messages.showMore")}
-          <Icon name={expanded() ? "chevronUp" : "chevronDown"} />
-        </button>
+          onToggle={() => props.options.onToggleUserMessageExpanded?.(disclosureId())}
+        />
       </div>
     </Show>
+  );
+}
+
+function DisclosureToggle(props: {
+  expanded: boolean;
+  controls?: string;
+  buttonRef: (element: HTMLButtonElement) => void;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      class="chat-message-disclosure__toggle"
+      ref={(element) => props.buttonRef(element)}
+      type="button"
+      aria-expanded={props.expanded ? "true" : "false"}
+      aria-controls={props.controls}
+      onClick={() => props.onToggle()}
+    >
+      {t(props.expanded ? "chat.messages.showLess" : "chat.messages.showMore")}
+      <Icon name={props.expanded ? "chevronUp" : "chevronDown"} aria-hidden="true" />
+    </button>
+  );
+}
+
+/** A sender description previews a separate message, even when the preview fits. */
+export function ForwardedDescriptionDisclosure(props: {
+  description: string;
+  expanded?: boolean;
+  searchResult?: boolean;
+  onToggle?: (wasExpanded: boolean) => void;
+  children: JSX.Element;
+}) {
+  const [localExpanded, setLocalExpanded] = createSignal(false);
+  const expanded = () =>
+    props.searchResult ||
+    (props.onToggle ? props.expanded : (props.expanded ?? localExpanded())) ||
+    false;
+  const originalId = createUniqueId();
+  let original: HTMLDivElement | undefined;
+  const presented = useContext(ContentPresentation);
+  let text: HTMLDivElement | undefined;
+  let toggle: HTMLButtonElement | undefined;
+  return (
+    <div
+      class={[
+        "chat-message-disclosure chat-message-disclosure--description",
+        { "is-expanded": expanded() },
+      ]}
+    >
+      <div
+        class="chat-message-disclosure__content"
+        ref={messageOverflowRef(
+          () => ({
+            expanded: expanded(),
+            connected: presented(),
+            plainTextPreview: true,
+          }),
+          () => ({ text, toggle }),
+        )}
+      >
+        <div
+          class="chat-text chat-message-disclosure__description"
+          dir="auto"
+          ref={(element) => {
+            text = element;
+          }}
+        >
+          {props.description.replace(/[\u2028\u2029]/gu, " ")}
+        </div>
+      </div>
+      <div
+        id={originalId}
+        hidden={!expanded()}
+        tabindex={-1}
+        ref={(element) => {
+          original = element;
+        }}
+      >
+        <Show when={expanded()}>
+          <div class="chat-message-disclosure__original">{props.children}</div>
+        </Show>
+      </div>
+      <Show when={!props.searchResult}>
+        <DisclosureToggle
+          expanded={expanded()}
+          controls={originalId}
+          buttonRef={(element) => {
+            toggle = element;
+          }}
+          onToggle={() => {
+            const wasExpanded = expanded();
+            if (props.onToggle) {
+              props.onToggle(wasExpanded);
+            } else {
+              setLocalExpanded((open) => !open);
+            }
+            if (wasExpanded || document.activeElement === toggle) {
+              requestAnimationFrame(() => {
+                if (wasExpanded && !expanded()) {
+                  // The row anchor is above the viewport when a long body shrinks.
+                  toggle?.scrollIntoView({ block: "nearest" });
+                } else if (!wasExpanded && document.activeElement === toggle) {
+                  // The revealed content precedes the toggle. Begin Tab order there.
+                  original?.focus({ preventScroll: true });
+                }
+              });
+            }
+          }}
+        />
+      </Show>
+    </div>
   );
 }
 
 function DisclosureContent(props: {
   parts: readonly [PreparedMarkdownContent, PreparedMarkdownContent];
   expanded: boolean;
-  forwarded: boolean;
   getNodes: () => { text?: HTMLElement; toggle?: HTMLButtonElement };
   children: JSX.Element;
 }) {
@@ -211,7 +308,6 @@ function DisclosureContent(props: {
     () => ({
       parts: props.parts,
       expanded: props.expanded,
-      forwarded: props.forwarded,
       connected: presented(),
     }),
     {
@@ -219,7 +315,6 @@ function DisclosureContent(props: {
         markdownContentHtml(before.parts[0]) === markdownContentHtml(next.parts[0]) &&
         markdownContentHtml(before.parts[1]) === markdownContentHtml(next.parts[1]) &&
         before.expanded === next.expanded &&
-        before.forwarded === next.forwarded &&
         before.connected === next.connected,
     },
   );
@@ -307,10 +402,27 @@ export function MarkdownText(
   props: MarkdownContentProps & {
     direction?: "ltr" | "rtl" | "auto";
     class?: string;
+    /** Keeps a collapsed preview out of focus, selection and the accessibility tree. */
+    inert?: boolean;
     elementRef?: (element: HTMLDivElement) => void;
     fetchLinkFavicon?: LinkFaviconFetcher;
+    onOpenImage?: (item: ImageLightboxItem, index: number) => void;
   },
 ) {
+  const openImage = (event: Event) => {
+    const onOpenImage = props.onOpenImage;
+    if (onOpenImage && event.currentTarget instanceof HTMLElement) {
+      openInlineChatImage(
+        event,
+        (item, index) => {
+          if (index !== undefined) {
+            onOpenImage(item, index);
+          }
+        },
+        event.currentTarget,
+      );
+    }
+  };
   let element!: HTMLDivElement;
   const hydrate = createMemo(() => {
     const fetcher = props.fetchLinkFavicon;
@@ -319,7 +431,14 @@ export function MarkdownText(
   return (
     <div
       class={props.class ?? "chat-text"}
+      inert={props.inert}
       dir={props.direction}
+      onClick={openImage}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          openImage(event);
+        }
+      }}
       ref={[
         registerElementRef((node: HTMLDivElement) => {
           element = node;

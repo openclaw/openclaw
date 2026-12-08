@@ -14,12 +14,14 @@ import type {
   ScopeUpgradeBinding,
 } from "@openclaw/gateway-client/scope-upgrade";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth.ts";
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
-import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { createBrowserGatewaySocket, probeGatewayReachability } from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
@@ -36,7 +38,6 @@ import {
   deriveLegacyV4RecoveryScope,
   selectBrowserGatewayConnectAuth,
   CONTROL_UI_OPERATOR_ROLE,
-  CONTROL_UI_OPERATOR_SCOPES,
   type ConnectPlan,
   type GatewayBrowserClientOptions,
   type GatewayEventListener,
@@ -144,6 +145,10 @@ export class GatewayBrowserClient {
                   code: "UNAVAILABLE",
                   message: formatConnectionErrorSummary(error),
                   retryable: error instanceof NativeGatewayAuthUnavailableError,
+                  retryAfterMs:
+                    error instanceof NativeGatewayAuthUnavailableError
+                      ? error.retryAfterMs
+                      : undefined,
                 });
           return {
             closeCode: CONNECT_FAILED_CLOSE_CODE,
@@ -172,7 +177,7 @@ export class GatewayBrowserClient {
         this.recovery = { ...this.recovery, generation: context.generation + 1, resolved: false };
         this.clearInboundActivity();
         this.scopeUpgradeBinding = null;
-        const error = this.pairingFailure ?? context.connectFailure?.error ?? this.nativeAuthError;
+        const error = decision.pendingError;
         this.pendingPairing = null;
         if (decision.notify) {
           const info = {
@@ -193,15 +198,16 @@ export class GatewayBrowserClient {
             this.reachabilityProbe = probe;
             const timeout = setTimeout(() => probe.abort(), 1_000);
             void probeGatewayReachability(this.opts.url, probe.signal)
-              .then((reachable) => {
+              .then((reachability) => {
                 clearTimeout(timeout);
                 // A new socket or explicit stop retires this failed upgrade's evidence.
                 if (this.reachabilityProbe === probe) {
                   this.reachabilityProbe = null;
-                  this.opts.onClose?.({
-                    ...info,
-                    ...(reachable && !probe.signal.aborted ? { busy: true } : {}),
-                  });
+                  const result = probe.signal.aborted ? "unavailable" : reachability;
+                  if (result === "access-denied") {
+                    reportBrowserAccessDenied();
+                  }
+                  this.opts.onClose?.({ ...info, ...(result === "live" ? { busy: true } : {}) });
                 }
               })
               .catch((callbackError: unknown) =>
@@ -231,6 +237,7 @@ export class GatewayBrowserClient {
       },
       onGap: (info) => this.opts.onGap?.(info),
       onActivity: () => {
+        this.clearInboundSilenceProbe();
         this.lastInboundActivityAtMs = Date.now();
         this.firstUnansweredRequestAtMs = null;
       },
@@ -243,10 +250,7 @@ export class GatewayBrowserClient {
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
       handshake: { mode: "require-challenge", timeoutMs: DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS },
       reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
-      nowMs: () =>
-        typeof performance !== "undefined" && typeof performance.now === "function"
-          ? performance.now()
-          : Date.now(),
+      nowMs: () => performance.now(),
     });
   }
 
@@ -443,7 +447,7 @@ export class GatewayBrowserClient {
     // Replace retained identity before consumers can act on a different account.
     this.opts.offlineRecoveryScope = hello.auth?.recoveryScope;
     this.offlineStorageRetired = false;
-    this.initializeInboundActivity(hello);
+    this.initializeInboundActivity(hello.policy?.tickIntervalMs);
     this.pendingDeviceTokenRetry = false;
     this.deviceTokenRetryBudgetUsed = false;
     this.opts.bootstrapToken = undefined;
@@ -469,6 +473,14 @@ export class GatewayBrowserClient {
         token: hello.auth.deviceToken,
         scopes,
       });
+      if (hello.auth.method === "bootstrap-token") {
+        // The handoff pairs the device; publish readiness only on its durable connection.
+        this.opts.token = undefined;
+        this.opts.password = undefined;
+        this.stop();
+        this.start();
+        return;
+      }
     }
     void this.resolveRecoveryScope(hello, plan);
   }
@@ -500,8 +512,8 @@ export class GatewayBrowserClient {
     this.opts.onRecoveryScopeChange?.();
   }
 
-  private initializeInboundActivity(hello: GatewayHelloOk): void {
-    this.maxInboundSilenceMs = resolveMaxInboundSilenceMs(hello.policy?.tickIntervalMs);
+  private initializeInboundActivity(tickIntervalMs: number | undefined): void {
+    this.maxInboundSilenceMs = resolveMaxInboundSilenceMs(tickIntervalMs);
     this.lastInboundActivityAtMs = Date.now();
     this.firstUnansweredRequestAtMs = null;
     this.inboundSilenceTimer = setInterval(
@@ -510,7 +522,8 @@ export class GatewayBrowserClient {
     );
   }
 
-  private checkInboundSilence(): void {
+  /** Probes a silent socket, or on wake an admitted one at once; any inbound frame keeps it. */
+  checkInboundSilence(wake?: boolean): void {
     const lastActivityAtMs = this.lastInboundActivityAtMs;
     if (!this.connected || lastActivityAtMs === null || this.maxInboundSilenceMs === null) {
       return;
@@ -521,16 +534,31 @@ export class GatewayBrowserClient {
       return;
     }
     const now = Date.now();
-    const probe = this.inboundSilenceProbe;
-    if (probe && lastActivityAtMs === probe.activityAtMs) {
-      if (now >= probe.deadlineMs) {
+    if (this.pendingPairing) {
+      // Only a Gateway advertising ticks can distinguish waiting from a lost socket.
+      if (now - lastActivityAtMs >= this.maxInboundSilenceMs) {
         this.clearInboundActivity();
-        this.forceReconnect("inbound silence probe timeout");
+        this.forceReconnect("pairing heartbeat timeout");
       }
       return;
     }
+    const probe = this.inboundSilenceProbe;
+    if (probe && lastActivityAtMs === probe.activityAtMs) {
+      // Repeated wakes keep a running probe's deadline. A page suspended mid-probe
+      // wakes with an expired one and gets a fresh deadline.
+      if (now < probe.deadlineMs) {
+        return;
+      }
+      if (!wake) {
+        this.clearInboundActivity();
+        // resolveBrowserGatewayClose replaces a socket closed with this reason at once.
+        this.forceReconnect("inbound silence probe timeout");
+        return;
+      }
+    }
     this.clearInboundSilenceProbe();
     if (
+      !wake &&
       now - lastActivityAtMs < this.maxInboundSilenceMs &&
       (this.firstUnansweredRequestAtMs === null ||
         now - this.firstUnansweredRequestAtMs < UNANSWERED_REQUEST_SILENCE_MS)
@@ -544,14 +572,15 @@ export class GatewayBrowserClient {
       abort,
     };
     // Health is scope-independent; avoid active integration probes. Any inbound
-    // frame, including an error response, proves liveness at the next check.
+    // frame, including an error response, proves liveness.
     void this.client
       .request(
         "health",
         { probe: false },
         { timeoutMs: INBOUND_SILENCE_PROBE_TIMEOUT_MS, signal: abort.signal },
       )
-      .catch(() => undefined);
+      // The timeout is the probe deadline; the once-a-second check would add up to a second.
+      .catch(() => this.checkInboundSilence());
   }
 
   private clearInboundSilenceProbe(): void {
@@ -581,6 +610,9 @@ export class GatewayBrowserClient {
       pairing.deviceId === plan.deviceIdentity?.deviceId
     ) {
       this.pendingPairing = { requestId: pairing.requestId, deviceId: pairing.deviceId };
+      if (pairing.tickIntervalMs !== undefined) {
+        this.initializeInboundActivity(pairing.tickIntervalMs);
+      }
       this.opts.onClose?.({
         code: CONNECT_FAILED_CLOSE_CODE,
         reason: "pairing approval pending",

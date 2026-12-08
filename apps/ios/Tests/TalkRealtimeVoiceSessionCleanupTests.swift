@@ -1,10 +1,139 @@
 import Foundation
-import OpenClawKit
+import OpenClawProtocol
 import XCTest
 @testable import OpenClaw
+@testable import OpenClawKit
 
 @MainActor
 final class TalkRealtimeVoiceSessionCleanupTests: XCTestCase {
+    func testRelayCompletesConcurrentConsultsWithoutLosingPreAckTerminals() async throws {
+        let route = GatewayNodeSession()
+        let results = XCTestExpectation(description: "both relay results returned to the correct calls")
+        results.expectedFulfillmentCount = 2
+        let calls = RelayConsultOrder()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let data: Data
+            switch message {
+            case let .data(value): data = value
+            case let .string(value): data = Data(value.utf8)
+            @unknown default: return
+            }
+            let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let id = try XCTUnwrap(frame["id"] as? String)
+            let params = frame["params"] as? [String: Any] ?? [:]
+            switch frame["method"] as? String {
+            case "talk.client.toolCall":
+                let callID = try XCTUnwrap(params["callId"] as? String)
+                guard let secondRPC = await calls.accept(call: callID, rpc: id) else { return }
+                try Self.emitRelayFrame(socket, [
+                    "type": "event", "event": "chat", "payload": ["runId": "run-first", "state": "aborted"],
+                ])
+                try Self.emitRelayFrame(socket, [
+                    "type": "event", "event": "chat", "payload": [
+                        "runId": "run-second", "state": "final", "message": [
+                            "role": "assistant",
+                            "content": "Second reply",
+                        ],
+                    ],
+                ])
+                let noise = try JSONSerialization.data(withJSONObject: ["type": "event", "event": "noise"])
+                for _ in 0...200 {
+                    socket.emitReceiveSuccess(.data(noise))
+                }
+                try Self.emitRelayFrame(socket, [
+                    "type": "res", "id": secondRPC, "ok": true, "payload": ["runId": "run-second"],
+                ])
+            case "talk.session.submitToolResult":
+                let callID = try XCTUnwrap(params["callId"] as? String)
+                let result = try XCTUnwrap(params["result"] as? [String: Any])
+                let text = result["text"] as? String ?? result["error"] as? String ?? "missing result"
+                await calls.record(call: callID, result: text)
+                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+                if callID == "second" {
+                    let firstRPC = await calls.firstRPC()
+                    try Self.emitRelayFrame(socket, [
+                        "type": "res", "id": XCTUnwrap(firstRPC), "ok": true, "payload": ["runId": "run-first"],
+                    ])
+                }
+                results.fulfill()
+            case "talk.session.close", "talk.catalog":
+                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+            default:
+                return
+            }
+        })
+        let lease = try await connectTalkCleanupTestGateway(route, socket: socket)
+        let relay = RealtimeTalkRelaySession(
+            transport: .ios(gateway: route, route: lease),
+            options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
+            audioCapture: RelayConsultSilentCapture(),
+            pcmPlayer: RealtimePCMStreamingAudioPlayer(),
+            onStatus: { _ in },
+            onSpeakingChanged: { _ in })
+        relay._test_setRelaySessionId("relay-1")
+        for callID in ["first", "second"] {
+            await relay._test_handleGatewayEvent(EventFrame(
+                type: "event",
+                event: "talk.event",
+                payload: AnyCodable([
+                    "relaySessionId": "relay-1", "type": "toolCall", "callId": callID,
+                    "name": "openclaw_agent_consult", "args": [:],
+                ])))
+        }
+        let finished = await XCTWaiter.fulfillment(of: [results], timeout: 5)
+        XCTAssertEqual(finished, .completed)
+        let observed = await calls.snapshot()
+        XCTAssertEqual(observed, ["second: Second reply", "first: OpenClaw tool call failed"])
+        try await relay.stopAndWait()
+        await route.disconnect()
+    }
+
+    private nonisolated static func emitRelayFrame(_ socket: GatewayTestWebSocketTask, _ frame: [String: Any]) throws {
+        try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: frame)))
+    }
+
+    func testEndTalkDetachesRelayOnlyWhenTheOwningGatewaySupportsIt() async throws {
+        for supportsDetach in [false, true] {
+            let gateway = GatewayNodeSession()
+            let manager = TalkModeManager(allowSimulatorCapture: true)
+            let requests = VoiceCleanupRequests()
+            let socket = Self.socket(
+                recording: requests,
+                method: "talk.session.close",
+                capabilities: supportsDetach ? ["talk-session-close-disposition"] : [])
+            do {
+                let route = try await connectTalkCleanupTestGateway(gateway, socket: socket)
+                manager.attachGateway(gateway)
+                let relay = RealtimeTalkRelaySession(
+                    transport: .ios(gateway: gateway, route: route),
+                    options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
+                    audioCapture: IOSRealtimeTalkAudioCapture(voiceProcessing: false),
+                    pcmPlayer: RealtimePCMStreamingAudioPlayer(),
+                    onStatus: { _ in },
+                    onSpeakingChanged: { _ in })
+                relay._test_setRelaySessionId("relay-1")
+                manager._test_prepareEnabledRealtimeSessionForClose(relay: relay)
+
+                manager.setEnabled(false)
+                try await relay.stopAndWait()
+
+                let closes = await requests.snapshot()
+                var expected = ["sessionId": "relay-1"]
+                if supportsDetach { expected["disposition"] = "detach" }
+                XCTAssertEqual(closes, [expected])
+                XCTAssertFalse(manager.isEnabled)
+                XCTAssertFalse(manager.isListening)
+                XCTAssertFalse(manager.isSpeaking)
+                XCTAssertNil(relay.voiceSessionId)
+                await gateway.disconnect()
+            } catch {
+                manager.stop()
+                await gateway.disconnect()
+                throw error
+            }
+        }
+    }
+
     func testLogicalCloseDrainsThenUsesItsOriginalRoute() async throws {
         try await self.checkCleanup(orphan: false, replacement: nil)
     }
@@ -121,9 +250,13 @@ final class TalkRealtimeVoiceSessionCleanupTests: XCTestCase {
         }
     }
 
-    private static func socket(recording requests: VoiceCleanupRequests) -> GatewayTestWebSocketTask {
+    private static func socket(
+        recording requests: VoiceCleanupRequests,
+        method: String = "talk.client.close",
+        capabilities: [String] = []) -> GatewayTestWebSocketTask
+    {
         GatewayTestWebSocketTask(sendHook: { socket, message, _ in
-            guard GatewayWebSocketTestSupport.requestMethod(from: message) == "talk.client.close" else { return }
+            guard GatewayWebSocketTestSupport.requestMethod(from: message) == method else { return }
             let data: Data
             switch message {
             case let .data(value): data = value
@@ -134,6 +267,10 @@ final class TalkRealtimeVoiceSessionCleanupTests: XCTestCase {
             try await requests.append(XCTUnwrap(frame["params"] as? [String: String]))
             let id = try XCTUnwrap(frame["id"] as? String)
             socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect", capabilities: capabilities))
         })
     }
 }
@@ -182,4 +319,38 @@ private actor VoiceCleanupRequests {
     func snapshot() -> [[String: String]] {
         self.requests
     }
+}
+
+private actor RelayConsultOrder {
+    private var requests: [String: String] = [:]
+    private var results: [String] = []
+
+    func accept(call: String, rpc: String) -> String? {
+        self.requests[call] = rpc
+        return self.requests.count == 2 ? self.requests["second"] : nil
+    }
+
+    func firstRPC() -> String? {
+        self.requests["first"]
+    }
+
+    func record(call: String, result: String) {
+        self.results.append("\(call): \(result)")
+    }
+
+    func snapshot() -> [String] {
+        self.results
+    }
+}
+
+@MainActor
+private final class RelayConsultSilentCapture: RealtimeTalkAudioCapturing {
+    let suppressesInputDuringOutput = false
+
+    func start(
+        targetSampleRate: Double,
+        onAudio: @escaping @Sendable (RealtimeTalkAudioFrame) -> Void,
+        onFailure: @escaping @MainActor (String) -> Void) throws {}
+
+    func stop() {}
 }

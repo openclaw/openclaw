@@ -1,5 +1,6 @@
 import { Type, type Static, type TSchema } from "typebox";
-import { id, text, Evidence, RecordAnnotations, Envelope } from "./model.js";
+import { ExpectedHash } from "./hash-fence.js";
+import { id, text, isObject, schemaErrors } from "./model.js";
 import {
   SavePage,
   ClaimInput,
@@ -69,112 +70,84 @@ const payload = <T extends typeof SavePage | typeof ClaimInput | typeof Relation
       additionalProperties: false,
     }),
   );
-// Share schemas. Stay below host compaction limits. Same accepted values.
-function compactBatchSchema<T extends TSchema>(schema: T) {
-  const evidenceShape = JSON.stringify(Evidence);
-  // Short local names save schema bytes.
-  const shared = new Map(
-    Object.entries({
-      k: RecordAnnotations.properties.record_class,
-      i: localRefs(RecordAnnotations.properties.identity),
-      a: RecordAnnotations.properties.attribution_confidence,
-      c: localRefs(RecordAnnotations.properties.continuity),
-      r: localRefs(Envelope.properties.dependencies),
-    }).map(([name, value]) => [JSON.stringify(value), name]),
-  );
-  const definitions: Record<string, TSchema> = {};
-  const visit = (original: TSchema, define = false): TSchema => {
-    const name = shared.get(JSON.stringify(original));
-    if (name && !define) {
-      definitions[name] ??= visit(original, true);
-      return { $ref: `#/$defs/${name}` };
-    }
-    // SAFETY: TSchema is an empty interface; a JSON Schema description keyword is a string.
-    const { description: _description, ...compact } = original as TSchema & {
-      description?: string;
-    };
-    const value: TSchema = compact;
-    // SAFETY: TSchema is an empty interface; visited values are TypeBox JSON Schemas with these keywords.
-    const shape = value as {
-      type?: string;
-      anyOf?: { const?: unknown }[];
-      properties?: Record<string, TSchema>;
-      items?: TSchema;
-    };
-    // Share the array, not just its items; $ref siblings retain each use's bounds.
-    if (shape.type === "array" && JSON.stringify(shape.items) === evidenceShape) {
-      const {
-        type: _type,
-        items: _items,
-        ...bounds
-        // SAFETY: value is the array schema matched above; type and items are its JSON Schema keywords.
-      } = value as TSchema & { type?: string; items?: TSchema };
-      definitions.e ??= { type: "array", items: visit(Evidence) };
-      return { ...bounds, $ref: "#/$defs/e" };
-    }
-    if (shape.anyOf?.every((branch) => typeof branch.const === "string")) {
-      const { anyOf, ...rest } = shape;
-      return { ...rest, type: "string", enum: anyOf.map((branch) => branch.const) };
-    }
-    if (shape.properties) {
-      return {
-        ...value,
-        properties: Object.fromEntries(
-          Object.entries(shape.properties).map(([key, child]) => [key, visit(child)]),
+const itemKey = Type.String({ pattern: "^[a-z][a-z0-9_-]{0,39}$" });
+const payloads = {
+  page: payload(SavePage),
+  claim: payload(ClaimInput),
+  relationship: payload(RelationshipInput),
+};
+const batchFields = {
+  requestId,
+  expectedVaultId: requestId,
+  expectedOntologyFingerprint: hash,
+  source: Type.Optional(SourceIdentity),
+  expectedPreviousRequestId: Type.Optional(requestId),
+};
+export const BatchInput = Type.Object(
+  {
+    ...batchFields,
+    items: Type.Array(
+      Type.Union([
+        Type.Object(
+          { key: itemKey, kind: Type.Literal("page"), input: payloads.page },
+          { additionalProperties: false },
         ),
-      };
-    }
-    if (shape.items) {
-      return { ...value, items: visit(shape.items) };
-    }
-    if (shape.anyOf) {
-      return { ...value, anyOf: shape.anyOf.map((branch) => visit(branch)) };
-    }
-    return value;
-  };
-  return Type.Unsafe<Static<T>>({ ...visit(schema), $defs: definitions });
-}
-export const BatchInput = compactBatchSchema(
-  Type.Object(
-    {
-      requestId,
-      expectedVaultId: requestId,
-      expectedOntologyFingerprint: hash,
-      source: Type.Optional(SourceIdentity),
-      expectedPreviousRequestId: Type.Optional(requestId),
-      items: Type.Array(
-        Type.Union([
-          Type.Object(
-            {
-              key: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,39}$" }),
-              kind: Type.Literal("page"),
-              input: payload(SavePage),
-            },
-            { additionalProperties: false },
-          ),
-          Type.Object(
-            {
-              key: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,39}$" }),
-              kind: Type.Literal("claim"),
-              input: payload(ClaimInput),
-            },
-            { additionalProperties: false },
-          ),
-          Type.Object(
-            {
-              key: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,39}$" }),
-              kind: Type.Literal("relationship"),
-              input: payload(RelationshipInput),
-            },
-            { additionalProperties: false },
-          ),
-        ]),
-        { minItems: 1, maxItems: 25 },
-      ),
-    },
-    { additionalProperties: false },
-  ),
+        Type.Object(
+          { key: itemKey, kind: Type.Literal("claim"), input: payloads.claim },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          { key: itemKey, kind: Type.Literal("relationship"), input: payloads.relationship },
+          { additionalProperties: false },
+        ),
+      ]),
+      { minItems: 1, maxItems: 25 },
+    ),
+  },
+  { additionalProperties: false },
 );
+/** The tool schema names each item's input shape instead of repeating all three write inputs; batch() validates BatchInput. */
+export const BatchToolInput = Type.Object(
+  {
+    ...batchFields,
+    items: Type.Array(
+      Type.Object(
+        {
+          key: itemKey,
+          kind: Type.Union([
+            Type.Literal("page"),
+            Type.Literal("claim"),
+            Type.Literal("relationship"),
+          ]),
+          input: Type.Object(
+            {},
+            {
+              additionalProperties: true,
+              description:
+                "The knowledge_save_page, knowledge_create_claim or knowledge_create_relationship input for this kind, without requestId, expectedVaultId, expectedOntologyFingerprint or source. Typed ID fields also accept @key.",
+            },
+          ),
+        },
+        { additionalProperties: false },
+      ),
+      { minItems: 1, maxItems: 25 },
+    ),
+  },
+  { additionalProperties: false },
+);
+/** Validation failures for a batch, checking each item's input against its own kind. */
+export function batchInputErrors(input: unknown): string[] {
+  const items = isObject(input) && Array.isArray(input.items) ? input.items : [];
+  return [
+    ...schemaErrors(BatchToolInput, input),
+    ...items.flatMap((item: unknown, index) =>
+      isObject(item) &&
+      (item.kind === "page" || item.kind === "claim" || item.kind === "relationship")
+        ? schemaErrors(payloads[item.kind], item.input, `/items/${index}/input`)
+        : [],
+    ),
+  ];
+}
 export type BatchInput = Static<typeof BatchInput>;
 export const VerifyInput = Type.Object(
   {
@@ -183,7 +156,7 @@ export const VerifyInput = Type.Object(
         {
           id,
           expectedRevision: Type.Optional(Type.Integer({ minimum: 1 })),
-          expectedHash: Type.Optional(hash),
+          expectedHash: Type.Optional(ExpectedHash),
           owner: Type.Optional(Type.Union([id, Type.Null()])),
           due_at: Type.Optional(Type.Union([text(40), Type.Null()])),
           occurred_at: Type.Optional(Type.Union([text(40), Type.Null()])),

@@ -53,13 +53,13 @@ async function remoteFixture(name: string, description: string, bins?: string[])
   const release = registerAgentWorkspaceAccess(gateway, {
     bridge: bridge(),
     loadSkills: async (request) => ({
-      ...readWorkspaceSkillSources({
+      ...(await readWorkspaceSkillSources({
         ...request,
         sourcePlan:
           bins && request.sourcePlan.roots.length === 0
             ? request.sourcePlan
             : resolveWorkspaceSkillSourcePlan(remote, { workspaceOnly: true }),
-      }),
+      })),
       ...(bins ? { runtime: { platform: process.platform, bins } } : {}),
     }),
   });
@@ -288,6 +288,10 @@ describe("skill command discovery through workspace loading", () => {
         canonicalWorkspaceDir: project,
       };
       expect((await sessionCommands({ worktree })).skills).toEqual(both);
+      const toolOverrides = { skills: { "node-agent-skill": false } };
+      expect((await sessionCommands({ worktree, toolOverrides })).skills).toEqual([
+        "gateway-project-skill",
+      ]);
     });
   });
 

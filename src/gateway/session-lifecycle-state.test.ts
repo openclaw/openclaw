@@ -143,6 +143,55 @@ describe("session lifecycle state", () => {
     },
   };
 
+  it("retains the writer that took over a marked lifecycle during graceful shutdown", () => {
+    const entry = {
+      ...runningEntry,
+      lifecycleRunId: "predecessor",
+      activeWriterRunId: "successor",
+      resumeAfterRestart: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+    } as const;
+    const operatorSource = {
+      kind: "channel-owner",
+      sender: { channelId: "discord", accountId: "default", senderId: "111" },
+    } as const;
+    const start: SessionLifecyclePatchInput = {
+      canonicalKey: "agent:main:takeover",
+      currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+      exactCronRun: false,
+      event: startEvent(1_500, "successor"),
+      gatewayShutdown: true,
+      restartOperatorSource: operatorSource,
+    };
+    expect(
+      projectSessionLifecyclePatch(entry, { ...start, gatewayShutdown: undefined }).patch,
+    ).not.toHaveProperty("resumeAfterRestart");
+    const started = projectSessionLifecyclePatch(entry, start).patch;
+    const marker = { sourceRunId: "successor", operatorSource };
+    expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
+    const successor = { ...entry, ...started };
+    const completed = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent({ phase: "end", stopReason: "end_turn" }, { runId: "successor" }),
+    }).patch;
+    expect({ ...successor, ...completed }).toMatchObject({
+      status: "done",
+      resumeAfterRestart: undefined,
+    });
+    const stopped = projectSessionLifecyclePatch(successor, {
+      ...start,
+      event: lifecycleEvent(
+        { phase: "end", aborted: true, stopReason: "restart" },
+        { runId: "successor" },
+      ),
+      restartOperatorSource: undefined,
+    }).patch;
+    expect(stopped).toMatchObject({
+      status: "killed",
+      lastRunId: "successor",
+      resumeAfterRestart: marker,
+    });
+  });
+
   it("preserves an already paused goal on run failure", async () => {
     const entry = { ...goalEntry, goal: { ...goalEntry.goal!, status: "paused" as const } };
     expect((await persistLifecycle(entry, goalFailure)).goal).toEqual(entry.goal);
@@ -170,7 +219,7 @@ describe("session lifecycle state", () => {
       });
       expect(stopped.goal?.status).toBe(own ? "paused" : "active");
       expect(stopped.goal?.lastStatusNote).toBe(
-        own ? "Paused after Stop. Resume to continue." : undefined,
+        own ? "Paused after an interruption. Resume to continue." : undefined,
       );
       if (!own) {
         expect(stopped).toEqual(goalEntry);
@@ -387,7 +436,20 @@ describe("session lifecycle state", () => {
       { ...goalFailure.data, phase: "end", stopReason: "timeout" },
       "timeout",
     ),
-    terminalCase("RPC Stop", goalStop.data, "killed", true),
+    // operator-run-cancellation also uses rpc: chat-abort publishes this shape
+    // without the private authority-revoked diagnostic, so it cannot prove Stop.
+    terminalCase(
+      "RPC authority revocation or Stop",
+      {
+        phase: "end",
+        status: "cancelled",
+        aborted: true,
+        stopReason: "rpc",
+        startedAt: 1_050,
+      },
+      "killed",
+      true,
+    ),
     terminalCase(
       "end_turn without yield metadata",
       { phase: "end", livenessState: "paused", stopReason: "end_turn" },
@@ -400,6 +462,12 @@ describe("session lifecycle state", () => {
     ),
     terminalCase("aborted", { phase: "end", stopReason: "aborted" }, "killed", true),
     terminalCase("signal-only cancellation", { phase: "end", aborted: true }, "killed", true),
+    terminalCase(
+      "unattributed cancellation",
+      { phase: "end", status: "cancelled" },
+      "killed",
+      true,
+    ),
     terminalCase(
       "provider timeout",
       {
@@ -448,7 +516,7 @@ describe("session lifecycle state", () => {
             updatedAt: 1_800,
             lastStatusNote:
               status === "killed"
-                ? "Paused after Stop. Resume to continue."
+                ? "Paused after an interruption. Resume to continue."
                 : expect.stringContaining("Paused after an error."),
           },
     );
@@ -459,20 +527,16 @@ describe("session lifecycle state", () => {
     expect(next.goal).toEqual(persisted.goal);
   });
 
-  it.each([
-    { name: "visible run", controlUiVisible: true, lastActivityAt: 1_800 },
-    { name: "hidden run", controlUiVisible: false, lastActivityAt: 1_000 },
-  ])(
-    "records unread-worthy completion activity for a $name",
-    async ({ controlUiVisible, lastActivityAt }) => {
-      const persisted = await persistLifecycle(
-        { ...runningEntry, lastActivityAt: 1_000 },
-        lifecycleEvent({ phase: "end", endedAt: 1_800 }, { controlUiVisible }),
-      );
+  it("leaves unread activity alone when a visible run ends without a new visible reply", async () => {
+    // A run that ended in NO_REPLY added nothing to read; its transcript has no visible reply.
+    const visibleRun = { ts: 2_000, controlUiVisible: true };
+    const persisted = await persistLifecycle(
+      { ...runningEntry, lastActivityAt: 1_000 },
+      lifecycleEvent({ phase: "end", endedAt: 1_800 }, visibleRun),
+    );
 
-      expect(persisted.lastActivityAt).toBe(lastActivityAt);
-    },
-  );
+    expect(persisted.lastActivityAt).toBe(1_000);
+  });
 
   it("retains yielded continuation custody without recording a terminal outcome", async () => {
     const yielded = await persistLifecycle(

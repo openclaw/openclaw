@@ -11,7 +11,6 @@ import {
   listSpeechVoices,
   prepareTtsRequest,
   prefsPathFor,
-  requireFirstCallParam,
   requireFirstSynthesisRequest,
   requireRecord,
   resetTtsRuntime,
@@ -88,16 +87,59 @@ describe("TTS runtime native voice-note routing", () => {
 
   afterEach(resetTtsRuntime);
 
-  it("tells generic TTS guidance to defer to MEMORY voice-delivery instructions", () => {
-    const hint = buildTtsSystemPromptHint(createTtsConfig("openclaw-speech-core-tts-hint-test"));
+  it.each(["primary", "fallback"])(
+    "normalizes a saved %s through its speech provider",
+    async (kind) => {
+      installSpeechProviders([
+        createMockSpeechProvider("mock", {
+          defaultModel: "current-speech",
+          models: ["current-speech", "fast-speech"],
+          parseDirectiveToken: ({ value }) => ({
+            handled: true,
+            overrides: { model: value === "retired-speech" ? "current-speech" : value },
+          }),
+        }),
+      ]);
+      const cfg = mockConfig({});
+      cfg.agents = {
+        defaults: {
+          voiceModel:
+            kind === "primary"
+              ? { primary: "mock/retired-speech" }
+              : {
+                  primary: "mock/fast-speech",
+                  fallbacks: ["mock/unknown", "mock/transcription-only", "mock/retired-speech"],
+                },
+        },
+      };
+      const saved = JSON.stringify(cfg);
+      if (kind === "fallback") {
+        synthesizeMock.mockRejectedValueOnce(new Error("Fast speech model unavailable"));
+      }
+      const result = await synthesizeSpeech({
+        text: "Use my saved voice model.",
+        cfg,
+        disableFallback: kind === "primary",
+      });
 
-    expect(hint).toContain("Voice (TTS) is enabled.");
-    expect(hint).toContain(
+      expect(result.success).toBe(true);
+      expect(synthesizeMock.mock.calls.map(([request]) => request.providerConfig.model)).toEqual(
+        kind === "primary" ? ["current-speech"] : ["fast-speech", "current-speech"],
+      );
+      expect(JSON.stringify(cfg)).toBe(saved);
+    },
+  );
+
+  it("offers [[tts]] directive guidance only when model overrides are enabled", () => {
+    const hint = (enabled: boolean) =>
+      buildTtsSystemPromptHint(
+        createTtsConfig("tts-hint", { auto: "inbound", modelOverrides: { enabled } }),
+      )!.split("\n");
+    expect(hint(true).filter((l) => l.includes("[[tts:"))).toEqual([
       "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead.",
-    );
-    expect(hint).toContain(
       "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness.",
-    );
+    ]);
+    expect(hint(false)).toEqual(hint(true).filter((l) => !l.includes("[[tts:")));
   });
 
   it("prepares deep-merged surface config and directive inputs", async () => {
@@ -230,11 +272,9 @@ describe("TTS runtime native voice-note routing", () => {
     });
     await expectVoiceMemo("caf");
     expect(transcodeAudioBufferMock).toHaveBeenCalledOnce();
-    const transcodeRequest = requireRecord(
-      requireFirstCallParam(transcodeAudioBufferMock.mock.calls as unknown[][], "transcode"),
-      "transcode request",
+    expect(transcodeAudioBufferMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceExtension: "mp3", targetExtension: "caf" }),
     );
-    expect(transcodeRequest).toMatchObject({ sourceExtension: "mp3", targetExtension: "caf" });
   });
 
   it("falls back to the original mp3 buffer when the host transcoder fails", async () => {

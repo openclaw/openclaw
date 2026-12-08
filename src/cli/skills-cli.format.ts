@@ -8,9 +8,8 @@ import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import {
   hasMissingSkillRequirements,
   resolveSkillStatusEntry,
-  type SkillStatusEntry,
-  type SkillStatusReport,
-} from "../skills/discovery/status.js";
+} from "../skills/discovery/skill-index.js";
+import type { SkillStatusEntry, SkillStatusReport } from "../skills/discovery/status.types.js";
 import { displayPath } from "../utils.js";
 import { formatCliCommand } from "./command-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
@@ -18,6 +17,7 @@ import { quoteCliArg } from "./quote-cli-arg.js";
 import {
   formatCliRequirements,
   formatCliStatusTable,
+  formatInventoryListCommand,
   sanitizeCliDescriptorText,
 } from "./skills-hooks-cli.format.js";
 
@@ -102,7 +102,11 @@ function formatSkillCheckSection(
       ];
 }
 
-export function formatSkillsList(report: SkillStatusReport, opts: SkillsListOptions): string {
+export function formatSkillsList(
+  report: SkillStatusReport,
+  opts: SkillsListOptions,
+  agentId?: string,
+): string {
   const isReadyForAgent = (skill: SkillStatusEntry) =>
     skill.eligible && !skill.blockedByAgentFilter;
   const skills = opts.eligible ? report.skills.filter(isReadyForAgent) : report.skills;
@@ -133,7 +137,7 @@ export function formatSkillsList(report: SkillStatusReport, opts: SkillsListOpti
 
   if (skills.length === 0) {
     const message = opts.eligible
-      ? `No eligible skills found. Run \`${formatCliCommand("openclaw skills list")}\` to see all skills.`
+      ? `No eligible skills found. Run \`${formatInventoryListCommand("skills", agentId)}\` to see all skills.`
       : "No skills found.";
     return appendClawHubHint(message);
   }
@@ -164,6 +168,7 @@ export function formatSkillInfo(
   report: SkillStatusReport,
   skillName: string,
   opts: { json?: boolean },
+  agentId?: string,
 ): string {
   const requestedName = skillName.trim();
   const skill = resolveSkillStatusEntry(report.skills, requestedName);
@@ -176,7 +181,7 @@ export function formatSkillInfo(
       });
     }
     return appendClawHubHint(
-      terminalText`Skill "${requestedName}" not found. Run \`${formatCliCommand("openclaw skills list")}\` to see available skills.`,
+      terminalText`Skill "${requestedName}" not found. Run \`${formatInventoryListCommand("skills", agentId)}\` to see available skills.`,
     );
   }
 

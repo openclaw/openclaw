@@ -18,18 +18,21 @@ import {
   measureDiagnosticsTimelineSpan,
   observeDiagnosticsTimelinePhases,
 } from "../../infra/diagnostics-timeline.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
+import type {
+  UserTurnInput,
+  PersistedUserTurnMessage,
+} from "../../sessions/user-turn-input.types.js";
 import {
+  bindDeferredUserTurnAdmission,
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
-  type UserTurnInput,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnOriginalInputCommit,
-} from "../../sessions/user-turn-transcript.types.js";
+import { readSuggestedBy } from "../../sessions/user-turn-transcript.metadata.js";
+import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
@@ -38,12 +41,15 @@ import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js"
 import { captureWorkerTurnInputSource } from "../worker-environments/worker-turn-transcript-target.js";
 import { formatForLog } from "../ws-log.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
-import type { createChatSendGoalCommitGuard } from "./chat-send-goal-admission.js";
+import {
+  requiresRuntimeApprovedChatInput,
+  type createChatSendGoalCommitGuard,
+} from "./chat-send-goal-admission.js";
 import {
   resolveChatSendReplyContext,
   type ChatSendReplyContextFields,
 } from "./chat-send-reply-context.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { gatewayClientSenderFields } from "./gateway-client-identity.js";
 import type { GatewayClient } from "./shared-types.js";
@@ -72,6 +78,8 @@ type GatewayChatUserTurnController = {
 };
 
 export function createGatewayChatUserTurnController(params: {
+  /** The durable projection is separate from the original command execution input. */
+  commandTranscriptInput?: { text: string | undefined };
   admission: AdmittedChatSend;
   commitInitialInput?: boolean;
   isDirectExternalUser?: boolean;
@@ -110,6 +118,11 @@ export function createGatewayChatUserTurnController(params: {
   const senderProfileId = recoveredInput
     ? recoveredInput.requesterProfile?.id
     : params.client?.authenticatedUserProfile?.profileId;
+  const suggestedBy = readSuggestedBy(
+    recoveredInput
+      ? recoveredInput.target.message["__openclaw"]?.suggestedBy
+      : params.client?.internal?.suggestedBy,
+  );
   const toolCaller = params.client?.internal?.agentToolCaller;
   const requesterOrigin = captureRequesterOrigin({
     requesterOrigin: toolCaller?.requesterOrigin,
@@ -124,26 +137,44 @@ export function createGatewayChatUserTurnController(params: {
   });
   const mentionInbox = params.mentionInbox;
   const sourceId = buildRunUserTurnIdempotencyKey(session.clientRunId);
+  // Recovery has restored this exact human source and current operator authority.
+  // Its transport is synthetic; only the private admission may reuse human mention policy.
+  const mentionClient =
+    recoveredInput && params.client
+      ? { ...params.client, internal: { ...params.client.internal, syntheticClient: undefined } }
+      : params.client;
   const selectedMentions =
     recoveredInput?.target.message["__openclaw"]?.humanMentions ?? request.mentions;
-  const sourceClients =
-    !params.client?.internal?.syntheticClient &&
-    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user")
-      ? normalizeMessageClientSources([request.clientInfo])
-      : [];
+  const humanInput =
+    !mentionClient?.internal?.syntheticClient &&
+    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
+  const sourceClients = humanInput ? normalizeMessageClientSources([request.clientInfo]) : [];
+  const recordedZone = asOptionalRecord(
+    recoveredInput?.target.message["__openclaw"]?.transport,
+  )?.senderTimeZone;
+  const senderTimeZone = recoveredInput
+    ? recordedZone === null
+      ? null
+      : resolveReportedTimeZone(recordedZone)
+    : admission.senderTimeZone;
   const baseInput: UserTurnInput = {
     ...params.transcript,
     ...(request.goalOperation?.action === "resume" ? { display: false } : {}),
     text: request.rawMessage,
     requesterOrigin,
     ...(request.workContext ? { workContext: request.workContext } : {}),
+    ...(request.appContext ? { appContext: request.appContext } : {}),
     ...(request.mentions ? { mentions: request.mentions } : {}),
-    timestamp: session.now,
+    ...(request.humanAddressed ? { humanAddressed: true } : {}),
+    timestamp: recoveredInput?.target.message.timestamp ?? session.now,
     idempotencyKey: sourceId,
     ...(request.p.replyToId ? { replyToId: request.p.replyToId } : {}),
     ...(sender ? { sender } : {}),
-    ...(sourceClients.length ? { transport: { clients: sourceClients } } : {}),
-    ...(hasGatewayAdminScope(params.client) ? { senderIsOwner: true } : {}),
+    ...(suggestedBy ? { suggestedBy } : {}),
+    ...(sourceClients.length ? { transport: { clients: sourceClients, senderTimeZone } } : {}),
+    ...(admission.operatorAuthority?.grant.owner
+      ? { senderIsOwner: admission.operatorAuthority.grant.owner }
+      : {}),
     provenance:
       request.systemInputProvenance ??
       (params.client?.internal?.syntheticClient ? undefined : { kind: "external_user" }),
@@ -185,8 +216,33 @@ export function createGatewayChatUserTurnController(params: {
     });
   const prepareWorkerGoalSource = async () =>
     prepareSessionSourceAuthority(captureWorkerGoalSource());
+  const selectedCommittedMentions = (message: UserTurnOriginalInputCommit["message"]) => {
+    const stored = message["__openclaw"]?.humanMentions;
+    const text =
+      extractTextFromChatContent(message.content, {
+        joinWith: "\n",
+        normalizeText: (value) => value,
+      }) ?? "";
+    const retained = recoveredInput
+      ? (selectedMentions ?? [])
+      : (selectedMentions ?? []).filter(
+          (mention) =>
+            Array.isArray(stored) &&
+            stored.some((value) => {
+              const span = asOptionalRecord(value);
+              return (
+                span?.profileId === mention.profileId &&
+                span.start === mention.start &&
+                span.end === mention.end &&
+                text.slice(mention.start, mention.end) ===
+                  request.rawMessage.slice(mention.start, mention.end)
+              );
+            }),
+        );
+    return { retained, text };
+  };
   const workerGoalSource: SessionSourceAssertion | undefined =
-    admission.codexGoalAdmission === "worker"
+    admission.runtimeGoal === "worker"
       ? Object.assign(() => captureWorkerGoalSource()(), {
           prepareSessionSource: prepareWorkerGoalSource,
           prepareSessionSourceScope: prepareWorkerGoalSource,
@@ -194,6 +250,7 @@ export function createGatewayChatUserTurnController(params: {
       : undefined;
   const recorder: UserTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
     onMessagePersisted: params.onMessagePersisted,
+    ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     // Attribution and submitted bytes survive reconnect; generated state does not.
     pendingInputRequestFingerprint:
@@ -206,6 +263,7 @@ export function createGatewayChatUserTurnController(params: {
                 ...request.p,
                 sessionId: getRpcSourceIdentity(admission.sourceRef).sessionId,
                 expectedLeafEntryId: undefined,
+                ...(request.activeSteer ? { activeSteer: request.activeSteer } : {}),
               },
               sender.identity ?? sender.id,
               hasGatewayAdminScope(params.client),
@@ -220,7 +278,7 @@ export function createGatewayChatUserTurnController(params: {
             runId: session.clientRunId,
             ...params.goalCommitGuard,
             assertCurrent:
-              admission.codexGoalAdmission === "worker"
+              admission.runtimeGoal === "worker"
                 ? composeSessionSourceAssertion([
                     params.goalCommitGuard?.assertCurrent,
                     workerGoalSource,
@@ -254,10 +312,7 @@ export function createGatewayChatUserTurnController(params: {
       ? { sessionLifecyclePatch: { lastInteractionAt: params.startedAt } }
       : {}),
     errorContext: "gateway chat user turn transcript",
-    assertOriginalInputCommit: composeSessionSourceAssertion([
-      params.assertOriginalInputCommit,
-      admission.operatorAuthority?.assertCurrent,
-    ]),
+    assertOriginalInputCommit: params.assertOriginalInputCommit,
     beforeMessageWrite: (event) => {
       if (recoveredInput) {
         return event.message;
@@ -265,10 +320,15 @@ export function createGatewayChatUserTurnController(params: {
       const originalInput = event.message.idempotencyKey === sourceId;
       const next = runAgentHarnessBeforeMessageWriteHook(event);
       if (originalInput && next?.role === "user") {
+        if (params.commandTranscriptInput?.text === undefined && params.commandTranscriptInput) {
+          return null;
+        }
         const userMessage: PersistedUserTurnMessage = next;
         const metadata = { ...asOptionalRecord(Reflect.get(next, "__openclaw")) };
+        delete metadata.activeSteer;
         delete metadata.chatRequestIdentity;
         delete metadata.suppressCommandInterpretation;
+        delete metadata.widgetPrompt;
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
@@ -280,13 +340,34 @@ export function createGatewayChatUserTurnController(params: {
           (!userMessage.provenance || userMessage.provenance.kind === "external_user");
         return {
           ...next,
+          ...(params.commandTranscriptInput
+            ? {
+                content: [
+                  { type: "text" as const, text: params.commandTranscriptInput.text ?? "" },
+                ],
+              }
+            : {}),
           ...(contextFreeCommand ? { excludeFromContext: true } : {}),
           __openclaw: {
             ...metadata,
+            ...(request.activeSteer
+              ? {
+                  activeSteer: {
+                    ...request.activeSteer,
+                    sessionId: request.p.sessionId,
+                    textUnchanged:
+                      extractTextFromChatContent(next.content, {
+                        joinWith: "\n",
+                        normalizeText: (text) => text,
+                      }) === request.p.message,
+                  },
+                }
+              : {}),
             ...(request.requestIdentity ? { chatRequestIdentity: request.requestIdentity } : {}),
-            ...(request.suppressCommandInterpretation
+            ...(request.suppressCommandInterpretation || request.participating
               ? { suppressCommandInterpretation: true }
               : {}),
+            ...(request.widgetPrompt ? { widgetPrompt: true } : {}),
             ...(request.p.deliver !== undefined || request.explicitOrigin
               ? {
                   chatSendDelivery: {
@@ -321,68 +402,94 @@ export function createGatewayChatUserTurnController(params: {
     onPersistenceError,
     ...(selectedMentions && senderProfileId && mentionInbox
       ? {
+          ...(humanInput
+            ? {
+                prepareMentionInvitation: (message: UserTurnOriginalInputCommit["message"]) => {
+                  if (message.idempotencyKey !== sourceId) {
+                    return undefined;
+                  }
+                  const { retained, text } = selectedCommittedMentions(message);
+                  if (!retained.length) {
+                    return undefined;
+                  }
+                  return mentionInbox.prepareInvitation(
+                    mentionClient,
+                    {
+                      agentId: session.agentId,
+                      sessionKey: session.sessionKey,
+                      entry:
+                        admission.admittedSessionEntry ??
+                        admission.initialSessionEntry ??
+                        session.entry,
+                    },
+                    retained.map((mention) => ({
+                      profileId: mention.profileId,
+                      access: mention.access,
+                      token: text.slice(mention.start, mention.end),
+                    })),
+                  );
+                },
+              }
+            : {}),
           onOriginalInputCommitted: ({ message, anchor }: UserTurnOriginalInputCommit) => {
-            const stored = message["__openclaw"]?.humanMentions;
-            const text =
-              extractTextFromChatContent(message.content, {
-                joinWith: "\n",
-                normalizeText: (value) => value,
-              }) ?? "";
-            const retained = recoveredInput
-              ? selectedMentions
-              : selectedMentions.filter(
-                  (mention) =>
-                    Array.isArray(stored) &&
-                    stored.some((value) => {
-                      const span = asOptionalRecord(value);
-                      return (
-                        span?.profileId === mention.profileId &&
-                        span.start === mention.start &&
-                        span.end === mention.end &&
-                        text.slice(mention.start, mention.end) ===
-                          request.rawMessage.slice(mention.start, mention.end)
-                      );
-                    }),
-                );
+            const { retained, text } = selectedCommittedMentions(message);
             if (!retained.length) {
               params.warn(
                 "Human mentions skipped because the committed text no longer contains the selected tokens.",
               );
               return;
             }
-            mentionCommit = mentionInbox.recordCommittedInputAsync({
-              sourceId,
-              committedSource: {
-                generation: anchor.generation,
-                sequence: anchor.rawSeq,
-                timestamp: message.timestamp,
-              },
-              agentId: anchor.agentId,
-              sessionKey: session.sessionKey,
-              sessionId: anchor.sessionId,
-              messageId: anchor.entryId,
-              senderProfileId,
-              recipientProfileIds: retained.map((mention) => mention.profileId),
-              excerpt: text,
-            });
-            void mentionCommit.catch(onPersistenceError);
+            mentionCommit = mentionInbox
+              .recordCommittedInputAsync(
+                {
+                  sourceId,
+                  committedSource: {
+                    generation: anchor.generation,
+                    sequence: anchor.rawSeq,
+                    timestamp: message.timestamp,
+                  },
+                  agentId: anchor.agentId,
+                  sessionKey: session.sessionKey,
+                  sessionId: anchor.sessionId,
+                  messageId: anchor.entryId,
+                  senderProfileId,
+                  recipientProfileIds: retained.map((mention) => mention.profileId),
+                  excerpt: text,
+                },
+                humanInput ? mentionClient : undefined,
+              )
+              .catch((error: unknown) => {
+                // The original message and invitation already committed. Inbox reports
+                // mentions.failed; notification delivery must not cancel agent dispatch.
+                params.warn(`gateway mention notification delivery failed: ${formatForLog(error)}`);
+              });
           },
         }
       : {}),
   });
   bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
+  if (
+    !isChatSendTextCommand(request) &&
+    !request.humanAddressed &&
+    requiresRuntimeApprovedChatInput(params.client)
+  ) {
+    bindDeferredUserTurnAdmission(recorder);
+  }
   const persist: GatewayChatUserTurnController["persist"] = async (options) => {
     if (options?.contextFreeCommand === true && !recorder.hasPersisted()) {
       contextFreeCommand = true;
     }
     // A setup/error fallback must not activate a Goal before placement admission.
-    // The selected native harness promotes staged input through persistApproved.
-    if (admission.codexGoalAdmission && !recorder.hasPersisted()) {
+    // The selected runtime promotes staged input through persistApproved.
+    if (admission.runtimeGoal && !recorder.hasPersisted()) {
       return undefined;
     }
     const persisted = await measureDiagnosticsTimelineSpan(
       "gateway.chat_send.persist_user_transcript",
-      () => recorder.persistFallback({ sessionLifecyclePatch: options?.sessionLifecyclePatch }),
+      () =>
+        contextFreeCommand
+          ? recorder.persistApproved({ sessionLifecyclePatch: options?.sessionLifecyclePatch })
+          : recorder.persistFallback({ sessionLifecyclePatch: options?.sessionLifecyclePatch }),
       {
         phase: "agent-turn",
         config: session.cfg,
@@ -404,7 +511,7 @@ export function createGatewayChatUserTurnController(params: {
     getSessionInitializationOptions: () => ({
       requestedSessionId: session.requestedSessionId,
       resumeRequestedSession: request.reconnectResumeRequested,
-      ...(admission.localInputAdmission || admission.codexGoalAdmission
+      ...(admission.localInputAdmission || admission.runtimeGoal
         ? {
             expectedExistingSessionId: admission.admittedSessionId,
             pinExpectedExistingSession: true,

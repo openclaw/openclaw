@@ -3,7 +3,7 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import { isManualSessionResetBoundary } from "../config/sessions/reset-policy.js";
 import type { SessionTranscriptMessageEvent } from "../config/sessions/session-accessor.sqlite-projection-read.js";
-import { isVisibleTranscriptRecord } from "../sessions/transcript-visible-record.js";
+import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
 
 /** Attach OpenClaw metadata to a transcript message without dropping existing metadata. */
 export function attachOpenClawTranscriptMeta(

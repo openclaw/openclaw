@@ -22,6 +22,10 @@ import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
+  readPersistedQuarantineRow,
+  seedOpenClawDatabaseQuarantine,
+} from "../state/openclaw-quarantine-store.test-support.js";
+import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -96,6 +100,7 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       OPENCLAW_TEST_FAST: "1",
       OPENCLAW_TEST_RUNTIME_LOG: "1",
+      OPENCLAW_TEST_CONSOLE: "1",
       NO_COLOR: "1",
     };
     for (const key of [
@@ -307,6 +312,14 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
         expect.objectContaining({ message: { role: "user", content: "Preserved history" } }),
       );
 
+      if (sharedState === "current") {
+        seedOpenClawDatabaseQuarantine({
+          env,
+          kind: "agent",
+          path: customDatabasePath,
+          reason: "Integrity failure before restore",
+        });
+      }
       const second = await runDoctor();
       const repeatedOutput = `${second.stdout}\n${second.stderr}`;
       expect(second.code, repeatedOutput).toBe(0);
@@ -315,6 +328,7 @@ it.for(["current", "historical-v1", "lost-journal"] as const)(
         /Upgraded agent database schema|Migrated media persistence|Migrated auth profile JSON|Transcript events: imported=[1-9]/u,
       );
       expect(readPersistedState()).toEqual(migrated);
+      expect(readPersistedQuarantineRow(customDatabasePath, { env })).toBeUndefined();
     } finally {
       await port.release();
     }

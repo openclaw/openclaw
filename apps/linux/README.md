@@ -29,6 +29,11 @@ authentication types clears that draft and masks the new field. Press Enter or
 **Connect to Gateway** to connect. Leave credentials blank in Connection Settings
 to reuse saved credentials for the same endpoint.
 
+SSH targets accept a hostname or IPv4 address with an optional port, such as
+`operator@host:2222`. For IPv6, use `operator@2001:db8::beef` without a port,
+or brackets when including one: `operator@[2001:db8::beef]:2222`. Bracketed
+IPv6 without a port uses the SSH configuration's default, just like a hostname.
+
 The tray's **Stop Gateway** and **Restart Gateway** actions request graceful shutdown. Running work can delay completion; **Start Gateway** brings a stopped local Gateway back online.
 
 After a connection drops, the companion keeps reconnecting while the service state is unknown. **Start Gateway** remains available only for a confirmed stopped service.
@@ -105,6 +110,39 @@ Gateways by their saved name. `openGateways` opens Manage Gateways;
 The capability uses the existing native device-settings transport and its
 document token, origin/path, and generation checks. Reading tabs receive no
 access. Failed actions show the dashboard's native notice.
+
+## ClawHub review links
+
+The Tauri companion accepts these identity-only links:
+
+- `openclaw://plugins/install?name=<package>`
+- `openclaw://skills/install?name=<skill>`
+- `openclaw://templates/install?name=<package>`
+
+Names are lowercase package identities (optionally `@owner/name`), at most 214
+UTF-8 bytes. Skills preserve the canonical `@owner/slug` identity; supported
+unscoped skill names also remain unscoped. Encode the name as one query value.
+The links reject credentials, ports, fragments, extra query parameters, traversal
+in names, and other actions. Invalid or unrelated links only focus the app;
+`openclaw://dashboard` retains its existing dashboard behavior.
+The existing Tauri plugin supplies parsed URLs, so these checks apply after URL
+normalization; original path dot segments and empty userinfo are not available
+to the handler. Package-name traversal is rejected after query decoding.
+
+Review opens in the **main window's currently selected, ready Gateway**, retaining
+its base path, trusted authentication fragment, and existing authentication
+session. External-link fragments remain rejected. It reuses the Gateway window
+navigation owner: plugins open `/plugins/ch_<base64url-name>`, skills open
+`/skills?clawhub=<encoded-name>`, and Templates open
+`/templates/packages/<encoded-name>`. Links cannot select a Gateway, supply
+authentication, install a package, or enable anything. If the main dashboard is
+not ready (including cold startup), connect first and open the link again; the
+link itself does not start connection or setup work. Installation and consent
+remain in the Gateway's review UI.
+
+This is shared Tauri source support for Linux and the Windows backup app, not
+verification of OS URL dispatch or a live Linux/Windows install flow. It does not
+describe or verify the separate native Windows Hub.
 
 ## Omarchy
 
@@ -593,7 +631,7 @@ credential store and uncheck it again to save the off preference.
 
 Quick Chat advertises the Gateway `inline-widgets` capability and renders hosted `show_widget` results in isolated child WebViews. The parent Quick Chat WebView is the only one granted Tauri commands; widget WebViews match no capability and therefore have no IPC access. Quick Chat accepts only assistant-message widget previews under the capability-scoped `/__openclaw__/canvas/documents/` route, blocks navigation away from the original document, uses nonpersistent WebViews, and keeps stable widget instances while switching among multiple previews. Connections that require a custom Gateway TLS leaf pin remain text-only because the platform WebView cannot bind that pin. Like the other native clients, Quick Chat does not expose the Control UI `sendPrompt` bridge.
 
-Retrying an unchanged Quick Chat draft after a connection error reuses its original request key to prevent duplicate sends while the Gateway and agent remain unchanged. If the Gateway confirms the turn already completed, Quick Chat attempts to recover the matching reply from bounded session history instead of resending it. Unavailable or incomplete history produces an error; further retries of that unchanged draft on the same configured Gateway only retry recovery. Widget previews can refresh access after reconnecting to the same configured Gateway, but switching Gateways prevents old previews from using the new connection's access, even after switching back to the original URL.
+Retrying an unchanged Quick Chat draft after a connection error reuses its original request key to prevent duplicate sends while the Gateway and agent remain unchanged. If the Gateway confirms the turn already completed, Quick Chat attempts to recover the matching reply from bounded session history instead of resending it. A display-clipped prompt does not block recovery when its turn identity remains intact. Quick Chat asks the Gateway whether the original run finished silently when history has neither a complete reply nor displayable output for that run. Intact tool activity and separately identified posts in the same session still allow this check, including posts with clipped display text. A complete, intact final for the original run recovers the turn even when its text is empty. If there is no such final, an unidentified assistant record can hide the missing reply and blocks the silent receipt check. Truncated records identified as part of the original reply keep the draft available. Confirmed silence clears the draft. If recovery fails, the draft stays available and retrying it on the same Gateway only retries recovery. Widget previews can refresh access after reconnecting to the same configured Gateway, but switching Gateways prevents old previews from using the new connection's access, even after switching back to the original URL.
 
 Quick Chat pins its native request identity before sending, so activity from other runs cannot evict its buffered reply while the acknowledgment is pending. If an earlier retry prefix was already lost, a complete snapshot or recovered history can restore it; otherwise Quick Chat reports incomplete text instead of silently completing an empty reply.
 

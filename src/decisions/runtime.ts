@@ -1,7 +1,7 @@
 import { bindOperatorModelExecution } from "../agents/admitted-run-context.js";
 import { resolveDecisionModelSetting } from "../agents/decision-model-setting.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { normalizeModelRef } from "../agents/model-ref-shared.js";
+import { normalizeModelRef } from "../agents/model-selection-normalize.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../gateway/operator-invocation-authority.js";
@@ -23,7 +23,11 @@ import { modelKey } from "../shared/model-key.js";
 import { completeDecisionEvaluation, type DecisionEvaluation } from "./completion.js";
 import { DecisionContractError } from "./contract-error.js";
 import { logDecisionEvaluation } from "./diagnostics.js";
-import type { DecisionEvaluateOptions, DecisionEvaluateOptionsV2 } from "./execution-types.js";
+import type {
+  DecisionEvaluateOptions,
+  DecisionEvaluateOptionsV2,
+  PrepareDecisionState,
+} from "./execution-types.js";
 import type { PreparedDecisionBillingFacts } from "./host-billing.js";
 import type { DecisionOutcome, DecisionOutcomeV2 } from "./host-outcomes.js";
 import { validateDecisionBatchV2 } from "./input-validation.js";
@@ -35,12 +39,17 @@ import { validateDecisionBatch } from "./validation.js";
 export async function evaluateDecision(
   batch: DecisionBatch,
   options: DecisionEvaluateOptions,
+  prepareState?: PrepareDecisionState,
 ): Promise<DecisionOutcome> {
   return evaluateDecisionInRegistry(
     batch,
     options,
     getPluginRegistryForContext(),
     getRuntimeConfig(),
+    undefined,
+    undefined,
+    undefined,
+    prepareState,
   );
 }
 
@@ -85,6 +94,7 @@ export function evaluateDecisionOperation(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
+  prepareState?: PrepareDecisionState,
 ): Promise<DecisionEvaluation<DecisionOutcome>> {
   return evaluateVersion(
     batch,
@@ -95,6 +105,7 @@ export function evaluateDecisionOperation(
     consumerId,
     isAdmissible,
     canDispatch,
+    prepareState,
   ) as Promise<DecisionEvaluation<DecisionOutcome>>; // SAFETY: V1 dispatch validates and returns the paired V1 outcome.
 }
 
@@ -128,6 +139,7 @@ async function evaluateVersion(
   consumerId?: string,
   isAdmissible?: () => boolean,
   canDispatch?: () => boolean,
+  prepareState?: PrepareDecisionState,
 ): Promise<DecisionEvaluation> {
   const options = { ...inputOptions };
   if (
@@ -146,11 +158,22 @@ async function evaluateVersion(
     !Number.isFinite(options.timeoutMs) ||
     options.timeoutMs <= 0 ||
     !(options.signal instanceof AbortSignal) ||
+    (options.assertCurrent !== undefined && typeof options.assertCurrent !== "function") ||
     (options.reasoning !== undefined && !["auto", "off", "on"].includes(options.reasoning))
   ) {
     throw new DecisionContractError();
   }
   options.signal.throwIfAborted();
+  const callerAuthority = options.assertCurrent;
+  callerAuthority?.();
+  // Caller authority rides the host admission predicate to physical dispatch;
+  // a throw there stays terminal rather than becoming an unavailable outcome.
+  const admissible = callerAuthority
+    ? () => {
+        callerAuthority();
+        return isAdmissible ? isAdmissible() : true;
+      }
+    : isAdmissible;
   const started = performance.now();
   const skipped = (outcome: DecisionOutcome | DecisionOutcomeV2): DecisionEvaluation => {
     logDecisionEvaluation({ options, facts: { dispatched: false }, started, outcome });
@@ -228,6 +251,7 @@ async function evaluateVersion(
       ? AbortSignal.any([options.signal, modelExecution.signal])
       : options.signal;
     const assertCurrent = () => {
+      callerAuthority?.();
       capturedOperator?.assertInvocationCurrent?.();
       modelExecution?.assertCurrent();
       modelSignal.throwIfAborted();
@@ -245,7 +269,7 @@ async function evaluateVersion(
     }
     // Admission-only preferences stop new evaluations after preparation. Do not
     // pass them to the provider: admitted work retains independent live guards.
-    if ((canDispatch && !canDispatch()) || (isAdmissible && !isAdmissible())) {
+    if ((canDispatch && !canDispatch()) || (admissible && !admissible())) {
       return skipped({ status: "unavailable", reason: "disabled" });
     }
     // Preparation consumes the caller's budget. The host still owns provider
@@ -266,8 +290,9 @@ async function evaluateVersion(
       registry,
       version,
       consumerId,
-      isAdmissible,
+      admissible,
       onPreparedBilling,
+      prepareState,
     );
     if (!rootCaller) {
       signal.throwIfAborted();

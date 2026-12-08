@@ -21,6 +21,7 @@ import {
 } from "../ingress-attribution.js";
 import { isLoopbackAddress } from "../net.js";
 import { clearNodeWakeState } from "../node-wake-state.js";
+import { recordOpenClawIdTunnelConnection } from "../openclaw-id/tunnel-connections.js";
 import {
   indexPluginNodeCapabilitySurfaces,
   reconcileClientPluginNodeCapabilities,
@@ -36,6 +37,7 @@ import { refreshClientPresence } from "./client-presence.js";
 import { closeGatewayTransportWithGrace } from "./connection-transport-close.js";
 import type {
   GatewayConnectionTransport,
+  GatewayFrameWriteObserver,
   PrepareGatewayAuthenticatedReceive,
 } from "./connection-transport.js";
 import { sanitizeWsLogValue, stringMetaValue } from "./ws-connection-diagnostics.js";
@@ -52,7 +54,7 @@ import {
 import { resolveSharedGatewaySessionGeneration } from "./ws-shared-generation.js";
 import { WS_HANDSHAKE_PHASES, type GatewayWsClient, type WsHandshakePhase } from "./ws-types.js";
 
-const unauthorizedCloseBeforeConnectLogLimiter = new HandshakeAuthLogLimiter();
+const preconnectAuthLogLimiter = new HandshakeAuthLogLimiter();
 export type GatewayConnectionOptions = Pick<
   GatewayWsMessageHandlerParams,
   | "bootId"
@@ -263,7 +265,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     closeGatewayTransportWithGrace(socket, code, reason ?? "");
   };
   const close = closeWithGrace;
-  const closeRemoteIngress = () => closeWithGrace(1008, "remote Control UI ingress closed");
+  const closeRemoteIngress = () => closeWithGrace(1008, "remote web app ingress closed");
   remoteIngress?.signal.addEventListener("abort", closeRemoteIngress, { once: true });
   socket.once("close", () =>
     remoteIngress?.signal.removeEventListener("abort", closeRemoteIngress),
@@ -273,7 +275,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
   });
 
-  const send = (obj: unknown) => {
+  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => {
     if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
       closeRemoteIngress();
       return { kind: "unavailable" } as const;
@@ -306,15 +308,18 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     } catch (error) {
       return { kind: "serialization", error } as const;
     }
+    let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
     try {
-      const wireBytes = socket.send(encoded, { binary: false });
+      onWritten = observeWrite?.(encoded.byteLength);
+      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       const bytes = encoded.byteLength;
       const frame = asOptionalRecord(obj);
       if (frame?.type === "event" && typeof frame.event === "string") {
         socket.recordEventSent?.(frame.event, encoded, undefined, undefined, wireBytes);
       }
       return { kind: "sent", bytes } as const;
-    } catch {
+    } catch (error) {
+      onWritten?.(error instanceof Error ? error : new Error("WebSocket send failed"));
       socket.terminate();
       retireConnection();
       return { kind: "unavailable" } as const;
@@ -356,7 +361,8 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     const logOrigin = sanitizeWsLogValue(requestOrigin);
     const logHost = sanitizeWsLogValue(requestHost);
     const logUserAgent = sanitizeWsLogValue(requestUserAgent);
-    const logReason = sanitizeWsLogValue(reason?.toString());
+    const rawReason = reason?.toString() ?? "";
+    const logReason = sanitizeWsLogValue(rawReason);
     const handshakeIncomplete = lastHandshakePhase !== "ready";
     const closeContext = {
       ...disconnectContext,
@@ -385,7 +391,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           : logWsControl.warn;
       const suppressedText =
         closeCause === "unauthorized"
-          ? unauthorizedCloseBeforeConnectLogLimiter.missingCredentialLogSuffix({
+          ? preconnectAuthLogLimiter.missingCredentialLogSuffix({
               reason: stringMetaValue(closeMeta, "authReason"),
               remoteAddr,
               client:
@@ -394,7 +400,16 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
               mode: stringMetaValue(closeMeta, "mode"),
               authProvided: "none",
             })
-          : "";
+          : preconnectAuthLogLimiter.nativeAuthUnavailableLogSuffix({
+              code,
+              reason: rawReason,
+              remoteAddr:
+                ingressAttribution && ingressAttribution.kind !== "unattributable-proxy"
+                  ? ingressAttribution.clientIp
+                  : remoteAddr,
+              origin: requestOrigin,
+              userAgent: requestUserAgent,
+            });
       if (suppressedText !== undefined) {
         logFn(
           `closed before connect conn=${connId} peer=${endpoint ?? "n/a"} remote=${remoteAddr ?? "?"} fwd=${logForwardedFor || "n/a"} origin=${logOrigin || "n/a"} host=${logHost || "n/a"} ua=${logUserAgent || "n/a"} code=${code ?? "n/a"} reason=${logReason || "n/a"} phase=${lastHandshakePhase}${suppressedText}`,
@@ -542,6 +557,14 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     next.connectionSignal = connectionController.signal;
     client = next;
     clients.add(next);
+    if (next.internal?.openclawIdPeerKey) {
+      // Run custody outlives the socket: a removed member's runs are found by this record.
+      recordOpenClawIdTunnelConnection(
+        next.connId,
+        next.internal.openclawIdPeerKey,
+        connectionController.signal,
+      );
+    }
     if (
       next.presenceKey &&
       (next.authenticatedUserId || next.authenticatedUserProfile) &&

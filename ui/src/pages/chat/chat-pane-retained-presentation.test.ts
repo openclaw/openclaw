@@ -55,7 +55,7 @@ describe("chat pane retained presentation lifecycle", () => {
   it("confirms reset Undo without a Board and keeps failed or stale actions honest", async () => {
     const undoReset = vi.fn().mockRejectedValue(new Error("This reset is no longer current."));
     const { pane: runtime } = createTestChatPane({
-      sessions: { undoReset } as unknown as SessionCapability,
+      sessions: createSessionCapabilityFixture({ undoReset }),
     });
     const pane = runtime as typeof runtime & {
       handleUndoReset: (boundaryId: string, ownsAction: () => boolean) => Promise<void>;
@@ -102,6 +102,23 @@ describe("chat pane retained presentation lifecycle", () => {
     await revoked;
     expect(undoReset).toHaveBeenCalledTimes(1);
     ownsAction.mockReturnValue(true);
+
+    const parked = pane.handleUndoReset("reset-entry", ownsAction);
+    expect(pane.renderResetConfirmation()).not.toBeNull();
+    pane.presented = false;
+    pane.presented = true;
+    pane.settleResetConfirmation(true);
+    await parked;
+    expect(undoReset).toHaveBeenCalledTimes(1);
+
+    const sessionId = pane.state.currentSessionId;
+    const successor = pane.handleUndoReset("reset-entry", ownsAction);
+    expect(pane.renderResetConfirmation()).not.toBeNull();
+    pane.state.currentSessionId = "successor-session";
+    pane.settleResetConfirmation(true);
+    await successor;
+    expect(undoReset).toHaveBeenCalledTimes(1);
+    pane.state.currentSessionId = sessionId;
 
     const stale = pane.handleUndoReset("reset-entry", ownsAction);
     pane.state.sessionKey = "agent:main:different";
@@ -522,6 +539,10 @@ describe("chat pane retained presentation lifecycle", () => {
       try {
         await pane.updateComplete;
         await vi.dynamicImportSettled();
+        for (let frame = 0; frame < 2; frame += 1) {
+          vi.advanceTimersToNextFrame();
+          flush();
+        }
         const state = pane.state;
         const stop = vi.fn();
         const release = vi.fn();

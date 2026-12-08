@@ -1,4 +1,13 @@
-import { Errored, For, lazy, Loading, onSettled, Show, type Accessor } from "solid-js";
+import {
+  createSignal,
+  Errored,
+  For,
+  lazy,
+  Loading,
+  onSettled,
+  Show,
+  type Accessor,
+} from "solid-js";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import {
   cancelStaleChunkRecovery,
@@ -6,6 +15,7 @@ import {
   retryStaleChunkReloadWhenReachable,
 } from "../app/stale-chunk-reload.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
@@ -25,6 +35,11 @@ export function AssistantPanelView(props: {
   const state = () => props.state();
   const visible = () => state().available() && state().dockLayout.open;
   const dock = () => state().dockLayout.dock;
+  // Matches the sheet layout in assistant-panel.css. Importing createMediaQuery here
+  // pushes chat boot JS over its size budget.
+  const media = matchMedia("(max-width: 640px)");
+  const [phone, setPhone] = createSignal(media.matches);
+  onSettled(() => listen(media, "change", () => setPhone(media.matches)));
   const waitingForHome = () => state().destination() === "home" && !state().homeStarted();
   const contentActive = () => visible() && !waitingForHome();
   const session = () => {
@@ -108,7 +123,7 @@ export function AssistantPanelView(props: {
         <div class="rail-header__actions assistant-panel-actions">
           {state().destination() === "home" ? (
             <button
-              class="rail-header__action assistant-panel-icon"
+              class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
               type="button"
               aria-label={t("assistantPanel.openHome")}
               onClick={() => state().openHomePage()}
@@ -117,17 +132,27 @@ export function AssistantPanelView(props: {
             </button>
           ) : undefined}
           <button
-            class="rail-header__action assistant-panel-icon"
+            class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
             type="button"
             aria-label={
-              dock() === "bottom" ? t("assistantPanel.dockRight") : t("assistantPanel.dockBottom")
+              phone()
+                ? t(dock() === "bottom" ? "assistantPanel.expand" : "assistantPanel.collapse")
+                : t(dock() === "bottom" ? "assistantPanel.dockRight" : "assistantPanel.dockBottom")
             }
             onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
           >
-            {dock() === "bottom" ? <Icon name="panelRightOpen" /> : <Icon name="panelBottomOpen" />}
+            <Icon
+              name={
+                dock() === "right"
+                  ? "panelBottomOpen"
+                  : phone()
+                    ? "panelBottomClose"
+                    : "panelRightOpen"
+              }
+            />
           </button>
           <button
-            class="rail-header__action assistant-panel-icon"
+            class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
             type="button"
             aria-label={t("assistantPanel.close")}
             onClick={() => state().setOpen(false)}

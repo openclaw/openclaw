@@ -46,15 +46,23 @@ provider selection, and failover behavior.
 </Note>
 
 `gpt-image-2` is the default for OpenAI text-to-image generation and image
-editing. `gpt-image-1.5`, `gpt-image-1`, and `gpt-image-1-mini` remain usable
-as explicit model overrides. Use `openai/gpt-image-1.5` for
-transparent-background PNG/WebP output; the current `gpt-image-2` API rejects
-`background: "transparent"`.
+editing. Run `openclaw doctor --fix` to move saved `gpt-image-1` and
+`gpt-image-1-mini` image selections on the OpenAI API to the default. Doctor
+leaves custom endpoint selections unchanged. If an update warns that a configured
+plugin path is unavailable, restore the path and run `openclaw doctor --fix` to
+finish the repair.
 
-### GPT Image 2.5
+<a id="gpt-image-2.5" />
 
-Select `openai/gpt-image-2.5-flare` or `openai/gpt-image-2.5-sunburst` explicitly.
-Both support generation and edits through the direct Images API.
+### GPT Image 2.5 and 2.6
+
+Select one of these models explicitly:
+
+- `openai/gpt-image-2.6-sunburst`: detailed work such as dense text, complex layouts, and consistent multi-step edits.
+- `openai/gpt-image-2.6-flare`: fast iteration.
+- `openai/gpt-image-2.5-sunburst` and `openai/gpt-image-2.5-flare`.
+
+All four support generation and edits through the direct Images API.
 The default remains `openai/gpt-image-2`.
 
 Export `OPENAI_API_KEY` and select API-key authentication:
@@ -75,20 +83,20 @@ Export `OPENAI_API_KEY` and select API-key authentication:
 
 This explicit selection matters when an OpenAI OAuth profile also exists.
 Exporting the environment variable alone does not override that profile.
-GPT Image 2.5 subscription access is not established by this API-key setup.
+GPT Image 2.5 and 2.6 subscription access is not established by this API-key setup.
 
-Both variants accept `low`, `medium`, `high`, `xhigh`, `max`, or `auto` quality.
+All four models accept `low`, `medium`, `high`, `xhigh`, `max`, or `auto` quality.
 Use PNG or WebP for transparent backgrounds. Edits accept up to 5 reference
 images through OpenClaw.
 
 ```bash
 openclaw infer image generate \
-  --model openai/gpt-image-2.5-flare \
+  --model openai/gpt-image-2.6-flare \
   --prompt "A simple red circle sticker on a transparent background" \
   --quality low --output-format webp --background transparent --json
 
 openclaw infer image edit \
-  --model openai/gpt-image-2.5-sunburst \
+  --model openai/gpt-image-2.6-sunburst \
   --file /path/to/reference.png \
   --prompt "Keep the shape and change the color to blue" \
   --quality low --size auto --json
@@ -97,6 +105,10 @@ openclaw infer image edit \
 `size` accepts `auto` or `WIDTHxHEIGHT`. Dimensions must be divisible by 16,
 with no edge above 3840 pixels and total pixels between 655,360 and 8,294,400.
 The aspect ratio must be between 1:3 and 3:1.
+
+OpenClaw does not yet send the GPT Image 2.6 `complexity` field, markup-guided
+edits, SVG output, or animated GIF output. OpenAI applies its `complexity`
+default (`high`).
 
 ### Other Image Models
 
@@ -139,8 +151,14 @@ an `openai` OAuth profile is configured, OpenClaw resolves that stored OAuth
 access token and sends image requests through the Codex Responses backend; it
 does not first try `OPENAI_API_KEY` or silently fall back to an API key.
 That Responses request runs on `gpt-6-astra`. If your ChatGPT plan rejects that
-model, OpenClaw retries with each `openai/*` model in `agents.defaults.model`
-(primary, then fallbacks), so configure a model your plan supports there.
+model, OpenClaw tries the selected agent’s configured OpenAI chat models (primary,
+then fallbacks). For example, `--agent art` honors `agents.entries.art.model`
+even when `agents.defaults.model` is unset. When neither the agent nor the defaults
+sets a primary, the retry includes the provider-derived default used by chat.
+A known ChatGPT model such as `gpt-6-luna` does not need the `openai/` prefix. Configured aliases for OpenAI models also work.
+If a chat model includes an account suffix, such as `gpt-6-luna@openai:work`,
+the image retry uses the model name and stays on the account that started the
+image request.
 Configure `models.providers.openai` explicitly with an API key, custom base
 URL, or Azure endpoint when you want the direct OpenAI Images API route
 instead. If that custom image endpoint is on a trusted LAN/private address,

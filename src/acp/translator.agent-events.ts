@@ -2,8 +2,9 @@ import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
-import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { isApprovalStaleError } from "../infra/approval-errors.js";
+import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -36,9 +37,8 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(evt: EventFrame): Promise<void> {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  async handleAgentEvent(payload: unknown): Promise<void> {
+    if (!isRecord(payload)) {
       return;
     }
     const stream = payload.stream as string | undefined;
@@ -147,6 +147,24 @@ export class AcpTranslatorAgentEvents {
       if (!toolCallId) {
         return;
       }
+      // A replacement socket can deliver an update before history restores its start.
+      if (
+        (phase === "result" || phase === "update") &&
+        pending.recoverToolResults &&
+        !pending.toolCalls?.has(toolCallId)
+      ) {
+        await pending.recoverToolResults;
+        if (this.findPendingBySessionKey(sessionKey, runId) !== pending) {
+          return;
+        }
+      }
+      if ((phase === "start" || phase === "result") && typeof payload.seq === "number") {
+        const seen = (pending.toolEventSeq ??= new Map());
+        if (payload.seq <= (seen.get(toolCallId) ?? 0)) {
+          return;
+        }
+        seen.set(toolCallId, payload.seq);
+      }
 
       if (phase === "start") {
         pending.preamblePreview = undefined;
@@ -154,6 +172,9 @@ export class AcpTranslatorAgentEvents {
         pending.toolCalls ??= new Map();
         if (pending.toolCalls.has(toolCallId)) {
           return;
+        }
+        if (typeof data.textLengthBeforeTool === "number") {
+          pending.textLengthBeforeTool = data.textLengthBeforeTool;
         }
         const args = data.args as Record<string, unknown> | undefined;
         const title = formatToolTitle(name, args);
@@ -192,6 +213,9 @@ export class AcpTranslatorAgentEvents {
       }
       pending.preambleNeedsSeparator = false;
     }
+    if (runId) {
+      void pending.confirmAcceptance?.();
+    }
     await this.sessionUpdates.emit({
       sessionId: pending.sessionId,
       sessionKey: pending.sessionKey,
@@ -202,9 +226,8 @@ export class AcpTranslatorAgentEvents {
     });
   }
 
-  handleExecApprovalRequestEvent(evt: EventFrame): void {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  handleExecApprovalRequest(payload: unknown): void {
+    if (!isRecord(payload)) {
       return;
     }
     const approvalEvent = parseGatewayExecApprovalRequestEventPayload(payload);
@@ -273,12 +296,14 @@ export class AcpTranslatorAgentEvents {
     if (params.runId) {
       return this.findPendingBySessionKey(params.sessionKey, params.runId);
     }
-    const toolCallId = params.approvalEvent.toolCallId;
+    const { runId, toolCallId } = params.approvalEvent;
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
         pending.sessionKey !== params.sessionKey ||
-        (toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
+        (runId
+          ? pending.idempotencyKey !== runId
+          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
       }
@@ -297,7 +322,19 @@ export class AcpTranslatorAgentEvents {
     let resolved = false;
     let decision: GatewayExecApprovalDecision | undefined;
     try {
-      const details = await this.getGatewayApprovalDetails(relay.approvalId);
+      let details: GatewayExecApprovalDetails | undefined;
+      try {
+        details = await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
+          id: relay.approvalId,
+        });
+      } catch (err) {
+        if (isApprovalStaleError(err)) {
+          // The request settled after delivery. Do not ask the editor or send another decision.
+          resolved = true;
+          return;
+        }
+        this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
+      }
       if (!this.isApprovalRelayActive(relay)) {
         resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
@@ -349,22 +386,26 @@ export class AcpTranslatorAgentEvents {
     relay.state = "completed";
   }
 
-  async replayApprovalDecisionsOnReconnect(): Promise<void> {
+  async recoverApprovalsOnReconnect(): Promise<void> {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
     }
-  }
-
-  private async getGatewayApprovalDetails(
-    approvalId: string,
-  ): Promise<GatewayExecApprovalDetails | null> {
+    if (!this.pendingPrompts.size) {
+      return;
+    }
     try {
-      return await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
-        id: approvalId,
-      });
+      const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
+      for (const approval of pending) {
+        // A snapshot can contain older requests from the same session. Only recover a bound run.
+        if (
+          normalizeOptionalString(approval.request.runId) &&
+          !this.approvalRelays.has(approval.id)
+        ) {
+          this.handleExecApprovalRequest(approval);
+        }
+      }
     } catch (err) {
-      this.log(`approval relay hydrate failed for ${approvalId}: ${String(err)}`);
-      return null;
+      this.log(`approval recovery failed: ${String(err)}`);
     }
   }
 

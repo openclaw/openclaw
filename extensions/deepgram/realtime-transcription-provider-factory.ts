@@ -1,4 +1,4 @@
-import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeTranscriptionProviderConfig,
   RealtimeTranscriptionProviderPlugin,
@@ -114,9 +114,13 @@ function readErrorDetail(value: unknown): string {
 
 export function buildDeepgramRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
+  isProviderAuthProfileConfiguredAsync,
+  resolveProviderAuthProfileApiKey,
 }: Pick<
-  PluginCapabilityCatalogContext,
-  "createRealtimeTranscriptionWebSocketSession"
+  PluginCapabilityCatalogHostContext,
+  | "createRealtimeTranscriptionWebSocketSession"
+  | "isProviderAuthProfileConfiguredAsync"
+  | "resolveProviderAuthProfileApiKey"
 >): RealtimeTranscriptionProviderPlugin {
   const isConfigured: NonNullable<RealtimeTranscriptionProviderPlugin["isConfigured"]> = ({
     providerConfig,
@@ -130,16 +134,22 @@ export function buildDeepgramRealtimeTranscriptionProvider({
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
     // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    isConfiguredAsync: async (ctx) => isConfigured(ctx),
+    // A key saved for Deepgram (the store voice notes read) counts when the Voice Call config
+    // and the environment have none, and only for the provider that config or the
+    // request names. Automatic selection ranks providers as it does without one.
+    isConfiguredAsync: async (ctx) =>
+      isConfigured(ctx) ||
+      (ctx.selectedExplicitly === true &&
+        (await isProviderAuthProfileConfiguredAsync({
+          provider: "deepgram",
+          cfg: ctx.cfg,
+          profileTypes: ["api_key"],
+        }))),
     createSession: (req) => {
       const normalizedConfig = normalizeProviderConfig(req.providerConfig);
-      const apiKey = normalizedConfig.apiKey || process.env.DEEPGRAM_API_KEY;
-      if (!apiKey) {
-        throw new Error("Deepgram API key missing");
-      }
+      const directApiKey = normalizedConfig.apiKey || process.env.DEEPGRAM_API_KEY;
       const config = {
         ...req,
-        apiKey,
         baseUrl: normalizeDeepgramRealtimeBaseUrl(normalizedConfig.baseUrl),
         model: normalizedConfig.model ?? DEFAULT_DEEPGRAM_AUDIO_MODEL,
         sampleRate: normalizedConfig.sampleRate ?? DEEPGRAM_REALTIME_DEFAULT_SAMPLE_RATE,
@@ -150,7 +160,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
       };
       let speechStarted = false;
       let finalizedTranscript = "";
-      let finalizeFallbackFired = false;
+      let closing = false;
       let finalizeFallbackTimer: ReturnType<typeof setTimeout> | undefined;
       let openedOnce = false;
 
@@ -158,8 +168,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         (left && right ? `${left} ${right}` : left || right).replace(/\s+/g, " ").trim();
 
       const clearTurn = () => {
-        clearTimeout(finalizeFallbackTimer);
-        finalizeFallbackTimer = undefined;
         finalizedTranscript = "";
         speechStarted = false;
       };
@@ -199,9 +207,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
       ) => {
         switch (event.type) {
           case "Results": {
-            if (finalizeFallbackFired) {
-              return;
-            }
             const text = normalizeOptionalString(event.channel?.alternatives?.[0]?.transcript);
             if (text && !speechStarted) {
               speechStarted = true;
@@ -215,6 +220,10 @@ export function buildDeepgramRealtimeTranscriptionProvider({
                 return;
               }
               flushTurn();
+              if (closing && event.from_finalize) {
+                clearTimeout(finalizeFallbackTimer);
+                transport.closeNow();
+              }
               return;
             }
             if (!text) {
@@ -232,7 +241,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
             return;
           }
           case "UtteranceEnd":
-            if ((event.last_word_end ?? -1) >= 0 && !finalizeFallbackFired) {
+            if ((event.last_word_end ?? -1) >= 0) {
               flushTurn();
             }
             return;
@@ -279,7 +288,20 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           }
           return url.toString();
         },
-        headers: { Authorization: `Token ${config.apiKey}` },
+        // createSession stays synchronous; the saved key is read for each (re)connect.
+        headers: async () => {
+          const apiKey =
+            directApiKey ||
+            (await resolveProviderAuthProfileApiKey({
+              provider: "deepgram",
+              cfg: req.cfg,
+              profileTypes: ["api_key"],
+            }));
+          if (!apiKey) {
+            throw new Error("Deepgram API key missing");
+          }
+          return { Authorization: `Token ${apiKey}` };
+        },
         readyOnOpen: true,
         closeTimeoutMs: DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS,
         connectTimeoutMessage: "Deepgram realtime transcription connection timeout",
@@ -287,6 +309,8 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           "Deepgram realtime transcription connection closed before ready",
         reconnectLimitMessage: "Deepgram realtime transcription reconnect limit reached",
         onOpen: () => {
+          closing = false;
+          clearTimeout(finalizeFallbackTimer);
           if (openedOnce) {
             // The replacement stream cannot replay confirmed text from the old
             // connection. Emit it as an interrupted turn, but discard its partial tail.
@@ -295,28 +319,26 @@ export function buildDeepgramRealtimeTranscriptionProvider({
             openedOnce = true;
             clearTurn();
           }
-          finalizeFallbackFired = false;
         },
         sendAudio: (audio, transport) => {
           transport.sendBinary(audio);
         },
         onClose: (transport) => {
-          if (finalizedTranscript) {
-            // Finalize may produce no Results event when Deepgram has no buffered
-            // audio left. Preserve already-finalized text before core force-closes.
-            finalizeFallbackTimer = setTimeout(() => {
-              finalizeFallbackFired = true;
+          closing = true;
+          // Finalize can return no Results when the provider has no buffered audio.
+          finalizeFallbackTimer = setTimeout(() => {
+            try {
+              flushTurn();
+            } catch (error) {
               try {
-                flushTurn();
-              } catch (error) {
-                try {
-                  config.onError?.(error instanceof Error ? error : new Error(String(error)));
-                } catch {
-                  // Error observers must not turn close fallback into an uncaught timer exception.
-                }
+                config.onError?.(error instanceof Error ? error : new Error(String(error)));
+              } catch {
+                // Error observers must not turn close fallback into an uncaught timer exception.
               }
-            }, DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS);
-          }
+            } finally {
+              transport.closeNow();
+            }
+          }, DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS);
           transport.sendJson({ type: "Finalize" });
         },
         onMessage: handleEvent,

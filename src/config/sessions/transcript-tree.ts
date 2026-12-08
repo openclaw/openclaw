@@ -1,6 +1,10 @@
 // Transcript tree helpers keep append-only leaf controls consistent across readers.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import {
+  createTranscriptResetFence,
+  type TranscriptResetAncestor,
+} from "./transcript-reset-fence.js";
 
 type TranscriptRecord = Record<string, unknown>;
 
@@ -15,6 +19,14 @@ type SessionTranscriptTreeEntry = {
 export type SessionTranscriptTreeNode<T> = SessionTranscriptTreeEntry & {
   entry: T;
   index: number;
+  /**
+   * For a leaf control: the canonical active leaf this control displaced.
+   *
+   * The scan resolves navigation in file order, so only it knows which branch was
+   * current when a control arrived. A control's raw `parentId` is the physical
+   * append cursor, which side appends and plugin rows move off the active branch.
+   */
+  displacedLeafId?: string | null;
 };
 
 export type SessionTranscriptTree<T> = {
@@ -135,9 +147,26 @@ function parseParentlessCanonicalEntry(
     : undefined;
 }
 
-function resolveCanonicalParentId<T>(
+export function getTranscriptResetAncestor(
+  node: SessionTranscriptTreeNode<unknown> | undefined,
+): TranscriptResetAncestor | undefined {
+  return (
+    node && {
+      parentId: node.parentId,
+      isReset: isRecord(node.entry) && node.entry.type === "reset",
+    }
+  );
+}
+
+export function getTranscriptControlParent<T>(
+  node: SessionTranscriptTreeNode<T> | undefined,
+): string | null | undefined {
+  return node && isSessionTranscriptLeafControl(node.entry) ? node.parentId : undefined;
+}
+
+function resolveCanonicalParentId(
   parentId: string | null,
-  byId: Pick<ReadonlyMap<string, SessionTranscriptTreeNode<T>>, "get">,
+  controlParent: (id: string) => string | null | undefined,
 ): string | null {
   let seen: Set<string> | undefined;
   let currentId = parentId;
@@ -145,14 +174,14 @@ function resolveCanonicalParentId<T>(
     if (seen?.has(currentId)) {
       return currentId;
     }
-    const parent = byId.get(currentId);
-    if (!parent || !isSessionTranscriptLeafControl(parent.entry)) {
+    const parent = controlParent(currentId);
+    if (parent === undefined) {
       return currentId;
     }
     (seen ??= new Set()).add(currentId);
     // Leaf controls are omitted from selected paths, so descendants must point
     // through the marker to its normalized visible parent.
-    currentId = parent.parentId;
+    currentId = parent;
   }
   return null;
 }
@@ -169,7 +198,8 @@ type TranscriptNavigationSet = { has(id: string): boolean; add(id: string): void
 /** Storage belongs to the caller: runtime uses memory, migration uses its disposable spool. */
 export type SessionTranscriptNavigationStorage<T> = {
   byId: {
-    get(id: string): SessionTranscriptTreeNode<T> | undefined;
+    controlParent(this: void, id: string): string | null | undefined;
+    resetAncestor(this: void, id: string): TranscriptResetAncestor | undefined;
     has(id: string): boolean;
     set(id: string, node: SessionTranscriptTreeNode<T>): void;
   };
@@ -182,7 +212,14 @@ export function scanSessionTranscriptTree<T>(entries: Iterable<T>): SessionTrans
   const nodes: SessionTranscriptTreeNode<T>[] = [];
   const byId = new Map<string, SessionTranscriptTreeNode<T>>();
   const storage: SessionTranscriptNavigationStorage<T> = {
-    byId,
+    byId: {
+      controlParent: (id) => getTranscriptControlParent(byId.get(id)),
+      resetAncestor: (id) => getTranscriptResetAncestor(byId.get(id)),
+      has: (id) => byId.has(id),
+      set: (id, node) => {
+        byId.set(id, node);
+      },
+    },
     addNode: (node) => nodes.push(node),
     resetDescendantIds: new Set(),
     invalidLeafControlIds: new Set(),
@@ -208,53 +245,7 @@ export function scanSessionTranscriptNavigation<T>(
   let hasLeafUpdate = false;
   let hasExplicitLeafUpdate = false;
   let hasInvalidLeafControl = false;
-  let latestResetId: string | undefined;
-  const reopenedResetIds = new Set<string>();
-  let resetFenceNeedsAncestry = false;
-
-  // Undo can select an older reset window while retaining the newer branch.
-  // Rebuild only the selected fence, using the same bounded-storage path visitor.
-  const selectResetFence = (targetId: string | null) => {
-    let selectedResetId: string | undefined;
-    visitSessionTranscriptTreePathNodes(byId, targetId, new Set(), (node) => {
-      if (selectedResetId === undefined && isRecord(node.entry) && node.entry.type === "reset") {
-        selectedResetId = node.id;
-      }
-    });
-    if (selectedResetId === latestResetId) {
-      return;
-    }
-    latestResetId = selectedResetId;
-    resetDescendantIds.clear();
-    if (selectedResetId !== undefined) {
-      resetDescendantIds.add(selectedResetId);
-    }
-    resetFenceNeedsAncestry = selectedResetId !== undefined;
-  };
-  const isResetDescendant = (id: string) => {
-    if (resetDescendantIds.has(id)) {
-      return true;
-    }
-    if (!resetFenceNeedsAncestry || latestResetId === undefined) {
-      return false;
-    }
-    let descendant = false;
-    const path: string[] = [];
-    visitSessionTranscriptTreePathNodes(byId, id, new Set(), (node) => {
-      path.push(node.id);
-      descendant ||= node.id === latestResetId;
-    });
-    if (descendant) {
-      resetDescendantIds.add(id);
-      for (const pathId of path) {
-        resetDescendantIds.add(pathId);
-        if (pathId === latestResetId) {
-          break;
-        }
-      }
-    }
-    return descendant;
-  };
+  const resetFence = createTranscriptResetFence(byId.resetAncestor, resetDescendantIds);
 
   let nextIndex = 0;
   for (const entry of entries) {
@@ -265,26 +256,20 @@ export function scanSessionTranscriptNavigation<T>(
     const isKnownLeafReference = (id: string | null): boolean =>
       id === null || (byId.has(id) && !invalidLeafControlIds.has(id));
     if (
-      latestResetId !== undefined &&
       isLeafControl &&
       isRecord(entry) &&
-      entry.undoResetId === latestResetId &&
+      typeof entry.undoResetId === "string" &&
       explicitTreeEntry?.leafId !== undefined &&
-      explicitTreeEntry.leafId !== null &&
       isKnownLeafReference(explicitTreeEntry.leafId) &&
-      isKnownLeafReference(explicitTreeEntry.appendParentId) &&
-      (explicitTreeEntry.leafId === byId.get(latestResetId)?.parentId ||
-        reopenedResetIds.has(latestResetId))
+      isKnownLeafReference(explicitTreeEntry.appendParentId)
     ) {
-      reopenedResetIds.add(latestResetId);
-      selectResetFence(explicitTreeEntry.leafId);
+      resetFence.authorizeLeaf(explicitTreeEntry.leafId, entry.undoResetId);
     }
     if (
-      latestResetId &&
       leafId !== null &&
       explicitTreeEntry?.leafId !== undefined &&
       isLeafControl &&
-      (explicitTreeEntry.leafId === null || !isResetDescendant(explicitTreeEntry.leafId))
+      resetFence.crosses(explicitTreeEntry.leafId)
     ) {
       explicitTreeEntry = {
         ...explicitTreeEntry,
@@ -325,9 +310,7 @@ export function scanSessionTranscriptNavigation<T>(
         !byId.has(treeEntry.parentId) &&
         leafId !== null;
       const crossesResetBoundary =
-        latestResetId !== undefined &&
-        treeEntry.appendMode !== "side" &&
-        (treeEntry.parentId === null || !isResetDescendant(treeEntry.parentId));
+        treeEntry.appendMode !== "side" && resetFence.crosses(treeEntry.parentId);
       const logicalParentId = crossesResetBoundary
         ? leafId
         : treeEntry.appendMode !== "side" && canonicalParentIsStale
@@ -338,7 +321,7 @@ export function scanSessionTranscriptNavigation<T>(
               leafId !== appendParentId
             ? leafId
             : treeEntry.parentId;
-      const normalizedParentId = resolveCanonicalParentId(logicalParentId, byId);
+      const normalizedParentId = resolveCanonicalParentId(logicalParentId, byId.controlParent);
       if (normalizedParentId !== treeEntry.parentId) {
         // The raw cursor can belong to plugin metadata, an inactive branch, or
         // an omitted leaf marker. Keep physical append state separate from the
@@ -349,27 +332,24 @@ export function scanSessionTranscriptNavigation<T>(
     if (!treeEntry) {
       continue;
     }
-    const node: SessionTranscriptTreeNode<T> = { ...treeEntry, entry, index };
+    const node: SessionTranscriptTreeNode<T> = {
+      ...treeEntry,
+      entry,
+      index,
+      ...(isLeafControl ? { displacedLeafId: leafId } : {}),
+    };
     storage.addNode(node);
     byId.set(node.id, node);
     if (isRecord(entry) && entry.type === "reset") {
-      latestResetId = node.id;
-      reopenedResetIds.clear();
-      resetDescendantIds.clear();
-      resetDescendantIds.add(node.id);
-      resetFenceNeedsAncestry = false;
-    } else if (
-      latestResetId !== undefined &&
-      node.parentId !== null &&
-      resetDescendantIds.has(node.parentId)
-    ) {
-      resetDescendantIds.add(node.id);
+      resetFence.reset(node.id);
+    } else {
+      resetFence.recordChild(node.id, node.parentId);
     }
     appendParentId = node.appendParentId;
     if (node.leafId !== undefined) {
       leafId = node.leafId;
-      if (reopenedResetIds.size > 0 && isLeafControl) {
-        selectResetFence(leafId);
+      if (isLeafControl) {
+        resetFence.selectLeaf(leafId);
       }
       hasLeafUpdate = true;
       if (explicitTreeEntry) {
@@ -388,7 +368,7 @@ export function scanSessionTranscriptNavigation<T>(
     hasLeafUpdate,
     hasExplicitLeafUpdate,
     hasInvalidLeafControl,
-    reopenedResetIds,
+    reopenedResetIds: resetFence.reopenedResetIds,
   };
 }
 
@@ -469,7 +449,18 @@ export function* selectSessionTranscriptActiveEntryIndexes<T>(params: {
   }
 }
 
-export function selectSessionTranscriptTreeTipNodes<T>(tree: SessionTranscriptTree<T>) {
+/**
+ * Branch tips: every non-control node no other node continues, plus the current
+ * leaf, which stays offerable even once a cut gave it descendants.
+ *
+ * `leafId` names which node counts as current. Callers that scanned a tree with
+ * their own pending control appended pass the leaf from before it, so the tips
+ * they see are the ones the owner would list now.
+ */
+export function selectSessionTranscriptTreeTipNodes<T>(
+  tree: SessionTranscriptTree<T>,
+  leafId: string | null = tree.leafId,
+) {
   const referencedParents = new Set(
     tree.nodes.flatMap((node) =>
       isSessionTranscriptLeafControl(node.entry) || node.parentId === null ? [] : [node.parentId],
@@ -478,7 +469,7 @@ export function selectSessionTranscriptTreeTipNodes<T>(tree: SessionTranscriptTr
   return tree.nodes.filter(
     (node) =>
       !isSessionTranscriptLeafControl(node.entry) &&
-      (node.id === tree.leafId || !referencedParents.has(node.id)),
+      (node.id === leafId || !referencedParents.has(node.id)),
   );
 }
 
@@ -496,7 +487,7 @@ export function selectSessionTranscriptTreePathNodes<T>(
 
 /** Visits leaf to root. Callers must discard every visited node when a cycle is found. */
 export function visitSessionTranscriptTreePathNodes<T>(
-  byId: Pick<SessionTranscriptNavigationStorage<T>["byId"], "get">,
+  byId: Pick<ReadonlyMap<string, SessionTranscriptTreeNode<T>>, "get">,
   leafId: string | null,
   seen: Pick<TranscriptNavigationSet, "has" | "add">,
   visit: (node: SessionTranscriptTreeNode<T>) => void,

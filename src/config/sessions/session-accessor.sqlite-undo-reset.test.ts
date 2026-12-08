@@ -1,4 +1,5 @@
 import { assert, expect, it } from "vitest";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -10,6 +11,7 @@ import {
 } from "./session-accessor.js";
 import { useSessionMessageCutFixtures } from "./session-accessor.sqlite-message-cut.test-support.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
+import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "./session-transcript-reconcile.js";
 
 const { createSession } = useSessionMessageCutFixtures();
@@ -42,11 +44,20 @@ it.each([
 
 it("undoes the latest reset through the worker while preserving later messages as a branch", async () => {
   const { scope, params } = await createSession();
+  await appendTranscriptEvent(scope, {
+    type: "compaction",
+    id: "pre-reset-compaction",
+    parentId: "assistant-2",
+    timestamp: "2026-07-18T00:59:00.000Z",
+    firstKeptEntryId: "user-1",
+    summary: "pre-reset summary",
+    tokensBefore: 10,
+  });
   const previous = readSessionTranscriptMessageEvents(scope);
   await appendTranscriptEvent(scope, {
     type: "reset",
     id: "reset-1",
-    parentId: "assistant-2",
+    parentId: "pre-reset-compaction",
     reason: "reset",
     timestamp: "2026-07-18T01:00:00.000Z",
   });
@@ -58,37 +69,60 @@ it("undoes the latest reset through the worker while preserving later messages a
   });
   expect(readSessionTranscriptMessageEvents(scope)).toHaveLength(1);
 
+  const before = await loadTranscriptEvents(scope);
+  const beforeEntry = loadSessionEntry(params);
+  const generation = () =>
+    readTranscriptGenerationInTransaction(openOpenClawAgentDatabase(params), scope.sessionId);
+  const beforeGeneration = generation();
   const undo = { ...params, entryId: "reset-1", undoReset: true };
   const result = await rewindSessionToMessage(undo);
   assert(result.status === "created");
-  const restored = { ...scope, sessionId: result.entry.sessionId };
+  const restored = scope;
   expect(readSessionTranscriptMessageEvents(restored)).toEqual(previous);
   const context = readSessionTranscriptModelContext(restored);
-  // Detached snapshots must hydrate only the selected branch, not its retained successor.
   expect(JSON.stringify(context.events)).toContain("first prompt");
   expect(JSON.stringify(context.events)).not.toContain("after reset");
-  expect(await loadTranscriptEvents(restored)).toContainEqual(
-    expect.objectContaining({ id: "later-user" }),
-  );
-  expect(result.entry.sessionId).not.toBe(scope.sessionId);
+  expect(await loadTranscriptEvents(restored)).toEqual([
+    ...before,
+    expect.objectContaining({
+      type: "leaf",
+      targetId: "pre-reset-compaction",
+      undoResetId: "reset-1",
+      billsDisplaced: true,
+    }),
+  ]);
+  expect(result.entry.sessionId).toBe(scope.sessionId);
+  expect(result.entry.lifecycleRevision).not.toBe(beforeEntry?.lifecycleRevision);
+  expect(beforeGeneration).toBeTruthy();
+  expect(generation()).not.toBe(beforeGeneration);
+  expect(result.entry.compactionCount).toBe(1);
   expect(result.entry.agentHarnessId).toBeUndefined();
   expect(result.entry.cliSessionIds).toBeUndefined();
   expect(result.editorText).toBeUndefined();
-  expect(loadSessionEntry(params)?.sessionId).toBe(result.entry.sessionId);
+  expect(result.editorAttachments).toBeUndefined();
+  expect(result.editorMediaRefs).toBeUndefined();
+  expect(loadSessionEntry(params)?.sessionId).toBe(scope.sessionId);
 
   await appendTranscriptMessage(restored, {
     eventId: "restored-user",
-    parentId: "assistant-2",
+    parentId: "pre-reset-compaction",
     message: { role: "user", content: "restored branch" },
   });
   const switched = await switchSessionBranch({ ...params, leafEntryId: "later-user" });
   assert(switched.status === "created");
-  expect(
-    readSessionTranscriptMessageEvents({ ...scope, sessionId: switched.entry.sessionId }),
-  ).toHaveLength(1);
+  expect(switched.entry.sessionId).toBe(scope.sessionId);
+  expect(switched.entry.compactionCount).toBe(0);
+  expect(readSessionTranscriptMessageEvents(scope)).toHaveLength(1);
   const back = await switchSessionBranch({ ...params, leafEntryId: "restored-user" });
   assert(back.status === "created");
-  const backScope = { ...scope, sessionId: back.entry.sessionId };
+  expect(back.entry.sessionId).toBe(scope.sessionId);
+  expect(back.entry.compactionCount).toBe(1);
+  const backScope = scope;
+  expect((await loadTranscriptEvents(backScope)).at(-1)).toMatchObject({
+    type: "leaf",
+    targetId: "restored-user",
+    undoResetId: "reset-1",
+  });
   expect(readSessionTranscriptMessageEvents(backScope)).toEqual([
     ...previous,
     expect.objectContaining({ event: expect.objectContaining({ id: "restored-user" }) }),
@@ -181,15 +215,12 @@ it("does not grant branch selection from an ignored older-reset marker", async (
   });
   await waitForSessionTranscriptIndexReconcilesInStateDir(params.env.OPENCLAW_STATE_DIR);
   expect(readSessionTranscriptMessageEvents(restored)).toEqual(before);
+  const events = await loadTranscriptEvents(restored);
   const switched = await switchSessionBranch({ ...params, leafEntryId: "off-path-user" });
-  assert(switched.status === "created");
-  const next = { ...scope, sessionId: switched.entry.sessionId };
-  await waitForSessionTranscriptIndexReconcilesInStateDir(params.env.OPENCLAW_STATE_DIR);
-  const events = await loadTranscriptEvents(next);
-  expect(events.at(-1)).toMatchObject({ type: "leaf" });
-  expect(events.at(-1)).not.toHaveProperty("undoResetId");
-  expect(readSessionTranscriptMessageEvents(next)).toEqual(before);
-  expect(JSON.stringify(readSessionTranscriptModelContext(next).events)).not.toContain(
+  expect(switched.status).toBe("not-branch-tip");
+  expect(await loadTranscriptEvents(restored)).toEqual(events);
+  expect(readSessionTranscriptMessageEvents(restored)).toEqual(before);
+  expect(JSON.stringify(readSessionTranscriptModelContext(restored).events)).not.toContain(
     "first prompt",
   );
 });

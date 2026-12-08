@@ -469,9 +469,18 @@ def with_screenshot_simulator(template = nil, watch_name: nil, diagnostics: nil)
         screenshot_phase(diagnostics, operation, device: name, udid: udid) do
           current = available_simulator_devices.find { |device| device.fetch("udid") == udid }
           next unless current
-          next if operation == "shutdown" && current.fetch("state") == "Shutdown"
+          if operation == "shutdown"
+            next if current.fetch("state") == "Shutdown"
 
-          sh("xcrun", "simctl", operation, udid)
+            # CoreSimulator can finish shutting down after the inventory check.
+            sh("xcrun", "simctl", operation, udid, error_callback: ->(output) {
+              already_shutdown = "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\n" \
+                "Unable to shutdown device in current state: Shutdown"
+              UI.shell_error!(output.strip) unless output.strip == already_shutdown
+            })
+          else
+            sh("xcrun", "simctl", operation, udid)
+          end
           if diagnostics
             diagnostics.events.last["activeSimulatorCount"] = available_simulator_devices.count { |device| device.fetch("state") != "Shutdown" }
           end
@@ -2056,6 +2065,15 @@ def build_app_store_release(context)
   Dir[File.join(output_directory, "*.ipa")].each { |path| FileUtils.rm_f(path) }
   write_app_store_export_options(export_options_path)
 
+  compilation_cache_arguments = []
+  if env_present?(ENV["OPENCLAW_IOS_COMPILATION_CACHE_DIR"])
+    compilation_cache_arguments = [
+      "COMPILATION_CACHE_ENABLE_CACHING=YES",
+      "COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES",
+      "COMPILATION_CACHE_CAS_PATH=#{File.expand_path(ENV.fetch("OPENCLAW_IOS_COMPILATION_CACHE_DIR"))}",
+    ]
+  end
+
   sh(
     xcodebuild_shell_join([
       "xcodebuild",
@@ -2070,6 +2088,7 @@ def build_app_store_release(context)
       "generic/platform=iOS",
       "-archivePath",
       archive_path,
+      *compilation_cache_arguments,
       "clean",
       "archive",
     ])
@@ -2317,7 +2336,6 @@ platform :ios do
       build_number: options[:build_number],
       destination: options[:destination]
     )
-    render_ios_release_notes(short_version: context[:short_version], build_number: context[:build_number])
     release_sha = context[:git_commit]
     preflight_app_store_version!(short_version: context[:short_version]) if context[:destination] == "app-store"
     ensure_mobile_release_ref_available!(
@@ -2337,8 +2355,23 @@ platform :ios do
         end
       end
     end
+    notes_pid = Process.spawn(
+      "node", "--import", File.join(repo_root, "scripts", "tsx.mjs"),
+      File.join(repo_root, "scripts", "mobile-release-notes.ts"), "generate",
+      "--platform", "ios", "--plan", ENV.fetch("OPENCLAW_IOS_RELEASE_PLAN"),
+      "--output", ENV.fetch("OPENCLAW_MOBILE_RELEASE_NOTES"),
+      chdir: repo_root
+    )
+    begin
+      build = build_app_store_release(context)
+    ensure
+      # The generator has its own budget. Reap it even after a build failure so
+      # artifact collection and worktree cleanup never race its writes.
+      _, notes_status = Process.wait2(notes_pid)
+    end
+    UI.user_error!("iOS release-note generation failed; no upload was attempted.") unless notes_status.success?
+    render_ios_release_notes(short_version: context[:short_version], build_number: context[:build_number])
     verify_apple_release_source!(release_sha)
-    build = build_app_store_release(context)
     # Release operations have one active uploader by policy. This final read
     # catches human state changes before the first App Store mutation; it is
     # not a cross-uploader lock.

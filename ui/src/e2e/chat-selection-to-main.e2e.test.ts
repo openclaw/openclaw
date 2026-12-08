@@ -2,10 +2,12 @@ import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store.ts";
 import {
+  controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { catalog, pluginModule } from "./native-plugin-ui.test-support.ts";
 import { pollText, pollValue, pollCount } from "./new-session-page.test-support.ts";
@@ -13,6 +15,7 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI selected text destinations" });
 const selectedText = "Review the deployment checklist.";
+const quotedSelection = "> Review the deployment checklist\\.";
 const draft = "Please explain the next step.";
 const viewports = [
   { width: 1440, height: 900 },
@@ -97,7 +100,7 @@ function commentEditor(page: Page) {
 }
 async function addComment(page: Page, comment: string, passage = selectedText) {
   await selectText(selectedSource(page, passage));
-  await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to message").click();
+  await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to chat").click();
   await commentEditor(page).getByRole("textbox").fill(comment);
   await commentEditor(page).getByRole("textbox").press("Enter");
 }
@@ -106,14 +109,7 @@ async function selectText(text: Locator) {
   await waitForChatScrollIdle(text.page());
   await text.scrollIntoViewIfNeeded();
   await waitForChatScrollIdle(text.page());
-  await text.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  });
-  await text.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+  await selectTextAndReleasePointer(text);
 }
 
 suite.define(() => {
@@ -145,7 +141,7 @@ suite.define(() => {
             expect(await toolbar.count()).toBe(0);
             await selectText(text);
           }
-          await button(page, "Ask in side chat").click();
+          await button(toolbar, "Ask in side chat").click();
           await editor.waitFor({ state: "visible" });
           if (scenario === "normal") {
             expect(await sideComposer.count()).toBe(0);
@@ -242,7 +238,7 @@ suite.define(() => {
         const source = selectedSource(page);
         await source.waitFor({ state: "visible" });
         await selectText(source);
-        await button(page, "Add to message").tap();
+        await button(page, "Add to chat").tap();
         await comment.fill("Check the rollback steps. 🦞");
         await button(editor, "Save comment").tap();
         await pendingChip.tap();
@@ -254,7 +250,7 @@ suite.define(() => {
         await button(page, "Send message").tap();
         const request = await gateway.waitForRequest("chat.send");
         const params = request.params as { idempotencyKey: string; message: string };
-        expect(params.message).toBe(`> ${selectedText}\n\nCheck the rollback steps. 🦞`);
+        expect(params.message).toBe(`${quotedSelection}\n\nCheck the rollback steps. 🦞`);
         await gateway.emitChatFinal({
           runId: params.idempotencyKey,
           text: "Selected passage received.",
@@ -263,7 +259,7 @@ suite.define(() => {
         await sentQuote.waitFor({ state: "visible" });
         await pollText(sent).toContain("Check the rollback steps. 🦞");
         await selectText(source);
-        await button(page, "Add to message").tap();
+        await button(page, "Add to chat").tap();
         await comment.fill("Remove only this pending comment.");
         await button(editor, "Save comment").tap();
         await button(pendingChip, "Remove all comments").tap();
@@ -295,7 +291,7 @@ suite.define(() => {
           page.getByRole("button", { name: `Edit comment ${number}`, exact: true });
         const open = async () => {
           await selectText(text);
-          await button(toolbar, "Add to message").click();
+          await button(toolbar, "Add to chat").click();
           await editor.waitFor({ state: "visible" });
         };
         const bounded = async (locator: Locator) => {
@@ -343,7 +339,7 @@ suite.define(() => {
         const params = await sentMessage(gateway);
         // Comments are part of the user message, in order, ahead of the draft.
         expect(params.message).toBe(
-          `> ${selectedText}\n\nExplain the rollback checks. 🦞\n\n> ${selectedText}\n\n${draft}`,
+          `${quotedSelection}\n\nExplain the rollback checks. 🦞\n\n${quotedSelection}\n\n${draft}`,
         );
         expect(params.attachments ?? []).toHaveLength(0);
         await pollValue(composer).toBe("");
@@ -387,7 +383,7 @@ suite.define(() => {
       await page.mouse.wheel(0, -32);
       await waitForChatScrollIdle(page);
       await selectText(text.locator("strong"));
-      await button(page, "Add to message").click();
+      await button(page, "Add to chat").click();
       await submitComment(comment, "Keep this pin on its original passage.");
       const pin = button(page, "Edit comment 1");
       const aligned = async () => {
@@ -499,7 +495,9 @@ suite.define(() => {
           await composer.fill(draft);
           await send.click();
           const params = await sentMessage(gateway);
-          expect(params.message).toBe(`> ${selectedText}\n\nReview before deployment.\n\n${draft}`);
+          expect(params.message).toBe(
+            `${quotedSelection}\n\nReview before deployment.\n\n${draft}`,
+          );
           expect(params.attachments ?? []).toHaveLength(0);
           await pollCount(pin).toBe(0);
         },
@@ -514,15 +512,131 @@ suite.define(() => {
       const paragraph = page.locator(".chat-bubble .chat-text p");
       await paragraph.waitFor({ state: "visible" });
       await selectText(paragraph);
-      await button(
-        page.getByRole("toolbar", { name: "Selection actions" }),
-        "Add to message",
-      ).click();
+      await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to chat").click();
       await button(commentEditor(page), "Save comment").click();
       await button(page, "Send message").click();
       const params = await sentMessage(gateway);
       expect(params.message).toBe("> A\n> B");
       expect(params.attachments ?? []).toHaveLength(0);
+    });
+  });
+
+  it("offers Add to Home agent instead of Ask in side chat only while the Home sidebar is open", async () => {
+    await withPage(async ({ page, toolbar }) => {
+      const workKey = "agent:main:work-selection";
+      const homeKey = "agent:main:main";
+      const gateway = await installMockGateway(page, {
+        sessionKey: workKey,
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        sessions: [
+          { key: workKey, label: "Deploy review", kind: "direct", updatedAt: 1_700_000_000_000 },
+          { key: homeKey, label: "Home", kind: "direct", updatedAt: 1_700_000_000_000 },
+        ],
+        historyMessages: [{ role: "assistant", content: selectedText }],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, workKey));
+      const main = page.locator("#control-ui-main");
+      const source = main
+        .locator(".chat-bubble .chat-text p:not(blockquote p)")
+        .filter({ hasText: selectedText });
+      await source.waitFor({ state: "visible" });
+
+      // Home sidebar closed -> shows Ask in side chat.
+      await selectText(source);
+      await toolbar.waitFor({ state: "visible" });
+      expect(await button(toolbar, "Ask in side chat").count()).toBe(1);
+      expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
+      await page.keyboard.press("Escape");
+
+      // Open the Home sidebar -> swaps Ask in side chat for Add to Home agent.
+      await page.locator(".sidebar-footer-bar__home .session-glyph__content").click();
+      const panel = page.locator("openclaw-assistant-panel");
+      const homeComposer = panel.locator(".agent-chat__composer-combobox textarea");
+      await homeComposer.waitFor({ state: "visible" });
+
+      await selectText(source);
+      await toolbar.waitFor({ state: "visible" });
+      expect(await button(toolbar, "Add to Home agent").count()).toBe(1);
+      expect(await button(toolbar, "Ask in side chat").count()).toBe(0);
+      await button(toolbar, "Add to Home agent").click();
+      await toolbar.waitFor({ state: "detached" });
+
+      const removeSelection = panel.getByRole("button", {
+        name: "Remove selected text",
+        exact: true,
+      });
+      await removeSelection.waitFor({ state: "visible" });
+      await expect
+        .poll(() => homeComposer.evaluate((element) => document.activeElement === element))
+        .toBe(true);
+      await homeComposer.fill("Check this checklist item.");
+      await homeComposer.press("Enter");
+      const sent = await gateway.waitForRequest("chat.send");
+      expect(sent.params).toMatchObject({
+        sessionKey: homeKey,
+        message: "Check this checklist item.",
+        workContext: {
+          page: "chat",
+          sessionKey: workKey,
+          selection: selectedText,
+        },
+      });
+
+      // Selecting inside the Home sidebar itself keeps Ask in side chat.
+      const homeSource = panel.locator(".chat-bubble .chat-text p").first();
+      await homeSource.waitFor({ state: "visible" });
+      await selectText(homeSource);
+      await toolbar.waitFor({ state: "visible" });
+      expect(await button(toolbar, "Ask in side chat").count()).toBe(1);
+      expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
+      await page.keyboard.press("Escape");
+
+      // Switching the assistant sidebar to Ask OpenClaw restores Ask in side chat.
+      await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).click();
+      await selectText(source);
+      await toolbar.waitFor({ state: "visible" });
+      expect(await button(toolbar, "Ask in side chat").count()).toBe(1);
+      expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
+      await page.keyboard.press("Escape");
+
+      // Returning to Home and then closing the sidebar restores Ask in side chat.
+      await panel.getByRole("button", { name: "Home", exact: true }).click();
+      await homeComposer.waitFor({ state: "visible" });
+      await panel.getByRole("button", { name: "Close assistant sidebar", exact: true }).click();
+      await selectText(source);
+      await toolbar.waitFor({ state: "visible" });
+      expect(await button(toolbar, "Ask in side chat").count()).toBe(1);
+      expect(await button(toolbar, "Add to Home agent").count()).toBe(0);
+    });
+  });
+
+  it("starts a new session from the launcher with the selected excerpt attached", async () => {
+    await withPage(async ({ page, composer, toolbar }) => {
+      const gateway = await openSelection(page);
+      await composer.fill(draft);
+      await selectText(selectedSource(page));
+      await toolbar.waitFor({ state: "visible" });
+      await button(toolbar, "Ask in new session").click();
+      const palette = page.locator("openclaw-command-palette");
+      const input = palette.locator(".cmd-palette__input");
+      await input.waitFor({ state: "visible" });
+      const chip = palette.locator(".chat-selection-annotations__chip");
+      await chip.click();
+      await button(palette, "Delete comment").waitFor({ state: "visible" });
+      // The launcher has no transcript anchor to reopen the editor against.
+      expect(await palette.getByRole("button", { name: "Edit comment 1" }).count()).toBe(0);
+      await input.fill("Summarize the risks.");
+      await input.press("ControlOrMeta+Enter");
+      const create = await gateway.waitForRequest("sessions.create");
+      expect(create.params).toMatchObject({
+        message: `${quotedSelection}\n\nFrom agent:main:main\n\nSummarize the risks.`,
+      });
+      expect(create.params).not.toHaveProperty("attachments");
+      expect(await composer.inputValue()).toBe(draft);
     });
   });
 });

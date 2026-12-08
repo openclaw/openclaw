@@ -1,11 +1,21 @@
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
-import { isCliSessionInvalidatingFailoverReason } from "../cli-session.js";
+import {
+  isCliSessionInvalidatingFailoverReason,
+  resolveCliSessionAuthMismatch,
+} from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
+import { runCliCleanup } from "./cleanup.js";
 import { cliBackendLog } from "./log.js";
+import {
+  buildCliSessionHistoryPrompt,
+  loadCliSessionPromptContext,
+  resolveAutoCliSessionReseedHistoryChars,
+} from "./session-history.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
+  freshForkImageContext?: string;
   timeoutMs?: number;
   forkCliSessionOnResume?: boolean;
   resumeAt?: string;
@@ -65,11 +75,11 @@ export async function runCliRecovery<TAttempt>(params: {
     attempt: TAttempt,
     fallbackCliSessionId?: string,
   ) => Promise<EmbeddedAgentRunResult>;
-  finishDeliveredFailure: (
+  finishDeliveredFailure?: (
     error: unknown,
     bindingReplacedDuringRun: boolean,
   ) => Promise<EmbeddedAgentRunResult | undefined>;
-  onTerminalFailure: (error: unknown) => Promise<void>;
+  onTerminalFailure?: (error: unknown) => Promise<void>;
 }): Promise<EmbeddedAgentRunResult> {
   const { context } = params;
   const runParams = context.params;
@@ -79,13 +89,27 @@ export async function runCliRecovery<TAttempt>(params: {
   const onForkSuccessorPersisted = (sessionId: string) => {
     retryableSessionId = sessionId;
   };
+  const logFailure = (kind: "terminal" | "delivered", error: unknown) =>
+    cliBackendLog.warn(
+      `cli ${kind} failure: provider=${runParams.provider} model=${context.modelId} durationMs=${Date.now() - context.started} runId=${runParams.runId} error=${formatErrorMessageForDisplay(error)}`,
+    );
   const failTerminal = async (error: unknown): Promise<never> => {
     // Record only after every eligible recovery path is exhausted.
-    cliBackendLog.warn(
-      `cli terminal failure: provider=${runParams.provider} model=${context.modelId} durationMs=${Date.now() - context.started} runId=${runParams.runId} error=${formatErrorMessageForDisplay(error)}`,
-    );
-    await params.onTerminalFailure(error);
+    logFailure("terminal", error);
+    await params.onTerminalFailure?.(error);
     throw error;
+  };
+  // A failure after a message-tool send ends the run here instead of in failTerminal,
+  // so it needs its own record of the cause.
+  const finishDeliveredFailure = async (error: unknown) => {
+    const result = await params.finishDeliveredFailure?.(
+      error,
+      retryableSessionId !== reusableCliSessionId,
+    );
+    if (result) {
+      logFailure("delivered", error);
+    }
+    return result;
   };
   try {
     return await params.finishAttempt(
@@ -96,14 +120,35 @@ export async function runCliRecovery<TAttempt>(params: {
       reusableCliSessionId,
     );
   } catch (err) {
-    const deliveredFailure = await params.finishDeliveredFailure(
-      err,
-      retryableSessionId !== reusableCliSessionId,
-    );
+    const deliveredFailure = await finishDeliveredFailure(err);
     if (deliveredFailure) {
       return deliveredFailure;
     }
     runParams.assertCurrent?.();
+    if (
+      runParams.controlOperation === "fork" &&
+      runParams.sessionManager &&
+      isFailoverError(err) &&
+      isCliSessionInvalidatingFailoverReason(err.reason)
+    ) {
+      const { reseedMessages } = await loadCliSessionPromptContext({
+        sessionManager: runParams.sessionManager,
+        abortSignal: runParams.abortSignal,
+        rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
+          binding: runParams.cliSessionBinding,
+          authProfileId: context.effectiveAuthProfileId,
+          authEpoch: context.authEpoch,
+          authEpochVersion: context.authEpochVersion,
+        }),
+      });
+      context.openClawHistoryPrompt = buildCliSessionHistoryPrompt({
+        messages: reseedMessages,
+        prompt: runParams.prompt,
+        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
+          context.contextWindowInfo?.tokens ?? 0,
+        ),
+      });
+    }
     let recoveryError = err;
     for (const forkResume of [true, false]) {
       if (!isFailoverError(recoveryError) || !retryableSessionId || !runParams.sessionKey) {
@@ -129,13 +174,17 @@ export async function runCliRecovery<TAttempt>(params: {
         continue;
       }
       try {
-        const retryTimeoutMs = remainingCliRecoveryBudgetMs(
-          runParams.timeoutMs,
-          context.startedMonotonicMs,
-        );
-        if (retryTimeoutMs <= 0) {
-          throw recoveryError;
-        }
+        const remainingBudget = () => {
+          const remaining = remainingCliRecoveryBudgetMs(
+            runParams.timeoutMs,
+            context.startedMonotonicMs,
+          );
+          if (remaining <= 0) {
+            throw recoveryError;
+          }
+          return remaining;
+        };
+        let retryTimeoutMs = remainingBudget();
         if (
           prepareRetry &&
           !(await prepareRetry.call(runParams, {
@@ -146,6 +195,25 @@ export async function runCliRecovery<TAttempt>(params: {
         ) {
           throw recoveryError;
         }
+        // Only a registered live process can have taken the bearer or claimed native skills.
+        if (context.preparedBackend.closeLiveSession && context.prepareRecoveryProcess) {
+          const { closeLiveSession } = context.preparedBackend;
+          const close = () => closeLiveSession("restart");
+          await runCliCleanup(
+            runParams,
+            "cli-recovery-process-close",
+            () =>
+              context.pluginExecutionConsumer
+                ? context.pluginExecutionConsumer.run(close)
+                : close(),
+            "required",
+          );
+          remainingBudget();
+          const replacement = await context.prepareRecoveryProcess();
+          context.preparedBackend = replacement.preparedBackend;
+          context.claudeSkillsPlugin = replacement.claudeSkillsPlugin;
+          retryTimeoutMs = remainingBudget();
+        }
         cliBackendLog.warn(
           `cli session recovery ${forkResume ? "fork" : "retry"}: provider=${runParams.provider} reason=${recoveryError.reason} sessionKey=${runParams.sessionKey}`,
         );
@@ -153,14 +221,16 @@ export async function runCliRecovery<TAttempt>(params: {
           await params.executeAttempt(forkResume ? retryableSessionId : undefined, {
             timeoutMs: retryTimeoutMs,
             forkCliSessionOnResume: forkResume,
+            ...(!forkResume &&
+            runParams.forkCliSessionOnResume &&
+            recoveryError.reason === "session_expired"
+              ? { freshForkImageContext: context.freshForkImageContext }
+              : {}),
             ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),
           }),
         );
       } catch (retryError) {
-        const deliveredRetryFailure = await params.finishDeliveredFailure(
-          retryError,
-          retryableSessionId !== reusableCliSessionId,
-        );
+        const deliveredRetryFailure = await finishDeliveredFailure(retryError);
         if (deliveredRetryFailure) {
           return deliveredRetryFailure;
         }

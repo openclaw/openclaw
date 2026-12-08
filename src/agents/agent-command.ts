@@ -13,6 +13,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { defaultRuntime, type RuntimeEnv, withoutRuntimeOutput } from "../runtime.js";
+import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { getCurrentSessionControllerOwner } from "../sessions/session-controller.lifecycle.js";
@@ -25,7 +26,6 @@ import {
   sanitizePublicAgentCommandIngressOpts,
   type AgentCommandAdmissionIngress,
 } from "./agent-command-execution-identity.js";
-import { runLocalAgentCommand } from "./agent-command-local.js";
 import {
   beginAgentCommandSessionEffect,
   repairAgentCommandSessionTranscript,
@@ -85,6 +85,7 @@ async function agentCommandInternal(
       detached: prepared.opts.sessionEffects === "internal",
     },
     async (_operation, abortSignal) => {
+      prepared.opts.assertTurnAdmissionCurrent?.();
       return await agentCommandInternalOwned(
         { ...prepared, opts: { ...prepared.opts, abortSignal } },
         admissionIngress,
@@ -319,7 +320,12 @@ async function agentCommandInternalOwned(
           updatedAt: now,
           status: undefined,
           abortedLastRun: false,
-          endedAt: undefined,
+          // A child result still in preparation does not own the yielded run.
+          // Its lifecycle start clears endedAt when it takes over.
+          endedAt:
+            entry.status === undefined && isCompletionReportInputProvenance(opts.inputProvenance)
+              ? entry.endedAt
+              : undefined,
           lastRunError: undefined,
           sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
           lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,
@@ -411,6 +417,36 @@ async function agentCommandInternalOwned(
         });
       }
 
+      if (
+        !isRawModelRun &&
+        sessionKey &&
+        opts.inputProvenance?.kind === "inter_session" &&
+        opts.inputProvenance.sourceTool === "sessions_send"
+      ) {
+        // A sessions_send resume continues the session like an ordinary turn, so it adopts the
+        // passive notices queued since its last turn through the same drain owner. Other
+        // agent-method callers (CLI, hooks, completions) keep their existing behavior.
+        assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+        const { drainFormattedSystemEvents } =
+          await import("../auto-reply/reply/session-system-events.js");
+        const eventsBlock = await drainFormattedSystemEvents({
+          cfg,
+          agentId: sessionAgentId,
+          sessionKey,
+          // The channel summary introduces a new main conversation; a resume continues one.
+          isMainSession: false,
+          isNewSession: false,
+        });
+        if (eventsBlock) {
+          opts = {
+            ...opts,
+            runtimeContextFragments: [
+              ...(opts.runtimeContextFragments ?? []),
+              { kind: "conversation-data", text: eventsBlock },
+            ],
+          };
+        }
+      }
       const embeddedSessionState = await measureAgentStartup(
         "session-state",
         () =>
@@ -449,7 +485,7 @@ async function agentCommandInternalOwned(
         { config: cfg },
       );
       sessionEntry = modelSelection.sessionEntry;
-      const { prepared: attemptPrepared, admission } = await prepareCommandForegroundRun({
+      const { prepared: attemptPrepared, admission } = prepareCommandForegroundRun({
         prepared,
         opts,
         sessionEntry,
@@ -457,11 +493,6 @@ async function agentCommandInternalOwned(
         modelSelection,
         lifecycleGeneration,
         ingress: admissionIngress,
-        suppressVisibleSessionEffects,
-        onCommittedSessionId: (committedSessionId) => {
-          runOwnedSessionId = committedSessionId;
-          recordCompactionSessionId(committedSessionId);
-        },
       });
       preparedRunAdmission = admission;
       sessionEntry = attemptPrepared.sessionEntry;
@@ -551,6 +582,7 @@ async function agentCommandWithAdmissionIngress(
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
+  const { runLocalAgentCommand } = await import("./agent-command-local.js");
   return await runLocalAgentCommand({
     opts,
     runtime,
@@ -618,10 +650,11 @@ async function agentCommandFromIngressInternal(
             });
 
         if (result && preparedAgentDir) {
-          emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+          await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
         }
         return result;
       } finally {
+        prepared.releaseParticipation?.();
         await prepared.runLease?.release();
       }
     });

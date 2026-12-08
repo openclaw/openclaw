@@ -15,6 +15,8 @@ import {
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
+  getTranscriptControlParent,
+  getTranscriptResetAncestor,
   scanSessionTranscriptNavigation,
   selectSessionTranscriptActiveEntryIndexes,
   visitSessionTranscriptTreePathNodes,
@@ -31,8 +33,8 @@ type SelectionDatabase = {
   selected: { seq: number; owns_run: number };
 };
 
-export async function withTranscriptArchiveSelection<T>(
-  run: (selection: TranscriptArchiveSelection) => Promise<T>,
+export async function withTranscriptSelectionScratch<T>(
+  run: (database: DatabaseSync) => Promise<T>,
 ): Promise<T> {
   const directory = createPrivateSqliteTempDirectorySync(
     os.tmpdir(),
@@ -51,6 +53,42 @@ export async function withTranscriptArchiveSelection<T>(
       PRAGMA temp_store = FILE;
       PRAGMA journal_mode = OFF;
       PRAGMA synchronous = OFF;
+    `);
+    return await run(database);
+  } finally {
+    try {
+      database?.close();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Scratch writes have no durable commit, writer admission, or publication effects. */
+export function runTranscriptSelectionScratchTransaction<T>(
+  database: DatabaseSync,
+  run: () => T,
+): T {
+  // sqlite-allow-raw: private scratch transaction boundary.
+  database.exec("BEGIN");
+  try {
+    const result = run();
+    database.exec("COMMIT"); // sqlite-allow-raw: private scratch commit.
+    return result;
+  } catch (error) {
+    if (database.isTransaction) {
+      database.exec("ROLLBACK"); // sqlite-allow-raw: private scratch rollback.
+    }
+    throw error;
+  }
+}
+
+export function withTranscriptArchiveSelection<T>(
+  run: (selection: TranscriptArchiveSelection) => Promise<T>,
+): Promise<T> {
+  return withTranscriptSelectionScratch(async (database) => {
+    // sqlite-allow-raw: fixed archive scratch schema.
+    database.exec(`
       CREATE TABLE records (idx INTEGER PRIMARY KEY, seq INTEGER NOT NULL, record_json TEXT NOT NULL, owns_run INTEGER NOT NULL);
       CREATE TABLE nodes (id TEXT PRIMARY KEY, node_json TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE sets (kind TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(kind, id)) WITHOUT ROWID;
@@ -59,13 +97,7 @@ export async function withTranscriptArchiveSelection<T>(
     `);
     enableNodeSqliteKyselyStatementCache(database);
     return await run(new TranscriptArchiveSelection(database));
-  } finally {
-    try {
-      database?.close();
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  }
+  });
 }
 
 class TranscriptArchiveSelection {
@@ -156,19 +188,8 @@ class TranscriptArchiveSelection {
     }
   }
 
-  private transaction(run: () => void): void {
-    this.database.exec("BEGIN");
-    try {
-      run();
-      this.database.exec("COMMIT");
-    } catch (error) {
-      this.database.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
   private flush(): void {
-    this.transaction(() => {
+    runTranscriptSelectionScratchTransaction(this.database, () => {
       for (const entry of this.pending) {
         this.insert({
           idx: this.count++,
@@ -187,7 +208,7 @@ class TranscriptArchiveSelection {
     if (!this.hasRun) {
       return false;
     }
-    this.transaction(() => this.selectActiveEntries());
+    runTranscriptSelectionScratchTransaction(this.database, () => this.selectActiveEntries());
     return (
       executeSqliteQueryTakeFirstSync(
         this.database,
@@ -231,7 +252,7 @@ class TranscriptArchiveSelection {
         this.membershipRevision += 1;
         this.pendingMembershipBytes += Buffer.byteLength(key);
         if (this.pendingMemberships.size >= 1024 || this.pendingMembershipBytes >= 1024 * 1024) {
-          this.transaction(() => {
+          runTranscriptSelectionScratchTransaction(this.database, () => {
             for (const row of this.pendingMemberships.values()) {
               this.insertMembership(row);
             }
@@ -314,7 +335,11 @@ class TranscriptArchiveSelection {
       }
     }
     const tree = scanSessionTranscriptNavigation(records(), {
-      byId,
+      byId: {
+        ...byId,
+        controlParent: (id) => getTranscriptControlParent(byId.get(id)),
+        resetAncestor: (id) => getTranscriptResetAncestor(byId.get(id)),
+      },
       addNode: () => {},
       resetDescendantIds: diskSet("reset"),
       invalidLeafControlIds: diskSet("invalid"),

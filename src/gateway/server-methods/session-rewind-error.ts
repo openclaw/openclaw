@@ -20,7 +20,7 @@ export function resolveSessionMessageCutError(
     "not-latest-reset": "Only the latest active reset can be undone. Reload the conversation.",
     "missing-reset-history": "The history before this reset is unavailable.",
     "off-active-path": `message entry is not on the active path: ${entryId}`,
-    "unsupported-storage": `session transcript storage does not support ${actionLabel}`,
+    "unsupported-storage": `chat history storage does not support ${actionLabel}`,
     failed: `failed to ${actionLabel} session`,
   }[result.status];
   return errorShape(

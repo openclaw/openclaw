@@ -18,7 +18,6 @@ import {
   resolvePreparedDirectoryInstallTarget,
   runInstallSourceScan,
   sourceFamilyForInstallPolicyKind,
-  validateOpenClawPackageInstallCompatibility,
   type PreparedInstallTarget,
 } from "./install-shared.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
@@ -30,6 +29,7 @@ import {
   type PackageManifest,
   type PluginInstallPolicyRequest,
 } from "./install-types.js";
+import { validateOpenClawPackageInstallCompatibility } from "./package-compat.js";
 
 const PLUGIN_ARCHIVE_ROOT_MARKERS = [
   "package.json",
@@ -112,7 +112,7 @@ async function installBundleFromSourceDir(
     ? runtime.getPackageManifestMetadata(packageManifestResult.manifest)
     : undefined;
   const compatibilityError = validateOpenClawPackageInstallCompatibility({
-    runtime,
+    currentHostVersion: runtime.resolveCompatibilityHostVersion(),
     pluginId,
     packageMetadata,
   });
@@ -168,6 +168,7 @@ async function installBundleFromSourceDir(
       workTimeoutMs,
       mode: targetResult.target.effectiveMode,
       dryRun,
+      prepareOnly: params.prepareOnly,
       copyErrorPrefix: "failed to copy plugin bundle",
       hasDeps: false,
       depsLogMessage: "",
@@ -187,7 +188,7 @@ async function installBundleFromSourceDir(
     : installed;
 }
 
-async function installPluginFromSourceDir(
+export async function installPluginFromSourceDir(
   params: {
     sourceDir: string;
   } & InternalPackageInstallCommonParams,
@@ -287,12 +288,14 @@ async function installPluginFromPackageDir(
       workTimeoutMs,
       mode: effectiveMode,
       dryRun,
+      prepareOnly: params.prepareOnly,
       copyErrorPrefix: "failed to copy plugin",
       hasDeps: shouldInstallRuntimeDeps,
       sourceHardlinks: shouldInstallRuntimeDeps ? "package-manager" : "reject",
       depsLogMessage: "Installing plugin dependencies…",
       nameEncoder: encodePluginInstallDirName,
       onPluginArtifactInspect: params.onPluginArtifactInspect,
+      onPluginArtifactAccept: params.onPluginArtifactAccept,
       onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
       beforePersistentApply: params.beforePersistentApply,
       afterInstall: async (installedDir) => {
@@ -317,13 +320,13 @@ async function installPluginFromPackageDir(
   );
 }
 
-export async function installPluginFromArchive<
+async function processPluginArchive<
   TFailure extends { ok: false; error: string; code?: string } = never,
 >(
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
-  } & PackageInstallCommonParams,
+  } & InternalPackageInstallCommonParams,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {
   const runtime = await loadPluginInstallRuntime();
   const { logger, timeoutMs, workTimeoutMs, mode } = runtime.resolveTimedInstallModeOptions(
@@ -361,12 +364,14 @@ export async function installPluginFromArchive<
           logger,
           mode,
           dryRun: params.dryRun,
+          prepareOnly: params.prepareOnly,
           config: params.config,
           expectedPluginId: params.expectedPluginId,
           trustedSourceLinkedOfficialInstall: params.trustedSourceLinkedOfficialInstall,
           requirePluginManifest: true,
           installPolicyRequest,
           onPluginArtifactInspect: params.onPluginArtifactInspect,
+          onPluginArtifactAccept: params.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
           beforePersistentApply: params.beforePersistentApply,
           onEffectiveMode: (resolvedMode) => {
@@ -386,10 +391,10 @@ export async function installPluginFromArchive<
   return result;
 }
 
-export async function installPluginFromPath(
+async function processPluginPath(
   params: {
     path: string;
-  } & PackageInstallCommonParams,
+  } & InternalPackageInstallCommonParams,
 ): Promise<InstallPluginResult> {
   const runtime = await loadPluginInstallRuntime();
   const pathResult = await runtime.resolveExistingInstallPath(params.path);
@@ -419,7 +424,7 @@ export async function installPluginFromPath(
 
   const archiveKind = runtime.resolveArchiveKind(resolved);
   if (archiveKind) {
-    return await installPluginFromArchive({
+    return await processPluginArchive({
       ...params,
       archivePath: resolved,
       installPolicyRequest: installPolicyRequestForPath(params, "plugin-archive"),
@@ -432,4 +437,41 @@ export async function installPluginFromPath(
     error:
       "Plain file plugin installs are not supported. Install a plugin directory or archive that contains openclaw.plugin.json, or list standalone plugin files in plugins.load.paths.",
   };
+}
+
+export async function installPluginFromArchive<
+  TFailure extends { ok: false; error: string; code?: string } = never,
+>(
+  params: {
+    archivePath: string;
+    verification?: ExtractedArchiveVerification<TFailure>;
+  } & PackageInstallCommonParams,
+): Promise<InstallPluginResult | NoInfer<TFailure>> {
+  return await processPluginArchive(params);
+}
+
+export async function installPluginFromPath(
+  params: { path: string } & PackageInstallCommonParams,
+): Promise<InstallPluginResult> {
+  return await processPluginPath(params);
+}
+
+/** Run the native dependency and policy phases in isolation, without publishing an install. */
+export async function preparePluginFromPath(
+  params: { path: string; extensionsDir: string } & Omit<
+    PackageInstallCommonParams,
+    "dryRun" | "mode" | "onBeforePluginArtifactCommit" | "beforePersistentApply"
+  >,
+): Promise<
+  | (Omit<Extract<InstallPluginResult, { ok: true }>, "targetDir" | "outcome"> & {
+      outcome: "prepared";
+    })
+  | Extract<InstallPluginResult, { ok: false }>
+> {
+  const result = await processPluginPath({ ...params, dryRun: false, prepareOnly: true });
+  if (!result.ok) {
+    return result;
+  }
+  const { targetDir: _targetDir, ...prepared } = result;
+  return { ...prepared, outcome: "prepared" };
 }
