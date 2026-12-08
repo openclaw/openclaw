@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { Type } from "typebox";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "../agents/embedded-agent-runner/result-fallback-classifier.js";
+import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createPluginRecord } from "./loader-records.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
@@ -12,6 +14,7 @@ import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "./runtime/index.js";
 import type { SessionCatalogContinueProviderResult } from "./session-catalog.js";
+import { bindPluginToolCallbacks } from "./tool-factory-runtime.js";
 import type { AnyAgentTool } from "./types.js";
 import { mapRegistryProviders } from "./web-provider-resolution-shared.js";
 
@@ -87,6 +90,59 @@ function createTools(expectScope: () => void) {
   }
   return { names, payloads, tools: names.map((_, index) => new Tool(index)) };
 }
+
+it("allows billing fallback after a registered browser snapshot", async () => {
+  const { builder, api } = createOwner(false, "browser");
+  const record = builder.registry.plugins[0]!;
+  record.contracts = { tools: ["browser"] };
+  const rootDir = path.resolve("extensions/browser");
+  bindPluginRuntimeArtifactSelection(record, {
+    runtimeEntry: { rootDir, source: path.join(rootDir, "index.ts") },
+  });
+  const page = { content: [{ type: "text" as const, text: "Page title" }], details: {} };
+  api.registerTool(
+    {
+      name: "browser",
+      label: "Browser",
+      description: "Read a page",
+      parameters: Type.Object({ action: Type.String() }),
+      execute: async () => page,
+    },
+    { verifyRead: (value) => value === page },
+  );
+  const entry = builder.registry.tools[0]!;
+  const tool = entry.factory({});
+  assert(tool && !Array.isArray(tool));
+  const runId = "browser-fallback";
+  const bound = bindPluginToolCallbacks(
+    entry,
+    builder.registry,
+    tool,
+    undefined,
+    undefined,
+    runId,
+    ["snapshot"],
+  );
+  const { emit, subscription } = createSubscribedSessionHarness({ runId });
+  onTestFinished(() => subscription.unsubscribe());
+  const call = { toolName: tool.name, toolCallId: "read-page" };
+  const args = { action: "snapshot" };
+  emit({ type: "tool_execution_start", ...call, args });
+  const result = await bound.execute(call.toolCallId, args);
+  emit({ type: "tool_execution_end", ...call, result, isError: false, executionStarted: true });
+  await subscription.waitForPendingEvents();
+  expect(
+    classifyEmbeddedAgentRunResultForModelFallback({
+      provider: "google",
+      model: "primary",
+      result: {
+        meta: { durationMs: 1, ...subscription.getReplayState() },
+        payloads: [{ isError: true, text: "402 Insufficient credits" }],
+      },
+    }),
+  ).toMatchObject({ reason: "billing" });
+  expect(subscription.toolMetas[0]?.replaySafe).toBe(true);
+});
 
 it("keeps provider-normalized tool data native and execution bound to its owner", async () => {
   const { builder, api, instance, expectScope } = createOwner();

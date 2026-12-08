@@ -32,7 +32,9 @@ export type UsageCostCollectionAccess = {
   listSqliteInstances: (
     agentId: string,
     storePath: string,
-  ) => Promise<Array<{ agentId: string; sessionId: string; updatedAtMs: number }>>;
+  ) => Promise<
+    Array<{ agentId: string; sessionId: string; updatedAtMs: number; generation?: string | null }>
+  >;
   readSqliteStats: (
     markers: readonly SqliteSessionFileMarker[],
   ) => Promise<
@@ -165,7 +167,7 @@ async function readUsageCostSqliteFiles(
 
 type UsageCostSqliteEntry = Pick<
   UsageCostSqliteFile,
-  "kind" | "sourcePath" | "sessionId" | "mtimeMs"
+  "kind" | "sourcePath" | "sessionId" | "mtimeMs" | "generation"
 >;
 
 /** Cache identity is independent of whether this refresh needs the transcript's bytes. */
@@ -175,6 +177,26 @@ export function resolveUsageCostTranscriptSourcePath(
   return source.kind === "sqlite"
     ? source.sourcePath
     : resolveSessionArchiveReadPath(source.sourcePath, source.stats);
+}
+
+/**
+ * Retained transcript files beside the store that count toward usage since `minMtimeMs`:
+ * the rollup key (the file the refresh reads), the transcript, and its recorded session id.
+ */
+export async function listUsageCountedTranscriptFiles(
+  agentId: string,
+  params: { minMtimeMs: number; storePath: string } & UsageCostCollectionAccess,
+): Promise<Array<{ rollupKey: string; sessionFile: string; sessionId?: string; mtimeMs: number }>> {
+  const files = await listUsageCountedTranscriptFileSources(normalizeAgentId(agentId), {
+    ...params,
+    sessionsDir: resolveSessionArtifactDirectory(params.storePath),
+  });
+  return files.map((file) => ({
+    rollupKey: resolveUsageCostTranscriptSourcePath(file),
+    sessionFile: file.sourcePath,
+    sessionId: file.sessionId,
+    mtimeMs: file.mtimeMs,
+  }));
 }
 
 /** Discovery reads identities and mutation times; only refresh expands selected statistics. */
@@ -214,6 +236,7 @@ export async function listUsageCountedTranscriptSources(
       sourcePath,
       sessionId: marker.sessionId,
       mtimeMs: instances[index]!.updatedAtMs,
+      generation: instances[index]!.generation,
     };
   });
   const sqliteSessionIds = new Set(sqliteBacked.map((file) => file.sessionId).filter(Boolean));

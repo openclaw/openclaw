@@ -23,10 +23,7 @@ import {
   DEFAULT_APPROVAL_TIMEOUT_MS,
 } from "./bash-tools.exec-runtime.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
-import {
-  getGatewayToolCallerIdentity,
-  captureGatewayToolCallerAssertion,
-} from "./tools/gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const loadExecApprovalCommandSpansRuntime = createLazyPromise(
@@ -139,17 +136,13 @@ export async function resolveRegisteredExecApprovalDecision(params: {
   if (params.preResolvedDecision !== undefined) {
     return params.preResolvedDecision ?? null;
   }
-  const assertCurrent = captureGatewayToolCallerAssertion();
   const wait =
     params.expiresAtMs === undefined
       ? undefined
       : getGatewayToolCallerIdentity()?.watchdogAttempt?.beginWait({
           kind: "approval",
           deadlineAtMs: params.expiresAtMs,
-          isCurrent: () => {
-            assertCurrent?.();
-            return true;
-          },
+          isCurrent: () => true,
         });
   try {
     const decisionResult = params.approvalTransport
@@ -267,7 +260,7 @@ async function buildHostApprovalDecisionParams(
     // (Control UI, macOS/iOS/Android apps, `approvals`/`exec-approvals` cap
     // holders — not the TUI); allow-always there mints a standing grant that
     // ends the recurrence. With no client connected, the request still registers and
-    // expires no-route into the headless denial (#128031). Node-host cron has
+    // expires no-route into the headless denial. Node-host cron has
     // no grant mint/consume path yet, so it keeps the fully suppressed
     // headless policy instead of raising cards whose allow-always could not
     // stick as a scoped grant.

@@ -146,6 +146,7 @@ async function expectAssignmentAvatarLayout(page: Page, compact = false): Promis
         return {
           width: style.width,
           height: style.height,
+          slotWidth: getComputedStyle(slot).width,
           square: Math.abs(bounds.width - bounds.height) < 0.01,
           contained: bounds.left >= slotBounds.left && bounds.right <= slotBounds.right,
           gap: label.getBoundingClientRect().left - bounds.right,
@@ -156,6 +157,7 @@ async function expectAssignmentAvatarLayout(page: Page, compact = false): Promis
   expect(layout.length).toBeGreaterThan(0);
   for (const avatar of layout) {
     expect(avatar).toMatchObject({ width: "24px", height: "24px", square: true, contained: true });
+    expect(avatar.slotWidth).toBe("24px");
     expect(avatar.gap).toBeGreaterThanOrEqual(5.5);
   }
 }
@@ -271,7 +273,7 @@ suite.define(() => {
           const gateway = await installOwnerGateway(page, false, [], "sessions");
           const roster = page.locator("openclaw-sessions-page");
           const row = roster.locator("tbody tr").filter({
-            has: page.getByRole("checkbox", { name: `Select session: ${sessionKey}`, exact: true }),
+            has: page.getByRole("checkbox", { name: "Select session: Owner outcome", exact: true }),
           });
           await row.getByRole("button", { name: "Open session menu" }).click();
           const assignTo = page.getByRole("menuitem", { name: /^Assign to…?$/u });
@@ -608,6 +610,10 @@ suite.define(() => {
             { length: 1000 },
             (_, i) => `Teammate ${String(i).padStart(4, "0")}`,
           );
+          const requestedPaths = new Set<string>();
+          page.on("request", (request) => {
+            requestedPaths.add(new URL(request.url()).pathname);
+          });
           const gateway = await installOwnerGateway(page, false, names);
           await gateway.deferNext("users.list");
           const trigger = page.getByRole("button", {
@@ -632,6 +638,15 @@ suite.define(() => {
           await expectBrowser(ownerChoices(page, compact)).toHaveCount(compact ? 2 : 1);
           await search.clear();
           await expectBrowser(ownerChoices(page, compact)).toHaveCount(compact ? 1005 : 1004);
+          await expect
+            .poll(() => requestedPaths.has("/api/users/profile-teammate-0000/avatar"))
+            .toBe(true);
+          const middleAvatar = "/api/users/profile-teammate-0500/avatar";
+          expect(requestedPaths.has(middleAvatar), "Offscreen teammate photo was requested").toBe(
+            false,
+          );
+          await assignee(page, "Teammate 0500", compact).scrollIntoViewIfNeeded();
+          await expect.poll(() => requestedPaths.has(middleAvatar)).toBe(true);
           await search.fill("Teammate 0999");
           // Escape clears the query and keeps the field; the next Escape leaves the list.
           await search.press("Escape");

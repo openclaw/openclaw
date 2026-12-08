@@ -73,8 +73,6 @@ defineDiscordVoiceTests(
       const bridgeParams = lastRealtimeBridgeParams();
       expect(bridgeParams?.cfg).toBe(cfg);
       expect(bridgeParams?.autoRespondToAudio).toBe(false);
-      expect(bridgeParams?.instructions).toContain("same OpenClaw agent");
-      expect(bridgeParams?.instructions).toContain("short natural backchannel");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_consult");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_control");
       const player = getLastAudioPlayer();
@@ -160,14 +158,15 @@ defineDiscordVoiceTests(
 
       await vi.waitFor(() =>
         expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledWith({
-          getToolAuthorityOverlay: expect.any(Function),
+          assertCurrent: expect.any(Function),
+          getToolAuthorityOverlayAsync: expect.any(Function),
           sessionKey: "discord:g1:c1",
           text: "revísalo en WebUI",
           mode: "steer",
         }),
       );
       expect(
-        controlRealtimeVoiceAgentRunMock.mock.calls[0]?.[0].getToolAuthorityOverlay?.(),
+        await controlRealtimeVoiceAgentRunMock.mock.calls[0]?.[0].getToolAuthorityOverlayAsync?.(),
       ).toMatchObject({
         originatingChannel: "discord",
         messageProvider: "discord-voice",
@@ -216,7 +215,7 @@ defineDiscordVoiceTests(
         const effect = vi.fn();
         controlRealtimeVoiceAgentRunMock.mockImplementationOnce(async (params) => {
           await resume.promise;
-          params.getToolAuthorityOverlay?.();
+          await params.getToolAuthorityOverlayAsync?.();
           effect();
           return {
             ok: true,

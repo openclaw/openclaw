@@ -13,7 +13,7 @@ Use this skill when you need the `browser` tool for anything beyond a single pag
 1. Check browser state before acting:
    - `openclaw browser doctor` or `action="status"` when the browser/plugin setup itself may be broken.
    - `action="status"` for availability.
-   - `action="profiles"` if login state or profile choice matters.
+   - `action="profiles"` if login state or profile choice matters. Profiles describe the selected route; `nodeRoutes` advertises connected browser-node candidates, not verified browser access.
    - `action="tabs"` before opening a new tab if retries/timeouts may have left windows behind.
 2. Prefer stable tab handles:
    - Open important tabs with `label`, for example `label="meet"`.
@@ -28,7 +28,7 @@ Use this skill when you need the `browser` tool for anything beyond a single pag
    - Use the same `targetId` for follow-up actions so refs stay on the same tab.
    - For durable Playwright refs, request `refs="aria"` when supported. If you receive `axN` refs from `snapshotFormat="aria"`, use them only after that same snapshot call; stale or unbound `axN` refs fail fast and need a fresh snapshot.
    - Use `urls=true` when link text is ambiguous or a direct navigation target would avoid brittle clicks.
-   - Use `labels=true` on snapshot or screenshot when visual position matters. On Playwright-backed profiles, the response includes an `annotations` array (`{ref, number, role, name?, box}`) with each ref's bounding box in the captured image's coordinate space, so you can reason about position without re-snapshotting; screenshot labels can also combine with `fullPage=true` (CLI: `--full-page`) to label the whole document, or `ref` / `element` to clip to one element. `profile="user"` and other existing-session (chrome-mcp) profiles render an overlay into page screenshots but do not attach `annotations` or use the Playwright full-page/ref/element projection helper, so read positions from the labeled image itself on those profiles. The raw-CDP fallback (no Playwright) does not support labeled screenshots at all and returns a 501, so only request `labels` when Playwright is available.
+   - Use `labels=true` on snapshot or screenshot when visual position matters. On Playwright-backed profiles, the response includes an `annotations` array (`{ref, number, role, name?, box}`) with each ref's bounding box in the captured image's coordinate space, so you can reason about position without re-snapshotting; screenshot labels can also combine with `fullPage=true` (CLI: `--full-page`) to label the whole document, or `ref` / `element` to clip to one element. `profile="user"` and other existing-session (chrome-mcp) profiles render an overlay into page screenshots but do not attach `annotations` or use the Playwright full-page/ref/element projection helper, so read positions from the labeled image itself on those profiles. The raw-CDP fallback (no Playwright) does not support labeled screenshots at all and returns a 501, so omit `labels` on that fallback.
 4. Act narrowly:
    - Prefer `action="act"` with a ref from the latest snapshot.
    - `navigate` returns the loaded page's compact snapshot inline, and batch `act` results that report a cross-document navigation include fresh page state; use those refs directly instead of a follow-up snapshot call.
@@ -40,12 +40,48 @@ Use this skill when you need the `browser` tool for anything beyond a single pag
    - Debug page errors with `action="errors"` and `limit` (default 50 recent entries). `clear=true` clears the collected log after reading. Existing-session profiles do not support this log.
    - Do not claim the browser is not logged in just because the current page shows a permission or onboarding dialog. Inspect the visible UI first.
 
+## Route-local access recovery
+
+A host profile can fail to attach while an authorized paired-node route remains usable.
+
+An attach error (including macOS `EPERM` reading `DevToolsActivePort`), timeout,
+or login/permission dialog is evidence about one route, not every browser.
+Before claiming browser access is unavailable or asking the user to log in,
+change permissions, or complete 2FA:
+
+1. Record the failed `target`, `node`, `profile`, action, and error. Do not
+   repeat the same failure or replay a mutation on another route.
+2. Use `action="profiles"` to inspect the selected route and `nodeRoutes`.
+   `nodeRoutesUnavailable` means discovery was blocked/failed, not that no
+   other browser exists. If profiles itself fails, use the available node
+   discovery tool to inspect connected browser-capable nodes.
+3. Only inspect alternatives within the user's authorized machine/account scope.
+   A configured pin or explicit route/account request is intent, not permission
+   to switch. Do not cross users, bypass a policy denial, import cookies, start
+   a fresh isolated login, or change permissions just to avoid an attach error.
+4. For a relevant authorized candidate, explicitly call
+   `action="profiles", target="node", node="<id>"`. Discover its profile names;
+   the host's `user` and node's `chrome` may use different transports. Try each
+   relevant candidate once; stop on a policy denial rather than working around it.
+5. Verify actual access with fresh `tabs` and a `snapshot` on the intended tab,
+   using that same target/node/profile. Inspect the visible account and required
+   role before acting. A running profile, doctor success, or debugging banner
+   alone proves neither usable attachment nor login. Do not mutate to test access.
+6. Pin the successful `target`, `node` (when applicable), `profile`, and
+   `suggestedTargetId` on subsequent calls. Do not carry refs across routes.
+
+If no authorized route works, report the routes actually checked and their
+specific failures (distinguish unknown discovery from no candidates), then ask
+only for the smallest demonstrated human prerequisite: the named account's
+sign-in/2FA, the specific tab/extension sharing step, or the precise permission
+on the failing host. Never infer a missing login from an attach failure.
+
 ## Browser batch CLI
 
 `openclaw browser batch` runs an array of nested `/act` actions in one `/act` call (the same `kind="batch"` runtime reached through the agent tool), so CLI users and scripts can combine actions like `wait`, `click`, `type`, and `evaluate` into a single replayable plan without per-action round trips. Each entry in `actions[]` is a `BrowserActRequest` — the closed union the `/act` route accepts — not arbitrary `openclaw browser` subcommands. `batch` is not supported on `profile="user"` and other existing-session (chrome-mcp) profiles; send actions individually there.
 
 - CLI: `openclaw browser batch --actions '<json>'`, `--actions-file plan.json`, or `--actions-file -` for stdin. `--actions-file` and stdin input are capped at 1,000,000 bytes; split larger plans into multiple batch commands. `--continue` sets `stopOnError=false`; default stops on first error.
-- Ref lifecycle: refs come from a `snapshot` run before the batch (snapshot is not a nested action). A nested action that changes page state — such as a `click` that triggers navigation, or an `evaluate` that mutates the DOM — can invalidate earlier refs for the rest of the batch; put state-changing actions first, or split into a follow-up batch after re-snapshotting. Navigation and re-snapshotting happen outside the batch, since `open`, `navigate`, and `snapshot` are not `/act` kinds.
+- Ref lifecycle: refs come from a `snapshot` run before the batch (snapshot is not a nested action). A nested action that changes page state — such as a `click` that triggers navigation, or an `evaluate` that mutates the DOM — can invalidate earlier refs for the rest of the batch; end the batch at that action. Use the returned page state or take a fresh snapshot before addressing the changed page. Navigation and re-snapshotting happen outside the batch, since `open`, `navigate`, and `snapshot` are not `/act` kinds.
 - Target id: nested actions share the request's tab; an explicit nested `targetId` that resolves to a different tab is rejected with `ACT_TARGET_ID_MISMATCH`.
 - Response: `{ "results": [{ "ok": true } | { "ok": false, "error": "..." }, ...] }` in order; with default `stopOnError` the array ends at the first failure. Any failed entry exits nonzero; use `--json` to preserve the full response in scripts.
 

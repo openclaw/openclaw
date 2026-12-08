@@ -44,8 +44,7 @@ import {
 } from "./session-transcript-anchor-read.kernel.js";
 import { readSessionTranscriptHydrationRequest } from "./session-transcript-hydration-read.worker.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
-import * as targetWorker from "./session-transcript-read-worker-runtime.js";
-import { historyLane, targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "./transcript-write-context.js";
 
 const events = [
@@ -222,6 +221,49 @@ it("keeps replay tails metadata-only unless message payloads are selected", asyn
   });
 });
 
+it("reads only bounded anchor fields from a compressed reply tail", async ({ scope }) => {
+  await replaceTranscriptEvents(scope, [
+    ...events.slice(0, 2),
+    message("large-answer", "question", "x".repeat(2_000_000), "large-run"),
+    message("large-followup", "large-answer", "y".repeat(2_000_000)),
+  ]);
+  const database = openDatabase(scope);
+  const resolved = { ...scope, path: database.path };
+  const nativeDatabase = requireNativeSqliteDatabase(database.db);
+  const compressed = nativeDatabase
+    .prepare("SELECT count(*) AS count FROM transcript_events WHERE event_zstd IS NOT NULL")
+    .get() as { count: number };
+  expect(compressed.count).toBe(2);
+
+  let largestPayloadFunctionResultBytes = 0;
+  const registerFunction = nativeDatabase.function.bind(nativeDatabase);
+  nativeDatabase.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
+    registerFunction(name, { ...options, varargs: true }, (...args: unknown[]) => {
+      const value = fn(...args);
+      if (
+        (name === "openclaw_transcript_payload_decode" ||
+          name === "openclaw_transcript_payload_field") &&
+        typeof value === "string"
+      ) {
+        largestPayloadFunctionResultBytes = Math.max(
+          largestPayloadFunctionResultBytes,
+          Buffer.byteLength(value),
+        );
+      }
+      return value as never;
+    })) as typeof nativeDatabase.function;
+
+  const result = readFacts(database, resolved, { entryIds: [], afterSeq: 1 });
+  expect(result.tail).toEqual({
+    lastSeq: 3,
+    entries: [
+      { entryId: "large-answer", role: "assistant", runId: "large-run" },
+      { entryId: "large-followup", role: "assistant" },
+    ],
+  });
+  expect(largestPayloadFunctionResultBytes).toBeLessThan(1_024);
+});
+
 it("settles callback-owned tail reads while independent history waits on the writer", async ({
   scope,
 }) => {
@@ -375,19 +417,17 @@ it.for([false, true])(
     const { append } = await seedDatabase(scope);
     const entered = createDeferred();
     const release = createDeferred();
-    const run = targetDiscoveryLane.pool.run.bind(targetDiscoveryLane.pool);
+    const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
     let held = false;
-    const delayed = vi
-      .spyOn(targetDiscoveryLane.pool, "run")
-      .mockImplementation(async (...args) => {
-        const reply = await run(...args);
-        if (!held) {
-          held = true;
-          entered.resolve();
-          await release.promise;
-        }
-        return reply;
-      });
+    const delayed = vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
+      const reply = await run(...args);
+      if (!held) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return reply;
+    });
     const consume = vi.fn(
       (
         prepared: import("./session-transcript-worker.types.js").PreparedSessionTranscriptHydration,
@@ -792,10 +832,24 @@ it("rejects a physical replacement while target discovery is suspended", async (
   await replaceTranscriptEvents(scope, events);
   await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
   const gate = replacementGate();
-  const resolve = targetWorker.resolveSessionSqliteTargetInWorker;
-  using _ = vi
-    .spyOn(targetWorker, "resolveSessionSqliteTargetInWorker")
-    .mockImplementation(async (...args) => gate.hold(await resolve(...args)));
+  const run = historyLane.pool.run.bind(historyLane.pool);
+  using _ = vi.spyOn(historyLane.pool, "run").mockImplementation(async (...args) => {
+    const input = args[0];
+    let completedDiscovery = false;
+    const reply = await run(async () => {
+      const request = typeof input === "function" ? await input() : input;
+      completedDiscovery =
+        request.kind === "session-store-target" &&
+        Array.isArray(request.request.registeredDatabases);
+      return request;
+    }, args[1]);
+    if (!completedDiscovery) {
+      return reply;
+    }
+    expect(reply).toMatchObject({ ok: true, value: { kind: "session-store-target" } });
+    expect(reply).not.toHaveProperty("value.readError");
+    return gate.hold(reply);
+  });
   await gate.rejects(
     readAnchor({ ...scope, entryId: "question" }),
     async () => {

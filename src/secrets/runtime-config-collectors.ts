@@ -1,7 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
-import { collectChannelConfigAssignments } from "./runtime-config-collectors-channels.js";
+import {
+  collectChannelConfigAssignments,
+  type ChannelContractInspection,
+} from "./runtime-config-collectors-channels.js";
 import { collectCoreConfigAssignments } from "./runtime-config-collectors-core.js";
 import { collectPluginConfigAssignments } from "./runtime-config-collectors-plugins.js";
 import type { ResolverContext } from "./runtime-shared.js";
@@ -11,6 +14,7 @@ export async function collectConfigAssignments(params: {
   /** Mutable config snapshot that resolved secret values will be written back into. */
   config: OpenClawConfig;
   context: ResolverContext;
+  inspectChannelContracts?: ChannelContractInspection;
   /** Explicit diagnostic owner for agent-scoped core assignments. */
   agentId?: string;
   /** Optional installed plugin roots for channel/plugin contract lookup. */
@@ -37,12 +41,7 @@ export async function collectConfigAssignments(params: {
     agentId: params.agentId,
   });
 
-  collectChannelConfigAssignments({
-    config: params.config,
-    defaults,
-    context: params.context,
-    loadablePluginOrigins: params.loadablePluginOrigins,
-  });
+  await collectChannelConfigAssignments({ ...params, defaults });
 
   collectPluginConfigAssignments({
     config: params.config,

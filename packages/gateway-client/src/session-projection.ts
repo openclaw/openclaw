@@ -79,6 +79,8 @@ export type SessionProjectionRunStatus =
 export type SessionProjectionRun = {
   runId: string;
   seq?: number;
+  /** Connection-local event order of the live message, independent of source execution numbering. */
+  eventSeq?: number;
   status: SessionProjectionRunStatus;
   message?: unknown;
   acceptedFinalMessageIdentities?: readonly string[];
@@ -131,7 +133,7 @@ export type SessionProjectionEvent = ScopedSessionProjectionEvent &
         previousRunId?: string;
       }
     | { type: "sendFailed"; runId: string }
-    | { type: "runDelta"; runId: string; seq?: number; message?: unknown }
+    | { type: "runDelta"; runId: string; seq?: number; eventSeq?: number; message?: unknown }
     | (Omit<SessionProjectionRun, "acceptedFinalMessageIdentities"> & {
         type: "runTerminal";
         status: Exclude<SessionProjectionRunStatus, "streaming">;
@@ -209,6 +211,21 @@ function entryMatches(
     return true;
   }
   if (sameAssistantPersistenceReceipt(left.identity, right.identity)) {
+    return true;
+  }
+  // Cached user sends retain their send identity even after the local pending
+  // owner is gone. Promote only an unrecorded copy, never two durable rows.
+  if (
+    left.identity?.role === "user" &&
+    right.identity?.role === "user" &&
+    !left.identity.isImported &&
+    !right.identity.isImported &&
+    left.identity.idempotencyKey &&
+    right.identity.idempotencyKey &&
+    left.identity.sendId === right.identity.sendId &&
+    ((!left.identity.id && left.identity.sequence === null) ||
+      (!right.identity.id && right.identity.sequence === null))
+  ) {
     return true;
   }
   if (
@@ -698,7 +715,9 @@ export function reduceSessionProjection(
         runId: event.runId,
         seq: event.seq,
         status: "streaming",
-        ...(event.message === undefined ? {} : { message: event.message }),
+        ...(event.message === undefined
+          ? {}
+          : { message: event.message, eventSeq: event.eventSeq }),
       });
     case "runTerminal":
       return updateRun(state, {

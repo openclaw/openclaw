@@ -2,10 +2,11 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
+import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
+import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
-import { registerChatQuestionsEnglish } from "../../i18n/locales/en-chat-questions.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import type { ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
@@ -42,10 +43,8 @@ import type { ToolStreamHost, ToolStreamState } from "./tool-stream-contract.ts"
 import {
   resetToolStream,
   resetToolStreamRun,
-  retireToolStreamLiveOutput,
+  retireToolStreamLiveState,
 } from "./tool-stream-state.ts";
-
-registerChatQuestionsEnglish();
 
 const CHAT_RUN_STATUS_TOAST_DURATION_MS = 5_000;
 
@@ -63,6 +62,8 @@ export type ChatRunError = {
     | "chatgpt_business_usage_limit"
     | "chatgpt_consumer_usage_limit";
   summary: string;
+  /** Structured provider from this run's auth refresh failure, never an account. */
+  provider?: string;
   /** Display ownership only; the session reducer retains each run's diagnostic. */
   runId?: string;
 };
@@ -105,7 +106,6 @@ type RunLifecycleHost = ToolStreamState &
     sessionKey: string;
     chatRunError?: ChatRunError | null;
     chatRunLifecycleGeneration?: number;
-    chatRunSessionAbortable?: boolean;
     compactionClearTimer?: TimerHandle | number | null;
     fallbackClearTimer?: TimerHandle | number | null;
     chatRunStatus?: ChatRunUiStatus | null;
@@ -215,6 +215,7 @@ export function setChatRunError(
   summary: string,
   runId?: string,
   kind?: ChatRunError["kind"],
+  provider?: string,
 ) {
   chatRunPresentation(state).batch(() => {
     setChatRunOwner(state, runId);
@@ -223,7 +224,8 @@ export function setChatRunError(
     }
     state.chatRunError = {
       ...(kind ? { kind } : {}),
-      summary: redactToolDetail(summary.trim()),
+      ...(provider ? { provider } : {}),
+      summary: redactToolDetail(plainTextProviderRejection(summary.trim())),
       ...(runId ? { runId } : {}),
     };
   });
@@ -250,9 +252,9 @@ function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean
     key &&
     host.sessionsResult?.sessions.some(
       (session) =>
-        normalizeDefaultMainSessionAliasForUi(session.key) === key &&
         (isSessionRunStateActive(session) ||
-          (includeSubagents && session.hasActiveSubagentRun === true)),
+          (includeSubagents && session.hasActiveSubagentRun === true)) &&
+        normalizeDefaultMainSessionAliasForUi(session.key) === key,
     ),
   );
 }
@@ -313,8 +315,6 @@ async function settleChatAbortResponse(
       } else {
         setChatRunError(state, message, intent.runId ?? undefined, "stop");
       }
-    } else if (result.warning) {
-      setChatRunError(state, result.warning, intent.runId ?? undefined, "stop");
     } else if (result.noActiveRun && state.connected) {
       // Only the refreshed owner may retire a run that is still finalizing.
       await state.refreshCurrentChat?.();
@@ -371,11 +371,19 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
   const access = readChatSessionActionAccess(
     { client, hello: host.hello, phase: "connected" },
     true,
-    { session, sessionAbortable: intent.sessionAbortable },
+    { session, runId: intent.runId },
   ).abort;
-  if (!access.allowed && access.cause === "session-not-owned" && !session) {
-    // Reconnect can precede the canonical row. Its publication retries this
-    // one exact intent; absence must neither authorize it nor discard it.
+  if (
+    !access.allowed &&
+    !session &&
+    (access.cause === "session-not-owned" ||
+      (access.cause === "missing-scope" &&
+        intent.invitedSend &&
+        host.hello?.auth &&
+        hasOperatorSelfReadAccess(host.hello.auth)))
+  ) {
+    // Reconnect can precede ownership or invitation evidence on the canonical row.
+    // Its publication retries this exact intent; absence cannot authorize it.
     return false;
   }
   // Consume before sending so repeated publications cannot duplicate the
@@ -551,7 +559,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     clearRunIndicators(host, runId);
   }
   if (options.outcome && runId) {
-    retireToolStreamLiveOutput(host, runId);
+    retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {
     host.chatStream = null;
@@ -563,12 +571,11 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
       host.chatRunLifecycleGeneration = (host.chatRunLifecycleGeneration ?? 0) + 1;
     }
     host.chatRunId = null;
-    host.chatRunSessionAbortable = undefined;
   }
   if (options.clearToolStream) {
     resetToolStream(host);
   } else if (options.clearToolStreamForRun && runId) {
-    resetToolStreamRun(host, runId);
+    resetToolStreamRun(host, runId, { preserveInlineViews: Boolean(options.outcome) });
   }
   if (options.outcome) {
     const status: ChatRunUiStatus = {
@@ -618,7 +625,7 @@ function currentSessionRow(host: RunLifecycleHost) {
 // terminal to that row — but only while its active-run identity exactly
 // matches the locally completed run. Keep that identity tombstone until the
 // Gateway reports terminal state or a different run, because poll lag has no
-// safe time bound. (#87875)
+// safe time bound.
 function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycleHost): boolean {
   const recent = host.lastLocalTerminalReconcile;
   if (

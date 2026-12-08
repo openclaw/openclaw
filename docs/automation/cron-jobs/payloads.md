@@ -46,6 +46,7 @@ The weekly Skill Workshop curator (declaration key `skill-collection-review:<age
 </ParamField>
 <ParamField path="--thinking" type="string">
   Thinking level override (`off|minimal|low|medium|high|xhigh|adaptive|max|ultra`). Available levels still depend on the selected model and agent runtime.
+  When the model catalog lists supported levels, the Control UI asks you to choose one before saving a new model and level combination. If an existing job has a level the model no longer offers, you can still pause it or edit other settings.
 </ParamField>
 <ParamField path="--clear-thinking" type="boolean">
   On `automations edit`, removes the per-job thinking override. Cannot combine with `--thinking`.
@@ -65,7 +66,9 @@ The weekly Skill Workshop curator (declaration key `skill-collection-review:<age
 
 New jobs that can run tools always store an explicit tool policy. A job created without
 `--tools` (or with `*`) stores `*`: each run uses the owner session's current tool policy,
-including its group, agent, sandbox, and runtime restrictions. An agent that requests a
+including its group, agent, sandbox, and runtime restrictions. A `read-only` owner session
+stays `read-only` for its isolated and current-session jobs: their runs omit managed mutation
+tools and deny exec, and the ceiling follows the owner session's current mode. An agent that requests a
 finite list is capped to the tools available to its creating turn and cannot widen the
 stored list. If a requested name, group, or pattern matches no captured tool, agent-created
 jobs and agent tool-cap edits fail with that entry in the error instead of saving a partial
@@ -100,13 +103,7 @@ placement. A conflicting current explicit host setting or required sandbox
 isolation blocks the command instead of moving it to another host. Current tool
 and approval policies still apply.
 
-With `message` in the tool cap, scheduled agent turns can read messages and channel
-information on supported channel plugins without an inbound chat. Operator-created
-jobs use the current operator read policy. Agent-created jobs retain their recorded
-creator origin and account, and the channel's delegated read restrictions still
-apply. Delivery settings do not grant read access. Script payloads and condition triggers
-use the same recorded creator origin at message-action admission; the channel
-still enforces its own restrictions on reads and mutations.
+With `message` in the tool cap, scheduled turns can read supported channels. Operator jobs use operator read policy; channel-created jobs keep their creator account. For Discord history, Control UI watches use the selected agent’s bot binding, then Discord’s configured default. No personal Discord link is needed. Delivery settings grant no read access. The channel still enforces its policies for agent turns, scripts and conditions.
 
 Scheduled agent turns can inspect their own job and remove it when finished,
 even without an interactive sender. This self-scoped `automations` tool does not
@@ -118,24 +115,51 @@ existing conversation with `sessionTarget: "session:<same session key>"`. New
 jobs retain the original authenticated source privately, so the continuation can
 finish authorized work, such as inspecting and merging that conversation's PR,
 without another message from the operator. Each occurrence revalidates the
-original operator scopes, role, device, access grant, model restrictions, and exact
-session identity under current policy. This preserves the original operator
+original operator scopes, role, device, access grant, and model restrictions under
+current policy. The conversation is linked by key, so editing a message, switching a
+branch, or resetting the conversation keeps the continuation. This preserves the original operator
 scope ceiling; it is not a new PR-only permission or a blanket grant to automations.
 The stored tool cap, sandbox, and current tool denials still apply. Scheduled
 automation management remains self-scoped.
 
 The same applies to a new `isolated` or `current` `agentTurn` job that an
 authenticated operator turn links to its creating conversation. The job retains
-the creator's source privately, runs in its own detached session, and rechecks
-the original operator scopes, role, device, and access grant at each occurrence
-and before its effects. If the device or grant is revoked, or the role changes,
-the next occurrence is refused with a message asking you to recreate the
-automation from an authenticated turn, and the job is disabled. A revocation
-during a run stops that run's remaining operator effects.
+the creator's source privately and runs in its own detached session. Each
+occurrence checks the original operator scopes, role, device, access grant, and
+model restrictions once when it starts. A later revocation or policy change
+applies to the next occurrence, which is refused with a message asking you to
+recreate the automation from an authenticated turn; the job is then disabled.
+The already-started occurrence keeps its captured restriction until it finishes.
+Rotating a shared Gateway token or password refuses jobs created through it. A job
+created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) follows
+its proxy user's grant instead: changing `trustedProxies`, `userHeader`, or
+`requiredHeaders` keeps it, while removing the user from `allowUsers`, changing
+its identity scopes, or leaving trusted-proxy mode refuses it.
 
-If the creating conversation is reset, a linked detached job keeps running
-unbound, without that conversation's workspace or memory, and still rechecks the
-creator's device and grant. A removed or archived conversation pauses the job.
+The link names the creating conversation by key. After a message edit, branch
+switch, or reset, a linked detached job keeps that conversation's workspace,
+memory, and sandbox requirement. A new occurrence checks the creator's device and grant.
+A removed or archived conversation pauses the job.
+
+An older detached job that names its creating conversation only by session key
+reads that conversation's current memory: the owner's private memory when an
+owner created it in their direct chat, otherwise only that conversation's
+memory. A recorded requester is checked at each occurrence first. Its board,
+workspace, and sandbox stay its own, and a removed or archived conversation
+leaves it running without that memory instead of pausing it. Binding it is not
+needed for memory. This includes the oldest jobs, which record that conversation
+only as the job's top-level `sessionKey`.
+
+An agent-created job cannot use another conversation’s saved workspace or
+worktree, even when the same person owns both conversations. OpenClaw rejects
+that target when you create, retarget, edit the execution, or enable the job.
+Create the automation from an authenticated turn in the target conversation
+with `sessionTarget: "session:<that conversation’s session key>"` instead.
+Existing invalid jobs can still be paused, renamed, or removed; recreate them
+from their intended conversation rather than changing workspace paths or
+relaxing filesystem restrictions. Named sessions without a saved workspace
+binding and operator-created jobs retain their existing behavior. The run-time
+check remains in place if a target acquires a workspace binding after creation.
 
 Stored jobs are unchanged: a source is never inferred for an existing job, so
 jobs created before this behavior keep their recorded ownership check. Binding
@@ -147,14 +171,14 @@ an authenticated operator turn (such as `cron.add` from the CLI), or another
 conversation. An authenticated owner update can bind it again
 to the updated task. Executable edits without that authentication discard it.
 Display-only edits and disabling or re-enabling the job preserve its stored
-source; names, schedules, and other executable inputs remain bound. A fresh
-owner capture applies only to the definition captured, even if another manager
-edits the job before the update commits. Disabling or removing a job still
+source. Definition edits apply to the next occurrence, not one already running.
+A fresh owner capture applies only to the definition captured, even if another
+manager edits the job before the update commits. Disabling or removing a job still
 cancels its active occurrence; re-enabling it does not revive that cancelled
 occurrence. A turn the occurrence already started in another session, for
 example with `sessions_send`, belongs to that session: it keeps running when the
-occurrence ends or the job is removed, and still revalidates the operator's
-role, device, and access grant.
+occurrence ends or the job is removed. Queued or replayed work checks current
+authority when it starts.
 
 A continuation waits for its current conversation turn to finish before reading
 the current job and checking its source at launch. Trigger-supplied context does
@@ -165,8 +189,9 @@ a terminal failure instead of repeatedly retrying the same authority error.
 While an `at` agent-turn continuation in an explicitly named conversation waits
 for a result, it can call `automations` with `action: "next_check"` and `in: "3m"`
 to rearm that same job. It does not create a new job or change its task, target,
-or permissions. Without a next-check proposal, ordinary one-shot completion and
-`deleteAfterRun` behavior are unchanged.
+or permissions. If you pause the job after that run finishes, resuming the same
+schedule restores the pending check at its original time. Without a next-check
+proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -190,7 +215,12 @@ preserve the recorded source. Changes to model-facing names, prompts, tools, sch
 or other executable behavior need fresh source authorization and clear the old source
 when none is present. Remote management alone cannot supply local-source authorization,
 and older jobs without a provable origin remain blocked until reauthorized or recreated
-from a fresh authorized source.
+from a fresh authorized source. Blocked jobs are discoverable: `openclaw automations status`
+reports a `reauthorizationRequired` count, and each affected job's details and list entries
+carry a `reauthorizationRequired` flag. Re-saving the job's tool cap from the creator's
+authenticated turn records a fresh origin and unblocks the job without changing its
+account-scoped authority; recreating it from the intended account is the fallback when the
+creator turn is unavailable.
 
 Scheduled turns can also `edit`, `delete`, `pin`, and `unpin` Discord messages.
 Agent-created jobs use their recorded creator account and Discord's delegated
@@ -233,86 +263,28 @@ while the response is pending.
 
 ### Inference account continuity
 
-New isolated agent-turn jobs privately retain their selected stored inference account
-and compatible authentication route. OAuth and API keys can remain enabled together:
-changing interactive defaults, profile order, or the job’s plain model selection does
-not switch the job’s account or billing route. Automatic ownership remains distinct
-from an explicit user profile pin. Token refresh within the same authorization is
-allowed. Deleting, replacing, or revoking that authorization refuses the job's models on
-that provider instead of switching to another of its accounts. Model and route
-compatibility still apply.
+Scheduled runs select models and credentials like an interactive turn of the same agent.
+They use the agent's account order and default profile, configured keys, and configured fallback models.
+Creating or editing an automation does not record an inference account, and Doctor does not adopt one.
+Main-session system events use the main session's model, not the scheduled subagent model.
 
-The recorded account governs only its own provider. Configured fallback models on other
-providers select their credentials live, the same way an interactive run does, so a job
-bound to one provider still fails over when that provider is out of quota or down. This
-also applies when the recorded account was replaced or removed: its provider is refused,
-and the rest of the fallback chain still runs. If a job has no model of its own and the
-default model moves to another provider, the job follows it with live credentials.
+To pin an agent-turn automation to an account, include `model@profile` in its model selection,
+for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`.
+To list accounts while the Gateway runs, use `openclaw gateway call models.authStatus`.
+Older explicit user-selected account bindings remain pins while their profile exists. Older automatically recorded bindings are ignored and left unchanged in storage.
+A pinned run uses only that account. If a `model@profile` pin names a profile that no longer exists, the run stops before inference and says so; pick another account with `--model <provider/model>@<profile>` or remove the pin with `--model <provider/model>`.
+If an older recorded binding names a profile that no longer exists (for example after Doctor renamed the account), the run ignores it, logs a warning with the job and profile id, and selects the account like an interactive turn.
+Changing the model or agent of an automation removes an older account binding.
 
-At creation, account capture follows scheduled-model selection, including an
-allowed `model@profile` value in per-agent or global `subagents.model`. A disallowed
-scheduled model falls back without retaining that model's account.
+If no account on the selected provider can run the automation, the run fails with the provider's sign-in error.
+The automation stays enabled on its normal schedule. Configured fallback models select credentials like interactive turns.
 
-To change an account deliberately, update the job with a model/profile selection,
-for example `--model "openai/gpt-4.1@work"`. This captures a fresh authorization.
-For legacy jobs without a recorded inference owner, `openclaw doctor --fix` records
-the account the job's next unbound run would use: an explicit selection, or else the
-first account in the run's normal account order, ignoring temporary rate-limit
-cooldowns. With `auth.order` set, that is the account every earlier run used; without
-it, runs rotated between accounts of the same type by last use, and Doctor records one
-of them. When several accounts are eligible, Doctor names the others and the command
-to change the choice.
-Doctor can also adopt host-managed accounts on an explicitly selected Codex runtime; it records that runtime with the account. Native-owned or model-locked sessions remain unchanged.
-Doctor uses normal automation model selection, preserves inherited defaults and
-fallback lists, leaves existing bindings unchanged, and backs up cron state before
-committing. Missing accounts, and personal accounts needing their owner's
-authorization, are left unchanged with job-specific adoption instructions.
-Run `openclaw doctor --lint` to preview missing bindings. Add `--all` to inspect
-unavailable profiles referenced by saved account order. An empty per-agent credential store
-can be valid when credentials are inherited from the shared store; Doctor checks
-effective credentials before reporting a missing profile. It does not remove a
-missing profile from account order or recreate its credentials automatically.
+To explicitly choose Claude CLI's native login for an agent-turn automation, use
+`anthropic/<model>@anthropic:claude-cli` as its model selection.
+Scheduled runs use the same environment and account selection as a chat turn.
 
-Managed updates and the standard container entrypoint run repairing Doctor before
-activation. A manual source upgrade must include `openclaw doctor --fix` before
-starting the Gateway. Startup checks potentially unmigrated host-account jobs in the background without
-delaying cron readiness or operations. The scan has a five-second aggregate budget;
-if it expires, one warning reports how many jobs were not checked and points to
-`openclaw doctor --lint` for a complete check. Startup does not capture credentials
-or rewrite jobs.
-
-Keys in the environment or provider config have no stored account to record. A job
-on such a route stays unbound and runs on that key; once a stored account becomes eligible for its route, the
-job stops with the adoption instructions instead of switching to that account. Job
-creation follows the same rule. An account refusal ends the run; it never falls back
-to another model or provider. Credentialless models remain usable without an account.
-
-Unbound CLI-runtime automations need no inference binding when the CLI account
-selector chooses native login. If it selects a stored profile, scheduled runs refuse
-to borrow that account: Doctor, lint, and startup name the job and its explicit
-`openclaw automations edit <jobId> --model <provider/model>@<profileId>` recovery
-command. This edit also sets the primary model; Doctor never adopts CLI accounts
-automatically. To explicitly choose Claude CLI's native login, use
-`anthropic/<model>@anthropic:claude-cli` with the same edit command.
-OpenClaw does not forward a stored inference profile on the native-only path.
-Jobs with a saved inference binding keep using that account.
-Known provider-auth environment variables and the backend's credential exclusions
-are removed after environment overrides, even when the live-test preserve-env
-option is set. Runtime settings, such as the context window, are retained.
-For paired-node runs, the Gateway withholds host credentials on every node. Nodes
-advertising native-only auth support also use their own provider inventory to
-remove credentials. Older nodes retain their existing local environment behavior
-and receive no new invocation parameter. Update the node and approve its new
-capability to apply node-side filtering.
-
-Native runtime-owned jobs retain their runtime’s existing authorization checks, and a
-native connection cannot silently replace a job’s recorded host-managed inference account.
+Native runtime-owned jobs retain their runtime's existing authorization checks.
 An explicit update from an authorized native creator can adopt its runtime authority.
-An authorized `--model anthropic/<model>@anthropic:claude-cli` edit can replace a
-stored account with Claude CLI’s native login when the job’s execution route uses
-that CLI. This preserves the job’s identity, history and tool cap; ordinary
-model or default changes never clear a stored account.
-Moving a job to an agent with a different credential owner requires explicit account adoption.
 Tool and delivery accounts remain separate from the inference account.
 
 `--model` selects the job's primary model ahead of any carried session preference. It does not erase the session's saved `/model` preference; that preference can apply again after the job's model is cleared. Configured fallback chains still apply. An unresolved or disallowed model fails the run with an explicit validation error rather than silently falling back to the default. If a job has `--model` but no explicit or configured fallback list, OpenClaw passes an empty fallback override instead of silently appending the agent primary as a hidden retry target.
@@ -338,9 +310,9 @@ Fast mode follows the resolved live selection. Isolated automation resolves it i
 
 When a runtime reports token usage without a cost, automation estimates use the selected agent's local `models.json` prices and the model metadata retained for that run.
 
-If a run hits a live model-switch handoff, the scheduler retries with the switched provider/model and persists that model selection for the active run. A job with a recorded inference account retains that account and its compatible authentication route; a switch cannot adopt a different account. Retries are bounded: after the initial attempt plus 2 switch retries, the scheduler aborts instead of looping.
+If a run hits a live model-switch handoff, the scheduler retries with the switched provider/model and persists that model selection for the active run. Credentials follow the same selection rules as interactive turns. Retries are bounded: after the initial attempt plus 2 switch retries, the scheduler aborts instead of looping.
 
-Before an isolated run starts, OpenClaw checks reachable local endpoints for configured `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`. This preflight walks the job's configured fallback chain and only marks the run `skipped` once every candidate is unreachable; `--fallbacks ""` keeps that walk strict to just the primary model, and a user-selected stored session model keeps it strict to that model. A down endpoint records the run as `skipped` with a clear error instead of starting a model call. The result is cached for 5 minutes per endpoint (not per job or model), so many due jobs sharing a dead local Ollama/vLLM/SGLang/LM Studio server cost one check instead of a request storm. Skipped preflight runs do not increment execution-error backoff. They use the existing [failure-alert policy](/automation/cron-jobs/delivery#failure-notifications) without requiring `failureAlert.includeSkipped`; recurring jobs remain enabled and recover automatically when a later preflight finds the provider reachable.
+Before an isolated run starts, OpenClaw checks reachable local endpoints for configured `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`. On-demand providers with [`localService`](/gateway/local-model-services) are not probed; the normal model request starts the service when needed and waits for readiness. This preflight walks the job's configured fallback chain and only marks the run `skipped` once every candidate is unreachable; `--fallbacks ""` keeps that walk strict to just the primary model, and a user-selected stored session model keeps it strict to that model. A down endpoint records the run as `skipped` with a clear error instead of starting a model call. Scheduled runs share each endpoint’s result for 5 minutes, so jobs using the same unavailable server do not repeatedly check it. **Run Now** checks a previously unreachable endpoint again without waiting. Skipped preflight runs do not increment execution-error backoff. They use the existing [failure-alert policy](/automation/cron-jobs/delivery#failure-notifications) without requiring `failureAlert.includeSkipped`; recurring jobs remain enabled and recover automatically when a later preflight finds the provider reachable.
 
 Client-side preflight timeouts are not cached. The next scheduled run checks the endpoint again instead of inheriting a timeout from another run.
 
@@ -369,7 +341,17 @@ automation turn, the `automations` tool exposes self-scoped `scratch_get`,
 `scratch_set`, and `record_result` actions. They do not grant access to another
 job's scratch or settings.
 
-`scratch_get` returns content and the current revision. `scratch_set` replaces
+`scratch_get` returns content and the current revision. When a direct tool read is too
+large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.
+If even a one-character page cannot fit, a complete reply may omit the length field.
+When `totalChars` is present, check that `scratch.content.length` matches
+`(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If the page is unparseable, contains a native
+truncation notice, or has the wrong length, discard it and retry the same offset and revision with a smaller
+`maxChars`. The returned `nextRead` retains that size until `nextOffset` is null. Each page contains whole Unicode code points: a one-unit target can return a two-unit character, but never exceeds the output budget. An explicit Codex
+`tool_output_token_limit` is accounted for before a page is returned. Codex does not
+report every custom model catalog's default history limit. If the
+revision changes, discard the pages and start again. An OpenClaw Code Mode call without
+`offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
 from that read. If the prompt says scratch was shortened, reread the complete
 content before replacing it. On a revision conflict, read again and reconcile
@@ -378,8 +360,11 @@ the content instead of overwriting another edit.
 Use a normal final reply for a visible result and `NO_REPLY` for silence.
 `record_result` accepts one outcome (`no_change`, `progress`, `done`, `blocked`,
 or `needs_attention`). `no_change` needs no summary; every other outcome requires
-a trimmed summary of 1–2000 characters. It records the result without sending a
-notification by itself. Structured results are retained in run history. After a
+a trimmed summary of 1–2000 characters. Repeating the accepted result returns it
+again; a different second result is rejected. It records the result without
+sending a notification by itself. In the Control UI, run history shows each recorded outcome.
+An enabled job that reports `blocked` or `needs_attention` keeps its summary visible in
+Automations through quiet checks. Reporting `progress` or `done` clears that notice. After a
 successful run, the last meaningful result is saved with the job and included as
 bounded context in its next prompt, even when the final reply is silent. Quiet
 checks and execution failures do not overwrite that result or append result
@@ -387,19 +372,28 @@ boilerplate to the conversation. This is not a delivery retry queue. `no_change`
 keeps runner delivery silent without hiding execution failures. A `progress`,
 `done`, `blocked`, or `needs_attention` summary is the run's authored outcome:
 an earlier tool failure the run moved past no longer adds a generic
-`⚠️ <tool> failed` notice to an otherwise silent run. The failure stays visible
-in the transcript and progress lane. Adaptive scheduling still uses `next_check` on a paced
+`⚠️ <tool> failed` notice to an otherwise silent run. The notice names the
+called tool, not the Tool Search dispatcher. The failure stays visible
+in the transcript and progress lane. A failed tool call counts as recovered
+once the same tool later succeeds. A call to a tool the run does not have never
+runs, so the next tool call that runs and succeeds recovers it. A run that only
+made that call and then ended silently is still a failure. Adaptive scheduling still uses `next_check` on a paced
 job. Scratch is context, not another scheduler:
 runtime does not parse `tasks:` blocks or read `HEARTBEAT.md`.
 
 With `payload.skipIfScratchEmpty: true` (`--skip-if-scratch-empty`), blank text,
 comments, headings, fence markers, and empty checklist stubs count as an empty
-checklist. Removing scratch with `--unset` is different: missing scratch does
+checklist. An empty checklist completes the run without a model call: history
+records `status: "ok"` and `completionStatus: "succeeded"` with the summary
+`Automation scratch is explicitly empty`, with no "did not start" notice or
+skipped-run alert. Removing scratch with `--unset` is different: missing scratch does
 not suppress a run. Disable the job when it should stop regardless of scratch.
 
 ### Command payloads
 
 Command payloads run scripts inside the Gateway scheduler without starting a model-backed turn. They execute on the Gateway host, capture stdout/stderr, record the run in the job's run history, and reuse the same `announce`, `webhook`, and `none` delivery modes as agent-turn jobs.
+
+When a command retains its authenticated requester, each new run checks that requester's current access. OpenClaw refuses the run if their role requires a sandbox. Use an `agentTurn` automation for work that needs a restricted environment.
 
 <Note>
 When an agent-turn automation's exec needs approval, the card is delivered to connected approval surfaces and the run waits for the decision; answering **Always allow** mints a scoped standing grant so later occurrences run without prompting. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations) for lifetime, listing, and revocation.
@@ -429,6 +423,8 @@ When the run deadline stops a command, run history retains its captured output a
 
 Script payloads run headlessly in the same code-mode executor as trigger scripts, without starting a conversational agent turn. They are available by default; setting `cron.triggers.enabled: false` disables creation and execution of script payloads together with condition-trigger scripts and stream schedules. Script jobs support only `main` and `isolated` session targets.
 
+OpenClaw refuses a script or condition check when its requester's role or parent chat requires a restricted environment. Use an `agentTurn` automation for work that needs those restrictions. Agent-configured sandboxes remain supported for other scripts.
+
 Scripts get only self-scoped `automations` actions (status, list, get, remove, runs, and next_check), with no add, update, run, or wake. To resume a conversation later, schedule an `agentTurn` instead.
 
 ```bash
@@ -447,12 +443,18 @@ Script payloads can call configured MCP server tools as `MCP.<server>.<tool>({ .
 
 The script may return an object with these optional fields:
 
-- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text becomes a system event.
-- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value assigns the notice to an eligible scheduled automation; a missing target is reported.
-- `state`: JSON state, capped at 16 KB and persisted only after a successful run. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
+- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text is posted as a chat notice. It does not become input to another requester's turn.
+- `result`: A recorded dashboard outcome with the same shape as `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It does not send a message on its own; `notify` controls delivery.
+- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value waits for an eligible scheduled automation, then starts a separate follow-up under the script's recorded requester. A missing target or unavailable requester is reported.
+- `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
 
 Throws, timeouts, exhausted tool budgets, invalid results, and `nextCheck` without pacing are normal automation run errors: they enter run history, backoff, and failure-alert handling without persisting returned state.
+
+Before starting a script or condition check that reuses a prepared Docker sandbox,
+OpenClaw checks the container's state. If it has stopped, sandbox provisioning starts
+the existing container before the evaluation begins. A stop during an evaluation
+can still fail that run. Recovery happens before the next evaluation begins.
 
 Plugin reloads invalidate cached script preparation. If a plugin retires during setup,
 OpenClaw refreshes the tools once before starting the script, within the original
@@ -465,6 +467,13 @@ the old script's returned state, including when completion is recovered after a
 Gateway restart. The completed run still retains its history.
 
 ## Authoring recurring jobs
+
+Choose the payload first. If a machine can tell whether anything changed (an HTTP
+status, a file, a command's output, a count), gate the job with a condition trigger
+and spend a model turn only when it fires. If every step is mechanical, use a
+[script payload](#script-payloads). Use a plain `agentTurn` only for work that needs
+judgment on every run, such as a summary or triage. The `automations` tool states
+this rule first and shows a trigger as its worked example.
 
 A recurring job re-runs the same instructions on every fire, so anything the model
 works out from scratch costs the same time and tokens each run. Keep the model for
@@ -520,7 +529,7 @@ With `announce`, agent, command, and script results belong to the chat or topic 
   <Accordion title="Main session vs current vs isolated vs custom">
     **Main session** jobs run their system event or agent-turn payload through the owning agent’s ordinary session queue, with that session’s existing context and delivery context. The automation remains running until the turn settles; queue acceptance alone is not success. Internal automation turns do not extend daily or idle reset freshness; only visible user activity updates session freshness. **Current-session** jobs run as a child of the conversation that created them: each run has its own `cron:<jobId>` run session, works with that conversation's resources and authority, reads a bounded tail of the conversation, and delivers the final visible assistant result to the resolved destination (the creating conversation when no external route is configured). **Isolated** jobs run a dedicated agent turn with a fresh session. **Custom sessions** (`session:xxx`) persist context across runs, enabling workflows like daily standups that build on previous summaries.
 
-    `current` binds conversation context, not the original agent execution; announce results belong to the resolved delivery destination. The child run has its own session identity and captured tool restrictions, and the conversation's own session row is not changed by it. While the conversation is current, a linked `current` job uses that conversation's dashboard and memory. It runs on its own scheduled model (its `--model`, or the agent's default) with the runtime and inference account recorded when the job was created, so switching the conversation's model or runtime later does not change the job's runs. A job with no recorded account, such as one on a CLI backend that uses its own login, keeps following the conversation's model selection. So does a job whose account was recorded before OpenClaw recorded runtimes, until its account is selected again with `--model <provider/model>@<profile>`. A `current` or `isolated` job linked to the conversation that created it works in that conversation's saved workspace and working directory while the conversation is current, at the workspace root rather than a subdirectory, and keeps the conversation's required sandbox. An unlinked job, or one whose conversation was reset, uses the scheduled agent's workspace. A job whose conversation was removed or archived, or whose bound worktree is gone, pauses instead of running. Resetting the conversation during a run ends the run: OpenClaw tools refuse further effects, and a CLI backend's process is stopped so its own file tools cannot keep writing to the workspace. It does not inherit the conversation's cloud worker placement. Messages sent to the job's cron session address its latest run, independently of the bound conversation. In-flight turns sent through that stable cron key are canceled if the key is reassigned. A task-specific checkout path in the prompt does not grant access to it. Before using a job to continue repository work, verify that its execution environment can access the required checkout and tools; otherwise keep the work with its existing execution owner. A result committed to the conversation does not itself resume the original agent.
+    `current` binds conversation context, not the original agent execution; announce results belong to the resolved delivery destination. The child run has its own session identity and captured tool restrictions, and the conversation's own session row is not changed by it. While the conversation is current, a linked `current` job uses that conversation's dashboard and memory. Model and credential selection follows the same rules as an interactive turn of the scheduled agent, with an optional `--model <provider/model>@<profile>` pin. A `current` or `isolated` job linked to the conversation that created it works in that conversation's saved workspace and working directory while the conversation is current, at the workspace root rather than a subdirectory, and keeps the conversation's required sandbox. An unlinked job, or one whose conversation was reset, uses the scheduled agent's workspace. A job whose conversation was removed or archived, or whose bound worktree is gone, pauses instead of running. Resetting the conversation during a run ends the run: OpenClaw tools refuse further effects, and a CLI backend's process is stopped so its own file tools cannot keep writing to the workspace. It does not inherit the conversation's cloud worker placement. Messages sent to the job's cron session address its latest run, independently of the bound conversation. In-flight turns sent through that stable cron key are canceled if the key is reassigned. A task-specific checkout path in the prompt does not grant access to it. Before using a job to continue repository work, verify that its execution environment can access the required checkout and tools; otherwise keep the work with its existing execution owner. A result committed to the conversation does not itself resume the original agent.
 
     Custom-session agent turns enter the session's ordinary turn queue and wait for active work before preparing context, so a scheduled tick cannot invalidate an in-progress compaction. The automation remains running until that turn settles; queue acceptance alone does not count as success. Saved authenticated continuations retain their original source and its current permissions through execution and delivery.
 
@@ -542,9 +551,9 @@ With `announce`, agent, command, and script results belong to the chat or topic 
 
   </Accordion>
   <Accordion title="Unattended run contract">
-    Scheduled turns on the OpenClaw runtime continue through unrelated MCP server configuration edits. The MCP owner still retires changed server connections; retained calls cannot use a retired connection. Other native runtimes that receive their own MCP configuration retain their configuration checks. Unstarted work can re-admit automatically after a relevant policy change; work that may already have produced effects fails visibly instead of replaying those effects.
+    A started scheduled turn finishes under the configuration it started with; configuration edits apply to the next run. The MCP owner still retires changed server connections; retained calls cannot use a retired connection. Unstarted work can re-admit automatically after a relevant policy change.
 
-    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. The agent records `no_change` without a summary and returns `NO_REPLY` when nothing needs doing. Unchanged state and repeated known blockers stay quiet; new blockers and changes that need action get a concise result. Explicitly requested recurring reports and digests still run and deliver at their requested cadence. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
+    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. If the job asks for a status or digest every run, the agent returns it as the final reply even if nothing changed. It does not record `no_change` or return `NO_REPLY` for a required report. An intentionally quiet check returns `NO_REPLY` and can optionally record `{"action":"record_result","outcome":"no_change"}` without a summary. Routine upkeep that leaves nothing for a person to read, such as a keep-alive or a sync that worked, is `no_change`, not `done`, so it stays out of **Unread** in the Control UI. New blockers and changes that need action get a concise result. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
 
     A completed model run is not proof that the requested task succeeded. The scheduler does not classify assistant prose as an execution error: a blocker report remains ordinary output, including a subagent's settled final answer. It follows the job's delivery policy and does not itself trigger retries, error backoff, failure alerts, or owner-conversation repair. Runtime failures, such as provider errors or execution timeouts, still fail the run and use the normal scheduler failure policy. Required delivery failures are tracked separately; see [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 

@@ -95,13 +95,18 @@ export const SessionsListParamsSchema = closedObject({
   includePeople: Type.Optional(Type.Boolean()),
   /**
    * Include complete per-profile ownership counts over caller-visible matching sessions before
-   * pagination. Open counts only unarchived sessions; running excludes queued and descendant work.
+   * pagination. Open counts only unarchived sessions; running includes visible delegated work
+   * and excludes queued direct-only work.
    * All list filters still apply; omit agentId for a cross-agent summary.
    */
   includeOwnerSessionCounts: Type.Optional(Type.Boolean()),
   spawnedBy: Type.Optional(NonEmptyString),
+  /** Select child subagents by their presented work state before paging. Requires spawnedBy. */
+  subagentView: Type.Optional(stringLiteralUnion(["working", "finished"])),
   agentId: Type.Optional(NonEmptyString),
   search: Type.Optional(Type.String()),
+  /** Match session titles instead of model, provider, key, or other metadata. */
+  searchTitlesOnly: Type.Optional(Type.Boolean()),
   /**
    * True lists archived sessions; "all" lists archived and active;
    * false or omitted lists active sessions.

@@ -1,4 +1,6 @@
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import { buildGoogleProvider } from "./provider-registration.js";
@@ -116,6 +118,49 @@ describe("buildGoogleProvider createStreamFn", () => {
     expect(normalized?.input).toEqual(["text", "image"]);
   });
 
+  it("publishes every listed model id, including hidden non-chat rows", async () => {
+    clearLiveCatalogCacheForTests();
+    const row = (id: string, methods: string[]) => ({
+      name: `models/${id}`,
+      inputTokenLimit: 1_048_576,
+      outputTokenLimit: 65_536,
+      supportedGenerationMethods: methods,
+    });
+    const fetchGuard = vi
+      .spyOn(ssrfRuntime, "fetchWithSsrFGuard")
+      .mockImplementation(async ({ url }) => ({
+        response: Response.json({
+          models: [
+            row("gemini-3.8-flash", ["generateContent"]),
+            row("gemini-embedding-001", ["embedContent"]),
+          ],
+        }),
+        finalUrl: url,
+        release: async () => undefined,
+      }));
+    try {
+      const result = await provider.catalog?.run({
+        providerIds: ["google"],
+        config: {},
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey: "fixture-google-key", profileId: "google:key" }),
+        resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+      } as never);
+      assert(result && "providers" in result);
+      expect(result.providers.google?.models.map(({ id }) => id)).toEqual(["gemini-3.8-flash"]);
+      expect(result.outcomes).toEqual([
+        {
+          provider: "google",
+          profileId: "google:key",
+          status: "ready",
+          listedModelIds: ["gemini-3.8-flash", "gemini-embedding-001"],
+        },
+      ]);
+    } finally {
+      fetchGuard.mockRestore();
+    }
+  });
+
   it("does not resolve AI Studio credentials for Vertex-only catalog scope", async () => {
     const resolveProviderApiKey = vi.fn();
 
@@ -204,4 +249,53 @@ describe("Google catalog transport defaults", () => {
     });
     expect(resolved?.api).toBe(api);
   });
+
+  it.each([
+    ["google-generative-ai", endpoints[0], "preferred"],
+    ["google-interactions", endpoints[0], "preferred"],
+    ["google-generative-ai", endpoints[1], undefined],
+    ["google-interactions", endpoints[1], undefined],
+    ["openai-responses", endpoints[0], undefined],
+  ] as const)("defaults the known model preference only on %s at %s", (api, baseUrl, expected) => {
+    const resolved = provider.normalizeResolvedModel?.({
+      provider: "google",
+      modelId: "gemini-4-neon",
+      model: model({ provider: "google", id: "gemini-4-neon", api, baseUrl }),
+      config: {},
+    });
+    expect(resolved?.compat?.codeMode).toBe(expected);
+  });
+
+  it.each([undefined, "capable"] as const)(
+    "retains live compat while defaulting a missing preference (%s)",
+    (codeMode) => {
+      const resolved = provider.normalizeResolvedModel?.({
+        provider: "google",
+        modelId: "gemini-4-neon",
+        model: {
+          ...model({
+            provider: "google",
+            id: "gemini-4-neon",
+            api: "google-interactions",
+            baseUrl: endpoints[0],
+          }),
+          compat: { supportsTemperature: false, ...(codeMode ? { codeMode } : {}) },
+        },
+        config: {},
+      });
+      expect(resolved?.compat).toEqual({
+        supportsTemperature: false,
+        codeMode: codeMode ?? "preferred",
+      });
+    },
+  );
+});
+
+it("names the base model and thinking setting for a thinking-level model id", () => {
+  const hint = (modelId: string) =>
+    provider.buildUnknownModelHint?.({ provider: "google", modelId, env: {} });
+  expect(hint("gemini-4-neon-medium")).toBe(
+    "Thinking level is a separate setting, not part of the model id. Use google/gemini-4-neon and set thinking to medium (for example `/think medium`).",
+  );
+  expect(hint("gemini-4-neon")).toBeUndefined();
 });

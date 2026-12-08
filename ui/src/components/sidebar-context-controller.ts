@@ -7,12 +7,13 @@ import { observeScrollState } from "./scroll-state-observer.ts";
 export const SidebarScrollContext = createContext<{
   element(): HTMLElement | undefined;
   content(): HTMLElement | undefined;
+  observeContent(): (element: HTMLElement) => void;
   rowFloor(): number;
   captureRowFloor(value: number): void;
   registerWindow(read: () => readonly string[] | undefined): () => void;
   readAnchor(): { key: string; offset: number } | undefined;
   captureAnchor(anchor: { key: string; offset: number }): void;
-  subscribeScroll(listener: () => void): () => void;
+  subscribeScroll(listener: (delta: number) => void): () => void;
 } | null>(null);
 
 /** Preserve the shared sidebar's scroll position for each destination. */
@@ -24,7 +25,7 @@ export function createSidebarScroll(
 ) {
   const positions = new Map<string, number>();
   const anchors = new Map<string, { key: string; offset: number }>();
-  const scrollListeners = new Set<() => void>();
+  const scrollListeners = new Set<(delta: number) => void>();
   const windows = new Set<() => readonly string[] | undefined>();
   let rowFloor: number | undefined;
   const [state, setState] = createSignal<SidebarSessionsScrollState>("none");
@@ -64,6 +65,16 @@ export function createSidebarScroll(
     },
     element: () => scroller,
     content: () => content,
+    observeContent() {
+      return elementRef((element: HTMLElement) => {
+        if (typeof ResizeObserver === "undefined") {
+          return undefined;
+        }
+        const observer = new ResizeObserver(() => observation?.schedule());
+        observer.observe(element);
+        return () => observer.disconnect();
+      });
+    },
     createContentRef() {
       return elementRef((element: HTMLElement) => {
         content = element;
@@ -76,7 +87,7 @@ export function createSidebarScroll(
     },
     readAnchor: () => anchors.get(key()),
     captureAnchor: (anchor: { key: string; offset: number }) => anchors.set(presentedKey, anchor),
-    subscribeScroll(listener: () => void) {
+    subscribeScroll(listener: (delta: number) => void) {
       scrollListeners.add(listener);
       return () => {
         scrollListeners.delete(listener);
@@ -121,10 +132,12 @@ export function createSidebarScroll(
     },
     onScroll: () => {
       if (scroller) {
-        positions.set(presentedKey, scroller.scrollTop);
+        const top = scroller.scrollTop;
+        const delta = top - (positions.get(presentedKey) ?? 0);
+        positions.set(presentedKey, top);
         anchors.delete(presentedKey);
         for (const listener of scrollListeners) {
-          listener();
+          listener(delta);
         }
       }
     },

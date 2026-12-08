@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -147,9 +146,7 @@ suite.define(() => {
   it("renders host seventeen, preserves server denials, and refreshes the entire list on reload", async () => {
     const controller = new AbortController();
     const admin = await connectChatGateway(instance, controller.signal);
-    const trace: Record<string, unknown> = {
-      sourceHead: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-    };
+    const trace: Record<string, unknown> = {};
     const deniedHello = createDeferredCore<string[]>();
     const denied = new GatewayClient({
       url: instance.url,

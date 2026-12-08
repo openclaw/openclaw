@@ -15,6 +15,7 @@ import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-r
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { prepareMatrixReplyPayload } from "../../outbound.js";
 import { isPollEventType } from "../poll-types.js";
 import type { LocationMessageEventContent } from "../sdk.js";
@@ -26,6 +27,7 @@ import { createMatrixDraftController } from "./handler-draft-controller.js";
 import {
   hasBundledMatrixReplacementRelation,
   markTrackedRoomIfFirst,
+  resolveMatrixCurrentContent,
   shouldDeferMatrixAudioPreflightForRoomIngress,
 } from "./handler-helpers.js";
 import {
@@ -98,7 +100,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
   const roomIngressQueue = new KeyedAsyncQueue();
   const sharedDmContextNoticeRooms = new Set<string>();
 
-  return async (
+  const handleRoomMessage = async (
     roomId: string,
     event: MatrixRawEvent,
     lifecycle: ChannelIngressMonitorLifecycle,
@@ -142,7 +144,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         if (senderId === selfUserId) {
           return undefined;
         }
-        const content = locationContent;
+        const content = resolveMatrixCurrentContent(locationContent);
 
         if (
           eventType === EventType.RoomMessage &&
@@ -160,8 +162,8 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           content,
         });
 
-        const relates = content["m.relates_to"];
-        if (relates && "rel_type" in relates && relates.rel_type === RelationType.Replace) {
+        const relates = asOptionalRecord(content["m.relates_to"]);
+        if (relates?.rel_type === RelationType.Replace) {
           return undefined;
         }
         if (hasBundledMatrixReplacementRelation(event)) {
@@ -556,4 +558,40 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       }
     }
   };
+
+  const shouldAwaitDecryption = async (roomId: string, event: MatrixRawEvent): Promise<boolean> => {
+    const senderId = event.sender;
+    if (!senderId || event.unsigned?.redacted_because) {
+      return false;
+    }
+    const selfUserId = await client.getUserId();
+    if (senderId === selfUserId) {
+      return false;
+    }
+    if (await directTracker.isDirectMessage({ roomId, senderId, selfUserId })) {
+      // Preserve DM key recovery without sending a pairing reply for ciphertext.
+      return true;
+    }
+    const access = await resolveMatrixIngressAccess({
+      handler: handlerConfig,
+      roomId,
+      event,
+      eventTs: event.origin_server_ts ?? undefined,
+      senderId,
+      roomHistoryTracker,
+      params: {
+        content: event.content,
+        isDirectMessage: false,
+        locationPayload: null,
+        selfUserId,
+      },
+      isReactionEvent: false,
+      readStoreAllowFrom: handlerState.readStoreAllowFrom,
+      shouldSendPairingReply: handlerState.shouldSendPairingReply,
+      resolveLiveAccountAllowlists: handlerState.resolveLiveAccountAllowlists,
+    });
+    return access !== undefined;
+  };
+
+  return Object.assign(handleRoomMessage, { shouldAwaitDecryption });
 }

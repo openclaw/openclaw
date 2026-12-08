@@ -1,16 +1,90 @@
 import { expect, it, vi } from "vitest";
 import * as harnessPolicy from "../agents/harness/policy.js";
 import { registerAgentHarness } from "../agents/harness/registry.js";
-import * as thinkingRuntime from "../agents/thinking-runtime.js";
+import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { filterSessionEntries } from "./session-list-filters.js";
-import { writeRow } from "./session-row-projection-read-fixtures.test-support.js";
+import { listRows, writeRow } from "./session-row-projection-read-fixtures.test-support.js";
 import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
 import { prepareSessionRowSelection } from "./session-utils-list.js";
+import * as sessionModels from "./session-utils-model.js";
+
+it("projects thinking only for selected rows across repeated session lists", async () => {
+  await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+    withSessionRowProjectionState(async (create) => {
+      let cfg: OpenClawConfig = { agents: { defaults: { model: "fixture/first" } } };
+      setRuntimeConfigSnapshot(cfg);
+      const key = "agent:main:archived-0";
+      const entry = { archivedAt: 1, updatedAt: 2, thinkingLevel: "low" };
+      writeRow(key, entry);
+      for (let index = 1; index < 12; index++) {
+        writeRow(`agent:main:archived-${index}`, { archivedAt: 1, thinkingLevel: "off" });
+      }
+      const firstModel = {
+        provider: "fixture",
+        id: "first",
+        name: "First",
+        reasoning: true,
+        contextWindow: 8192,
+        contextTokens: 8192,
+      };
+      let catalog = [firstModel];
+      const projection = await create({
+        cfg,
+        getConfig: () => cfg,
+        getModelCatalog: async () => catalog,
+      });
+      await projection.prepareSelection({ includeCatalog: true });
+      using thinking = vi.spyOn(sessionModels, "resolveGatewaySessionThinkingProjectionInternal");
+      const list = (search: string) => listRows(projection, { search, archived: true, limit: 1 });
+
+      for (let request = 0; request < 4; request++) {
+        expect((await list("codex")).sessions).toEqual([]);
+      }
+      expect(thinking).not.toHaveBeenCalled();
+
+      const expectFirst = async (
+        search: string,
+        model: string,
+        contextTokens: number,
+        thinkingLevel = "low",
+      ) => {
+        expect((await list(search)).sessions).toMatchObject([
+          { key, model, contextTokens, thinkingLevel },
+        ]);
+      };
+      for (let request = 0; request < 4; request++) {
+        await expectFirst("openclaw", "first", 8192);
+      }
+      expect(thinking).toHaveBeenCalledOnce();
+
+      catalog = [{ ...firstModel, contextWindow: 16_384, contextTokens: 16_384 }];
+      notifyPreparedModelRuntimePublication({
+        phase: "catalog-published",
+        modelFactsChanged: true,
+      });
+      await projection.prepareSelection({ includeCatalog: true });
+      await expectFirst("openclaw", "first", 16_384);
+
+      cfg = { agents: { defaults: { model: "fixture/second" } } };
+      setRuntimeConfigSnapshot(cfg);
+      expect((await list("first")).sessions).toEqual([]);
+      expect((await list("second")).sessions).toMatchObject([{ key, model: "second" }]);
+
+      writeRow(key, {
+        ...entry,
+        providerOverride: "fixture",
+        modelOverride: "first",
+        thinkingLevel: "high",
+      });
+      await expectFirst("first", "first", 16_384, "high");
+    }, true),
+  );
+});
 
 it("shares runtime decisions while projecting a cold page in one materialization slice", async () => {
   await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
@@ -26,7 +100,6 @@ it("shares runtime decisions while projecting a cold page in one materialization
       }
       const projection = await create({ cfg, modelCatalog: [] });
       await projection.prepareSelection();
-      using effective = vi.spyOn(thinkingRuntime, "resolveEffectiveAgentRuntime");
       using policy = vi.spyOn(harnessPolicy, "resolveAgentHarnessPolicy");
       // Keep this work-count proof in one slice regardless of host speed.
       using clock = vi.spyOn(performance, "now");
@@ -37,8 +110,7 @@ it("shares runtime decisions while projecting a cold page in one materialization
       );
       expect(rows).toHaveLength(12);
       expect(rows.every((row) => row?.agentRuntime?.id === "openclaw")).toBe(true);
-      expect(effective).toHaveBeenCalledTimes(1);
-      expect(policy).toHaveBeenCalledTimes(2);
+      expect(policy).toHaveBeenCalledOnce();
     }, true),
   );
 });
@@ -100,21 +172,21 @@ it("resolves cold search runtimes per agent and selection, observing later runti
         ).entries.map(([key]) => key);
       };
       await projection.prepareSelection();
-      using effective = vi.spyOn(thinkingRuntime, "resolveEffectiveAgentRuntime");
       using policy = vi.spyOn(harnessPolicy, "resolveAgentHarnessPolicy");
       const first = await read();
       expect(first).toHaveLength(36);
       expect(first.every((key) => /^agent:(alpha:(default|plugin)|beta:model)-/u.test(key))).toBe(
         true,
       );
-      expect(effective).toHaveBeenCalledTimes(8);
-      expect(policy).toHaveBeenCalledTimes(16);
+      expect(policy).toHaveBeenCalledTimes(8);
       expect(
         Object.fromEntries(
           ["alpha", "beta"].map((agentId) => [
             agentId,
-            effective.mock.calls.filter(([params]) => params.agentScope?.agentId === agentId)
-              .length,
+            policy.mock.calls.filter(
+              ([params]) =>
+                params.agentScope?.kind === "prepared" && params.agentScope.agentId === agentId,
+            ).length,
           ]),
         ),
       ).toEqual({ alpha: 4, beta: 4 });

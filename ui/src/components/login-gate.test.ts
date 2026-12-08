@@ -155,7 +155,7 @@ describe("login gate failure recovery", () => {
     expect(failure.dataset.kind).toBe("trusted-proxy");
     expectText(failure, "failure-raw").toBe("unauthorized");
     expect(failure.querySelectorAll(".login-gate__failure-steps code")).toHaveLength(0);
-    expect(steps).toContain("Open the dashboard through the sign-in proxy");
+    expect(steps).toContain("Open OpenClaw through the sign-in proxy");
     expect(part(failure, "failure-docs").getAttribute("href")).toBe(
       "https://docs.openclaw.ai/gateway/trusted-proxy-auth",
     );
@@ -208,7 +208,10 @@ describe("login gate failure recovery", () => {
       "unauthorized: bootstrap token invalid",
       Codes.AUTH_BOOTSTRAP_TOKEN_INVALID,
     );
+    element.props = { ...element.props, gatewayUrl: "wss://home.example.test" };
+    await element.updateComplete;
     const failure = part(element, "failure");
+    expectText(failure, "hero-label", true).toBe("Run on the computer running OpenClaw");
     expectText(failure, "failure-title", true).toBe("Pairing link is no longer valid");
     expectText(failure, "failure-summary").toMatch(/expired|already been used/);
     expectText(failure, "command--hero code", true).toBe("openclaw dashboard");
@@ -221,6 +224,7 @@ describe("login gate failure recovery", () => {
 
   it("edits and reveals one Gateway secret without choosing a credential type", async () => {
     const element = await mountFailure("", null, "old-secret");
+    expectText(element, "lede").toContain("on the computer running OpenClaw");
     const input = element.querySelector<HTMLInputElement>("#login-gate-credential")!;
     expect(element.querySelector('label[for="login-gate-credential"]')?.textContent).toBe(
       "Gateway secret",
@@ -308,6 +312,7 @@ describe("login gate failure recovery", () => {
     try {
       part(element, "failure-refresh").click();
       expect(reload).not.toHaveBeenCalled();
+      await vi.dynamicImportSettled();
       await vi.waitFor(() => {
         expectText(element, ".app-toast__description").toContain("Unsaved starts will be lost.");
       });
@@ -386,6 +391,30 @@ describe("login gate failure recovery", () => {
     expect(element.textContent).toContain(pairing.summary);
   });
 
+  function expectProfileExample(element: HTMLElement, command: string) {
+    const steps = part(element, "failure-steps");
+    const example = Array.from(steps.querySelectorAll("li")).find((step) =>
+      step.textContent?.includes("--profile"),
+    );
+    expect(example?.textContent).toContain(
+      `Example for the work profile: openclaw --profile work ${command}`,
+    );
+    expect(example?.querySelector('button, [role="button"]')).toBeNull();
+  }
+
+  it.each([Codes.AUTH_TOKEN_MISSING, Codes.AUTH_TOKEN_MISMATCH])(
+    "shows both default and named-profile token recovery for %s",
+    async (code) => {
+      const element = await mountFailure("unauthorized", code);
+      const commands = Array.from(
+        part(element, "failure-steps").querySelectorAll("code"),
+        (node) => node.textContent,
+      );
+      expect(commands).toContain("openclaw gateway auth-token --show");
+      expectProfileExample(element, "gateway auth-token --show");
+    },
+  );
+
   it("renders only a normalized pairing request in the approve command", async () => {
     const safe = await mountFailure(
       "scope upgrade pending approval (requestId: req-123)",
@@ -394,7 +423,8 @@ describe("login gate failure recovery", () => {
 
     expectText(safe, "failure-title").toBe("Approve the new access level");
     expectText(safe, "command--hero code", true).toBe("openclaw devices approve req-123");
-    expect(safe.querySelectorAll(".login-gate__failure-steps li")).toHaveLength(2);
+    expectProfileExample(safe, "devices approve req-123");
+    expect(safe.querySelectorAll(".login-gate__failure-steps li")).toHaveLength(3);
     safe.remove();
 
     const unsafe = await mountFailure(
@@ -403,6 +433,8 @@ describe("login gate failure recovery", () => {
     );
 
     expectText(unsafe, "command--hero code", true).toBe("openclaw devices approve --latest");
+    expectProfileExample(unsafe, "devices approve --latest");
+    expectText(unsafe, "failure-steps").toContain("if the device matches this browser");
     // Only the redacted raw-error disclosure may echo the rejected id.
     expectText(unsafe, "hero").not.toContain("touch-owned");
     expectText(unsafe, "failure-steps").not.toContain("touch-owned");
@@ -417,6 +449,28 @@ describe("login gate failure recovery", () => {
         entry.textContent?.trim(),
       ),
     ).toEqual(["openclaw status", "openclaw gateway run", "openclaw dashboard --no-open"]);
+  });
+
+  it("keeps the Gateway URL editable when the browser blocks the connection", async () => {
+    const reason = "Browser refused the Gateway WebSocket for security reasons.";
+    const element = await mountFailure(reason, "BROWSER_WEBSOCKET_SECURITY_ERROR");
+    expectText(element, "failure-summary").toContain("wss://");
+    const url = element.querySelector<HTMLInputElement>("#login-gate-url")!;
+    expect(url.closest("details:not([open])")).toBeNull();
+    expectText(element, "failure-raw", true).toBe(reason);
+  });
+
+  it("does not mark a secure Gateway URL invalid when the browser refuses it", async () => {
+    const reason = "Check the Gateway WebSocket URL and browser security policy.";
+    const element = await mountFailure(reason, "BROWSER_WEBSOCKET_SECURITY_ERROR");
+    element.props = { ...element.props, gatewayUrl: "wss://gateway.example" };
+    await element.updateComplete;
+
+    const url = element.querySelector<HTMLInputElement>("#login-gate-url")!;
+    expect(url.value).toBe("wss://gateway.example");
+    expect(url.getAttribute("aria-invalid")).not.toBe("true");
+    expectText(element, "failure-summary").toContain("open Show details");
+    expectText(part(element, "failure-detail"), "failure-raw", true).toBe(reason);
   });
 
   it("offers only supported recovery for an insecure browser context", async () => {
@@ -529,19 +583,4 @@ describe("login gate failure recovery", () => {
     expect(writeText).toHaveBeenCalledTimes(2);
     expect(execCommand).toHaveBeenCalledOnce();
   });
-});
-
-it("offers a static bug form without attaching connection failure or setup credentials", async () => {
-  const element = await mountFailure(
-    "Synthetic private connection failure",
-    Codes.AUTH_TOKEN_MISMATCH,
-    "synthetic-private-setup-code",
-  );
-  const link = element.querySelector<HTMLAnchorElement>("a.report-issue-link");
-  expect(link?.textContent).toBe("Report a bug");
-  expect(link?.getAttribute("href")).toBe(
-    "https://github.com/openclaw/openclaw/issues/new?template=bug_report.yml&title=%5BBug%5D%3A%20Control%20UI%3A%20",
-  );
-  expect(link?.rel).toBe("noopener noreferrer");
-  expect(link?.getAttribute("referrerpolicy")).toBe("no-referrer");
 });

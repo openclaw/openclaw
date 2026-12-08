@@ -4,7 +4,9 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createPluginToolAllowlist } from "../plugins/tool-grant-allowlist.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { resolveGatewayScopedTools } from "./tool-resolution.js";
 import { withToolsInvokeTestState } from "./tools-invoke-http.test-support.js";
 import { invokeGatewayTool } from "./tools-invoke-shared.js";
 
@@ -18,34 +20,35 @@ const runtime = vi.hoisted(() => ({
   retire: vi.fn(async () => true),
   disposeMaterialized: vi.fn(async () => undefined),
   pluginToolNames: [] as string[],
+  optionalToolNames: [] as string[],
 }));
 
 // mock-isolation: Each case supplies its own runtime config without touching disk state.
 vi.mock("../config/config.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
 // mock-isolation: Same isolated config for readers that import the IO owner directly.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
-// Like the real factory, a nonempty explicit allowlist loads only plugins owning those tools.
-// mock-isolation: Core and plugin tools stay inert; an empty allowlist loads every plugin.
+// mock-isolation: Inert tools use the production plugin opt-in matcher.
 vi.mock("../agents/openclaw-tools.js", () => ({
   createOpenClawToolsAsync: async (options?: { pluginToolAllowlist?: string[] }) => [
     { name: "session_status", parameters: { type: "object" }, execute: runtime.coreExecute },
     ...runtime.pluginToolNames
       .filter((name) => {
-        const allowlist = options?.pluginToolAllowlist ?? [];
-        return allowlist.length === 0 || allowlist.includes(name);
+        const allowlist = createPluginToolAllowlist(options?.pluginToolAllowlist);
+        return (
+          (!runtime.optionalToolNames.includes(name) && allowlist.includesDefaults) ||
+          allowlist.allowsTool("collide", name)
+        );
       })
       .map((name) => {
         const tool = { name, parameters: { type: "object" }, execute: runtime.coreExecute };
         setPluginToolMeta(tool as unknown as AnyAgentTool, {
           pluginId: "collide",
-          optional: false,
+          optional: runtime.optionalToolNames.includes(name),
         });
         return tool;
       }),
   ],
 }));
-// mock-isolation: Tool construction helpers stay inert outside the invocation path.
-vi.mock("../agents/agent-tools.js", () => ({ resolveToolLoopDetectionConfig: () => ({}) }));
 // mock-isolation: Hooks pass arguments through so policy, not hooks, decides each case.
 vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
   runBeforeToolCallHook: async ({ params }: { params: Record<string, unknown> }) => ({
@@ -79,11 +82,14 @@ function createMcpTool(toolName: string, name = `granola__${toolName}`): AnyAgen
 
 const sessionKey = "agent:main:dashboard:mcp-overrides";
 
-const invoke = (name: string, options: { sessionKey?: string; signal?: AbortSignal } = {}) =>
+const invoke = (
+  name: string,
+  options: { sessionKey?: string; signal?: AbortSignal; senderIsOwner?: boolean } = {},
+) =>
   invokeGatewayTool({
     cfg: runtime.cfg,
     input: { name, args: { limit: 3 }, ...(options.sessionKey ? { sessionKey } : {}) },
-    senderIsOwner: true,
+    senderIsOwner: options.senderIsOwner ?? true,
     toolCallIdPrefix: "rpc",
     signal: options.signal,
   });
@@ -98,6 +104,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   runtime.diagnostics = undefined;
   runtime.pluginToolNames = [];
+  runtime.optionalToolNames = [];
   runtime.cfg = {
     agents: { entries: { main: {} } },
     mcp: {
@@ -116,6 +123,95 @@ beforeEach(() => {
 });
 
 describe("tools.invoke configured MCP tools", () => {
+  it.each([false, true])("does not grant a requested name (owner=%s)", async (senderIsOwner) => {
+    await withToolsInvokeTestState({ label: "mcp-invoke-profile" }, async () => {
+      runtime.cfg = { ...runtime.cfg, tools: { profile: "minimal" } };
+      runtime.pluginToolNames = ["optional_plugin_tool"];
+      runtime.optionalToolNames = [...runtime.pluginToolNames];
+
+      for (const name of ["optional_plugin_tool", "granola__list_meetings"]) {
+        expect(await invoke(name, { senderIsOwner })).toMatchObject({
+          ok: false,
+          status: 404,
+          error: { type: "not_found" },
+        });
+      }
+      expect(runtime.coreExecute).not.toHaveBeenCalled();
+      expect(runtime.mcpExecute).not.toHaveBeenCalled();
+    });
+  });
+
+  it("requires optional plugin opt-in even without a profile", async () => {
+    await withToolsInvokeTestState({ label: "mcp-invoke-optional" }, async () => {
+      runtime.pluginToolNames = ["optional_plugin_tool"];
+      runtime.optionalToolNames = [...runtime.pluginToolNames];
+      expect(await invoke("optional_plugin_tool")).toMatchObject({ ok: false, status: 404 });
+      expect(runtime.coreExecute).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    { profile: "minimal", alsoAllow: ["optional_plugin_tool", "granola__list_meetings"] },
+    { profile: "full" },
+  ] satisfies NonNullable<OpenClawConfig["tools"]>[])(
+    "preserves explicit plugin and MCP grants: %j",
+    async (tools) => {
+      await withToolsInvokeTestState({ label: "mcp-invoke-grant" }, async () => {
+        runtime.cfg = { ...runtime.cfg, tools };
+        runtime.pluginToolNames = ["optional_plugin_tool"];
+        runtime.optionalToolNames = [...runtime.pluginToolNames];
+        expect(await invoke("optional_plugin_tool")).toMatchObject({ ok: true });
+        expect(await invoke("granola__list_meetings")).toMatchObject({ ok: true, source: "mcp" });
+        expect(runtime.coreExecute).toHaveBeenCalledOnce();
+        expect(runtime.mcpExecute).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
+  it.each(["coding", "messaging"] as const)(
+    "preserves configured MCP under %s",
+    async (profile) => {
+      await withToolsInvokeTestState({ label: "mcp-invoke-profile-grant" }, async () => {
+        runtime.cfg = { ...runtime.cfg, tools: { profile } };
+        expect(await invoke("granola__list_meetings")).toMatchObject({ ok: true, source: "mcp" });
+        expect(runtime.mcpExecute).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
+  it.each([
+    ["coding", "github_read"],
+    ["coding", "intent"],
+    ["messaging", "intent"],
+  ] as const)("preserves the %s manifest grant for %s", async (profile, name) => {
+    await withToolsInvokeTestState({ label: "mcp-invoke-manifest-grant" }, async () => {
+      runtime.cfg = { ...runtime.cfg, tools: { profile } };
+      runtime.pluginToolNames = [name, "unrelated_plugin_tool"];
+      expect(await invoke(name)).toMatchObject({ ok: true });
+      expect(await invoke("unrelated_plugin_tool")).toMatchObject({ ok: false, status: 404 });
+      expect(runtime.coreExecute).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("intersects manifest grants with the provider profile", async () => {
+    await withToolsInvokeTestState({ label: "mcp-invoke-provider-profile" }, async () => {
+      runtime.cfg = {
+        ...runtime.cfg,
+        tools: { profile: "coding", byProvider: { openai: { profile: "messaging" } } },
+      };
+      runtime.pluginToolNames = ["github_read", "intent", "unrelated_plugin_tool"];
+      const { tools } = await resolveGatewayScopedTools({
+        cfg: runtime.cfg,
+        sessionKey: "agent:main:main",
+        modelProvider: "openai",
+        senderIsOwner: true,
+      });
+      expect(tools.map(({ name }) => name)).toContain("intent");
+      expect(tools.map(({ name }) => name)).not.toContain("github_read");
+      expect(tools.map(({ name }) => name)).not.toContain("unrelated_plugin_tool");
+    });
+  });
+
   it("runs a configured MCP tool on a private single-server runtime", async () => {
     await withToolsInvokeTestState({ label: "mcp-invoke" }, async () => {
       const outcome = await invoke("granola__list_meetings");

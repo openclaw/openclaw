@@ -36,6 +36,7 @@ it("attributes retained hits and misses separately from winner revisions and vie
   const revisions = createSessionRowProjectionRevisions(
     new Map([first, second].map((row) => [identity(row), row])),
     new Map(),
+    (at) => context.subagentRuns.atTime(at),
   );
   revisions.onSelectionChange((change) => {
     if (change.kind === "row") {

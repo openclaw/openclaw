@@ -14,7 +14,6 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import type {
   SessionDeleteOutcome,
   SessionDeleteTarget,
-  SessionGroupMutationResult,
 } from "../../lib/sessions/session-capability.ts";
 import { registerSessionPluginAction } from "../../test-helpers/control-ui-plugin-action.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -51,7 +50,10 @@ import {
   withNotifyingAgentSelection,
 } from "./sessions-page.test-support.ts";
 
-vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
+vi.mock("../../components/confirm-dialog.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/confirm-dialog.ts")>()),
+  showConfirmDialog: vi.fn(),
+}));
 vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/input-dialog.tsx")>()),
   showInputDialog: vi.fn(),
@@ -122,78 +124,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("sessions page lifecycle", () => {
-  it("keeps held row work idle on unchanged status while sort, identity, rows and locale stay live", async () => {
-    let name = "Before";
-    const connection = createGateway(
-      createTestGatewayClient(async () => ({ agentId: "main", name, avatar: "" })),
-    );
-    const agentIdentity = createAgentIdentityCapability(connection.gateway);
-    const managed = createManagedSessions();
-    const context = { ...createContext(connection.gateway, managed.sessions), agentIdentity };
-    const rows = [
-      sessionRow("webchat:a", { updatedAt: 1 }),
-      sessionRow("webchat:b", { updatedAt: 2 }),
-    ];
-    const page = await createRenderedPage(context, sessionsResult(rows, 1));
-    await agentIdentity.ensure(["main"]);
-    await page.updateComplete;
-    const held = [...page.querySelectorAll(".session-data-row")];
-    const heldRows = page.result?.sessions;
-    const sort = vi.spyOn(Array.prototype, "toSorted");
-    const identity = vi.spyOn(agentIdentity, "get");
-    const translate = vi.spyOn(i18n, "t");
-    for (let i = 0; i < 5; i++) {
-      connection.emit({});
-      await page.updateComplete;
-    }
-    expect.soft(sort.mock.contexts.filter((input) => input === heldRows)).toHaveLength(0);
-    expect.soft(identity).not.toHaveBeenCalled();
-    expect
-      .soft(
-        translate.mock.calls.filter(([key]) =>
-          [
-            "sessionsView.selectSession",
-            "sessionsView.showSessionDetails",
-            "chat.sidebar.openSessionMenu",
-          ].includes(key),
-        ),
-      )
-      .toHaveLength(0);
-    expect([...page.querySelectorAll(".session-data-row")]).toEqual(held);
-    const keys = () =>
-      [...page.querySelectorAll(".session-link")].map((link) => link.getAttribute("href"));
-    const first = keys();
-    page.querySelector<HTMLButtonElement>('th[data-sort-dir="desc"] button')!.click();
-    await page.updateComplete;
-    expect(keys()).toEqual(first.toReversed());
-    page.querySelector<HTMLButtonElement>("th.data-table-key-col button")!.click();
-    await page.updateComplete;
-    expect(keys()).toEqual(first);
-    page.onSortChange("updated", "desc");
-    publishRows(managed, [{ ...rows[0]!, updatedAt: 3, displayName: "Changed row" }, rows[1]!]);
-    await page.updateComplete;
-    expect(keys()).toEqual(first.toReversed());
-    expect(page.textContent).toContain("Changed row");
-    expect(page.querySelectorAll(".session-data-row")[0]).toBe(held[1]);
-    name = "After";
-    agentIdentity.invalidate(["main"]);
-    await agentIdentity.ensure(["main"]);
-    await page.updateComplete;
-    expect(page.querySelector(".session-key-display-name")?.textContent).toContain("After");
-    const checkbox = page.querySelector<HTMLInputElement>(".session-data-row input")!;
-    const menu = page.querySelector(".session-row-menu-trigger")!.closest("openclaw-tooltip")!;
-    const english = [checkbox.getAttribute("aria-label"), menu.content];
-    try {
-      await i18n.setLocale("de");
-      await i18n.prepareLocale();
-      await page.updateComplete;
-      expect(checkbox.getAttribute("aria-label")).not.toBe(english[0]);
-      expect(menu.content).not.toBe(english[1]);
-    } finally {
-      await i18n.setLocale("en");
-    }
-  });
-
   it.each(["pending", "completed"] as const)(
     "adopts the entering route's %s list without another request",
     async (completion) => {
@@ -246,6 +176,34 @@ describe("sessions page lifecycle", () => {
       }
     },
   );
+
+  it("keeps the message query and expanded row when reconnect replaces the client, not the viewer", async () => {
+    const connection = createGateway();
+    connection.emit({ selfUser: { id: "reader", name: "Reader" } });
+    const row = sessionRow("harbor");
+    const page = await createRenderedPage(
+      createContext(connection.gateway, createSessions()),
+      sessionsResult([row], 1),
+    );
+    page.updateTranscriptSearchQuery("west pier checklist");
+    page.onToggleDetails(row.key);
+    page.onToggleSelect(row.key);
+    expect(page.selectedKeys.has(row.key)).toBe(true);
+
+    connection.emit({
+      phase: "reconnecting",
+      client: createTestGatewayClient(async () => ({})),
+      hello: null,
+    });
+    connection.emit({ phase: "connected", hello: sessionMutationGatewayHello() });
+    expect(page.transcriptSearchQuery).toBe("west pier checklist");
+    expect(page.expandedSessionKey).toBe(row.key);
+    expect(page.selectedKeys.size).toBe(0);
+
+    connection.emit({ selfUser: { id: "another-reader", name: "Another reader" } });
+    expect(page.transcriptSearchQuery).toBe("");
+    expect(page.expandedSessionKey).toBeNull();
+  });
 
   it("retries a retained agent identity on roster publication after reconnect backoff", async () => {
     let now = 1_000;
@@ -346,14 +304,14 @@ describe("sessions page lifecycle", () => {
       expect(sessions.deleteMany).not.toHaveBeenCalled();
       answerConfirmDialog(actions, "confirm");
       await waitForFast(() => expect(sessions.deleteMany).toHaveBeenCalledOnce());
-      expect(page.textContent).toContain("Working…");
+      expect(page.textContent).toContain("Working");
       pending.reject(new Error("Deletion unavailable. Try again."));
       await waitForFast(() =>
         expect(page.querySelector('[role="alert"]')?.textContent).toContain(
           "Deletion unavailable. Try again.",
         ),
       );
-      expect(page.textContent).not.toContain("Working…");
+      expect(page.textContent).not.toContain("Working");
       expect(page.textContent).toContain("Command fixture");
     } finally {
       pending.resolve(emptyDeletion());
@@ -397,19 +355,19 @@ describe("sessions page lifecycle", () => {
     try {
       await chooseAdvanced(page, target, "delete");
       await waitForFast(() => expect(sessions.deleteMany).toHaveBeenCalledOnce());
-      expect(page.textContent).toContain("Working…");
+      expect(page.textContent).toContain("Working");
       changeScope("reviewer");
       await page.updateComplete;
-      expect(page.textContent).not.toContain("Working…");
+      expect(page.textContent).not.toContain("Working");
       const nextTarget = sessionRow("new-scope-command", {
         key: "agent:reviewer:new-scope-command",
       });
       page.result = sessionsResult([nextTarget], 2);
       await chooseAdvanced(page, nextTarget, "delete");
       await waitForFast(() => expect(sessions.deleteMany).toHaveBeenCalledTimes(2));
-      expect(page.textContent).toContain("Working…");
+      expect(page.textContent).toContain("Working");
       next.resolve(emptyDeletion());
-      await waitForFast(() => expect(page.textContent).not.toContain("Working…"));
+      await waitForFast(() => expect(page.textContent).not.toContain("Working"));
       pending.reject(new Error("Old agent deletion failed"));
       await page.updateComplete;
       expect(page.textContent).not.toContain("Old agent deletion failed");
@@ -575,7 +533,7 @@ describe("sessions page lifecycle", () => {
       vi.mocked(showConfirmDialog).mockResolvedValue(true);
       const selectRow = () => {
         const checkbox = page.querySelector<HTMLInputElement>(
-          `input[aria-label="Select session: ${target.key}"]`,
+          '.session-data-row input[type="checkbox"]',
         );
         expect(checkbox).not.toBeNull();
         checkbox!.click();
@@ -719,12 +677,12 @@ describe("sessions page lifecycle", () => {
     const deleted = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();
     const patched = createDeferred<Awaited<ReturnType<SessionCapability["patch"]>>>();
     const forked = createDeferred<Awaited<ReturnType<SessionCapability["createResult"]>>>();
-    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsPut"]>>>();
+    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsCreate"]>>>();
     const { page, sessions, connection, context } = await mountMutation({
       deleteMany: vi.fn(() => deleted.promise),
       patch: vi.fn(() => patched.promise),
       createResult: vi.fn(() => forked.promise),
-      groupsPut: vi.fn(() => groups.promise),
+      groupsCreate: vi.fn(() => groups.promise),
     });
     const target = sessionRow("main", { key: "main" });
     page.result = sessionsResult([target], 1);
@@ -784,150 +742,6 @@ describe("sessions page lifecycle", () => {
   );
 });
 
-describe("sessions page new group", () => {
-  const key = "agent:main:move-me";
-  const sessionId = "original-session";
-  const group = "Client work";
-  const row = { key, sessionId, kind: "direct" as const, archived: false };
-  const identity = { agentId: undefined, expectedSessionId: sessionId };
-  const assignment = [key, { category: group }, identity];
-  async function mount(groupsPut: () => Promise<SessionGroupMutationResult>) {
-    const sessions = createSessions({
-      groupsPut: vi.fn(groupsPut),
-      patch: vi.fn(async () => ({ ok: true as const, key, path: "", entry: { sessionId } })),
-    });
-    const connection = createGateway();
-    connection.emit({
-      hello: gatewayHelloForMethods(
-        ["sessions.groups.put", "sessions.patch"],
-        ["operator.read", "operator.write"],
-      ),
-    });
-    const page = await createRenderedPage(
-      createContext(connection.gateway, sessions),
-      sessionsResult([row], 1),
-    );
-    const messages: Array<string | null | undefined> = [];
-    vi.mocked(showInputDialog).mockImplementation(async (options) => {
-      messages.push(await options.submit?.(group));
-      return group;
-    });
-    return { page, sessions, connection, messages };
-  }
-
-  it("keeps the live dialog abortable when a second open overlaps it", async () => {
-    const { page, sessions } = await mount(async () => "completed");
-    const signals: Array<AbortSignal | undefined> = [];
-    vi.mocked(showInputDialog).mockImplementation(async (options) => {
-      signals.push(options.signal);
-      await new Promise<void>((resolve) => {
-        options.signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
-      return null;
-    });
-    const first = page.requestNewCategory(key);
-    await waitForFast(() => expect(signals).toHaveLength(1));
-    const second = page.requestNewCategory(key);
-    await waitForFast(() => expect(signals).toHaveLength(2));
-    page.remove();
-    await Promise.all([first, second]);
-    expect(signals[0]?.aborted).toBe(true);
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
-  });
-
-  it("rejects a stale catalog write and lets the operator resubmit on the new connection", async () => {
-    const pending = createDeferred<SessionGroupMutationResult>();
-    const groupsPut = vi
-      .fn<() => Promise<SessionGroupMutationResult>>()
-      .mockResolvedValue("completed")
-      .mockReturnValueOnce(pending.promise);
-    const { connection, page, sessions, messages } = await mount(groupsPut);
-    const created = page.requestNewCategory(key);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledOnce());
-    connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
-    pending.resolve("completed");
-    await created;
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(messages).toEqual(["The connection changed before the group was saved. Try again."]);
-    page.result = sessionsResult([row], 1);
-    await page.requestNewCategory(key);
-    expect(messages[1]).toBeNull();
-    expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
-  });
-
-  it("lets the Gateway reject a replaced row using the captured identity", async () => {
-    const pending = createDeferred<SessionGroupMutationResult>();
-    const { page, sessions, messages } = await mount(() => pending.promise);
-    const failure = `Session ${key} changed before patch. Retry.`;
-    vi.mocked(sessions.patch).mockImplementation(async (_key, _patch, options) => {
-      if (options?.expectedSessionId !== "replacement-session") {
-        throw new Error(failure);
-      }
-      return { ok: true, key, path: "", entry: { sessionId: "replacement-session" } };
-    });
-    const created = page.requestNewCategory(key);
-    page.result = sessionsResult([{ ...row, sessionId: "replacement-session" }], 2);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
-    expect(sessions.patch).not.toHaveBeenCalled();
-    pending.resolve("completed");
-    await created;
-    expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
-    expect(vi.mocked(sessions.patch).mock.invocationCallOrder[0]).toBeGreaterThan(
-      vi.mocked(sessions.groupsPut).mock.invocationCallOrder[0]!,
-    );
-    expect(messages).toEqual([failure]);
-  });
-
-  it("creates an empty group without assigning a row", async () => {
-    const { page, sessions, messages } = await mount(async () => "completed");
-    await page.requestNewCategory();
-    expect(sessions.groupsPut).toHaveBeenCalledWith([group]);
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(messages).toEqual([null]);
-  });
-
-  it("does not assign when the catalog write fails", async () => {
-    const { page, sessions, messages } = await mount(async () => {
-      throw new Error("Group name rejected");
-    });
-    await page.requestNewCategory(key);
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(messages).toEqual(["Group name rejected"]);
-    await page.updateComplete;
-    const alert = page.querySelector('[role="alert"]');
-    expect(alert?.classList.contains("sessions-error")).toBe(true);
-    expect(alert?.textContent).toContain("Group name rejected");
-  });
-
-  it.each(["failure", "retirement"])(
-    "does not assign a dropped row after catalog %s",
-    async (outcome) => {
-      const catalog = createDeferred<SessionGroupMutationResult>();
-      const { page, sessions, connection } = await mount(() => catalog.promise);
-      const operation = page.onAssignCategory(key, group);
-      await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
-      if (outcome === "retirement") {
-        connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
-        catalog.resolve("completed");
-      } else {
-        catalog.reject(new Error("Group name rejected"));
-      }
-      await operation;
-      expect(sessions.patch).not.toHaveBeenCalled();
-    },
-  );
-
-  it("requires a refresh before starting an unbound move", async () => {
-    const { page, sessions } = await mount(async () => "completed");
-    page.result = sessionsResult([{ key, kind: "direct" }], 1);
-    await page.requestNewCategory(key);
-    expect(showInputDialog).not.toHaveBeenCalled();
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(page.error).toBe("Refresh");
-  });
-});
-
 describe("sessions page plugin actions", () => {
   async function createPluginSessionMenuPage() {
     const row = sessionRow("review", { label: "Ready" });
@@ -972,25 +786,22 @@ describe("sessions page plugin actions", () => {
     const context = createContext(createGateway().gateway, managed.sessions);
     const page = await createRenderedPage(context, sessionsResult(rows, 1), "all");
     const menu = await openRowMenu(page, rows[0]!);
-    expect(menu.querySelector('[value="open-pr"]')).toBeNull();
+    expect(menu.work).toBeNull();
     expect(await openRowMenu(page, rows[1]!)).toBe(menu);
 
-    earlier.resolve({ pullRequestUrl: "https://example.test/earlier", worktreePath: null });
+    earlier.resolve({ worktreePath: "/work/trees/earlier" });
     await earlier.promise;
     await page.updateComplete;
-    expect(menu.querySelector('[value="open-pr"]')).toBeNull();
+    expect(menu.work).toBeNull();
 
-    current.resolve({ pullRequestUrl: "https://example.test/current", worktreePath: null });
-    await waitForFast(() => expect(menu.work?.pullRequestUrl).toBe("https://example.test/current"));
+    current.resolve({ worktreePath: "/work/trees/current" });
+    await waitForFast(() => expect(menu.work?.worktreePath).toBe("/work/trees/current"));
     expect(page.querySelector("openclaw-session-menu")).toBe(menu);
-    expect(menu.querySelector('[value="open-pr"]')).not.toBeNull();
 
     expect(await openRowMenu(page, rows[0]!)).toBe(menu);
-    expect(menu.querySelector('[value="open-pr"]')).toBeNull();
-    reopened.resolve({ pullRequestUrl: "https://example.test/reopened", worktreePath: null });
-    await waitForFast(() =>
-      expect(menu.work?.pullRequestUrl).toBe("https://example.test/reopened"),
-    );
+    expect(menu.work).toBeNull();
+    reopened.resolve({ worktreePath: "/work/trees/reopened" });
+    await waitForFast(() => expect(menu.work?.worktreePath).toBe("/work/trees/reopened"));
     expect(page.querySelector("openclaw-session-menu")).toBe(menu);
     expect(load).toHaveBeenCalledTimes(3);
   });

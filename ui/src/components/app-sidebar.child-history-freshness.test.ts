@@ -234,7 +234,7 @@ it.each([
       pending.push(data.loadActiveSessionLineage(key));
       const children = data.loadChildSessions(parentKey);
       pending.push(children);
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const canonicalRevision = sessions.canonicalListRevision;
       const loaded = refreshPageChat(state, {
         historyLoad: loadChatHistory(state, { deferBranches: true }),
@@ -321,7 +321,7 @@ it.each([
       await sidebar.updateComplete;
       childLoad = data.loadChildSessions(parentKey);
       childToggle(sidebar)!.click();
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const primary = sessions.state.result;
       const canonicalRevision = sessions.canonicalListRevision;
       if (firstPageLoaded) {
@@ -339,7 +339,13 @@ it.each([
       await sidebar.updateComplete;
       expect(data.childSessionRowsByParent[parentKey]?.map((row) => row.key)).toEqual(childKeys);
       expect.soft(rowElement(sidebar, child.key)?.textContent).toContain(fresh.label);
-      expect.soft(sidebar.findSidebarHovercardRowByKey(child.key)).toMatchObject(fresh);
+      expect.soft(sidebar.findSidebarHovercardRowByKey(child.key)).toMatchObject({
+        key: fresh.key,
+        label: fresh.label,
+        status: fresh.status,
+        hasActiveRun: fresh.hasActiveRun,
+        updatedAt: fresh.updatedAt,
+      });
       expect(
         rowElement(sidebar, child.key)?.querySelector(".session-glyph--running"),
       ).not.toBeNull();

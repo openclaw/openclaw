@@ -28,7 +28,7 @@ function captureSession(tempRoot: string, sessionKey: string) {
   return captureRuntimeParityCell({
     runtime: "codex",
     gateway: { tempRoot },
-    scenarioResult: { status: "pass", details: `RUNTIME_PARITY_SESSION_KEY=${sessionKey}` },
+    scenarioResult: { status: "pass", runtimeParitySessionKeys: [sessionKey] },
     wallClockMs: 10,
   });
 }
@@ -38,11 +38,12 @@ function captureSessionAfterPendingResults(
   sessionKey: string,
   waitMs: number,
   poll?: () => Promise<void>,
+  runtime: "openclaw" | "codex" = "codex",
 ) {
   return captureRuntimeParityCell({
-    runtime: "codex",
+    runtime,
     gateway: { tempRoot },
-    scenarioResult: { status: "pass", details: `RUNTIME_PARITY_SESSION_KEY=${sessionKey}` },
+    scenarioResult: { status: "pass", runtimeParitySessionKeys: [sessionKey] },
     wallClockMs: 10,
     pendingToolResultWaitMs: waitMs,
     pendingToolResultPoll: poll,
@@ -116,38 +117,47 @@ describe("runtime parity session selection", () => {
     expect(cell.toolCalls[0]).not.toHaveProperty("errorClass");
   });
 
-  it("keeps a permanently missing Codex result red after the settle bound", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-10-23T20:00:00.000Z"));
-    const sessionKey = "agent:qa:missing-result";
-    const tempRoot = await seedSession({
-      sessionId: "missing-result",
-      sessionKey,
-      messages: [{ role: "user", content: "Run the missing tool result fixture." }],
-      trajectoryEvents: [
-        {
-          type: "tool.call",
-          data: {
-            toolCallId: "missing-call",
-            name: "image_generate",
-            arguments: { prompt: "missing" },
+  it.each(["openclaw", "codex"] as const)(
+    "keeps a permanently missing %s result red after the settle bound",
+    async (runtime) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-10-23T20:00:00.000Z"));
+      const sessionKey = "agent:qa:missing-result";
+      const tempRoot = await seedSession({
+        sessionId: "missing-result",
+        sessionKey,
+        messages: [{ role: "user", content: "Run the missing tool result fixture." }],
+        trajectoryEvents: [
+          {
+            type: "tool.call",
+            data: {
+              toolCallId: "missing-call",
+              name: "image_generate",
+              arguments: { prompt: "missing" },
+            },
           },
+        ],
+      });
+
+      let polls = 0;
+      const capture = captureSessionAfterPendingResults(
+        tempRoot,
+        sessionKey,
+        50,
+        async () => {
+          polls += 1;
+          vi.setSystemTime(Date.now() + 25);
         },
-      ],
-    });
+        runtime,
+      );
+      const cell = await capture;
 
-    let polls = 0;
-    const capture = captureSessionAfterPendingResults(tempRoot, sessionKey, 50, async () => {
-      polls += 1;
-      vi.setSystemTime(Date.now() + 25);
-    });
-    const cell = await capture;
-
-    expect(polls).toBe(2);
-    expect(cell.toolCalls).toEqual([
-      expect.objectContaining({ tool: "image_generate", errorClass: "tool-result-missing" }),
-    ]);
-  });
+      expect(polls).toBe(2);
+      expect(cell.toolCalls).toEqual([
+        expect.objectContaining({ tool: "image_generate", errorClass: "tool-result-missing" }),
+      ]);
+    },
+  );
 
   it("keeps fixture-owned tool sessions when Codex attaches parent metadata", async () => {
     const now = Date.now();

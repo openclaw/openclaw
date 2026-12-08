@@ -37,6 +37,7 @@ const compiledRawAllowPaths = new Set(["src/infra/kysely-node-sqlite.ts"]);
 const rawSqliteAllowPathGroups = {
   "offline canonical port preserves native cell bytes and 64-bit allocation state": [
     "src/infra/database-engine/port.worker.ts",
+    "src/infra/database-engine/port-allocation-fact.ts",
   ],
   "native close conformance on disposable probe databases": [
     "src/infra/bun-sqlite-close-probe.worker.ts",
@@ -135,6 +136,7 @@ const rawSqliteAllowPathGroups = {
     "src/snapshot/git-backup-codec.ts",
     "src/snapshot/local-repository.ts",
   ],
+  "startup in-place migration and restore preimage maintenance": ["src/state/state-upgrade.ts"],
   "read-only shared state database access": [
     "src/state/openclaw-agent-db-readonly.ts",
     "src/state/openclaw-state-db-readonly.ts",
@@ -334,8 +336,9 @@ function collectNodeSqliteBoundaryViolations(sourceFile: SourceFile, relativePat
     return [];
   }
   const constructorNames = new Set<string>();
+  const constructors: ts.NewExpression[] = [];
 
-  function collectConstructorNames(node: Node) {
+  function collectConstructors(node: Node) {
     if (ts.isImportDeclaration(node) && importSource(node) === "node:sqlite") {
       const namedBindings = node.importClause?.namedBindings;
       if (namedBindings && ts.isNamedImports(namedBindings)) {
@@ -359,30 +362,30 @@ function collectNodeSqliteBoundaryViolations(sourceFile: SourceFile, relativePat
         }
       }
     }
-    node.forEachChild(collectConstructorNames);
+    if (ts.isNewExpression(node)) {
+      constructors.push(node);
+    }
+    node.forEachChild(collectConstructors);
   }
 
-  collectConstructorNames(sourceFile);
+  collectConstructors(sourceFile);
   const violations: GuardViolation[] = [];
-  function visit(node: Node) {
-    if (ts.isNewExpression(node)) {
-      const expression = unwrapExpression(node.expression);
-      const isRawConstructor =
-        (ts.isIdentifier(expression) && constructorNames.has(expression.text)) ||
-        (ts.isPropertyAccessExpression(expression) &&
-          getPropertyNameText(expression.name) === "DatabaseSync");
-      if (isRawConstructor) {
-        addViolation(
-          violations,
-          sourceFile,
-          node,
-          "production node:sqlite connections must use openNodeSqliteDatabase",
-        );
-      }
+  // Resolve after collecting all aliases, including declarations after a constructor.
+  for (const node of constructors) {
+    const expression = unwrapExpression(node.expression);
+    const isRawConstructor =
+      (ts.isIdentifier(expression) && constructorNames.has(expression.text)) ||
+      (ts.isPropertyAccessExpression(expression) &&
+        getPropertyNameText(expression.name) === "DatabaseSync");
+    if (isRawConstructor) {
+      addViolation(
+        violations,
+        sourceFile,
+        node,
+        "production node:sqlite connections must use openNodeSqliteDatabase",
+      );
     }
-    node.forEachChild(visit);
   }
-  visit(sourceFile);
   return violations;
 }
 
@@ -412,6 +415,9 @@ function isPersistedStringCastType(typeText: string) {
 
 function collectKyselyGuardrailViolations(sourceFile: SourceFile, relativePath: string) {
   const imports = collectImports(sourceFile);
+  if (!imports.hasKyselyContext && !imports.hasSqliteContext && !isSqliteStorePath(relativePath)) {
+    return [];
+  }
   const violations: GuardViolation[] = [];
 
   function visit(node: Node) {

@@ -34,14 +34,20 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `browser-pair-code chat-github-tool-surface chat-provider-failure-cause chat-steer-deferred-custody chat-steer-send-now deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter link-reader-host-count plugin-inline-view session-management.new-nested`
+  `browser-pair-code browser-talk-end-detach chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation link-reader-host-count plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
-    .concat("required-human-action")
+    .concat(
+      "required-human-action",
+      "model-provider-remove-offline",
+      "model-setup-agent",
+      "provider-browser-login-first-model",
+      "provider-browser-login-leave",
+    )
     .map((name) => `ui/src/e2e/${name}.real-gateway.e2e.test.ts`)
     .concat("ui/src/e2e/mcp-app-conformance.e2e.test.ts");
 const sharedSerialGatewayFiles = [
   "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
-  "ui/src/e2e/guest-personal-groups.real-gateway.e2e.test.ts",
+  "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
   "ui/src/e2e/slack-inline-identity.e2e.test.ts",
 ];
@@ -54,9 +60,9 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   chat-managed-media-order.real-gateway chat-session-diff-folding.real-gateway
   chat-tts-supplement.real-gateway
   chat-reconnect-continuity.real-gateway chat-stop-finished-run.real-gateway
-  chat-stop-long-turn.real-gateway
+  chat-stop-long-turn.real-gateway chat-stop-compaction.real-gateway
   chat-thinking-metadata.real-gateway chat-widget-sandbox.real-gateway
-  chat-incognito-send.real-gateway
+  chat-incognito-send.real-gateway chat-new-session-readers.real-gateway
   chat-stop-owned-exec.real-gateway chat-wait-clock.real-gateway
   command-palette-catalog.real-gateway command-palette-search.real-gateway
   control-ui-auth-transports cron-duration-save.real-gateway cron-human-owner.real-gateway
@@ -64,6 +70,8 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   model-catalog-partial-refresh.real-gateway model-connection-check.real-gateway
   model-add-provider-to-chat.real-gateway
   model-key-save-check.real-gateway
+  model-provider-auth-order.real-gateway
+  model-provider-disconnect.real-gateway
   model-provider-remove-in-use.real-gateway
   model-picker-search.real-gateway
   model-setup-provider-errors.real-gateway profile-page.real-gateway
@@ -72,7 +80,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   session-pr-reader-lifetime.real-gateway sidebar-running-counts.real-gateway task-pull-requests.real-gateway
   skill-workshop-plugin-enable.real-gateway
   stale-build-recovery.production
-  usage-sessions-owner-attribution worker-initial-setup.real-gateway`
+  unknown-route.real-gateway usage-sessions-owner-attribution worker-initial-setup.real-gateway`
   .split(/\s+/u)
   .map((name) => `ui/src/e2e/${name}.e2e.test.ts`)
   .concat(qaLabFiles, serialGatewayFiles, sharedSerialGatewayFiles, workboardFile);
@@ -412,6 +420,23 @@ describe("Control UI E2E resource ownership", () => {
       )
       .toSorted();
     expectInventory(result, inventory);
+    expect(result.files).toContainEqual(
+      expect.objectContaining({ file: "ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts", phase: 1 }),
+    );
+    // These HTTP/plugin fixtures share the invocation's native worker build.
+    const workerBorrowers = new Set([
+      "extensions/team-reports/browser/avatar.e2e.test.ts",
+      "extensions/team-reports/browser/navigation.e2e.test.ts",
+      "ui/src/e2e/chat-cli-history-redaction.e2e.test.ts",
+      "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
+      "ui/src/e2e/plugin-panel-icons.e2e.test.ts",
+      "ui/src/e2e/route-asset-requests.e2e.test.ts",
+      "ui/src/e2e/sidebar-publication-tasks.e2e.test.ts",
+      "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
+    ]);
+    expect(
+      result.shards.filter((shard) => shard.some((file) => workerBorrowers.has(file))),
+    ).toHaveLength(1);
     const reused = probeOwnership({ reuseProductionArtifact: true });
     expect(reused.files).toEqual(result.files);
     expect(reused.shards).toEqual(result.shards);
@@ -529,7 +554,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(60);
+      expect(parallel).toHaveLength(65);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

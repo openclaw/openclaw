@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle, type QaGatewayStopOptions } from "./gateway-child-lifecycle.js";
 import {
@@ -68,6 +69,7 @@ async function startOwnedGatewayChild(
     configPath,
     gatewayToken,
   } = setup;
+  const acceptedUpdateRunIds: string[] = [];
   let active!: ReturnType<QaGatewayChildLifecycle["register"]>;
   let getChildFailure: (() => QaChildFailure | null) | undefined;
   const requireRpcClient = () => {
@@ -225,6 +227,9 @@ async function startOwnedGatewayChild(
     cfg,
     baseUrl,
     wsUrl,
+    get acceptedUpdateRunIds(): readonly string[] {
+      return acceptedUpdateRunIds.slice();
+    },
     get evidenceIdentity() {
       return lifetime.rpcClient?.evidenceIdentity ?? null;
     },
@@ -232,8 +237,17 @@ async function startOwnedGatewayChild(
       return active.identity?.pid ?? active.child.pid ?? null;
     },
     getProcessCpuMs: () => readProcessTreeCpuMs(active.identity?.pid ?? active.child.pid ?? null),
-    getProcessRssBytes: () =>
-      readProcessTreeRssBytes(active.identity?.pid ?? active.child.pid ?? null),
+    getProcessRssBytes: () => {
+      const rootPid = active.identity?.pid ?? active.child.pid ?? null;
+      return readProcessTreeRssBytes(rootPid, (reason) => {
+        try {
+          // Suite success can discard Gateway logs; keep unavailable sampling in the runner log.
+          writeSync(2, `[qa-rss] at=${new Date().toISOString()} rootPid=${rootPid} ${reason}\n`);
+        } catch {
+          // Diagnostic sink failure must not change the strict unavailable metric.
+        }
+      });
+    },
     token: gatewayToken,
     workspaceDir,
     tempRoot,
@@ -316,7 +330,14 @@ async function startOwnedGatewayChild(
       throwActiveChildFailure();
       try {
         // The RPC client owns unsent reconnects; replaying a sent call can repeat committed work.
-        return await requireRpcClient().request(method, rpcParams, opts);
+        const response = await requireRpcClient().request(method, rpcParams, opts);
+        if (method === "update.run" && isRecord(response) && response.ok === true) {
+          if (typeof response.runId !== "string" || !response.runId) {
+            throw new Error("Gateway accepted an update without a run ID");
+          }
+          acceptedUpdateRunIds.push(response.runId);
+        }
+        return response;
       } catch (error) {
         throwActiveChildFailure();
         throw error;

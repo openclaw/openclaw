@@ -46,6 +46,21 @@ Related:
 - [Configuration](/gateway/configuration)
 - [Doctor](/gateway/doctor)
 
+## Older Gateway still running after an npm upgrade
+
+If you install a newer package while an older Gateway, such as 2026.9.37, is still
+running, `openclaw gateway restart` can ask you to stop and start it instead. Run
+these commands under the same account and with any profile option you normally use:
+
+```bash
+openclaw gateway stop --force
+openclaw gateway start
+```
+
+This briefly takes the Gateway offline. `--force` allows the stop from a
+non-interactive shell; it does not bypass ownership checks during restart. If
+start reports a configuration problem, follow its repair hint before retrying.
+
 ## Unexpected Gateway exits
 
 A supervisor can restart a crashed Gateway so quickly that current health looks
@@ -325,6 +340,8 @@ An administrator can also [sample allocations](/gateway/diagnostics#sampling-hea
 Review the sanitized diagnostics export before attaching it to a bug report; avoid copying raw logs.
 
 Node's automatic heap ceiling can be roughly 4 GiB on a large host. That is a default sizing decision, not a general 64-bit address-space ceiling. `--max-old-space-size` controls V8 old space; the measured total V8 heap ceiling also includes other heap spaces. RSS additionally includes native allocations, buffers, and other process memory. A higher heap ceiling does not preallocate the ceiling, but it still needs enough real capacity and headroom under sustained load.
+
+On Linux, newly installed or regenerated managed Gateway services and the Docker image default to `MALLOC_ARENA_MAX=2` to reduce glibc malloc arena fragmentation. Service installation preserves an explicit value from config or the state-directory `.env`, the installing shell, or the existing service (in that order). You can also override it through a systemd drop-in, service `EnvironmentFile`, or container environment (for example, `docker run -e MALLOC_ARENA_MAX=4 ...`). Restart the Gateway after changing its launch environment: glibc reads this setting at process startup. Child processes inherit the value. macOS and Windows service defaults are unchanged; musl and jemalloc ignore this glibc-specific setting.
 
 For a foreground Node Gateway, set a native heap flag before Node starts, for example on a host with sufficient capacity:
 
