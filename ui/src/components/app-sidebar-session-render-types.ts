@@ -84,6 +84,7 @@ export interface SessionListHost {
     | "visibleSessionLimits"
   >;
   readonly sessionsGrouping: SidebarSessionsGrouping;
+  readonly sessionsNestProjectGroups: boolean;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOrganizer: Pick<
     SessionOrganizer,

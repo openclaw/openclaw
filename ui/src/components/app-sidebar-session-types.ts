@@ -404,6 +404,7 @@ export function sidebarSessionStateId(key: string): string {
 }
 
 const SIDEBAR_SESSION_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:grouping";
+const SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY = "openclaw:sidebar:sessions:project-groups";
 const SIDEBAR_SESSION_CATALOG_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:catalog-grouping";
 const SIDEBAR_SESSION_SHOW_PREVIEW_STORAGE_KEY = "openclaw:sidebar:sessions:show-preview";
 const SIDEBAR_SESSION_SHOW_CRON_STORAGE_KEY = "openclaw:sidebar:sessions:show-cron";
@@ -422,6 +423,10 @@ export function loadStoredSidebarSessionsGrouping(): SidebarSessionsGrouping {
   return normalizeSidebarSessionsGrouping(
     getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_GROUPING_STORAGE_KEY),
   );
+}
+
+export function loadStoredSidebarProjectGroups(): boolean {
+  return getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY) === "true";
 }
 
 export function loadStoredSidebarCatalogGrouping(): CatalogProjectGrouping {
@@ -526,6 +531,10 @@ function storeSidebarSessionPreference(key: string, value: string): void {
 
 export function storeSidebarSessionsGrouping(grouping: SidebarSessionsGrouping) {
   storeSidebarSessionPreference(SIDEBAR_SESSION_GROUPING_STORAGE_KEY, grouping);
+}
+
+export function storeSidebarProjectGroups(enabled: boolean) {
+  storeSidebarSessionPreference(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY, String(enabled));
 }
 
 export function storeSidebarCatalogGrouping(value: CatalogProjectGrouping) {
