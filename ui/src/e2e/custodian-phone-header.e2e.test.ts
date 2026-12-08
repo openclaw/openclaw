@@ -198,6 +198,58 @@ suite.define(() => {
     });
   });
 
+  it("keeps long question choices and their recommendation inside each action", async () => {
+    await suite.withPage(phone, async ({ page }) => {
+      const prefix = "NorthernHemisphereSpectrographCalibrationSharedInstrumentProfile";
+      await install(page, {
+        methodResponses: {
+          "openclaw.chat": {
+            sessionId: "custodian-question-width",
+            reply: "Select a calibration profile.",
+            action: "none",
+            question: {
+              id: "calibration",
+              header: "Observatory calibration",
+              question: "Which calibration profile should we use?",
+              options: [
+                { label: prefix + "Amber", recommended: true },
+                { label: prefix + "Violet" },
+              ],
+            },
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "custodian");
+      const choices = page.getByRole("radio");
+      await expect(choices).toHaveCount(2);
+      await expectInViewport(page, choices.first());
+      await expectInViewport(page, choices.last());
+      const labelsFit = await choices.evaluateAll((buttons) =>
+        buttons.every((button) => {
+          const bounds = button.getBoundingClientRect();
+          return Array.from(button.querySelectorAll("strong, .option-card__recommended")).every(
+            (label) => {
+              const ink = document.createRange();
+              ink.selectNodeContents(label);
+              const fragments = Array.from(ink.getClientRects());
+              return (
+                fragments.length > 0 &&
+                fragments.every(
+                  (fragment) =>
+                    fragment.left >= bounds.left &&
+                    fragment.right <= bounds.right &&
+                    fragment.top >= bounds.top &&
+                    fragment.bottom <= bounds.bottom,
+                )
+              );
+            },
+          );
+        }),
+      );
+      expect(labelsFit).toBe(true);
+    });
+  });
+
   it("keeps setup mode's exit and History in the page", async () => {
     await suite.withPage(phone, async ({ page }) => {
       await install(page);
