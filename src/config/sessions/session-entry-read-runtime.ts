@@ -286,12 +286,14 @@ export function createSessionEntryListReader(
 
 /** Read descriptive summaries through the original store selection and reader lifetime. */
 export async function readSessionEntrySummariesInWorker(
-  input: SessionEntrySummaryWorkerRead,
-  restartRecovery?: {
-    select: (summary: SessionEntrySummary) => boolean;
-    signal: AbortSignal;
+  input: SessionEntrySummaryWorkerRead & {
+    restartRecovery?: {
+      select: (summary: SessionEntrySummary) => boolean;
+      signal: AbortSignal;
+    };
   },
 ) {
+  const { restartRecovery } = input;
   // Capture the borrowed keys before selecting a store or awaiting worker admission.
   const keySelection = input.keySelection && structuredClone(input.keySelection);
   const memory = captureMemoryExactSessionReader(input);

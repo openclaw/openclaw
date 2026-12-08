@@ -751,13 +751,15 @@ it(
         { agentId: "main", env },
       );
       await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
-      const summaries = await readSessionEntrySummariesInWorker(
-        { agentId: "main", storePath: database.path, env },
-        {
+      const summaries = await readSessionEntrySummariesInWorker({
+        agentId: "main",
+        storePath: database.path,
+        env,
+        restartRecovery: {
           select: ({ entry }) => Boolean(entry.resumeAfterRestart),
           signal: new AbortController().signal,
         },
-      );
+      });
       expect(summaries.map(({ sessionKey }) => sessionKey)).toEqual(expected);
     }),
   30_000,

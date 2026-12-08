@@ -95,29 +95,32 @@ async function prepareRestartStore(
     selected = await retryAsync(
       async () => {
         const outOfScope = new Set(isRestartResumeEntryOutOfScope({}) ? orphanedKeys : []);
-        const entries = await readSessionEntrySummariesInWorker(target, {
-          signal,
-          select: ({ sessionKey, entry }) => {
-            if (orphanedKeys.has(sessionKey)) {
-              if (isRestartResumeEntryOutOfScope(entry)) {
-                outOfScope.add(sessionKey);
-              } else {
-                outOfScope.delete(sessionKey);
+        const entries = await readSessionEntrySummariesInWorker({
+          ...target,
+          restartRecovery: {
+            signal,
+            select: ({ sessionKey, entry }) => {
+              if (orphanedKeys.has(sessionKey)) {
+                if (isRestartResumeEntryOutOfScope(entry)) {
+                  outOfScope.add(sessionKey);
+                } else {
+                  outOfScope.delete(sessionKey);
+                }
               }
-            }
-            if (entry.resumeAfterRestart || entry.mainRestartRecovery || entry.lifecycleRunId) {
-              return true;
-            }
-            for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-              if (
-                child.requesterSettleWake ||
-                child.delivery?.status === "pending" ||
-                child.delivery?.status === "in_progress"
-              ) {
+              if (entry.resumeAfterRestart || entry.mainRestartRecovery || entry.lifecycleRunId) {
                 return true;
               }
-            }
-            return false;
+              for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+                if (
+                  child.requesterSettleWake ||
+                  child.delivery?.status === "pending" ||
+                  child.delivery?.status === "in_progress"
+                ) {
+                  return true;
+                }
+              }
+              return false;
+            },
           },
         });
         return { entries, outOfScope };
