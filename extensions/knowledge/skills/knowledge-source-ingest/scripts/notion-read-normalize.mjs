@@ -11,7 +11,7 @@ const USAGE =
   "and notion-fetch tools that the run saved to files. It reads files only: it never calls Notion, the\n" +
   "Gateway or the network, and keeps no state. A saved file holds one result: the result object, a Code\n" +
   "Mode MCP result ({structuredContent, isError?}), or the text a model sees (a first line\n" +
-  "`structuredContent:`, then the result as JSON), optionally inside Tool Search’s complete API frame.\n" +
+  "`structuredContent:`, then the result as JSON), optionally inside Tool Search’s complete consecutive API frames.\n" +
   "A short text that is neither JSON nor a page is read\n" +
   "as Notion's error answer.\n\n" +
   "candidates  Plans the search windows from --from through --through (both inclusive; at most 30 dates\n" +
@@ -217,26 +217,39 @@ async function readResult(file, { missingOk = false } = {}) {
     text.startsWith("<<<END_EXTERNAL_UNTRUSTED_CONTENT")
   ) {
     const prefix = `${warning}\n\n\n`;
-    const framed = text.startsWith(prefix) ? text.slice(prefix.length) : "";
-    const frame =
-      /^<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: API\n---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>\n?$/.exec(
-        framed,
-      );
-    if (!frame || /<<<(?:END_)?EXTERNAL_UNTRUSTED_CONTENT/.test(frame[2])) {
-      throw new ReadProblem(
-        "incomplete-copy",
-        "The Tool Search transport frame is incomplete or malformed",
-        { file: name },
-      );
+    const bodies = [];
+    let remaining = text;
+    while (remaining) {
+      const framed = remaining.startsWith(prefix) ? remaining.slice(prefix.length) : "";
+      const frame =
+        /^<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: API\n---\n([\s\S]*?)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>(?=\n|$)/.exec(
+          framed,
+        );
+      if (!frame || /<<<(?:END_)?EXTERNAL_UNTRUSTED_CONTENT/.test(frame[2])) {
+        throw new ReadProblem(
+          "incomplete-copy",
+          "The Tool Search transport frame is incomplete or malformed",
+          { file: name },
+        );
+      }
+      if (/\[\.\.\. \d+ chars omitted\. Incomplete result/.test(frame[2])) {
+        throw new ReadProblem(
+          "incomplete-copy",
+          "The Tool Search result was cut; save the complete spill file instead",
+          { file: name },
+        );
+      }
+      bodies.push(frame[2]);
+      remaining = framed.slice(frame[0].length);
+      if (remaining.startsWith("\n")) {
+        remaining = remaining.slice(1);
+      }
     }
-    if (/\[\.\.\. \d+ chars omitted\. Incomplete result/.test(frame[2])) {
-      throw new ReadProblem(
-        "incomplete-copy",
-        "The Tool Search result was cut; save the complete spill file instead",
-        { file: name },
-      );
+    const structured = bodies.filter((body) => /^structuredContent:\r?\n/.test(body));
+    if (structured.length > 1) {
+      throw bad("The saved result contains multiple structuredContent blocks");
     }
-    text = frame[2];
+    text = structured[0] ?? bodies.join("\n");
   }
   const firstBreak = text.indexOf("\n");
   const firstLine = (firstBreak === -1 ? text : text.slice(0, firstBreak)).replace(/\r$/, "");
