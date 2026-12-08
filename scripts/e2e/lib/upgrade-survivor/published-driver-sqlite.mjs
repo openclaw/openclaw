@@ -359,7 +359,7 @@ export function assertPublishedDriverReclaimed(before, after) {
       assert.equal(database.historicalOwner, `agent:${database.agentId}:bootstrap`);
       assert.deepEqual(
         database.historicalTranscript,
-        historicalEvents.map((event, seq) => ({ seq, event })),
+        historicalEvents.map((historicalEvent, seq) => ({ seq, event: historicalEvent })),
       );
     }
   }
