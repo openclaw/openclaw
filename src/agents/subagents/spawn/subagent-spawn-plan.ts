@@ -70,7 +70,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
   const { model: requestedModel, profile: authProfileId } =
     splitTrailingAuthProfile(rawResolvedModel);
 
-  const thinkingPlan = resolveSubagentThinkingOverride(params);
+  const thinkingPlan = resolveSubagentThinkingOverride({ ...params, model: requestedModel });
   if (thinkingPlan.status === "error") {
     const { provider, model } = splitModelRef(requestedModel);
     // The hint is provider/model-specific because valid thinking levels vary by backend.

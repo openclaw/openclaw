@@ -125,6 +125,8 @@ export const AgentEntryBaseSchema = z.strictObject({
       delegateToolsTo: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)).optional(),
       model: AgentModelSchema.optional(),
       thinking: z.string().optional(),
+      /** Per-model subagent thinking default keyed by model id (or `"*"`); beats `thinking`. */
+      thinkingByModel: z.record(z.string(), z.string()).optional(),
       requireAgentId: z.boolean().optional(),
       messageTool: z
         .strictObject({

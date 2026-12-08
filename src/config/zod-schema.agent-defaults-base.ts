@@ -280,6 +280,12 @@ export const AgentDefaultsBaseSchema = z.strictObject({
       archiveAfterMinutes: z.number().int().min(0).optional(),
       model: AgentModelSchema.optional(),
       thinking: z.string().optional(),
+      /**
+       * Per-model subagent thinking default keyed by model id (or `"*"` for any model).
+       * An exact `provider/model` ref, then a bare model id, then `"*"` match in order;
+       * a matched entry beats the generic `thinking` default.
+       */
+      thinkingByModel: z.record(z.string(), z.string()).optional(),
       runTimeoutSeconds: z.number().int().min(0).optional(),
       announceTimeoutMs: z.number().int().positive().optional(),
       requireAgentId: z.boolean().optional(),
