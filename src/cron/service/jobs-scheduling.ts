@@ -715,6 +715,9 @@ export function needsCronTimerMaintenance(
   if (hasActiveCronRun(job, false)) {
     return false;
   }
+  if (options?.activeHoursUserTimezone !== undefined) {
+    return isJobEnabled(job) && deferredUserWindowUpdate(job, nowMs, options) !== undefined;
+  }
   if (!isTimeScheduledJob(job)) {
     return TIME_SCHEDULE_STATE_FIELDS.some((key) => job.state[key] !== undefined);
   }
@@ -725,7 +728,6 @@ export function needsCronTimerMaintenance(
     );
   }
   return (
-    deferredUserWindowUpdate(job, nowMs, options) !== undefined ||
     (options?.recomputeExpired !== false &&
       isExpiredCronScheduleRepairCandidate(job, nowMs, false)) ||
     (options?.repairFutureCronNextRunAtMs !== false && isStaleFutureCronSlot(job, nowMs)) ||
@@ -740,15 +742,21 @@ export function recomputeSingleJobForMaintenance(
   ownership: CronScheduleOwnership,
 ): boolean {
   const now = opts.nowMs ?? state.deps.nowMs();
+  if (opts.activeHoursUserTimezone !== undefined) {
+    if (!isJobEnabled(job) || hasActiveCronRun(job, ownership.isJobActive(job.id))) {
+      return false;
+    }
+    const deferred = deferredUserWindowUpdate(job, now, opts);
+    if (!deferred || !job.state.admissionDeferred) {
+      return false;
+    }
+    Object.assign(job.state.admissionDeferred, deferred);
+    return true;
+  }
   const tick = normalizeJobTickState({ state, job, ownership });
   let changed = tick.changed;
   if (tick.skip) {
     return changed;
-  }
-  const deferred = deferredUserWindowUpdate(job, now, opts);
-  if (deferred && job.state.admissionDeferred) {
-    Object.assign(job.state.admissionDeferred, deferred);
-    changed = true;
   }
   const recomputeExpired = opts.recomputeExpired ?? false;
   const repairFutureCronNextRunAtMs = opts.repairFutureCronNextRunAtMs ?? true;

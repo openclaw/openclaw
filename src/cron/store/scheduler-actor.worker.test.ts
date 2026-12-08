@@ -207,15 +207,22 @@ it("moves only the user-window retry into the newly active minute on timezone re
     waiting("user"),
     waiting("fixed", "America/New_York"),
     waiting("busy", "user", "Automation deferred while its agent is busy"),
+    job("malformed", now, {
+      schedule: { kind: "cron", expr: "0 7 * * *", tz: "Invalid/Timezone" },
+      state: {},
+    }),
   ]);
   const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
   scheduler.start(now - 30_000, { snapshot: inZone("America/New_York") });
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(1);
   const { nextWakeAtMs } = scheduler.refresh({
     nowMs: now - 20_000,
     monotonicMs: 10_000,
     snapshot: inZone("UTC"),
   });
   expect(nextWakeAtMs).toBe(now);
+  expect(scheduler.job("malformed").state.scheduleErrorCount).toBe(2);
+  expect(scheduler.job("malformed").enabled).toBe(true);
   expect(scheduler.job("user").state).toMatchObject({
     nextRunAtMs: due,
     admissionDeferred: { ...deferred, retryAtMs: now },

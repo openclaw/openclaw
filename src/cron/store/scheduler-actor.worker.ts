@@ -522,8 +522,6 @@ export function runCronSchedulerInWorker(
       const options = {
         activeHoursUserTimezone: userTimezone,
         previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
-        recomputeExpired: false,
-        repairFutureCronNextRunAtMs: false,
       };
       if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
         collectChanges(
