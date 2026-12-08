@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
@@ -241,6 +242,35 @@ describe("channels controller WhatsApp logout", () => {
 });
 
 describe("channels controller WhatsApp mutation failures", () => {
+  it("does not replay a pre-login refusal after its wizard handoff is retired", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn().mockRejectedValue(
+        new GatewayProtocolRequestError({
+          code: "UNAVAILABLE",
+          message: "Channel config is still applying",
+          retryable: true,
+          details: { code: "SETUP_ADMISSION_BUSY" },
+        }),
+      );
+      const channels = createStaticChannelCapability(request);
+      let current = true;
+      const started = channels.startWhatsApp(false, "work", () => current);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(channels.state.whatsappBusy).toBe(true);
+
+      current = false;
+      await vi.runAllTimersAsync();
+      await started;
+
+      expect(request).toHaveBeenCalledOnce();
+      expect(channels.state.whatsappBusy).toBe(false);
+      expect(channels.state.whatsappLoginMessage).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["web.login.start", "web.login.wait"])(
     "publishes rejected %s without probing status",
     async (method) => {
@@ -259,7 +289,7 @@ describe("channels controller WhatsApp mutation failures", () => {
       });
 
       await (method === "web.login.start"
-        ? channels.startWhatsApp(false)
+        ? channels.startWhatsApp(false, "work", () => true)
         : channels.waitWhatsApp());
 
       expect(

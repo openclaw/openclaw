@@ -1,4 +1,5 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
 import type {
   ChannelsPairingApproveParams,
   ChannelsPairingDismissParams,
@@ -15,9 +16,11 @@ import type {
 import type { ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
+import { resolveGatewayReadRetryDelayMs } from "../gateway-availability.ts";
 import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
+  isSetupAdmissionBusyError,
 } from "../gateway-errors.ts";
 import { listen } from "../reactive/listener.ts";
 
@@ -310,9 +313,10 @@ export function createChannelCapability(gateway: {
   }
 
   async function runWhatsAppRequest<T>(
-    request: (client: ChannelGatewayClient) => Promise<T>,
+    request: (client: ChannelGatewayClient, canContinue: () => boolean) => Promise<T>,
     onResult: (result: T) => void,
     onError?: () => void,
+    isIntentCurrent?: () => boolean,
   ): Promise<boolean> {
     const client = state.client;
     if (!client || !state.connected || state.whatsappBusy) {
@@ -322,14 +326,15 @@ export function createChannelCapability(gateway: {
     const whatsappEpoch = lifecycle.whatsappEpoch;
     const isCurrent = () =>
       state.connected && state.client === client && lifecycle.whatsappEpoch === whatsappEpoch;
+    const canContinue = () => isCurrent() && (isIntentCurrent?.() ?? true);
     try {
-      const result = await request(client);
-      if (!isCurrent()) {
+      const result = await request(client, canContinue);
+      if (!canContinue()) {
         return false;
       }
       onResult(result);
     } catch (err) {
-      if (isCurrent()) {
+      if (canContinue()) {
         state.whatsappLoginMessage = formatUiError(err);
         onError?.();
       }
@@ -342,20 +347,41 @@ export function createChannelCapability(gateway: {
     return true;
   }
 
-  function startWhatsAppLogin(force: boolean, accountId?: string) {
+  function startWhatsAppLogin(force: boolean, accountId?: string, isCurrent?: () => boolean) {
     return runWhatsAppRequest(
-      (client) =>
-        client.request<{
-          message?: string;
-          qrDataUrl?: string;
-          sessionKey?: string;
-          connected?: boolean;
-        }>("web.login.start", {
+      async (client, canContinue) => {
+        const params = {
           channel: "whatsapp",
           force,
-          timeoutMs: 30000,
+          timeoutMs: 30_000,
           ...(accountId ? { accountId } : {}),
-        }),
+        };
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await client.request<{
+              message?: string;
+              qrDataUrl?: string;
+              sessionKey?: string;
+              connected?: boolean;
+            }>("web.login.start", params);
+          } catch (error) {
+            // Replaying is safe only when the Gateway refused before login side effects.
+            if (
+              !isCurrent ||
+              force ||
+              attempt >= 4 ||
+              !canContinue() ||
+              !isSetupAdmissionBusyError(error)
+            ) {
+              throw error;
+            }
+            await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt));
+            if (!canContinue()) {
+              throw error;
+            }
+          }
+        }
+      },
       (res) => {
         state.whatsappLoginSessionKey = res.connected ? null : (res.sessionKey ?? null);
         state.whatsappLoginMessage = res.message ? formatUiError(res.message) : null;
@@ -367,6 +393,7 @@ export function createChannelCapability(gateway: {
         state.whatsappLoginSessionKey = null;
         state.whatsappLoginConnected = null;
       },
+      isCurrent,
     );
   }
 
@@ -696,8 +723,8 @@ export function createChannelCapability(gateway: {
           ),
         ),
       ),
-    startWhatsApp: (force: boolean, accountId?: string) =>
-      runWhatsApp(() => startWhatsAppLogin(force, accountId)),
+    startWhatsApp: (force: boolean, accountId?: string, isHandoffCurrent?: () => boolean) =>
+      runWhatsApp(() => startWhatsAppLogin(force, accountId, isHandoffCurrent)),
     waitWhatsApp: (accountId?: string) => runWhatsApp(() => waitWhatsAppLogin(accountId)),
     logoutWhatsApp: (accountId?: string) => runWhatsApp(() => logoutWhatsApp(accountId)),
     subscribe: (listener: (state: ChannelsState) => void) => registerListener(listeners, listener),
