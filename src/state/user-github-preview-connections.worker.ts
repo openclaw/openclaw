@@ -11,7 +11,11 @@ import {
   readGitHubPreviewSecret,
   writeGitHubPreviewSecret,
 } from "../secrets/store/secret-store-hidden-github.kernel.js";
-import { githubOAuthRefreshFields, githubOAuthSecret } from "../shared/github-oauth-values.js";
+import {
+  githubAppClientIdSchema,
+  githubOAuthRefreshFields,
+  githubOAuthSecret,
+} from "../shared/github-oauth-values.js";
 import { resolvePersonalGitHubOwnerInDatabase } from "./user-github-connections.kernel.js";
 import type {
   WorkerOperationHandlers,
@@ -20,7 +24,7 @@ import type {
 
 const connectionSchema = z
   .strictObject({
-    clientId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+    clientId: githubAppClientIdSchema,
     generation: z.string().uuid(),
     accountId: githubOAuthRefreshFields.accountId,
     login: githubOAuthRefreshFields.login,

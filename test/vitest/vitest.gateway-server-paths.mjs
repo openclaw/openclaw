@@ -51,6 +51,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/control-ui-session-prs-staleness.test.ts",
   "src/gateway/control-ui-session-prs.test.ts",
   "src/gateway/control-ui-session-task-prs.test.ts",
+  "src/gateway/github-preview-oauth.test.ts",
   "src/gateway/control-ui.http.test.ts",
   "src/gateway/control-ui.response-authority.test.ts",
   "src/gateway/conversation-send.test.ts",

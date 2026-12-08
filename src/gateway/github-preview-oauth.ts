@@ -152,15 +152,21 @@ export function createGitHubPreviewOAuth(
       const fields = tokenFields(result.tokens, Date.now());
       const verified = await verify(fields.accessToken, abort.signal);
       assertApp(app.clientId);
-      if (verified.status !== "available" || verified.account.accountId !== selection.accountId) {
+      if (
+        verified.status === "unavailable" ||
+        (verified.status === "available" && verified.account.accountId !== selection.accountId)
+      ) {
         await retire();
         return false;
       }
-      return await prepared.write(selection.generation, {
+      // A transient identity-probe failure does not undo the provider's rotation.
+      // Persist both new tokens, but admit no preview until a later fresh verification.
+      const committed = await prepared.write(selection.generation, {
         ...selection,
         ...fields,
-        login: verified.account.login,
+        login: verified.status === "available" ? verified.account.login : selection.login,
       });
+      return committed && verified.status === "available";
     })()
       .catch(() => false)
       .finally(() => {

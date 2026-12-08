@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ToolsGitHubStatusResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
@@ -436,6 +437,7 @@ it("pairs, cancels, and disconnects only GitHub previews from a read-only profil
     account: { accountId: 2, login: "preview-account" },
   };
   let starts = 0;
+  let polls = 0;
   const request = vi.fn(async (method: string) => {
     switch (method) {
       case "users.github.status":
@@ -450,6 +452,15 @@ it("pairs, cancels, and disconnects only GitHub previews from a read-only profil
       case "users.github.previews.authorize.cancel":
         return { cancelled: true };
       case "users.github.previews.authorize.poll":
+        if (polls++ === 0) {
+          throw new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "rate limited",
+            retryable: true,
+            retryAfterMs: 5,
+            details: { method, limit: "3 per 60s" },
+          });
+        }
         return { status: "success", personal: connected };
       case "users.github.previews.disconnect":
         return { disconnected: true };
@@ -495,6 +506,7 @@ it("pairs, cancels, and disconnects only GitHub previews from a read-only profil
       ["users.github.previews.authorize.start", {}],
       ["users.github.previews.authorize.cancel", { requestId: device.requestId }],
       ["users.github.previews.authorize.start", {}],
+      ["users.github.previews.authorize.poll", { requestId: device.requestId }],
       ["users.github.previews.authorize.poll", { requestId: device.requestId }],
       ["users.github.previews.disconnect", { generation: connected.generation }],
       ["users.github.previews.status", {}],

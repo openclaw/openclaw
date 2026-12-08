@@ -357,22 +357,22 @@ suite.define(() => {
             .toBe(true);
         };
         const pair = async (page: Page) => {
-          const pending = await request<{ requestId: string }>(
+          const pending = await request<{ requestId: string; pollAfterMs: number }>(
             page,
             "users.github.previews.authorize.start",
             {},
           );
-          await expect
-            .poll(
-              async () =>
-                (
-                  await request<{ status: string }>(page, "users.github.previews.authorize.poll", {
-                    requestId: pending.requestId,
-                  })
-                ).status,
-              { intervals: [1100] },
-            )
-            .toBe("success");
+          // The synthetic provider grants access on the first eligible device poll.
+          // Honor the Gateway's advertised delay instead of retrying writes in a test loop.
+          await new Promise<void>((resolve) => setTimeout(resolve, pending.pollAfterMs + 25));
+          const result = await request<{ status: string }>(
+            page,
+            "users.github.previews.authorize.poll",
+            {
+              requestId: pending.requestId,
+            },
+          );
+          expect(result.status).toBe("success");
         };
         const options = {
           viewport: { width: 1180, height: 800 },

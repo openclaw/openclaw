@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { CONTROL_UI_ENVIRONMENT_COLORS } from "../gateway/control-ui-bootstrap-contract.js";
+import { githubAppClientIdSchema } from "../shared/github-oauth-values.js";
 import { normalizeGitHubLogin } from "../utils/github-login.js";
 import {
   isValidPortalIngressDomain,
@@ -243,12 +244,7 @@ export const GatewayConfigSchema = z
             // A separate, read-only github.com App; its public client ID is not a secret.
             previewApp: z
               .strictObject({
-                clientId: z
-                  .string()
-                  .trim()
-                  .min(1)
-                  .max(100)
-                  .regex(/^[A-Za-z0-9.]+$/u),
+                clientId: githubAppClientIdSchema,
               })
               .optional(),
           })

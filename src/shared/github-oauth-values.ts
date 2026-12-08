@@ -2,6 +2,12 @@ import { z } from "zod";
 import { MANAGED_GITHUB_PROFILE_ID_PATTERN } from "../config/github-identity-profile-id.js";
 
 export const githubOAuthTimestamp = z.number().int().nonnegative().safe();
+export const githubAppClientIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[A-Za-z0-9.]+$/u);
 export const githubOAuthSecret = z
   .string()
   .min(1)

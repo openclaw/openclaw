@@ -19,7 +19,7 @@ useProfileState();
 
 function grant(label: string): GitHubPreviewConnection {
   return {
-    clientId: "Iv23syntheticPreviewApp",
+    clientId: "Iv1.syntheticPreviewApp",
     generation: randomUUID(),
     accountId: 42,
     login: "preview-user",
