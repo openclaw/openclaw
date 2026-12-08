@@ -1974,6 +1974,17 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun statusEnablesAbortBeforeTheFirstTextFromAnotherClient() =
+    withFlow { flow ->
+      flow.emit("status", eventRunId = "remote-run")
+      assertTrue("A remote run should expose Abort before its first text", flow.state.hasActiveStream)
+      flow.emit("status", eventRunId = "other-run")
+      flow.vm.abort()
+      flow.idle()
+      assertEquals(listOf("remote-run"), flow.abortRuns)
+    }
+
+  @Test
   fun abortingForeignRunPreservesTheWatchOwnerAndItsCompletion() =
     withFlow { flow ->
       flow.send()
