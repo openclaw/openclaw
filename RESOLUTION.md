@@ -893,3 +893,16 @@ instance with `unaccent`, `pg_trgm` and `vector` installed
 (`/tmp/j13a2-pg-authority-green.log`). The first attempt failed at fixture
 setup because the fresh container lacked `unaccent`; that was an environment
 setup failure, not a migration verdict (`/tmp/j13a2-pg-authority.log`).
+
+### T-B1 fault-injection typecheck repair
+
+Full project typechecking on the successor of item 8 found the agents-sessions
+test shard RED at the T-B1 expiry deletion refusal: the generic worker probe
+does not narrow its input union from `command.type`, so accessing
+`deleteRunIds` there is invalid. The injection needs to refuse the one
+`subagents.persistChanges` write made by that sweep; the same test checks that
+the retained row survives refusal and that retry deletes it. This commit
+removes the unnecessary input access. The agents-sessions typecheck passed and
+the focused owner row passed 1/1 with the refusal and retry
+(`/tmp/j13a2-tb1-typefix-green.log`). The pre-fix compiler error is in
+`/tmp/j13a2-tsgo-all.log`.

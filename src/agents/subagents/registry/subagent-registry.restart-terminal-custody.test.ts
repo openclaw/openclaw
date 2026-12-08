@@ -963,10 +963,7 @@ it("7: a later session at an unbound outcome's requester key is not its requeste
   const worker = sqliteWorkerOwnerProbe.command(
     stateWorker,
     (command, options, scope) => {
-      if (
-        command.type === "subagents.persistChanges" &&
-        command.input.deleteRunIds.includes(delegate.runId)
-      ) {
+      if (command.type === "subagents.persistChanges") {
         throw new Error("injected expiry deletion refusal");
       }
       return scope.execute(command, options);
