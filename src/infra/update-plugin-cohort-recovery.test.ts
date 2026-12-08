@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import fsNode from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
@@ -51,8 +53,26 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeOpenClawStateDatabaseForTest());
 const fence = { assertCurrent() {} };
 
-function setup() {
-  const root = dirs.make("plugin-cohort-recovery-");
+function findSeparateVolumeRoot(): string | undefined {
+  const rootDev = fsNode.lstatSync(path.parse(os.tmpdir()).root, { bigint: true }).dev;
+  for (const candidate of [os.tmpdir(), "/dev/shm"]) {
+    try {
+      const canonical = fsNode.realpathSync.native(candidate);
+      const stat = fsNode.lstatSync(canonical, { bigint: true, throwIfNoEntry: false });
+      if (stat?.isDirectory() && stat.dev !== rootDev) {
+        fsNode.accessSync(canonical, fsNode.constants.W_OK);
+        return canonical;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+const separateVolumeRoot = findSeparateVolumeRoot();
+
+function setup(base?: string) {
+  const root = dirs.make("plugin-cohort-recovery-", base);
   const options = { env: { HOME: root, OPENCLAW_STATE_DIR: root } };
   const run = createUpdateRun({ trigger: "cli" }, options);
   const reservation: UpdateRecoveryRecord = {
@@ -438,13 +458,17 @@ it.each([
   ["unchanged paths", false],
   ["unchanged paths", true],
   ["root device changed", false],
+  ["volume device changed", false],
+  ["volume device changed", true],
   ["root inode changed", false],
   ["parent inode changed", false],
+  ["ancestor device changed", false],
   ["recorded target anchor absent", false],
+  ...(separateVolumeRoot ? ([["config volume device changed", false]] as const) : []),
 ] as const)(
   "journals physical config publication and restores only owned leaves (%s; include=%s)",
   async (pathCase, include) => {
-    const f = setup();
+    const f = setup(pathCase === "config volume device changed" ? separateVolumeRoot : undefined);
     const configPath = f.reservation.source!.configPath;
     const filePath = include ? path.join(path.dirname(configPath), "gateway.json5") : configPath;
     const env = { ...f.options.env, NODE_ENV: "test", COHORT_TOKEN: "fixture-token" };
@@ -507,17 +531,47 @@ it.each([
           throw new Error("Config publication did not record its filesystem root directory");
         }
         // Simulate the historical mount facts; current paths and all file bytes stay real.
-        rootEntry.dev = (BigInt(rootEntry.dev) + 1n).toString();
+        if (pathCase === "config volume device changed") {
+          const volumeEntry = historicalIntent.pathSnapshot.entries.find(
+            (entry) => entry.path === path.dirname(historicalIntent.targetPath),
+          );
+          if (
+            !volumeEntry ||
+            volumeEntry.kind !== "existing" ||
+            volumeEntry.dev === rootEntry.dev
+          ) {
+            throw new Error("Config publication did not record a separate config volume");
+          }
+          for (const entry of historicalIntent.pathSnapshot.entries) {
+            if (entry.kind === "existing" && entry.dev === volumeEntry.dev) {
+              entry.dev = (BigInt(entry.dev) + 1n).toString();
+            }
+          }
+        } else if (pathCase !== "ancestor device changed") {
+          const historicalDev = rootEntry.dev;
+          rootEntry.dev = (BigInt(rootEntry.dev) + 1n).toString();
+          if (pathCase === "volume device changed") {
+            for (const entry of historicalIntent.pathSnapshot.entries) {
+              if (entry.kind === "existing" && entry.dev === historicalDev) {
+                entry.dev = rootEntry.dev;
+              }
+            }
+          }
+        }
         if (pathCase === "root inode changed") {
           rootEntry.ino = (BigInt(rootEntry.ino) + 1n).toString();
-        } else if (pathCase === "parent inode changed") {
+        } else if (pathCase === "parent inode changed" || pathCase === "ancestor device changed") {
           const parentEntry = historicalIntent.pathSnapshot.entries.find(
             (entry) => entry.path === path.dirname(historicalIntent.targetPath),
           );
           if (!parentEntry || parentEntry.kind !== "existing" || parentEntry.link !== undefined) {
             throw new Error("Config publication did not record its canonical parent directory");
           }
-          parentEntry.ino = (BigInt(parentEntry.ino) + 1n).toString();
+          if (pathCase === "ancestor device changed") {
+            parentEntry.dev = (BigInt(parentEntry.dev) + 1n).toString();
+          } else {
+            parentEntry.ino = (BigInt(parentEntry.ino) + 1n).toString();
+          }
         } else if (pathCase === "recorded target anchor absent") {
           historicalIntent.pathSnapshot.entries = [rootEntry];
         }
@@ -537,7 +591,11 @@ it.each([
           throw new Error("Expected the reopened physical config publication");
         }
         intent = reopenedPublication.file;
-        if (pathCase !== "root device changed") {
+        if (
+          pathCase !== "root device changed" &&
+          pathCase !== "volume device changed" &&
+          pathCase !== "config volume device changed"
+        ) {
           // Path identity guards the write target itself; it stays a refusal.
           await expect(
             restorePluginCohortConfigPublication(intent, authority),

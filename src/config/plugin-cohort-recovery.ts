@@ -252,16 +252,44 @@ async function restoreConfigPublication(
         const freshRoot = anchored
           ? pathProof.snapshot.entries.find((entry) => entry.path === filesystemRoot)
           : undefined;
-        // A reopened mount namespace can change its root device. A stable target
-        // ancestor still anchors recovery; retain every historical inode and link,
-        // and fence the complete fresh lookup through publication.
+        const recordedRoot = file.pathSnapshot.entries.find(
+          (entry) => entry.path === filesystemRoot,
+        );
+        const freshEntries = new Map(
+          pathProof.snapshot.entries.map((entry) => [entry.path, entry] as const),
+        );
+        const pairedDevices = file.pathSnapshot.entries.flatMap((entry) => {
+          const fresh = freshEntries.get(entry.path);
+          return entry.kind === "existing" && fresh?.kind === "existing"
+            ? [{ path: entry.path, historical: entry.dev, fresh: fresh.dev }]
+            : [];
+        });
+        const remappedDevices = new Map<string, string>();
+        if (freshRoot?.kind === "existing" && recordedRoot?.kind === "existing") {
+          remappedDevices.set(recordedRoot.dev, freshRoot.dev);
+        }
+        const volumesConsistent = pairedDevices.every(
+          (pair) =>
+            pair.path === filesystemRoot ||
+            pair.historical === pair.fresh ||
+            !pairedDevices.some(
+              (other) =>
+                (other.historical === pair.historical && other.fresh !== pair.fresh) ||
+                (other.historical !== pair.historical && other.fresh === pair.fresh),
+            ),
+        );
+        if (volumesConsistent && freshRoot?.kind === "existing") {
+          for (const pair of pairedDevices) {
+            remappedDevices.set(pair.historical, pair.fresh);
+          }
+        }
         const historicalPathSnapshot =
-          freshRoot?.kind === "existing"
+          volumesConsistent && remappedDevices.size > 0
             ? {
                 ...file.pathSnapshot,
                 entries: file.pathSnapshot.entries.map((entry) =>
-                  entry.kind === "existing" && entry.path === filesystemRoot
-                    ? { ...entry, dev: freshRoot.dev }
+                  entry.kind === "existing" && remappedDevices.has(entry.dev)
+                    ? { ...entry, dev: remappedDevices.get(entry.dev) ?? entry.dev }
                     : entry,
                 ),
               }
