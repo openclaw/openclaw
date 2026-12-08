@@ -243,8 +243,13 @@ export function createModelProviderProfileActions(options: {
               return;
             }
           }
-          if (clearOptimisticOrder(provider, pending.optimisticOrder) && result.warning) {
-            showProfileActionWarning(result.warning);
+          if (clearOptimisticOrder(provider, pending.optimisticOrder)) {
+            const warning = [...(result.billingRouteWarnings ?? []), result.warning]
+              .filter(Boolean)
+              .join(" ");
+            if (warning) {
+              showProfileActionWarning(warning);
+            }
           }
         } catch (error) {
           if (!isCurrent()) {

@@ -150,6 +150,7 @@ export async function collectModelBillingRoutes(params: {
   cfg: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
   authStores?: AuthStores;
+  agentId?: string;
 }): Promise<ModelBillingRoutes> {
   const { cfg, metadataSnapshot, authStores = new Map() } = params;
   const env = process.env;
@@ -194,6 +195,9 @@ export async function collectModelBillingRoutes(params: {
   const routes = new Map<string, BillingRoute>();
   for (const { path, value, consumer, agentId: consumerAgentId } of collectModelConsumers(cfg)) {
     const agentId = consumerAgentId ?? tryResolveSoleAgentId(cfg);
+    if (params.agentId !== undefined && agentId !== params.agentId) {
+      continue;
+    }
     let owner = owners.get(agentId);
     if (!owner) {
       owner = await prepareOwner(agentId);
@@ -228,12 +232,17 @@ export async function collectModelBillingRouteMigrationWarnings(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
-  credentialChange?: { before: ModelBillingRoutes; profileId: string };
+  authStoreChange?: { before: ModelBillingRoutes; profileId?: string; agentId?: string };
 }): Promise<string[]> {
   const authStores: AuthStores = new Map();
-  const options = { metadataSnapshot: params.metadataSnapshot, authStores };
+  const { authStoreChange } = params;
+  const options = {
+    metadataSnapshot: params.metadataSnapshot,
+    authStores,
+    agentId: authStoreChange?.agentId,
+  };
   const before =
-    params.credentialChange?.before ??
+    authStoreChange?.before ??
     (await collectModelBillingRoutes({ ...options, cfg: params.before }));
   const after = await collectModelBillingRoutes({ ...options, cfg: params.after });
   const describe = (route: BillingRoute) =>
@@ -250,7 +259,7 @@ export async function collectModelBillingRouteMigrationWarnings(params: {
     if (
       current &&
       current.requirement !== previous.requirement &&
-      (!params.credentialChange || current.profileId === params.credentialChange.profileId)
+      (authStoreChange?.profileId === undefined || current.profileId === authStoreChange.profileId)
     ) {
       warnings.push(
         sanitizeDoctorNote(
