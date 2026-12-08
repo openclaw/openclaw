@@ -15,6 +15,7 @@ Bundled plugins. Same boundary as third-party plugins.
 
 ## Boundary Rules
 
+- Follow the [source-comment rule](../AGENTS.md#runtime-and-code-safeguards) in plugin source, including JSDoc prose. Express plugin contracts in SDK types and contract tests.
 - Production imports: `openclaw/plugin-sdk/*` + own local barrels (`./api.ts`, `./runtime-api.ts`) only. Enforced by `pnpm lint:extensions:no-src-outside-plugin-sdk` and `pnpm lint:extensions:no-relative-outside-package`.
 - Accurate metadata in `openclaw.plugin.json` + package `openclaw` block: discovery/setup without executing plugin code.
 - Plugin runtime dependencies → owning plugin package. Runtime peer: declare/provide in plugin `package.json`; never move to root unless root/package dist owns import. Runtime never installs deps; repair points = install/update/doctor.

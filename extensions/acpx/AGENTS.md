@@ -20,6 +20,8 @@ The ACPX extension is a thin OpenClaw wrapper around the published `acpx` packag
 
 ## Local Runtime Validation
 
+Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards) in the wrapper. Capture wrapper-specific runtime guarantees in the [runtime tests](src/runtime.test.ts).
+
 When ACPX integration changes here, prefer this sequence:
 
 1. `pnpm install --filter ./extensions/acpx` (owned checkout only)

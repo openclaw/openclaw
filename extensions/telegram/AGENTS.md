@@ -126,6 +126,7 @@
 
 ## Review Standard
 
+- Follow the [source-comment rule](../../AGENTS.md#runtime-and-code-safeguards). Preserve Bot API payloads used as test fixtures.
 - Reliability PRs (spool, drain, retry, ack, offset paths) need crash-window
   or restart-replay test proof, not just happy-path tests.
 - Test ownership, independent expected outcomes and discriminating negative
