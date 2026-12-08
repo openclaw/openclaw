@@ -1494,16 +1494,31 @@ final class NodeAppModel {
                             }
                         }
                         if self.operatorConnected {
-                            // Prefer keeping the connection if it's healthy; reconnect only when needed.
-                            let healthy = await (try? self.operatorGateway.request(
-                                method: "health",
-                                paramsJSON: nil,
-                                timeoutSeconds: Self.foregroundResumeHealthTimeoutSeconds)) != nil
+                            let probeRoute = await self.operatorGateway.currentRoute()
                             guard self.foregroundGatewayResumeGeneration == generation,
                                   !self.isBackgrounded,
                                   !Task.isCancelled
                             else { return }
-                            if healthy {
+                            let response = try? await self.operatorGateway.request(
+                                method: "health",
+                                paramsJSON: nil,
+                                timeoutSeconds: Self.foregroundResumeHealthTimeoutSeconds,
+                                ifCurrentRoute: probeRoute)
+                            let replacementRoute = if response == nil, probeRoute != nil {
+                                await self.operatorGateway.currentRoute()
+                            } else {
+                                nil as GatewayNodeSessionRoute?
+                            }
+                            guard self.foregroundGatewayResumeGeneration == generation,
+                                  !self.isBackgrounded,
+                                  !Task.isCancelled
+                            else { return }
+                            if let response {
+                                self.startGatewayHealthMonitor(
+                                    reusingHealthyProbeFor: Self.gatewayHealthPayloadIsOK(response) ? probeRoute : nil)
+                                return
+                            }
+                            if let replacementRoute, replacementRoute != probeRoute, self.operatorConnected {
                                 self.startGatewayHealthMonitor()
                                 return
                             }
@@ -2426,9 +2441,21 @@ final class NodeAppModel {
             timeoutSeconds: 8)
     }
 
-    private func startGatewayHealthMonitor() {
+    private nonisolated static func gatewayHealthPayloadIsOK(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(OpenClawGatewayHealthOK.self, from: data).ok) == true
+    }
+
+    private func startGatewayHealthMonitor(reusingHealthyProbeFor route: GatewayNodeSessionRoute? = nil) {
         self.gatewayHealthMonitorDisabled = false
+        let initialSuccessIsCurrent: (@Sendable () async -> Bool)?
+        if let route {
+            let gateway = self.operatorGateway
+            initialSuccessIsCurrent = { await gateway.currentRoute() == route }
+        } else {
+            initialSuccessIsCurrent = nil
+        }
         self.gatewayHealthMonitor.start(
+            initialSuccessIsCurrent: initialSuccessIsCurrent,
             check: { [weak self] in
                 guard let self else { return false }
                 if await self.gatewayHealthMonitorDisabled { return true }
@@ -2437,10 +2464,7 @@ final class NodeAppModel {
                         method: "health",
                         paramsJSON: nil,
                         timeoutSeconds: 6)
-                    guard let decoded = try? JSONDecoder().decode(OpenClawGatewayHealthOK.self, from: data) else {
-                        return false
-                    }
-                    return decoded.ok ?? false
+                    return Self.gatewayHealthPayloadIsOK(data)
                 } catch {
                     if let gatewayError = error as? GatewayResponseError,
                        gatewayError.isAuthorizationFailure
