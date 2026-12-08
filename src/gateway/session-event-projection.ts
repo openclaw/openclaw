@@ -19,10 +19,7 @@ import {
 } from "./session-ancestor-references.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { receivesLegacySessionPins } from "./session-pin-compatibility.js";
-import {
-  createSessionRowDeltaDiffer,
-  prepareSessionRowDeltaFields,
-} from "./session-row-delta-fields.js";
+import { createSessionRowDeltaDiffer } from "./session-row-delta-fields.js";
 import { sessionRowId } from "./session-row-identity.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
@@ -294,9 +291,6 @@ export function prepareSessionEventProjection(
       let delivery = deliveries.get(references.history);
       if (!delivery) {
         const { row } = audience;
-        if (rowDeltas) {
-          prepareSessionRowDeltaFields(row, record.materialized.publicationIdentity);
-        }
         const plan = references.prepareDelivery(
           row,
           audience.ancestors,
@@ -304,6 +298,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           // Rosters skip recaps, so a full recap row cannot certify a later reference.
           event !== "sessions.changed" || source.reason !== "activity-summary",
+          record.materialized.publicationIdentity,
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],
