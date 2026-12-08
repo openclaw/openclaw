@@ -132,15 +132,15 @@ it.each([
 );
 
 it.each([
-  ["exact provider/model ref", { "katalyst/ds41": "max" }, "max"],
-  ["bare model id", { ds41: "max" }, "max"],
+  ["exact provider/model ref", { "vendor/model": "max" }, "max"],
+  ["bare model id", { model: "max" }, "max"],
   ["wildcard", { "*": "high" }, "high"],
-  ["exact ref over an object-ordered wildcard", { "*": "low", "katalyst/ds41": "max" }, "max"],
+  ["exact ref over an object-ordered wildcard", { "*": "low", "vendor/model": "max" }, "max"],
 ] as const)("matches a model-scoped subagent default by %s", (_name, thinkingByModel, expected) => {
   expect(
     resolveSubagentThinkingOverride({
       cfg: { agents: { defaults: { subagents: { thinkingByModel: { ...thinkingByModel } } } } },
-      model: "katalyst/ds41",
+      model: "vendor/model",
     }),
   ).toEqual({
     status: "ok",
@@ -154,11 +154,11 @@ it("beats the generic subagent default for the selected model", () => {
     resolveSubagentThinkingOverride({
       cfg: {
         agents: {
-          defaults: { subagents: { thinking: "low", thinkingByModel: { "katalyst/ds41": "max" } } },
+          defaults: { subagents: { thinking: "low", thinkingByModel: { "vendor/model": "max" } } },
         },
       },
       requesterAgentConfig: { subagents: { thinking: "minimal" } },
-      model: "katalyst/ds41",
+      model: "vendor/model",
     }),
   ).toEqual({
     status: "ok",
@@ -172,10 +172,10 @@ it("falls back to the generic subagent default for an unmapped model", () => {
     resolveSubagentThinkingOverride({
       cfg: {
         agents: {
-          defaults: { subagents: { thinking: "low", thinkingByModel: { "katalyst/ds41": "max" } } },
+          defaults: { subagents: { thinking: "low", thinkingByModel: { "vendor/model": "max" } } },
         },
       },
-      model: "openai/gpt-6-astra",
+      model: "example/model",
     }),
   ).toEqual({
     status: "ok",
@@ -188,9 +188,9 @@ it("keeps an explicit spawn thinking override over a model-scoped default", () =
   expect(
     resolveSubagentThinkingOverride({
       cfg: {
-        agents: { defaults: { subagents: { thinkingByModel: { "katalyst/ds41": "max" } } } },
+        agents: { defaults: { subagents: { thinkingByModel: { "vendor/model": "max" } } } },
       },
-      model: "katalyst/ds41",
+      model: "vendor/model",
       thinkingOverrideRaw: "medium",
     }),
   ).toEqual({
@@ -203,11 +203,11 @@ it("keeps an explicit spawn thinking override over a model-scoped default", () =
 it.each([
   [
     "requester",
-    { subagents: { thinkingByModel: { "katalyst/ds41": "high" } } },
-    { subagents: { thinkingByModel: { "katalyst/ds41": "max" } } },
+    { subagents: { thinkingByModel: { "vendor/model": "high" } } },
+    { subagents: { thinkingByModel: { "vendor/model": "max" } } },
     "high",
   ],
-  ["target", undefined, { subagents: { thinkingByModel: { "katalyst/ds41": "max" } } }, "max"],
+  ["target", undefined, { subagents: { thinkingByModel: { "vendor/model": "max" } } }, "max"],
 ] as const)(
   "selects the %s agent's model-scoped default",
   (_name, requesterAgentConfig, targetAgentConfig, expected) => {
@@ -216,7 +216,7 @@ it.each([
         cfg: { agents: {} },
         requesterAgentConfig,
         targetAgentConfig,
-        model: "katalyst/ds41",
+        model: "vendor/model",
       }),
     ).toEqual({
       status: "ok",
@@ -231,14 +231,14 @@ it("applies a model-scoped subagent thinking default to the resolved model", asy
     cfg: configFor(
       {
         model: { primary: nativeModel },
-        subagents: { model: "katalyst/ds41", thinkingByModel: { "katalyst/ds41": "max" } },
+        subagents: { model: "vendor/model", thinkingByModel: { "vendor/model": "max" } },
       },
       {},
     ),
   });
   expect(plan).toMatchObject({
     status: "ok",
-    resolvedModel: "katalyst/ds41",
+    resolvedModel: "vendor/model",
     initialSessionPatch: { thinkingLevel: "max" },
   });
 });
@@ -249,9 +249,9 @@ it("falls back to the generic subagent thinking default for an unmapped resolved
       {
         model: { primary: nativeModel },
         subagents: {
-          model: "katalyst/ds41",
+          model: "vendor/model",
           thinking: "low",
-          thinkingByModel: { "openai/gpt-6-astra": "max" },
+          thinkingByModel: { "example/model": "max" },
         },
       },
       {},
@@ -259,7 +259,7 @@ it("falls back to the generic subagent thinking default for an unmapped resolved
   });
   expect(plan).toMatchObject({
     status: "ok",
-    resolvedModel: "katalyst/ds41",
+    resolvedModel: "vendor/model",
     initialSessionPatch: { thinkingLevel: "low" },
   });
 });
