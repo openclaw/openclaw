@@ -293,7 +293,9 @@ export async function buildTelegramInboundContextPayload(
   }
   const visibleReplyChain = rawReplyChain.flatMap((entry) => {
     const selectedReplyEntry =
-      entry.messageId === visibleReplyTargetEntry?.messageId ? visibleReplyTargetEntry : undefined;
+      entry.messageId !== undefined && entry.messageId === visibleReplyTargetEntry?.messageId
+        ? visibleReplyTargetEntry
+        : undefined;
     const visibleEntry = {
       ...entry,
       ...selectedReplyEntry,
