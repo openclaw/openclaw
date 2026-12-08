@@ -1,4 +1,29 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.6",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "step": "Run Native live gateway profiles Google",
+      "reason": "Google-only live provider entitlement is unavailable in release CI.",
+      "targetSha": "061f856999ffbd7bb56c3738d6454c5ea617ab31"
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "step": "Run Docker live model sweep",
+      "reason": "Google-only live provider entitlement is unavailable in release CI.",
+      "targetSha": "061f856999ffbd7bb56c3738d6454c5ea617ab31"
+    },
+    {
+      "targetVersion": "2026.12.6",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "step": "Run Docker live gateway Google",
+      "reason": "Google-only live provider entitlement is unavailable in release CI.",
+      "targetSha": "061f856999ffbd7bb56c3738d6454c5ea617ab31"
+    }
+  ]
 }
