@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkFinalReleaseNotes } from "../../scripts/check-release-notes-range.mts";
 import {
@@ -341,7 +342,7 @@ describe("fixes the previous stable shipped", () => {
     git("tag", "v2026.8.5");
     const check = (tag: string, targetSha: string, record = "") =>
       validateStableCarry({ rootDir: root, tag, targetSha, record, previous: "v2026.8.1" });
-    return { git, commit, check, target, direct, bundled };
+    return { git, commit, check, target, direct, bundled, root };
   }
 
   it("blocks a new line until each dropped shipped-code fix is carried by content or named", () => {
@@ -367,5 +368,49 @@ describe("fixes the previous stable shipped", () => {
     expect(() =>
       f.check("v2026.8.2", f.commit("src/patch.ts", "patch\n", "fix: patch (#30)")),
     ).not.toThrow();
+  });
+
+  it("reads missing shipped fixes through both sides of a depth-one carry range", () => {
+    const f = lines();
+    const shallow = tempDirs.make("openclaw-shallow-carry-");
+    f.git(
+      "clone",
+      "--no-tags",
+      "--depth=1",
+      "--branch=release/2026.8.2",
+      pathToFileURL(f.root).href,
+      shallow,
+    );
+    const git = fixtureGit(shallow, "Release Fixture", "release-fixture@example.com", true);
+    git("fetch", "--no-tags", "--depth=1", "origin", "refs/tags/v2026.8.1:refs/tags/v2026.8.1");
+    const [behind, ahead] = f
+      .git("rev-list", "--left-right", "--count", "v2026.8.1..." + f.target)
+      .trim()
+      .split("\t");
+    const bin = tempDirs.make("openclaw-shallow-carry-gh-");
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\nprintf '%s\n' \"$MOCK_COMPARISON\"\n", {
+      mode: 0o700,
+    });
+    vi.stubEnv("PATH", bin + delimiter + process.env.PATH);
+    vi.stubEnv("GITHUB_REPOSITORY", "openclaw/openclaw");
+    vi.stubEnv(
+      "MOCK_COMPARISON",
+      JSON.stringify({
+        ahead_by: Number(ahead),
+        behind_by: Number(behind),
+        merge_base_commit: { sha: f.git("merge-base", "v2026.8.1", f.target).trim() },
+      }),
+    );
+    const carry = {
+      rootDir: shallow,
+      tag: "v2026.8.6",
+      targetSha: f.target,
+      previous: "v2026.8.1",
+      record: "",
+    };
+    expect(() => validateStableCarry(carry)).toThrow(
+      "shallow boundary intersects the commit range",
+    );
+    expect(() => validateStableCarry({ ...carry, fetchHistory: true })).toThrow("- #12 fix:");
   });
 });
