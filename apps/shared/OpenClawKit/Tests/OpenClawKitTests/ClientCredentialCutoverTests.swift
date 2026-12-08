@@ -376,6 +376,31 @@ struct ClientCredentialCutoverTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func `renumbered native source keeps the paired node identity`(inspection: Bool) throws {
+        let root = self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try self.createLegacy(root: root, material: DeviceIdentityStore.generateMaterial())
+        try DeviceCredentialAccess.withPreparedOwner(root: root, independent: true) { _ in }
+        let paired = try DeviceIdentitySQLiteStore.loadOrCreate(destinationStateDirURL: root, profile: .node)
+
+        let binding = try ClientCredentialReceipt.SharedFile
+            .inspect(root.appendingPathComponent("state/openclaw.sqlite"))
+        let previousDev = binding.dev == "1" ? "2" : "1"
+        try DeviceCredentialAccess.withPreparedOwner(root: root, independent: true) { owner in
+            var receipt = try #require(owner.readReceipt()?.receipt)
+            receipt.sharedFile?.dev = previousDev
+            receipt.source?.identity = "\(previousDev):\(binding.ino)"
+            try owner.writeReceipt(receipt)
+        }
+        try DeviceCredentialAccess.withPreparedOwner(root: root, independent: true, inspection: inspection) { owner in
+            let node = try owner.readIdentity(key: "node")
+            let receipt = try owner.readReceipt()?.receipt
+            #expect(node?.deviceID == paired.deviceId)
+            #expect(receipt?.sharedFile?.dev == (inspection ? previousDev : binding.dev))
+        }
+    }
+
     @Test func `native source is unchanged and repeated startup preserves refreshed and revoked tokens`() throws {
         let root = self.root()
         defer { try? FileManager.default.removeItem(at: root) }

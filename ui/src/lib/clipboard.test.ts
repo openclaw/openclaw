@@ -8,7 +8,6 @@ beforeEach(() => {
   exec.mockReset().mockReturnValue(true);
   writeText.mockReset().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
-  // jsdom does not implement execCommand.
   (document as unknown as { execCommand: unknown }).execCommand = exec;
 });
 

@@ -834,6 +834,38 @@ describe("cron trigger save checks", () => {
     }
   });
 
+  it("checks an edited interval watcher before its obsolete busy retry", async () => {
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    const s = await startWatchers({
+      isExecutionIdle: () => false,
+      evaluateCronTrigger: async () => evaluated(true),
+      runIsolatedAgentJob,
+    });
+    try {
+      const job = await s.cron.add(
+        watcher({ schedule: { kind: "every", everyMs: 30_000 }, idleOnly: true }),
+      );
+      await s.tick();
+      const retryAt = s.cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs;
+      expect(retryAt).toBeGreaterThan(Date.now());
+
+      vi.setSystemTime(Date.now() + 5_000);
+      await s.cron.update(job.id, { name: "renamed watcher" });
+      await s.tick();
+      expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+      expect(s.cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs).toBe(retryAt);
+
+      await s.cron.update(job.id, {
+        trigger: { script: "return { fire: true }" },
+        idleOnly: false,
+      });
+      await s.tick();
+      expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
+    } finally {
+      await s.stop();
+    }
+  });
+
   it.each<[string, Partial<CronJobCreate>]>([
     ["a cron schedule", { schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" } }],
     [

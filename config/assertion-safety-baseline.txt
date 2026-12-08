@@ -2198,7 +2198,7 @@ src/trajectory/runtime-store.sqlite.ts	1
 src/trajectory/runtime.ts	2
 src/transcripts/config.ts	2
 src/transcripts/store-export-ownership.ts	2
-src/transcripts/store-sqlite.ts	2
+src/transcripts/store-sqlite.ts	1
 src/tts/openai-compatible-speech-provider.ts	1
 src/tts/tts-config.ts	4
 src/tts/tts-core.ts	1

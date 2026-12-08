@@ -1,9 +1,10 @@
-// One update, as the running release does it: admit, resolve, preflight, prepare, check with
-// the new code, publish a pending trial. Everything after that belongs to the launcher (the
-// switch and its trial) and to the new build (migration at boot, `ready`).
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+// One update, as the running release does it: admit, resolve, preflight, prepare, check with
+// the new code, publish a pending trial. Everything after that belongs to the launcher (the
+// switch and its trial) and to the new build (migration at boot, `ready`).
+import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   assertGlobalUpdateOwner,
@@ -25,7 +26,7 @@ import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js"
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
   UpdateRunPhase,
@@ -131,7 +132,7 @@ export async function prepareUpdate(params: {
   // a running Gateway only when they changed.
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    const { plugins, step, nextAction } = await runPluginMaintenance({
+    const { plugins, step } = await runPluginMaintenance({
       root: serving.root,
       node,
       env,
@@ -140,11 +141,7 @@ export async function prepareUpdate(params: {
       acceptCapabilities: params.acceptCapabilities,
     });
     await recordStep(step);
-    await finishRun({
-      status: "skipped",
-      reason: "already-current",
-      ...(nextAction ? { nextAction } : {}),
-    });
+    await finishRun({ status: "skipped", reason: "already-current" });
     return { status: "current", version, pluginsChanged: plugins?.changed === true };
   };
   const fail = async (
@@ -177,19 +174,21 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
+      if (trial?.phase === "trial" || trial?.phase === "restoring") {
         return await fail(
           "update-running",
-          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
+      // No Gateway has started a pending trial; publishing this update supersedes it and its run.
+      const superseded = trial?.phase === "pending" ? trial.runId : undefined;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       serving = await captureServingRelease({
         runningRoot: params.runningRoot,
         runningVersion: params.runningVersion,
         prefix,
-        trial,
+        trial: superseded ? null : trial,
         env,
       });
       const runningRoot = serving.root;
@@ -214,7 +213,7 @@ export async function prepareUpdate(params: {
             {
               active: true,
               limit: 100,
-              excludeRunIds: [params.runId],
+              excludeRunIds: superseded ? [params.runId, superseded] : [params.runId],
             },
             { env },
             { current: true },
@@ -642,6 +641,14 @@ export async function prepareUpdate(params: {
           throw error;
         }
       }
+      // An app-published trial has no ledger run to retire.
+      if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
+        await finishUpdateRunAsync(
+          superseded,
+          { status: "failed", reason: "interrupted" },
+          { env },
+        );
+      }
       // Return the pre-publication snapshot: a newly started target may already have
       // migrated the database beyond this CLI's reader floor.
       return {
@@ -736,7 +743,6 @@ export async function runPluginMaintenance(params: {
 }): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
   step: UpdateRunStep;
-  nextAction?: string;
 }> {
   const { root, node, env, timeoutMs } = params;
   const startedAtMs = Date.now();
@@ -767,26 +773,35 @@ export async function runPluginMaintenance(params: {
     plugins.status === "error" ||
     plugins.sync.errors.length > 0 ||
     failures.length > 0;
+  const failedIds = failures.map((outcome) => outcome.pluginId);
+  // The retry advice already says what a consent-only failure needs.
+  const consentOnly =
+    failures.length > 0 &&
+    failures.every((outcome) => outcome.code === PLUGIN_CAPABILITY_CONSENT_REQUIRED);
   const messages = plugins
     ? [
-        ...(plugins.warnings ?? []).map((warning) => warning.message),
+        ...(plugins.warnings ?? []).flatMap((warning) =>
+          warning.pluginId && failedIds.includes(warning.pluginId)
+            ? []
+            : warning.reason === "plugin-operator-managed"
+              ? [`${warning.pluginId} is loaded from plugins.load.paths and was not updated.`]
+              : [warning.message],
+        ),
         ...plugins.sync.warnings,
         ...plugins.sync.errors,
-        ...failures.map((outcome) => outcome.message),
+        ...(consentOnly ? [] : failures.map((outcome) => outcome.message)),
         ...(plugins.reason ? [plugins.reason] : []),
       ]
     : [];
-  if (failed && messages.length === 0) {
+  if (failed && !consentOnly && messages.length === 0) {
     // The CLI's failure renderer owns this prefix; earlier stderr may be runtime warnings.
     const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
     const fallback = result.code === null ? "timed out" : `exited ${result.code}`;
     messages.push(reason || result.stderr.trim() || fallback);
   }
-  const failedIds = failures.map((outcome) => outcome.pluginId);
-  const retry = failed ? createPluginMaintenanceRetry("update", failedIds) : undefined;
+  const retry = failed ? createPluginMaintenanceRetry("update", failedIds, consentOnly) : undefined;
   return {
     plugins,
-    ...(retry ? { nextAction: retry.command } : {}),
     step: {
       step: "plugins",
       status: failed ? "failed" : "completed",
