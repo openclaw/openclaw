@@ -862,3 +862,34 @@ existing status rendering file passed 57/57, including account-specific rich
 message and widget variants. `pnpm check:line-cap-ratchet`, core typecheck in
 the isolated same-host clone, format, and `git diff --check` passed. The
 pre-fix negative control is the 730-line count; the post-fix count is 699.
+
+### Historical recipient-authority migration fixtures (items 7–9)
+
+The stage A schema-46 marker and PostgreSQL predecessor work is present on the
+candidate. This commit makes SQLite's v32–36 and v37–38 starting layouts the
+actual upstream v31 and v37 SQLite DDL, captured from Git blobs
+`2cd8721c3d` and `549814ada5` and pinned by SHA-256 in the test. The old
+composition started from v44 and subtracted selected later features, leaving
+historically impossible constraints and columns. Current schema marker
+assertions now use `AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION`, so the next
+stage's renumber follows the constant.
+
+At `0542a8cff6e54a7aba45c2e2ba67dcc815a60a7b`, the v32 row was RED
+against the captured v31 hash: the synthetic predecessor hashed
+`d0f1304e…`, while the historical DDL hashes `57f45231…`
+(`/tmp/j13a2-historical-red.log`). Before the hash assertion, the invalid
+synthetic layout made the 29-row suite falsely green
+(`/tmp/j13a2-state-baseline.log`). On the successor, the full native SQLite
+migration suite collected and passed 29/29 with an 8 GiB Node heap
+(`/tmp/j13a2-historical-final.log`); the state test typecheck, formatting and
+`git diff --check` passed. The larger heap resolves the compiled-worker 4 GiB
+failure reported by the prior review, and the receipt reflects tests that
+actually collected and ran.
+
+The PostgreSQL authority suite uses canonical 44 and 45 predecessors and
+checks the retained nullable archive marker while preserving every other
+row byte. It collected and passed 12/12 against a disposable PostgreSQL 17
+instance with `unaccent`, `pg_trgm` and `vector` installed
+(`/tmp/j13a2-pg-authority-green.log`). The first attempt failed at fixture
+setup because the fresh container lacked `unaccent`; that was an environment
+setup failure, not a migration verdict (`/tmp/j13a2-pg-authority.log`).

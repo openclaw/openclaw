@@ -25,6 +25,17 @@ Test support reconstructs agent v14, v16, v19, v22, v24, v25, v27, and shared
 state v24 from frozen agent v21/v26 and shared state v35 SQL. SHA-256 checks
 pin each output. The published-driver Docker proof reads the raw v26 fixture.
 
+`openclaw-agent-schema-v31.sql` is the exact SQLite DDL from
+`3483558acbfd50d5bfe9723e52b50b4480115230` (Git blob
+`2cd8721c3db180afd9ff935f5128c659d52bd38d`, SHA-256
+`57f4523156caf6b8446afbd95e0fede01f1c917771242cd05c61c1b48b7e157e`).
+The PostgreSQL-only schema steps 32–36 leave those SQLite bytes unchanged.
+`openclaw-agent-schema-v37.sql` is the exact DDL from
+`d4ae3a73118767a3f9bf80625a91733d19055393` (Git blob
+`549814ada5d497dcc2ff71ee9c69a5ed09c55c41`, SHA-256
+`9ffa671518cafee606f88dd17bfdfa9792d9deece5f6773e3cae4de2c10fc84b`).
+PostgreSQL-only step 38 leaves those SQLite bytes unchanged.
+
 `openclaw-agent-schema-v39.sql` through `openclaw-agent-schema-v45.sql` are the exact agent
 DDL of upstream's schemas 39 to 45: Git blobs `2e1c9fa973` (commit `b8b054c13a`),
 `94ea951a61` (commit `480d503053`), `99031ffc21` (commit `401a1de38b`), `43b1886c29`

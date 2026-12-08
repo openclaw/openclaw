@@ -4,14 +4,12 @@ import fs, { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
-import { withoutAgentActiveEventFacts } from "./openclaw-agent-active-event-facts-schema.js";
-import { withoutAgentColdArchiveChunks } from "./openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentColdNavigation } from "./openclaw-agent-cold-navigation-schema.js";
-import { withoutAgentCreationOperations } from "./openclaw-agent-creation-operations-schema.js";
 import { agentEngineSchema } from "./openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { ensureSessionKeyContractSchemaInTransaction } from "./openclaw-agent-db-schema-helpers.js";
@@ -28,8 +26,6 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "./openclaw-agent-db.test-support.js";
-import { withoutAgentMemberAccess } from "./openclaw-agent-member-access-schema.js";
-import { withoutAgentPendingInputEndings } from "./openclaw-agent-pending-input-endings-schema.js";
 import {
   AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   withoutSessionRecipientAuthoritySchema,
@@ -37,7 +33,6 @@ import {
 import { materializeV21WorkerAgentDatabase } from "./openclaw-agent-schema-v21.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "./openclaw-agent-schema-v24.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
-import { withoutAgentToolUsage } from "./openclaw-agent-tool-usage-schema.js";
 import {
   assertOpenClawMigrationWitnessPreserved,
   captureOpenClawMigrationWitness,
@@ -281,8 +276,11 @@ describe("openclaw agent database", () => {
     const env = { OPENCLAW_STATE_DIR: createTempStateDir() };
     const { db } = openOpenClawAgentDatabase({ agentId: "main", env });
 
-    expect(OPENCLAW_AGENT_SCHEMA_VERSION).toBe(46);
-    expect(readSchemaMarkers(db)).toEqual({ userVersion: 46, schemaVersion: 46 });
+    expect(OPENCLAW_AGENT_SCHEMA_VERSION).toBe(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION);
+    expect(readSchemaMarkers(db)).toEqual({
+      userVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      schemaVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+    });
     expect(hasRecipientAuthorityTable(db)).toBe(true);
     // Upstream's 40, 42, 43, 44 and 45 sit beneath recipient authority.
     for (const name of ["session_creation_operations", "agent_tool_usage"]) {
@@ -359,7 +357,10 @@ describe("openclaw agent database", () => {
 
     const migrated = await migrateAndOpenLegacyAgentDatabaseForTest({ agentId: "main", env });
 
-    expect(readSchemaMarkers(migrated.db)).toEqual({ userVersion: 46, schemaVersion: 46 });
+    expect(readSchemaMarkers(migrated.db)).toEqual({
+      userVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      schemaVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+    });
     expect(
       migrated.db
         .prepare("SELECT name FROM pragma_table_info('session_recipient_authority') ORDER BY cid")
@@ -374,36 +375,30 @@ describe("openclaw agent database", () => {
     expect(migrated.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
-  // Upstream's 32-36 and 38 change only PostgreSQL; on SQLite they advance metadata over schema 31
-  // (38 over 37). Upstream's 37 adds the cold-archive chunk table, which earlier databases gain on
-  // the way, its 39 widens the transcript payload CHECK, its 40 adds creation receipts, its 41 the
-  // empty active-event-facts companion, its 42 tool usage, its 43 pending-input endings, its 44
-  // member access and its 45 the archive undo marker (absent from 44's captured DDL). Upstream's
-  // own 39-45 run from captured DDL below.
+  // Upstream's 32-36 and 38 change only PostgreSQL. The exact captured SQLite v31 DDL is
+  // therefore their 32-36 input, and v37 is the 37-38 input. Later steps run from these actual
+  // predecessors, without inheriting v39's widened transcript CHECK or v44/v45 columns.
   it.each([32, 33, 34, 35, 36, 37, 38])(
     "adds recipient authority to upstream's schema-%i database",
     async (version) => {
       const env = { OPENCLAW_STATE_DIR: createTempStateDir() };
-      const priorSchema = withoutAgentColdNavigation(
-        withoutAgentCreationOperations(
-          withoutAgentActiveEventFacts(
-            withoutAgentToolUsage(
-              withoutAgentPendingInputEndings(
-                withoutAgentMemberAccess(readCapturedAgentSchema("openclaw-agent-schema-v44.sql")),
-              ),
-            ),
-          ),
-        ),
+      const priorSchema = readCapturedAgentSchema(
+        version < 37 ? "openclaw-agent-schema-v31.sql" : "openclaw-agent-schema-v37.sql",
       );
-      stageAgentDatabase(
-        env,
-        version < 37 ? withoutAgentColdArchiveChunks(priorSchema) : priorSchema,
-        version,
+      // The predecessor must be the bytes its historical SQLite writer emitted.
+      expect(sha256Hex(priorSchema)).toBe(
+        version < 37
+          ? "57f4523156caf6b8446afbd95e0fede01f1c917771242cd05c61c1b48b7e157e"
+          : "9ffa671518cafee606f88dd17bfdfa9792d9deece5f6773e3cae4de2c10fc84b",
       );
+      stageAgentDatabase(env, priorSchema, version);
 
       const migrated = await migrateAndOpenLegacyAgentDatabaseForTest({ agentId: "main", env });
 
-      expect(readSchemaMarkers(migrated.db)).toEqual({ userVersion: 46, schemaVersion: 46 });
+      expect(readSchemaMarkers(migrated.db)).toEqual({
+        userVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+        schemaVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      });
       expect(hasRecipientAuthorityTable(migrated.db)).toBe(true);
       expect(migrated.db.prepare("SELECT * FROM session_recipient_authority").all()).toEqual([]);
       expect(migrated.db.prepare("PRAGMA integrity_check").all()).toEqual([
@@ -521,7 +516,10 @@ describe("openclaw agent database", () => {
 
       const migrated = await migrateAndOpenLegacyAgentDatabaseForTest({ agentId: "main", env });
 
-      expect(readSchemaMarkers(migrated.db)).toEqual({ userVersion: 46, schemaVersion: 46 });
+      expect(readSchemaMarkers(migrated.db)).toEqual({
+        userVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+        schemaVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      });
       expect(migrated.db.prepare("SELECT * FROM session_recipient_authority").all()).toEqual([]);
       expect(
         migrated.db
@@ -566,7 +564,10 @@ describe("openclaw agent database", () => {
         .all(),
     });
     const before = read();
-    expect(before.markers).toEqual({ userVersion: 46, schemaVersion: 46 });
+    expect(before.markers).toEqual({
+      userVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      schemaVersion: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+    });
 
     await migrateAndOpenLegacyAgentDatabaseForTest({ agentId: "main", env });
 
