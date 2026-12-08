@@ -1,4 +1,78 @@
-# j13f startup migration disposition
+# j13h static-gate disposition
+
+## Named refs before evidence
+
+| Category     | Named ref                                                                                             | Full SHA                                                                                                         | Identity receipt                                                                               |
+| ------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Product/base | `codeagent/j13f-startup`                                                                              | `92c16f3d7b8d9a162f75b0319a77330af82d7ef0`                                                                       | Local object = `origin` server ref.                                                            |
+| Safe lane    | `codeagent/j13h-static`                                                                               | `92c16f3d7b8d9a162f75b0319a77330af82d7ef0` at publication                                                        | Local = tracking = `origin` server after unchanged-branch push.                                |
+| CI/workflow  | `openclaw-bootstrap:codeagent/compact-pin-j13` (historical classification only)                       | `007e0a6f79a7f3674268c53ce8c6d7868b36d357`                                                                       | Run `48057972621` recorded this workflow head. New CI dispatch is N/A under this workorder.    |
+| Presentation | N/A                                                                                                   | N/A                                                                                                              | No presentation push authorized.                                                               |
+| Docs/proof   | `codeagent/j13h-static` (`output.md`); sibling `codeagent/j13b-8695ff13-resolution` (`RESOLUTION.md`) | `92c16f3d7b8d9a162f75b0319a77330af82d7ef0` at start; sibling `3502a7c6e711bec73f1521e551cd7a98ea3d390d` at start | Both refs had local = tracking = server identity before evidence; recheck after proof commits. |
+
+Historical upstream control: `8695ff13fb513388bbd2c66b630fab11cbea1163` (local commit object). Classification notes were read from immutable bootstrap commit `4ec6367fdfa5d6c3fde8675f4819494cac44c8c2` at `codeagent/modeb-j13-final2`; that branch has since advanced, so the note citation is bound to the immutable commit, not its moving branch name.
+
+The sibling docs/proof ref advanced to `8d52f5ca2195803a7af0d73c783c050f52e38309` with the 30-file rationale. Its local, tracking, and server refs were equal after the push.
+
+## Changes and negative controls
+
+The code head for the receipts below is `785c1e4b2b17d1a3e93bd1f68723e454669ee388`. Each code commit was pushed to `origin/codeagent/j13h-static`; the final proof-only commit follows. No `src/skills/**` path changed.
+
+| Fix commit                                                                                                                                                                        | Base `92c16f3d` negative control                                                                                                              | Successor proof and nearest sibling                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `59fa63239213f90867e02cc36eae513773ab300d` — make the reserved-store preflight's historical v47 fixture physically valid, including its reader floor and absence of the v48 table | Focused file 16/17; the named test expected `uses schema version 47` but got the retained v48 `min_reader` mismatch                           | Same file 17/17; upstream control 17/17. The fixture still requires maintenance for an unmigrated reserved store. Strict v48 admission is unchanged.                                                                      |
+| `848ca579b02f9301767189c88b3ce85385615e4d` — probe the actual `<prompt-data>` attachment wrapper                                                                                  | Named test failed before its intended boundary assertion with `expected probe staged path to be defined`                                      | Named test and full attachment file 29/29; its oversized wrapped prompt still refuses a raw-valid path.                                                                                                                   |
+| `14af14253d2dd1d56faafa90b214440590c55a87` — remove an unreferenced synthetic v42 script from the product tree; byte-identical evidence remains on the sibling RESOLUTION branch  | Full-tree unused-file scan: three entries, including `scripts/j13-synthetic-v42-agent-upgrade.mts`                                            | Full-tree scan: only upstream's two entries; production scan zero.                                                                                                                                                        |
+| `d3821d66cbdeaf17c0b85ee87b563a0038331b63` — document the compaction mock's isolation reason                                                                                      | Mock-export ratchet reported the closed `compact.queued.js` factory at line 118                                                               | Ratchet passed; full owning compaction file 5/5. The request and release owners still use their real modules.                                                                                                             |
+| `96865fdeb343459568665a68ec915c8278b6dc16` — retire four candidate production unused exports and the candidate full-tree export; route tests through the managed-turn owner       | Production export scan had 11 entries (seven upstream plus four candidate); full-tree had seven (six upstream plus one candidate)             | Production seven and full-tree six, matching upstream; affected continuation 27/27, status 93/93, registry custody 30/30. The independent retention contract stays seven days.                                            |
+| `785c1e4b2b17d1a3e93bd1f68723e454669ee388` — add explicit, audited per-file Stage B identity caps                                                                                 | Exact-base session-identity ratchet failed 30 candidate files; 141 new pins and seven retired pins cannot use the existing transfer allowance | Ratchet passed at 1,568 files / 6,273 pins. Tooling tests 13/13 include rejection of later source growth, cap growth, and an unlisted path. The 30 owner rationales and removal condition are in sibling `RESOLUTION.md`. |
+
+The fixture, mock, attachment, and identity regressions are deterministic at their owning test or static boundary. The export and unused-file scans are deterministic base/successor negative controls. The tests exercise normal and rejected paths; the registry custody file covers restart and failed delivery siblings. No production admission, schema floor, persistence contract, or rollback behavior was relaxed.
+
+## Validation and acceptance path
+
+Focused owner tests ran in the same-host physical proof checkout at the exact code head, with the repository runner and `--maxWorkers=1`:
+
+- `vitest.infra`: preflight 17/17, compaction mock 5/5, continuation and managed-delivery 27/27.
+- `vitest.agents-support`: attachment 29/29 and registry custody 30/30.
+- `vitest.unit-src`: status 93/93.
+- `vitest.tooling`: session-identity and shrink-ratchet 13/13.
+
+Focused commands (all from the physical proof checkout, with `--maxWorkers=1`):
+
+```sh
+node scripts/run-vitest.mjs run --config test/vitest/vitest.infra.config.ts --maxWorkers=1 src/state/openclaw-database-preflight.startup-prepared.test.ts
+node scripts/run-vitest.mjs run --config test/vitest/vitest.agents-support.config.ts --maxWorkers=1 src/agents/subagents/spawn/subagent-spawn.attachments.test.ts
+node scripts/run-vitest.mjs run --config test/vitest/vitest.infra.config.ts --maxWorkers=1 src/auto-reply/reply/agent-runner.continuation-postcompaction-autocompaction.test.ts
+node scripts/run-vitest.mjs run --config test/vitest/vitest.infra.config.ts --maxWorkers=1 src/auto-reply/continuation/continuation-return.pending-sweep.test.ts src/auto-reply/reply/session-system-events.managed-delivery.proof.test.ts src/auto-reply/reply/commands-status.continuation.test.ts
+node scripts/run-vitest.mjs run --config test/vitest/vitest.unit-src.config.ts --maxWorkers=1 src/status/status-text.test.ts
+node scripts/run-vitest.mjs run --config test/vitest/vitest.agents-support.config.ts --maxWorkers=1 src/agents/subagents/registry/subagent-registry.restart-terminal-custody.test.ts
+node scripts/run-vitest.mjs run --config test/vitest/vitest.tooling.config.ts --maxWorkers=1 test/scripts/check-session-identity-ratchet.test.ts test/scripts/shrink-ratchet.test.ts
+```
+
+The receipts are in lane-local proof logs under `/home/figs/.cache/j13h-static/`.
+
+Static checks on that code head: `node --import ./scripts/tsx.mjs scripts/ci-baseline-ratchets.mts --base 8695ff13fb513388bbd2c66b630fab11cbea1163 --no-merge-base` passed all 14 checks, including session identity and mock exports; `pnpm format:check`, `pnpm tsgo:scripts`, core tsgo, targeted test tsgo configs, and full `scripts/run-lint.mts --base 8695ff13fb513388bbd2c66b630fab11cbea1163` passed. The full lint's Oxlint core, extensions, scripts, and script-resource shards passed, matching upstream's zero errors. Its first run without explicit base failed setup because the disposable physical clone had an incomplete `origin/main` ancestry; the explicit historical base resolved that without changing source or suppressing a finding.
+
+Pinned Knip 6.40.0 ran with lane-local stable `XDG_CACHE_HOME`, `npm_config_store_dir`, and `PNPM_CONFIG_STORE_DIR`. `deadcode:dependencies` reports only the same seven upstream production unused exports and exits 1; the `&&` in that script does not run its second scan. `deadcode:exports` reports exactly upstream's seven production and six full-tree entries; `deadcode:unused-files` reports exactly upstream's two full-tree entries and zero production entries. Scanner exit 1 reflects those inherited findings, not a green command receipt. The full file and export outputs were parsed against the base and exact upstream classification, with no candidate entry left.
+
+Exact static commands:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/ci-baseline-ratchets.mts --base 8695ff13fb513388bbd2c66b630fab11cbea1163 --no-merge-base
+OPENCLAW_LOCAL_CHECK_MODE=full node --import ./scripts/tsx.mjs scripts/run-lint.mts --base 8695ff13fb513388bbd2c66b630fab11cbea1163
+pnpm format:check
+pnpm tsgo:scripts
+env XDG_CACHE_HOME=/home/figs/.cache/j13h-static/xdg-stable npm_config_store_dir=/home/figs/.cache/j13h-static/pnpm-store PNPM_CONFIG_STORE_DIR=/home/figs/.cache/j13h-static/pnpm-store pnpm deadcode:dependencies
+env XDG_CACHE_HOME=/home/figs/.cache/j13h-static/xdg-stable npm_config_store_dir=/home/figs/.cache/j13h-static/pnpm-store PNPM_CONFIG_STORE_DIR=/home/figs/.cache/j13h-static/pnpm-store pnpm deadcode:exports
+env XDG_CACHE_HOME=/home/figs/.cache/j13h-static/xdg-stable npm_config_store_dir=/home/figs/.cache/j13h-static/pnpm-store PNPM_CONFIG_STORE_DIR=/home/figs/.cache/j13h-static/pnpm-store pnpm deadcode:unused-files
+```
+
+Acceptance is **focused-only** under this workorder. No new Mode-B, Gate 3g, deploy, PR, presentation push, or seat write occurred; historical run `48057972621` was not canceled. The physical proof checkout holds a lock-matched installation, and no project install ran in the linked worktree. The remaining inherited static findings are the seven upstream exports, six full-tree exports, and two unused files. No GitNexus fork index was available for this checkout; source and owner tests supplied the trace.
+
+---
+
+# j13f startup migration disposition (inherited proof)
 
 ## Named refs and authority
 
