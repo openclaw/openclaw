@@ -1,4 +1,4 @@
-// Continuation (karmaterminal): recipient authority is agent schema 46, above upstream's
+// Continuation (karmaterminal): recipient authority is agent schema 48, above upstream's
 // PostgreSQL-only steps 34-36 and 38, the cold-archive chunk step 37, the cold-navigation step 39,
 // the creation-receipt step 40, the active-event-facts step 41, the tool-usage step 42, the
 // pending-input endings step 43, the member-access step 44 and the archive-undo step 45. These
@@ -222,7 +222,7 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
     };
   }
 
-  it("migrates a populated schema-34 store through 35-46 in place and re-admits it without DDL", async () => {
+  it("migrates a populated schema-34 store through recipient authority in place and re-admits it without DDL", async () => {
     const root = dirs.make("pg-authority-chain-");
     const anchorPath = path.join(root, "openclaw-agent.sqlite");
     const namespace = install(historical(34, step(35).fromSchema), anchorPath);
@@ -267,7 +267,7 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
         session_transcript_cold_archive_chunks: "[]",
       }),
     );
-    // The in-place result is the catalog a fresh schema-46 store bootstraps.
+    // The in-place result is the catalog a fresh recipient-authority store bootstraps.
     expect(withoutReaderFloorColumn(after.catalog)).toEqual(await catalog(reference));
     // Step 35 rebuilds only its own indexes; every other relation keeps its storage.
     const rebuilt = before.relations
@@ -300,14 +300,14 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
     expect(await snapshot(namespace)).toEqual(after);
   });
 
-  // Upstream's own 35-45 stores reach 46 in place and gain only the empty authority table (and,
+  // Upstream's own 35-47 stores reach recipient authority in place and gain only its empty table (and,
   // below 37, 40, 41 and 42, the empty cold-archive chunk, creation-receipt, active-event-facts
   // and tool-usage tables; below 45, the unset archive undo marker). 38 is upstream's text-search
   // split, 39 its widened transcript payload constraint, 40 its creation receipts, 41 its active
   // event facts, 42 its tool usage, 43 its pending-input endings, 44 its member access and 45 its
   // archive undo marker.
-  it.each([35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45])(
-    "migrates upstream's populated schema-%i store to 46 in place and re-admits it without DDL",
+  it.each([35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47])(
+    "migrates upstream's populated schema-%i store to recipient authority in place and re-admits it without DDL",
     async (version) => {
       const root = dirs.make(`pg-authority-upstream-${version}-`);
       const anchorPath = path.join(root, "openclaw-agent.sqlite");
