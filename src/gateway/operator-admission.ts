@@ -312,6 +312,31 @@ export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
 });
 
+/** Admit a new portal against its actual target, retaining the caller's existing grant. */
+export function admitGatewayPortalOpen(
+  authority: { grant: TurnGrant },
+  target:
+    | { kind: "gateway-host"; isToolAllowed: () => boolean }
+    | { kind: "attached-environment"; hasSessionToolCaller: boolean },
+): void {
+  if (target.kind === "attached-environment") {
+    if (!target.hasSessionToolCaller) {
+      throw new OperatorRefusalError("portal-session-required", {
+        action: "open an attached-environment portal",
+      });
+    }
+    return;
+  }
+  if (!authority.grant.owner) {
+    throw new OperatorRefusalError("owner-only", { action: "open a Gateway-host portal" });
+  }
+  if (!target.isToolAllowed()) {
+    throw new OperatorRefusalError("tool-policy-denies", {
+      action: "open a Gateway-host portal",
+    });
+  }
+}
+
 /** A command sender's grant: the admitted turn's on the internal provider, an owner admitted at
  * ingress or for a session event, or a configured owner principal for one of its identifiers. */
 export function readCommandSenderAdmission(

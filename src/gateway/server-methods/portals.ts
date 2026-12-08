@@ -12,7 +12,7 @@ import { createGatewayToolPolicyAssertion } from "../../agents/gateway-tool-poli
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { PortalToolSchema } from "../../agents/tools/portal-tool-contract.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
-import { readGatewayRequestAdmission } from "../operator-admission.js";
+import { admitGatewayPortalOpen, readGatewayRequestAdmission } from "../operator-admission.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
 import { ADMIN_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
 import {
@@ -55,40 +55,40 @@ async function portalOperations(
     (ambient?.operationalRunInstance ? ambient : undefined);
   if (!environmentId) {
     if (opening) {
-      if (!readGatewayRequestAdmission(options.client).grant.owner) {
-        throw new OperatorRefusalError("owner-only", { action: "open a Gateway-host portal" });
-      }
-      if (toolCaller) {
-        captureSessionEnvironmentToolPolicy(
-          options,
-          {
-            identity: toolCaller,
-            assertCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
-          },
-          "portal",
-        ).assertAllowed();
-      } else if (
-        !isConversationToolAllowed(
-          resolveConversationCapabilityProfile({
-            config: options.context.getRuntimeConfig(),
-            senderIsOwner: true,
-            operatorAuthority: null,
-            pluginMetadataSnapshot: getGatewayPluginMetadataSnapshot(),
-          }),
-          "portal",
-        )
-      ) {
-        throw new OperatorRefusalError("tool-policy-denies", {
-          action: "open a Gateway-host portal",
-        });
-      }
+      const admission = readGatewayRequestAdmission(options.client);
+      admitGatewayPortalOpen(admission, {
+        kind: "gateway-host",
+        isToolAllowed: () => {
+          if (toolCaller) {
+            captureSessionEnvironmentToolPolicy(
+              options,
+              {
+                identity: toolCaller,
+                assertCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+              },
+              "portal",
+            ).assertAllowed();
+            return true;
+          }
+          return isConversationToolAllowed(
+            resolveConversationCapabilityProfile({
+              config: options.context.getRuntimeConfig(),
+              senderIsOwner: admission.grant.owner,
+              operatorAuthority: null,
+              pluginMetadataSnapshot: getGatewayPluginMetadataSnapshot(),
+            }),
+            "portal",
+          );
+        },
+      });
     }
     return { operations: createPortalOperations(service), release() {} };
   }
   const { context } = options;
-  if (opening && !toolCaller) {
-    throw new OperatorRefusalError("portal-session-required", {
-      action: "open an attached-environment portal",
+  if (opening) {
+    admitGatewayPortalOpen(readGatewayRequestAdmission(options.client), {
+      kind: "attached-environment",
+      hasSessionToolCaller: Boolean(toolCaller),
     });
   }
   const environments = context.workerEnvironmentService;
