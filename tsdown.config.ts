@@ -549,6 +549,9 @@ function shouldNeverBundleDeclarationDependency(id: string): boolean {
 
 function shouldAlwaysBundleDependency(id: string): boolean {
   return (
+    id === "linkedom" ||
+    id.startsWith("linkedom/") ||
+    id === "htmlparser2" ||
     // Ship the lazy QR renderer without installing its command-line tool and argument parser.
     id === "qrcode" ||
     // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.

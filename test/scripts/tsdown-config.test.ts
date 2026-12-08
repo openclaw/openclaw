@@ -1326,6 +1326,57 @@ console.log("relocated Bash parser works without native grammar package");
     }
   });
 
+  it("preserves service XML policy without separately installed parser packages", async () => {
+    const root = fs.realpathSync(createTempDir("openclaw-service-xml-package-"));
+    const selected = configs.find((config) => config.name === TSDOWN_UNIFIED_CONFIG_GROUP);
+    expect(selected).toBeDefined();
+    const outDir = path.join(root, "dist");
+    const { bundles } = await build({
+      ...selected,
+      config: false,
+      entry: { policy: path.resolve("src/daemon/service-policy-xml.ts") },
+      outDir,
+      dts: false,
+      logLevel: "silent",
+    });
+    try {
+      fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+      const result = await runNodeFixture(
+        [
+          "--input-type=module",
+          "--eval",
+          `
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
+const root = pathToFileURL(process.cwd() + "/").href;
+registerHooks({ resolve(specifier, context, nextResolve) {
+  const resolved = nextResolve(specifier, context);
+  if (resolved.url.startsWith("file:") && !resolved.url.startsWith(root)) {
+    throw new Error("Dependency escaped relocated package: " + specifier);
+  }
+  return resolved;
+} });
+const { preserveServicePolicyXml } = await import("./dist/policy.js");
+const prefix = '<?xml version="1.0"?>';
+const generated = prefix + '<plist><dict><key>KeepAlive</key><false/><key>Label</key><string>new</string></dict></plist>';
+const previous = '<plist><dict><key>KeepAlive</key><dict><key>PathState</key><data>AAE=</data></dict></dict></plist>';
+assert.equal(preserveServicePolicyXml(generated, previous, ["KeepAlive"], "plist"), prefix + '<plist><dict><key>KeepAlive</key><dict><key>PathState</key><data>AAE=</data></dict><key>Label</key><string>new</string></dict></plist>\\n');
+const task = '<Task xmlns="urn:task"><Settings><Enabled>true</Enabled></Settings><Actions><Exec><Command>new</Command></Exec></Actions></Task>';
+const installed = '<Task xmlns="urn:task"><Settings><Enabled>false</Enabled></Settings></Task>';
+assert.equal(preserveServicePolicyXml(task, installed, ["Settings"], "Task"), task.replace("true", "false") + "\\n");
+`,
+        ],
+        { cwd: root, timeout: 30_000 },
+      );
+      expect(result.error, result.stderr).toBeNull();
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  });
+
   it("highlights from one bundled chunk in a relocated package", async () => {
     const root = fs.realpathSync(createTempDir("openclaw-highlight-package-"));
     const selected = configs.find((config) => config.name === TSDOWN_UNIFIED_CONFIG_GROUP);
