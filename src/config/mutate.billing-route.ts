@@ -32,20 +32,46 @@ function billingRouteInputs(cfg: OpenClawConfig) {
   };
 }
 
+export async function captureBillingRoutesBeforeCredentialWrite(cfg: OpenClawConfig) {
+  try {
+    const [{ collectModelBillingRoutes }, { getCurrentPluginMetadataSnapshot }] = await Promise.all(
+      [
+        import("../commands/doctor/shared/model-billing-route-migration.js"),
+        import("../plugins/current-plugin-metadata-snapshot.js"),
+      ],
+    );
+    return await collectModelBillingRoutes({
+      cfg,
+      metadataSnapshot: getCurrentPluginMetadataSnapshot({ config: cfg }),
+    });
+  } catch (error) {
+    log.warn(`billing route comparison skipped: ${String(error)}`);
+    return undefined;
+  }
+}
+
+type CapturedBillingRoutes = NonNullable<
+  Awaited<ReturnType<typeof captureBillingRoutesBeforeCredentialWrite>>
+>;
+
 /**
  * Names and logs the model consumers whose billing route (API key, subscription, or a CLI
- * runtime's own login) a committed config write moved. Every config writer commits through
- * here, so agent, credential, sign-in, and Doctor writes report the same lines as `config.*`.
+ * runtime's own login) a committed config or credential write moved. Credential writes can
+ * activate an existing route without a config change, so they supply the pre-write routes.
  * Advisory: the write already succeeded, so a comparison failure is logged and returns none.
  */
 export async function reportCommittedBillingRouteChanges(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
+  credentialChange?: { before: CapturedBillingRoutes; profileId: string };
 }): Promise<string[]> {
   const { before, after } = params;
   try {
     // Most writes touch no model or credential input; skip the auth-store reads for them.
-    if (isDeepStrictEqual(billingRouteInputs(before), billingRouteInputs(after))) {
+    if (
+      !params.credentialChange &&
+      isDeepStrictEqual(billingRouteInputs(before), billingRouteInputs(after))
+    ) {
       return [];
     }
     // Lazy: the comparator and plugin metadata pull the agent auth, model and plugin stack,
@@ -58,6 +84,7 @@ export async function reportCommittedBillingRouteChanges(params: {
     const warnings = await collectModelBillingRouteMigrationWarnings({
       before,
       after,
+      credentialChange: params.credentialChange,
       // The published snapshot can predate this write's plugin changes; a write that also
       // installs or removes a provider plugin may compare that provider's refs without it.
       metadataSnapshot: getCurrentPluginMetadataSnapshot({ config: after }),
