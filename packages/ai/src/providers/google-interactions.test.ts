@@ -96,7 +96,6 @@ describe("google-interactions provider", () => {
       cost: { input: 10, output: 20, cacheRead: 5, cacheWrite: 5 },
       headers: { "X-Goog-Api-Key": "model-key", "x-GOOG-user-project": "model-project" },
     };
-    // The Google wrapper passes perUserQuota through the simple options bag.
     const options = {
       apiKey: "plan-token",
       perUserQuota: true,
@@ -254,7 +253,6 @@ describe("google-interactions provider", () => {
         }),
         onPayload: (payload) => {
           hookPayload = structuredClone(payload);
-          // SAFETY: onPayload receives the Interactions request built by this transport.
           const body = payload as GoogleInteractionsRequestBody;
           const step = body.input[0];
           if (step?.type !== "user_input") {
@@ -411,7 +409,6 @@ describe("google-interactions provider", () => {
     let cancelCalled = false;
     const encoder = new TextEncoder();
 
-    // ReadableStream that delivers a text delta and [DONE], then hangs forever unless cancelled
     const stream = makeStallingStream(
       [
         encoder.encode(
@@ -837,7 +834,16 @@ describe("google-interactions provider", () => {
     expect(result.errorCode).toBe("gateway_timeout");
   });
 
-  // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
+  it("reports a length stop when an interaction is incomplete", async () => {
+    mockSse(completedSse({ status: "incomplete" }));
+
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-api-key",
+    }).result();
+
+    expect(result.stopReason).toBe("length");
+  });
+
   it.each(["requires_continuation", "in_progress", "a_future_status"])(
     "never reports a turn that ended with status %s as complete",
     async (status) => {
