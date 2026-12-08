@@ -44,7 +44,10 @@ export function resolveReplyBackendQueueMessageMismatch(
     const runContext = backend.runId ? getAgentRunContext(backend.runId) : undefined;
     // A new human turn must keep its own visible answer. Steering shares the
     // active turn's output owner, so leave this input with FIFO followup admission.
-    if (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false) {
+    if (
+      runContext?.replyOwnedByPeerSession === true ||
+      (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
+    ) {
       return "input_visibility_mismatch";
     }
     const activeFingerprint = normalizeOptionalString(

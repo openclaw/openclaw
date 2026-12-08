@@ -258,11 +258,11 @@ export async function prepareAgentRunDispatch(
         sessionId: params.getAdmittedSessionId(),
         agentId: params.activeSessionAgentId,
       })?.delivery;
-      if (
-        delivery &&
+      const replyOwnedByPeerSession =
+        delivery !== undefined &&
         (delivery.source.sessionKey !== delivery.target.sessionKey ||
-          delivery.source.agentId !== delivery.target.agentId)
-      ) {
+          delivery.source.agentId !== delivery.target.agentId);
+      if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
       }
@@ -275,6 +275,7 @@ export async function prepareAgentRunDispatch(
         ...(privateConversationWork
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
+        replyOwnedByPeerSession,
         lifecycleGeneration: params.lifecycleGeneration,
       });
       admittedRunContext = getAgentRunContext(params.runId);
