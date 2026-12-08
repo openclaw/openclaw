@@ -464,6 +464,16 @@ describe("canonical model-reference migration", () => {
         hooks: { mappings: [{ match: { path: "triage" }, model: `${cli}@work` }] },
       },
     ],
+    [
+      "a hook CLI override beside an agent modelPolicy.allow API entry on the same model",
+      {
+        agents: {
+          defaults: { model: "openai/gpt-5.5" },
+          list: [{ id: "chat", modelPolicy: { allow: ["openai/gpt-5.5", api] } }, { id: "hooks" }],
+        },
+        hooks: { mappings: [{ match: { path: "triage" }, agentId: "hooks", model: cli }] },
+      },
+    ],
   ])("keeps legacy CLI refs beside %s", (_case, config) => {
     const changes: string[] = [];
     const warnings: string[] = [];
@@ -480,6 +490,9 @@ describe("canonical model-reference migration", () => {
         defaults: {
           model: { primary: "openai/gpt-5.5" },
           utilityModel: "anthropic/claude-haiku-4-5",
+          modelPolicy: {
+            allow: ["openai/gpt-5.5", "anthropic/claude-haiku-4-5"],
+          },
           models: {
             "anthropic/claude-sonnet-4-6": {
               alias: "Sonnet",

@@ -333,7 +333,7 @@ function* routeGroups(
         Object.keys(isRecord(agent.models) ? agent.models : {}).filter(
           (ref) => migrate(ref) || direct.has(canonicalModelRef(ref)),
         ),
-        allow,
+        [...allow, ...externalLegacy],
       ],
     };
   }
