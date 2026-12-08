@@ -1420,7 +1420,7 @@ extension OpenClawSnapshotUITests {
         let composer = app.otherElements["chat-composer-surface"]
         XCTAssertTrue(app.staticTexts["OPENCLAW_SWITCH_A_LATEST"].waitForExistence(timeout: 15))
 
-        // The transcript paints while the held model catalog keeps the chat's load running.
+        try self.openSidebarWithSlowEdgeDrag()
         try self.selectSidebarDestination("Launch plan")
         let latest = app.staticTexts["OPENCLAW_SWITCH_B_LATEST"]
         let landedAtLatest = latest.waitForExistence(timeout: 2)
@@ -1438,6 +1438,22 @@ extension OpenClawSnapshotUITests {
         jump.tap()
         self.assertLatestReplyVisible(latest, in: transcript)
         self.attachScreenshot(named: "chat-switch-jump-latest")
+
+        try self.openSidebarWithSlowEdgeDrag()
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.chat")
+        XCTAssertTrue(app.staticTexts["OPENCLAW_SWITCH_A_LATEST"].waitForExistence(timeout: 5))
+        try self.openSidebarWithSlowEdgeDrag()
+        try self.selectSidebarDestination("Sessions")
+        XCTAssertFalse(composer.isHittable)
+        try self.openSidebarWithSlowEdgeDrag()
+        let sessionRow = try XCTUnwrap(app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@",
+            "Launch plan")).allElementsBoundByIndex.first(where: \.isHittable))
+        sessionRow.tap()
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue(composer.isHittable)
+        XCTAssertLessThanOrEqual(latest.frame.maxY, composer.frame.minY + 1)
+        self.attachScreenshot(named: "chat-switch-from-sessions")
     }
 
     func testTaskListLongPressOffersRefreshDismissAndClear() throws {
