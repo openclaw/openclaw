@@ -267,25 +267,36 @@ describe.runIf(process.platform === "linux")("node worker writable workspace gra
   );
 
   it.skipIf(!fs.existsSync("/etc/pki/tls/openssl.cnf"))(
-    "lets a confined worker read the system OpenSSL configuration",
+    "starts a confined worker with Red Hat-family OpenSSL configuration and trust",
     async () => {
       const f = fixture();
       const workspace = path.join(f.root, "workspace");
       fs.mkdirSync(workspace);
-      // RHEL-family Node builds read /etc/pki/tls/openssl.cnf and its
-      // crypto-policies include during OpenSSL initialization. Landlock must
-      // not turn that read into EACCES inside the worker.
+      const config = "/etc/pki/tls/openssl.cnf";
+      const includes = "/etc/pki/tls/openssl.d";
+      const files = [
+        config,
+        "/etc/pki/tls/fips_local.cnf",
+        "/etc/crypto-policies/back-ends/opensslcnf.config",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+      ].filter((file) => fs.existsSync(file));
+      const code = [
+        'const fs = require("node:fs");',
+        ...files.map((file) => `fs.readFileSync(${JSON.stringify(file)});`),
+        ...(fs.existsSync(includes) ? [`fs.readdirSync(${JSON.stringify(includes)});`] : []),
+      ].join("\n");
       const launch = await prepareNodeWorkerFilesystem({
         workspaceDir: workspace,
         bundleRoot: f.bundleRoot,
         entry: path.join(f.entryRoot, "worker.mjs"),
         homeDir: f.homeDir,
         env: f.env,
-        args: ["-e", 'require("node:fs").readFileSync("/etc/pki/tls/openssl.cnf")'],
+        args: ["--openssl-shared-config", `--openssl-config=${config}`, "-e", code],
       });
       try {
-        const result = spawnSync(launch.command, launch.args, { stdio: "ignore" });
-        expect(result.status).toBe(0);
+        const result = spawnSync(launch.command, launch.args, { encoding: "utf8" });
+        expect(result.error).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
       } finally {
         await launch.cleanup();
       }
