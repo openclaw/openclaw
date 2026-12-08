@@ -201,7 +201,7 @@ it.each([
       await expect(runtimeConfig.retry()).resolves.toBe(false);
       await runtimeConfig.waitForPendingWrites();
       expect(state).toMatchObject({
-        lastError: expect.stringContaining("could not be confirmed"),
+        lastError: expect.stringContaining("couldn’t confirm the last settings change"),
         configFormDirty: true,
       });
     }

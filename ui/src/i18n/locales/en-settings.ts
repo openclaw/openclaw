@@ -1328,7 +1328,7 @@ const enSettings = {
         "API key saved, but the check didn’t finish. {reason} Use Test access to try again.",
       checkUnavailable:
         "API key saved, but OpenClaw couldn’t check it. Use Test access to try again.",
-      authModeBlocked: "API key changes aren’t available with the current sign-in method.",
+      authModeBlocked: "This provider isn’t set up to use an API key.",
     },
     voice: {
       title: "Talk, speech, and transcription",
