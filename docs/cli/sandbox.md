@@ -78,12 +78,15 @@ broaden to `--all`, or rewrite its recorded target to bypass validation.
 For `ssh` and OpenShell `remote`, recreate matters more than with Docker: the remote workspace becomes the source of truth after the initial seed, `recreate` deletes that remote workspace for the selected scope, and the next run reseeds it from the current local workspace.
 
 Shared workspaces now use their own directory beside agent and session
-workspaces. Files in the old shared root stay in place for recovery. If an older
-runtime still mounts that root writable, only affected workspace preparation is
-held. Stop its owning Gateway, preserve any files needed from the runtime's
-writable layer, and use the exact `recreate --runtime` command in the error.
-If a recorded engine cannot be inspected, restore that engine before retrying
-the workspace transition.
+workspaces. Files in the old shared root stay in place for recovery. When an
+older runtime can still expose that root, including through a read-only mount,
+OpenClaw waits for its admitted work to settle, saves its writable layer and
+live tmpfs files under the state directory's `workspace-recovery` directory,
+and retires that exact runtime. The next use recreates it with current config.
+The completed migration is recorded, so later workspace preparation does not
+repeat it. If recovery or engine inspection is unavailable, only the affected
+transition is held. Restore the recorded engine or resolve the recovery error
+before retrying.
 Other runtimes and configured sharing stay intact. Generated workspace
 directories cannot be symlinks; a configured `workspaceRoot` alias remains
 supported.

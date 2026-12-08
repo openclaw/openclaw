@@ -219,7 +219,7 @@ export async function allocateSandboxContainer(params: {
     name,
     cfg: createCfg,
     scopeKey,
-    sharedWorkspaceCutover: scopeKey === "shared",
+    sharedWorkspaceCutover: true,
     configHash: params.configHash,
     labels: params.labels,
     bindSourceRoots: [workspaceDir, params.agentWorkspaceDir],

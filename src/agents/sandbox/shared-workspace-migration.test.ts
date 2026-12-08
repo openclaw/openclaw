@@ -7,13 +7,38 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
 import { execContainer } from "./container-engine.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
-import { updateBrowserRegistry, updateRegistry } from "./registry.js";
+import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
+import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import {
+  readRegistry,
+  readSharedWorkspaceMigrations,
+  updateBrowserRegistry,
+  updateRegistry,
+} from "./registry.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
+import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
   execContainer: vi.fn(),
+}));
+vi.mock("./podman-runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./podman-runtime.js")>();
+  return {
+    ...actual,
+    validateSandboxContainerEngineTarget: vi.fn(async (engine, target) => {
+      if (engine.id === "podman") {
+        actual.assertPodmanSandboxTarget(target, { key: "local", globalArgs: [] });
+      } else {
+        await actual.validateSandboxContainerEngineTarget(engine, target);
+      }
+    }),
+  };
+});
+vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-workspace-recovery.js")>()),
+  preserveSharedWorkspaceRuntime: vi.fn(),
 }));
 vi.mock("./docker-mount-source.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker-mount-source.js")>()),
@@ -40,6 +65,7 @@ let legacyExists: boolean;
 let runtimeConfigHash: string | undefined;
 let runtimeSharedWorkspaceCutover: boolean;
 let runtimeWorkdir: string;
+let recordedPodman: { mounts: typeof mounts; cutover: boolean; unavailable?: boolean } | undefined;
 
 beforeEach(async () => {
   root = path.join(state.root, "sandboxes");
@@ -61,13 +87,54 @@ beforeEach(async () => {
   runtimeConfigHash = undefined;
   runtimeSharedWorkspaceCutover = false;
   runtimeWorkdir = "/workspace";
+  recordedPodman = undefined;
+  vi.mocked(validateSandboxContainerEngineTarget).mockClear();
   mounts = [{ Type: "bind", Source: root, Destination: "/workspace", RW: true }];
+  vi.mocked(preserveSharedWorkspaceRuntime).mockReset();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementation(
+    async ({ migration, recovered, remove }) => {
+      await recovered({ ...migration, phase: "recovered", files: [] });
+      await remove();
+    },
+  );
   vi.mocked(execContainer).mockImplementation(async (_engine, args) => {
+    if (_engine.id === "podman" && recordedPodman) {
+      expect(_engine.globalArgs).toEqual(["--url", "unix:///tmp/recorded-podman.sock"]);
+      if (recordedPodman.unavailable) {
+        throw new Error("recorded Podman engine unavailable");
+      }
+      if (args[0] === "ps") {
+        return { stdout: `${legacyId}\tlegacy-shared\n`, stderr: "", code: 0 };
+      }
+      if (args[0] === "inspect") {
+        return {
+          stdout: JSON.stringify({
+            Id: legacyId,
+            State: { Running: true, Paused: false },
+            Labels: {
+              [SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL]: recordedPodman.cutover ? "1" : undefined,
+            },
+            Mounts: recordedPodman.mounts,
+          }),
+          stderr: "",
+          code: 0,
+        };
+      }
+      throw new Error(`Unexpected recorded Podman operation: ${args.join(" ")}`);
+    }
     let stdout: string;
     if (args[0] === "info") {
       stdout = "migration-test-daemon";
     } else if (args[0] === "ps") {
       stdout = legacyExists ? `${legacyId}\tlegacy-shared\n` : "";
+    } else if (args[0] === "rm") {
+      expect(args).toEqual(["rm", "-f", legacyId]);
+      legacyExists = false;
+      stdout = "";
+    } else if (args[0] === "inspect" && !legacyExists) {
+      return { stdout: "", stderr: "No such container", code: 1 };
+    } else if (args[0] === "inspect" && args.includes("{{.Id}}")) {
+      stdout = legacyId;
     } else if (args[0] === "inspect" && args.includes("{{json .Config.WorkingDir}}")) {
       stdout = JSON.stringify(runtimeWorkdir);
     } else if (args[0] === "inspect") {
@@ -86,6 +153,47 @@ beforeEach(async () => {
     }
     return { stdout, stderr: "", code: 0 };
   });
+});
+
+it("uses actual recorded-target relevance before requiring the active Podman connection", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  legacyExists = false;
+  recordedPodman = {
+    cutover: false,
+    mounts: [
+      {
+        Type: "bind",
+        Source: path.join(state.root, "other-root"),
+        Destination: "/workspace",
+        RW: false,
+      },
+    ],
+  };
+  await updateRegistry({
+    containerName: "legacy-shared",
+    backendId: "podman",
+    backendTarget: { key: "recorded", globalArgs: ["--url", "unix:///tmp/recorded-podman.sock"] },
+    sessionKey: "agent:other:main",
+    workspaceDir: path.join(state.root, "other-root"),
+    image: "test-image",
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+  });
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(
+    vi
+      .mocked(validateSandboxContainerEngineTarget)
+      .mock.calls.some(([engine]) => engine.id === "podman"),
+  ).toBe(false);
+  recordedPodman.mounts[0]!.Source = root;
+  recordedPodman.cutover = true;
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  recordedPodman.cutover = false;
+  await expect(prepare()).rejects.toThrow("active Podman connection changed");
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  recordedPodman.unavailable = true;
+  await expect(prepare()).rejects.toThrow("recorded Podman engine unavailable");
 });
 
 function prepare() {
@@ -117,7 +225,8 @@ it("holds only the affected transition until its old writer is retired", async (
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("recreate --runtime legacy-shared");
+  const active = await acquireSandboxRuntimeUse({ scopeKey: "shared" });
+  await expect(prepare()).rejects.toThrow("still exposes managed workspace root");
   await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
   expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("recoverable work");
 
@@ -125,8 +234,14 @@ it("holds only the affected transition until its old writer is retired", async (
   config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unaffected");
   expect((await prepare())?.workspaceDir).toContain(`${path.sep}unaffected${path.sep}`);
   config.agents!.defaults!.sandbox!.workspaceRoot = root;
-  legacyExists = false;
+  active[Symbol.dispose]();
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+  expect((await readRegistry()).entries).toEqual([]);
+  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+  const captures = vi.mocked(preserveSharedWorkspaceRuntime).mock.calls.length;
+  await prepare();
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).toHaveBeenCalledTimes(captures);
   expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("recoverable work");
 });
 
@@ -189,7 +304,8 @@ it("preserves an intentional workdir override after the managed-root cutover", a
   // Even an exact-looking historical row with a matching configuration cannot
   // certify the layout used to create a pre-upgrade generation.
   runtimeSharedWorkspaceCutover = false;
-  await expect(prepare()).rejects.toThrow("still has writable access");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
 });
 
 it("checks the recorded engine after a root and requested-backend change", async () => {
@@ -206,13 +322,11 @@ it("checks the recorded engine after a root and requested-backend change", async
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("recreate --runtime legacy-shared");
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-  vi.mocked(execContainer).mockRejectedValueOnce(new Error("recorded engine unavailable"));
-  await expect(prepare()).rejects.toThrow("Restore its original engine");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
 });
 
-it("holds a legacy browser root mount outside the image working directory", async () => {
+it("retires a legacy browser root mount outside the image working directory", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   runtimeWorkdir = "/home/sandbox";
@@ -225,6 +339,67 @@ it("holds a legacy browser root mount outside the image working directory", asyn
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
-  await expect(prepare()).rejects.toThrow("recreate --runtime legacy-shared --browser");
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+});
+
+async function registerLegacy(scope = "shared") {
+  await updateRegistry({
+    containerName: "legacy-shared",
+    sessionKey: scope,
+    workspaceDir: root,
+    image: "test-image",
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+  });
+}
+
+it("retires an unmarked read-only root regardless of its historical scope name", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  mounts[0]!.RW = false;
+  await registerLegacy("agent:former:main");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+});
+
+it("retains an incomplete recovery and retries only that exact generation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockRejectedValueOnce(new Error("archive unavailable"));
+  await expect(prepare()).rejects.toThrow("still exposes managed workspace root");
+  expect(legacyExists).toBe(true);
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("pending");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(false);
+  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+});
+
+it("does not remove another state owner's physical container", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  mounts[0]!.RW = false;
+  await expect(prepare()).rejects.toThrow("another or unfinished state owner");
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+});
+
+it("finishes a recovered generation after removal interrupted receipt publication", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  await registerLegacy();
+  vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+    async ({ migration, recovered, remove }) => {
+      await recovered({ ...migration, phase: "recovered", files: [] });
+      await remove();
+      throw new Error("interrupted after physical removal");
+    },
+  );
+  await expect(prepare()).rejects.toThrow("interrupted after physical removal");
+  expect(legacyExists).toBe(false);
+  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+  expect((await readRegistry()).entries).toEqual([]);
 });

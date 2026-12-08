@@ -9,6 +9,7 @@ import {
   prepareSandboxMountPlan,
   compareSandboxMountPlan,
   sandboxContainerShowsWorkspacePaths,
+  resolveSandboxRecoverableTmpfsMounts,
 } from "./mount-plan.js";
 
 vi.mock("./container-engine.js", () => ({
@@ -66,6 +67,23 @@ function prepare(access: "none" | "ro" | "rw", overrides: Partial<MountInput> = 
 }
 const prepareEmpty = (overrides: Partial<MountInput> = {}) =>
   prepare("none", { workspaceDir: path.join(root, "empty"), ...overrides });
+
+it("keeps every actual tmpfs generation in the recovery inventory", async () => {
+  vi.mocked(execContainer).mockResolvedValue({
+    stdout: [
+      "1 0 0:1 / / rw - overlay overlay rw",
+      "2 1 0:2 / /dev rw - tmpfs tmpfs rw",
+      "3 2 0:3 / /dev/shm rw - tmpfs shm rw",
+      "4 1 0:4 / /proc/custom ro - tmpfs tmpfs ro",
+      "5 1 0:5 / /work\\040cache rw - tmpfs tmpfs rw",
+    ].join("\n"),
+    stderr: "",
+    code: 0,
+  });
+  expect(await resolveSandboxRecoverableTmpfsMounts({ engine, containerName: "retained" })).toEqual(
+    ["/dev", "/dev/shm", "/proc/custom", "/work cache"],
+  );
+});
 
 async function expectMounts(
   plan: Awaited<ReturnType<typeof prepareSandboxMountPlan>>,

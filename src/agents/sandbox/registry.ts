@@ -35,6 +35,10 @@ import type {
   SandboxRegistry,
   SandboxRegistryEntry,
 } from "./registry.types.js";
+import type {
+  SharedWorkspaceMigration,
+  SharedWorkspaceRuntime,
+} from "./shared-workspace-migration.types.js";
 
 export type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
 export { assertSandboxRegistryRetirementCurrent } from "./registry-currentness.js";
@@ -88,6 +92,30 @@ function writeRegistry(
     assertCallerCurrent,
     context,
   );
+}
+
+export async function writeSharedWorkspaceMigration(
+  runtime: SharedWorkspaceRuntime,
+  migration: SharedWorkspaceMigration,
+  guard?: WorkspaceStateGuard,
+  begin = false,
+): Promise<SharedWorkspaceMigration> {
+  return executeRegistry(
+    { type: "sandboxRegistry.workspaceMigration", input: { runtime, migration, begin } },
+    guard,
+  );
+}
+
+export async function readSharedWorkspaceMigrations(
+  rootDir: string,
+): Promise<SharedWorkspaceMigration[]> {
+  const context = captureOpenClawStateReadWorkerContext();
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.workspaceMigrations", input: { rootDir } },
+    { context },
+  );
+  return reply?.migrations ?? [];
 }
 
 /** Reads registered sandbox runtime containers, optionally for one workspace. */
@@ -228,6 +256,7 @@ export async function removeSandboxRegistryRuntime(
     reserveRuntime?: boolean;
     prune?: SandboxRegistryPrune;
     preservePersistentExecs?: boolean;
+    finishRemoval?: (entry: SandboxRegistryEntry) => Promise<void>;
     guard?: WorkspaceStateGuard;
   } = {},
 ): Promise<void> {
@@ -261,7 +290,11 @@ export async function removeSandboxRegistryRuntime(
       const generation = structuredClone(current);
       const finish = async () => {
         await removeRuntime(current);
-        await finishSandboxRegistryRemoval(context, identity, generation, options.guard);
+        if (options.finishRemoval) {
+          await options.finishRemoval(current);
+        } else {
+          await finishSandboxRegistryRemoval(context, identity, generation, options.guard);
+        }
       };
       if ((current.backendId ?? "docker") !== "docker") {
         await finish();

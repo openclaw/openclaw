@@ -38,6 +38,7 @@ const browserProfilesMock = vi.hoisted(() => ({
 vi.mock("./sandbox/registry.js", () => ({
   readRegistry: async () => ({ entries: [] }),
   readBrowserRegistry: async () => ({ entries: [] }),
+  readSharedWorkspaceMigrations: async () => [],
   readRegisteredSandboxRuntimeIds: readRegisteredSandboxRuntimeIdsMock,
   updateRegistry: vi.fn(),
 }));

@@ -128,6 +128,8 @@ export async function removeSandboxRuntimeGeneration(params: {
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
+  preserve?: (remove: () => Promise<void>) => Promise<void>;
+  retainRegistry?: boolean;
 }): Promise<void> {
   const { runtime, engine, id } = params;
   const revalidateGeneration = async () => {
@@ -153,6 +155,7 @@ export async function removeSandboxRuntimeGeneration(params: {
     id,
     assertCurrent,
     signal: params.signal,
+    preserve: params.preserve,
   });
   // A name can be rebound without a registry update. Never forget its replacement's
   // metadata or bridge merely because the old physical ID was already absent.
@@ -179,6 +182,9 @@ export async function removeSandboxRuntimeGeneration(params: {
   }
   if (params.bridges.length) {
     await assertAbsent();
+  }
+  if (params.retainRegistry) {
+    return;
   }
   await removeSandboxRegistryGeneration(
     runtime.kind,

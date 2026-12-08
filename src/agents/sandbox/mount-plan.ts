@@ -60,17 +60,15 @@ type ContainerMountInfo = {
   destination: string;
   backing: string;
   writable: boolean;
+  filesystem: string;
 };
 
-export async function resolveSandboxContainerOnlyMounts(params: {
+/** Actual running mount namespace, shared by mount comparison and recovery. */
+async function readContainerMountInfo(params: {
   engine: SandboxContainerEngine;
   containerName: string;
   assertCurrent?: () => void;
-  mounts?: readonly InspectedSandboxMount[];
-}): Promise<string[]> {
-  params.assertCurrent?.();
-  const inspected = params.mounts ?? (await inspectSandboxMounts(params));
-  params.assertCurrent?.();
+}): Promise<Map<string, ContainerMountInfo>> {
   const { stdout } = await execContainer(
     params.engine,
     ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
@@ -92,11 +90,41 @@ export async function resolveSandboxContainerOnlyMounts(params: {
       destination: decodeMountInfoPath(destination),
       backing: `${device}\0${decodeMountInfoPath(root)}`,
       writable: options.split(",").includes("rw"),
+      filesystem: line.slice(separator + 3).split(" ")[0]!,
     });
   }
   if (entries.size === 0) {
     throw new Error("Container mountinfo did not return a mount table.");
   }
+  params.assertCurrent?.();
+  return entries;
+}
+
+export async function resolveSandboxRecoverableTmpfsMounts(params: {
+  engine: SandboxContainerEngine;
+  containerName: string;
+  assertCurrent?: () => void;
+}): Promise<string[]> {
+  const entries = await readContainerMountInfo(params);
+  return [
+    ...new Set(
+      [...entries.values()]
+        .filter((entry) => entry.filesystem === "tmpfs")
+        .map((entry) => entry.destination),
+    ),
+  ];
+}
+
+export async function resolveSandboxContainerOnlyMounts(params: {
+  engine: SandboxContainerEngine;
+  containerName: string;
+  assertCurrent?: () => void;
+  mounts?: readonly InspectedSandboxMount[];
+}): Promise<string[]> {
+  params.assertCurrent?.();
+  const inspected = params.mounts ?? (await inspectSandboxMounts(params));
+  params.assertCurrent?.();
+  const entries = await readContainerMountInfo(params);
   const byDestination = new Map<string, ContainerMountInfo[]>();
   const byParent = new Map<string, ContainerMountInfo[]>();
   const covered = new Set<string>();

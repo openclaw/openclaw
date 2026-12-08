@@ -396,7 +396,7 @@ async function ensureSandboxBrowserContainer(
       name: containerName,
       cfg: browserDockerCfg,
       scopeKey: params.scopeKey,
-      sharedWorkspaceCutover: params.scopeKey === "shared",
+      sharedWorkspaceCutover: true,
       labels: {
         "openclaw.sandboxBrowser": "1",
         "openclaw.browserConfigEpoch": SANDBOX_BROWSER_SECURITY_HASH_EPOCH,

@@ -28,7 +28,9 @@ import {
   resolvePodmanSandboxRuntimeInfo,
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
-import { readBrowserRegistry, readRegistry } from "./registry.js";
+import { readBrowserRegistry, readRegistry, readSharedWorkspaceMigrations } from "./registry.js";
+import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
+import { retireLegacySharedWorkspaceRuntime } from "./shared-workspace-retirement.js";
 import type { SandboxConfig } from "./types.js";
 
 /** A configured root may be an alias; a generated managed leaf may not. */
@@ -56,13 +58,14 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
 
 /**
  * Old shared containers mounted the namespace root, so changing future mount
- * selection cannot revoke their access. Preserve their data and writable layer
- * until the existing, exclusive runtime-recreation owner settles them.
+ * selection cannot revoke their access. The canonical runtime owner preserves
+ * recoverable work and retires only locally owned, idle generations.
  */
 async function assertLegacySharedWorkspaceRetired(params: {
   cfg: SandboxConfig;
   rootDir: string;
   assertCurrent: () => void;
+  guard?: WorkspaceStateGuard;
 }): Promise<void> {
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
@@ -72,10 +75,10 @@ async function assertLegacySharedWorkspaceRetired(params: {
   const registered = [
     ...containers.entries.map((entry) => ({ kind: "container" as const, entry })),
     ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
-  ].filter(({ entry }) => entry.sessionKey === "shared");
+  ];
   const engines = new Map<
     string,
-    { engine: SandboxContainerEngine; owners: Map<string, "container" | "browser"> }
+    { engine: SandboxContainerEngine; owners: Map<string, SharedWorkspaceRuntime> }
   >();
   let currentDockerEngine: Promise<SandboxContainerEngine> | undefined;
   const resolveCurrentDockerEngine = () =>
@@ -90,7 +93,7 @@ async function assertLegacySharedWorkspaceRetired(params: {
       engines.set(key, selected);
     }
     if (owner) {
-      selected.owners.set(owner.entry.containerName, owner.kind);
+      selected.owners.set(owner.entry.containerName, owner);
     }
   };
   for (const runtime of registered) {
@@ -111,7 +114,14 @@ async function assertLegacySharedWorkspaceRetired(params: {
           ? bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target))
           : await resolveCurrentDockerEngine();
       }
-      await validateSandboxContainerEngineTarget(engine, target);
+      // Docker's recorded daemon ID authenticates the inventory. Podman's
+      // recorded URL already pins this read-only probe, as in its existing
+      // stale-runtime inspection path. Requiring the active Podman connection
+      // here would block unrelated roots. Retirement validates it only after
+      // the actual unmarked mount is selected as affected.
+      if (engine.id === "docker") {
+        await validateSandboxContainerEngineTarget(engine, target);
+      }
     } catch (cause) {
       const command = formatCliCommand(
         `openclaw sandbox recreate --runtime ${runtime.entry.containerName}${runtime.kind === "browser" ? " --browser" : ""}`,
@@ -134,7 +144,30 @@ async function assertLegacySharedWorkspaceRetired(params: {
     addEngine(bindPodmanSandboxEngine(target));
   }
   params.assertCurrent();
+  const pending = await readSharedWorkspaceMigrations(canonicalRoot);
   for (const { engine, owners } of engines.values()) {
+    for (const migration of pending) {
+      const runtime = owners.get(migration.containerName);
+      if (
+        !runtime ||
+        runtime.kind !== migration.kind ||
+        runtime.entry.createdAtMs !== migration.createdAtMs ||
+        engine.id !== migration.engineId ||
+        JSON.stringify(engine.globalArgs ?? []) !==
+          JSON.stringify(migration.engineTarget?.globalArgs ?? [])
+      ) {
+        continue;
+      }
+      await retireLegacySharedWorkspaceRuntime({
+        runtime,
+        engine,
+        id: migration.id,
+        rootDir: canonicalRoot,
+        guard: params.guard,
+        assertCurrent: params.assertCurrent,
+        pending: migration,
+      });
+    }
     const namespace = await resolveDockerSourceNamespace(engine);
     const sources = namespace
       ? translateSandboxMountSources({
@@ -154,8 +187,6 @@ async function assertLegacySharedWorkspaceRetired(params: {
       "{{.ID}}\t{{.Names}}",
       "--filter",
       "label=openclaw.sandbox=1",
-      "--filter",
-      "label=openclaw.sessionKey=shared",
     ]);
     params.assertCurrent();
     for (const line of listed.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
@@ -173,13 +204,12 @@ async function assertLegacySharedWorkspaceRetired(params: {
       if (!state.exists || state.sharedWorkspaceCutover) {
         continue;
       }
-      // Browser images keep their image workdir, so inspect all writable mounts
+      // Browser images keep their image workdir, so inspect all mounts
       // rather than infer the legacy workspace from Config.WorkingDir.
       if (
         !state.mounts.some(
           (mount) =>
             mount.type === "bind" &&
-            mount.writable &&
             sources.some((source) =>
               isPathInside(
                 getSandboxHostPathPolicyKey(mount.source),
@@ -190,19 +220,27 @@ async function assertLegacySharedWorkspaceRetired(params: {
       ) {
         continue;
       }
-      // The physical ID is diagnostic evidence, never authority to remove a
-      // different state owner's container. The native command selects a named
-      // registry runtime and settles its persistent work under exclusive custody.
-      const kind = name ? owners.get(name) : undefined;
-      const hint = kind
-        ? formatCliCommand(
-            `openclaw sandbox recreate --runtime ${name}${kind === "browser" ? " --browser" : ""}`,
-          )
-        : "openclaw sandbox list --json";
-      throw new Error(
-        `Shared sandbox ${id} still has writable access to managed workspace root ${params.rootDir}. ` +
-          `Existing data and runtime work were preserved. Stop the owning Gateway, recover any needed runtime files, and recreate only that runtime before retrying: ${hint}.`,
-      );
+      const runtime = name ? owners.get(name) : undefined;
+      if (!runtime) {
+        throw new Error(
+          `Legacy sandbox ${id} exposes managed workspace root ${params.rootDir}, but belongs to another or unfinished state owner. Preserve it and finish migration through its original Gateway.`,
+        );
+      }
+      try {
+        await retireLegacySharedWorkspaceRuntime({
+          runtime,
+          engine,
+          id,
+          rootDir: canonicalRoot,
+          guard: params.guard,
+          assertCurrent: params.assertCurrent,
+        });
+      } catch (cause) {
+        throw new Error(
+          `Legacy sandbox ${id} still exposes managed workspace root ${params.rootDir}. Its runtime and recovery work remain owned; retry after the owning operation settles. ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause },
+        );
+      }
     }
   }
 }

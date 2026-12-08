@@ -37,6 +37,7 @@ vi.mock("./sandbox/docker-backend.js", () => ({
 vi.mock("./sandbox/registry.js", () => ({
   readRegistry: async () => ({ entries: [] }),
   readBrowserRegistry: async () => ({ entries: [] }),
+  readSharedWorkspaceMigrations: async () => [],
   readRegisteredSandboxRuntimeIds: async () => [],
   updateRegistry: vi.fn(),
 }));

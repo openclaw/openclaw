@@ -12,6 +12,7 @@ import * as custody from "./context-custody.test-support.js";
 const registry = vi.hoisted(() => ({
   readRegistry: async () => ({ entries: [] }),
   readBrowserRegistry: async () => ({ entries: [] }),
+  readSharedWorkspaceMigrations: async () => [],
   readRegisteredSandboxRuntimeIds: vi.fn<() => Promise<string[]>>(),
   updateRegistry: vi.fn(),
 }));

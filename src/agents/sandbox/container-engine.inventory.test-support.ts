@@ -10,7 +10,7 @@ export async function execEmptySandboxContainerInventory(
     stdout = JSON.stringify({ Host: "unix:///tmp/openclaw-context-fixture.sock" });
   } else if (args[0] === "info") {
     stdout = engine.id === "podman" ? "false\tfalse\t\t5.0.0" : "context-fixture-daemon";
-  } else if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+  } else if (args[0] === "ps" && args.includes("label=openclaw.sandbox=1")) {
     stdout = "";
   } else {
     throw new Error(`Unexpected ${engine.id} inventory command: ${args.join(" ")}`);
