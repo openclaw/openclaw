@@ -90,7 +90,6 @@ export type RunCliAgentParams = Pick<
   imagePrompt?: string;
   mediaImageLayout?: MediaImageLayout;
   executionMode?: CliBackendExecutionMode;
-  /** Host-generated turn input; see `CliBackendExecuteContextV2.promptOrigin`. Never authority. */
   promptOrigin?: "host";
   isolatedCompletion?: true;
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;

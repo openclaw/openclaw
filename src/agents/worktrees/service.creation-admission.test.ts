@@ -66,7 +66,6 @@ it("admits the actual destination before creating, returning, or restoring a che
   await expect(owner.create({ ...request, admitCreation: deny })).rejects.toThrow(
     "host action denied",
   );
-  // Name lookup and owner lookup are separate reuse routes through the same owner.
   const nameOnly = { ...request, name: "name-only", ownerId: undefined };
   await owner.create(nameOnly);
   await expect(owner.create({ ...nameOnly, admitCreation: deny })).rejects.toThrow(
