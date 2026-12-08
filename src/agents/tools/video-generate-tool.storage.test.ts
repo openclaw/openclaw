@@ -106,7 +106,7 @@ describe("video generation invocation QA", () => {
         provider: "qa-limited-video",
         model: "limited-v1",
         error: expect.stringContaining(
-          "does not support reference images. Remove the reference files or choose a video model that supports them.",
+          "does not support reference images. Remove the image or choose a video model that supports images.",
         ),
       },
     ]);

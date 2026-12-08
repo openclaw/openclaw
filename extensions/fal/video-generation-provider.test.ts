@@ -20,6 +20,8 @@ const queueSubmission = {
 const videoUrl = "https://fal.run/files/video.mp4";
 const rawVideoUrl = "https://fal.run/files/raw-output.mp4";
 const referenceModel = "bytedance/seedance-2.0/fast/reference-to-video";
+const heygenImageError =
+  "HeyGen Video Agent does not support reference images. Remove the image or choose a video model that supports images.";
 const mediaCap = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
 const references = (kind: string, count: number) =>
   Array.from({ length: count }, (_, index) => ({ url: `https://example.com/${kind}-${index}` }));
@@ -80,7 +82,7 @@ describe("fal video generation provider", () => {
         runtimeWithProvider(provider),
       );
       if (model === "fal-ai/heygen/v2/video-agent") {
-        await expect(generation).rejects.toThrow("does not support reference images");
+        await expect(generation).rejects.toMatchObject({ message: heygenImageError });
         expect(fetchGuardMock).not.toHaveBeenCalled();
         return;
       }
@@ -97,7 +99,7 @@ describe("fal video generation provider", () => {
         model: "fal-ai/heygen/v2/video-agent",
         inputImages: [{ url: "https://example.com/frame.png" }],
       }),
-    ).rejects.toThrow("Remove the image or choose a video model that supports images.");
+    ).rejects.toMatchObject({ message: heygenImageError });
     expect(fetchGuardMock).not.toHaveBeenCalled();
   });
 
