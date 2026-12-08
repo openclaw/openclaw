@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
@@ -14,6 +15,7 @@ import {
 } from "./gateway-caller-context.js";
 import { githubPublishToolDefinition } from "./github-publish-parameters.js";
 import { createGitHubPublishTool } from "./github-publish-tool.js";
+import { jsonResult } from "./common.js";
 import { callInProcessGatewayTool } from "./in-process-gateway.js";
 import * as gateway from "./in-process-gateway.js";
 import * as handoff from "./session-tool-handoff.js";
@@ -481,10 +483,13 @@ it("bounds long provider request keys without losing replay identity", async () 
     .mockResolvedValue(publication);
   const personalHandoff = vi
     .spyOn(handoff, "handoffSessionTool")
-    .mockImplementation(async (input) => ({
-      content: [],
-      details: await input.run({ assertCurrent() {}, signal: new AbortController().signal }),
-    }));
+    .mockImplementation(async (input) => {
+      await expectDefined(input.run, "personal handoff work")({
+        assertCurrent() {},
+        signal: new AbortController().signal,
+      });
+      return jsonResult({ status: "started", async: true, message: "fixture handoff started" });
+    });
   const responseId = `resp_${"a".repeat(50)}`;
   const id = `call_${"b".repeat(32)}|fc_${"c".repeat(50)}`;
   expect(`${responseId}:${id}`).toHaveLength(147);
@@ -506,7 +511,9 @@ it("bounds long provider request keys without losing replay identity", async () 
       ),
     );
   }
-  const keys = personalRequest.mock.calls.map(([{ params }]) => params.idempotencyKey);
+  const keys = personalRequest.mock.calls.map(([{ params }]) =>
+    isRecord(params) ? params.idempotencyKey : undefined,
+  );
   personalRequest.mockRestore();
   personalHandoff.mockRestore();
   expect(callGateway).toHaveBeenCalledWith("sessions.github.publish", {
