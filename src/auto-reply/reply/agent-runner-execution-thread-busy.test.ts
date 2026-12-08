@@ -91,8 +91,16 @@ describe("busy native thread refusals", () => {
     expect(result).toMatchObject({ kind: "final", payload: { isError: true } });
   });
 
-  it("keeps uncertified preflight refusals terminal", async () => {
-    const refusal = new AgentHarnessPreflightError("Codex thread thread-1 is claimed");
+  // The busy code is opt-in: harness plugins that never set it keep terminal refusals.
+  it.each([
+    ["without a code", new AgentHarnessPreflightError("Codex thread thread-1 is claimed")],
+    [
+      "with another code",
+      new (class extends AgentHarnessPreflightError {
+        override readonly code = "PLUGIN_HARNESS_BUSY";
+      })("Plugin harness refused"),
+    ],
+  ])("keeps uncertified preflight refusals terminal (%s)", async (_label, refusal) => {
     state.runEmbeddedAgentMock.mockRejectedValueOnce(refusal);
     const { params, failMock } = createTurn();
     const executeAgentTurn = await getExecuteAgentTurnForTest();

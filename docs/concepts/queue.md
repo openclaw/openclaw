@@ -317,6 +317,9 @@ thread, and no attempt in the run has reached native work, the same run waits an
 retries (2 seconds, doubling up to 60 seconds, for at most 10 minutes). The input is
 then answered once the thread frees. Stop ends the wait. If the thread stays busy,
 the reply says the message was not processed so the sender can send it again.
+Only harnesses that certify the busy refusal get this wait; the bundled Codex
+harness does. Other refusals still end the run at once, while a certified busy
+refusal can take up to 10 minutes to reach its final reply.
 Repeated preparation errors stop renewing the waiting heartbeat, allowing the
 existing ingress watchdog to apply its retry and dead-letter policy. Normal
 capacity waits keep their heartbeat.
