@@ -221,3 +221,30 @@ it.each([
     expect(runtime.config.current()).toStrictEqual(talkConfig("microsoft", { voiceId }));
   },
 );
+
+const authRuntimeMocks = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
+vi.mock("openclaw/plugin-sdk/agent-runtime", () => authRuntimeMocks);
+
+it("resolves a credential-store key when config has no apiKey", async () => {
+  authRuntimeMocks.resolveApiKeyForProvider.mockResolvedValue({ apiKey: "stored-key" });
+  const { run, listVoices } = createHarness(talkConfig("elevenlabs"), [voice("v1", "Claudia")]);
+
+  await run("list");
+
+  expect(authRuntimeMocks.resolveApiKeyForProvider).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "elevenlabs" }),
+  );
+  expect(listVoices).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "stored-key" }));
+});
+
+it("prefers the config apiKey over the credential store", async () => {
+  authRuntimeMocks.resolveApiKeyForProvider.mockClear();
+  const { run, listVoices } = createHarness(talkConfig("elevenlabs", { apiKey: "config-key" }), [
+    voice("v1", "Claudia"),
+  ]);
+
+  await run("list");
+
+  expect(authRuntimeMocks.resolveApiKeyForProvider).not.toHaveBeenCalled();
+  expect(listVoices).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "config-key" }));
+});

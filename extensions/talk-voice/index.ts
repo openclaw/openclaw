@@ -1,3 +1,4 @@
+import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -25,6 +26,24 @@ function isLikelyVoiceId(value: string): boolean {
     return false;
   }
   return /^[a-zA-Z0-9_-]+$/.test(v);
+}
+
+// Mirror the CLI TTS surfaces (#215365): when the Talk provider config carries
+// no apiKey, resolve through the credential store before calling the provider,
+// so a store-only key works here exactly as it does for `openclaw tts voices`.
+async function resolveStoredTalkProviderApiKey(params: {
+  provider: string;
+  cfg: OpenClawConfig;
+}): Promise<string | undefined> {
+  try {
+    const auth = await resolveApiKeyForProvider({
+      provider: params.provider,
+      cfg: params.cfg,
+    });
+    return normalizeOptionalString(auth.apiKey);
+  } catch {
+    return undefined;
+  }
 }
 
 function resolveProviderLabel(providerId: string): string {
@@ -100,7 +119,9 @@ export default definePluginEntry({
         }
         const providerId = active.provider;
         const providerLabel = resolveProviderLabel(providerId);
-        const apiKey = normalizeOptionalString(active.config.apiKey);
+        const apiKey =
+          normalizeOptionalString(active.config.apiKey) ??
+          (await resolveStoredTalkProviderApiKey({ provider: providerId, cfg }));
         const baseUrl = normalizeOptionalString(active.config.baseUrl);
 
         const currentVoiceId = normalizeOptionalString(active.config.voiceId);
