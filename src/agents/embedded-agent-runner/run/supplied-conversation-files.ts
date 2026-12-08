@@ -21,7 +21,8 @@ import type {
 } from "../../tool-search-types.js";
 import { DEFAULT_AGENTS_FILENAME } from "../../workspace-bootstrap-policy.js";
 
-type VisitFile = (path: string, text: string) => void;
+type SuppliedFile = { path: string; attachment?: number };
+type VisitFile = (file: SuppliedFile, text: string) => void;
 export type ReadSuppliedFiles = (
   visit: VisitFile,
   parentToolCallId: string,
@@ -35,17 +36,20 @@ type SourceFiles = {
   media?: readonly MediaFact[];
 };
 
-export function suppliedConversationFiles(params: SourceFiles): Map<string, string> {
-  const files = new Map<string, string>();
-  for (const fact of params.media ?? []) {
+export function suppliedConversationFiles(params: SourceFiles): Map<string, SuppliedFile> {
+  const files = new Map<string, SuppliedFile>();
+  const uploads = params.media?.filter((fact) => !fact.source) ?? [];
+  for (const [index, fact] of uploads.entries()) {
     const file = fact.path ?? (fact.url?.startsWith("media://inbound/") ? fact.url : undefined);
     if (
       file &&
-      !fact.source &&
       !fact.unresolvedThisTurn &&
       (fact.contentType?.startsWith("text/") || /\.(?:md|txt)$/iu.test(fact.fileName ?? file))
     ) {
-      files.set(file, fact.fileName || path.basename(file));
+      files.set(file, {
+        path: fact.fileName || path.basename(file),
+        attachment: uploads.length > 1 ? index + 1 : undefined,
+      });
     }
   }
   const instructions = params.workspaceInstructions.find(
@@ -86,7 +90,7 @@ export function suppliedConversationFiles(params: SourceFiles): Map<string, stri
           !name.includes("\0") &&
           !name.split("/").includes("..")
         ) {
-          files.set(path.resolve(params.workspace, name), name);
+          files.set(path.resolve(params.workspace, name), { path: name });
         }
       }
     }
@@ -129,7 +133,7 @@ export function createSuppliedConversationFileReader(
     if (!tool) {
       return undefined;
     }
-    const { applyToolResultMiddleware } = createAgentToolResultMiddlewareRunner(params.context);
+    const middleware = createAgentToolResultMiddlewareRunner(params.context);
     const read = async (
       args: { path: string; offset: number; cursor: number },
       file: ExactTextFile,
@@ -172,7 +176,7 @@ export function createSuppliedConversationFileReader(
                 (d.kind === "text" || d.kind === "truncated")
                   ? { ...d }
                   : undefined;
-              const shown = await applyToolResultMiddleware({
+              const shown = await middleware.applyToolResultMiddleware({
                 toolCallId,
                 toolName: "read",
                 args:
@@ -204,9 +208,10 @@ export function createSuppliedConversationFileReader(
       return isToolResultError(result) ? undefined : page;
     };
     let remaining = 256 * 1024;
+    let readsLeft = 64;
     let complete = true;
-    for (const [file, label] of files) {
-      if (!remaining) {
+    for (const [file, citation] of files) {
+      if (!remaining || !readsLeft) {
         return false;
       }
       const source: ExactTextFile = { maxBytes: 3 * remaining + 3 };
@@ -217,6 +222,7 @@ export function createSuppliedConversationFileReader(
       try {
         while (remaining > 0) {
           signal?.throwIfAborted();
+          readsLeft--;
           const page = await read({ path: file, offset, cursor }, source);
           if (!page) {
             complete = false;
@@ -230,7 +236,7 @@ export function createSuppliedConversationFileReader(
             chunk.length < content.length
               ? !chunk.endsWith("\n") && content[chunk.length] !== "\n"
               : page.kind === "truncated" && page.continuation.kind === "cursor";
-          if (!remaining || page.kind === "text") {
+          if (!remaining || !readsLeft || page.kind === "text") {
             complete &&= chunk.length === content.length && page.kind === "text";
             break;
           }
@@ -251,7 +257,7 @@ export function createSuppliedConversationFileReader(
         text = text.slice(0, text.lastIndexOf("\n") + 1);
       }
       if (text) {
-        visit(label, text);
+        visit(citation, text);
       }
     }
     return complete;

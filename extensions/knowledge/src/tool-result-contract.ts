@@ -179,6 +179,7 @@ export const LeanSearchOutput = Type.Object(
         Type.Object(
           {
             path: Type.String(),
+            attachment: Type.Optional(Type.Integer({ minimum: 1 })),
             line: Type.Integer({ minimum: 1 }),
             text: text(300),
           },

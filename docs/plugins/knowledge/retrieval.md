@@ -75,12 +75,15 @@ text file or list workspace paths in your message, for example
 recognizes an explicit conversation-file list in the workspace's root `AGENTS.md`.
 
 The agent uses the current chat's `read` tool. `fileMatches` gives the filename,
-one-based line number, and an excerpt for up to three matches. Chat history
-records which files were read and the matching excerpts. A message that steers
-the current run can supply its own files. Vault counts still describe saved records. `fileSearchIncomplete` means a listed file could
-not be read in full or the scan reached its 256 Ki-character text budget. A
-sandbox that reads whole files skips a file too large for the remaining scan
-budget and continues with the other supplied files.
+one-based line number, and an excerpt for up to three matches. If you send
+multiple attachments, each upload match also gives its position in your message.
+Chat history records the reads and selected excerpts. A message that steers the
+current run can supply its own files. Vault counts still describe saved records.
+
+The scan reads up to 256 Ki characters in up to 64 file reads, including
+continuation pages. `fileSearchIncomplete` means some text could not be
+searched. A sandbox that reads whole files skips files too large for the
+remaining budget and continues with the other supplied files.
 
 ### Superseded wording
 

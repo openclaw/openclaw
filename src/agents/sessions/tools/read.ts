@@ -641,10 +641,7 @@ function createReadToolDefinitionInternal(
               modelHasVision === false
                 ? "[Current model does not support images. The image will be omitted from this request.]"
                 : undefined;
-            if (
-              sourceRead &&
-              (mimeType || attachment?.class === "image" || attachment?.class === "document")
-            ) {
+            if (sourceRead && !capturedText && buffer.length > 0 && attachment?.class !== "text") {
               throw new Error("The supplied file does not contain searchable text.");
             }
             if (attachment?.class === "document") {

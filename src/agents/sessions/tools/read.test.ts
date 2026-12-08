@@ -346,12 +346,16 @@ console.log("headless-read-ok");`,
     expect(textContent(await search("crew’s notes.txt"))).toBe("\n");
     await expect(search("crew's notes.txt")).rejects.toThrow();
     await expect(search("report.txt")).rejects.toThrow();
-    const image = path.join(tempDir, "photo.txt");
-    await fs.writeFile(image, PNG_BYTES);
-    await fs.truncate(image, FILE_TYPE_SNIFF_MAX_BYTES + 1);
-    await expect(
-      captureReadFilePage(image, { offset: 1, cursor: 0, maxChars: 64, textOnly: true }),
-    ).rejects.toThrow("does not contain searchable text");
+    const binary = path.join(tempDir, "attachment.txt");
+    const zip = new JSZip().file("agenda.txt", "Meeting notes");
+    for (const bytes of [PNG_BYTES, await zip.generateAsync({ type: "nodebuffer" })]) {
+      await fs.writeFile(binary, bytes);
+      await expect(search("attachment.txt")).rejects.toThrow("does not contain searchable text");
+      await fs.truncate(binary, FILE_TYPE_SNIFF_MAX_BYTES + 1);
+      await expect(
+        captureReadFilePage(binary, { offset: 1, cursor: 0, maxChars: 64, textOnly: true }),
+      ).rejects.toThrow("does not contain searchable text");
+    }
   });
 
   it("counts filename-resolution notes inside the complete 50 KiB read ceiling", async () => {

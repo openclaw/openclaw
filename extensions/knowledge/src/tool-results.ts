@@ -593,10 +593,18 @@ export function leanToolResults(
       }
       const lines: KeywordPage[] = [];
       const complete: unknown = await read(
-        (path: string, text: string) => {
+        (file: { path: string; attachment?: number }, text: string) => {
           for (const [i, body] of text.split(/\r?\n/u).entries()) {
             if (body.trim()) {
-              lines.push({ entry: { id: path, line: String(i + 1), label: "" }, body });
+              lines.push({
+                entry: {
+                  id: file.path,
+                  line: String(i + 1),
+                  label: "",
+                  handle: file.attachment?.toString(),
+                },
+                body,
+              });
             }
           }
         },
@@ -612,8 +620,9 @@ export function leanToolResults(
         pageChars: 300,
       });
       if (matches.length) {
-        result.fileMatches = matches.map(({ id: path, line, text }) => ({
+        result.fileMatches = matches.map(({ id: path, line, text, handle }) => ({
           path,
+          ...(handle && { attachment: Number(handle) }),
           line: Number(line),
           text,
         }));

@@ -24,13 +24,15 @@ it("selects current text attachments and explicitly listed workspace transcripts
     media: [
       { path: "/incoming/chat", fileName: "chat.md", contentType: "text/markdown" },
       { path: "/incoming/old.txt", source: "quote" },
+      { path: "/incoming/second", fileName: "chat.md", contentType: "text/markdown" },
     ],
   });
   expect([...files]).toEqual([
-    ["/incoming/chat", "chat.md"],
-    [path.join(workspace, "chat two, January.txt"), "chat two, January.txt"],
-    [path.join(workspace, "minutes.txt"), "minutes.txt"],
-    [path.join(workspace, "notes/one.md"), "notes/one.md"],
+    ["/incoming/chat", { path: "chat.md", attachment: 1 }],
+    ["/incoming/second", { path: "chat.md", attachment: 2 }],
+    [path.join(workspace, "chat two, January.txt"), { path: "chat two, January.txt" }],
+    [path.join(workspace, "minutes.txt"), { path: "minutes.txt" }],
+    [path.join(workspace, "notes/one.md"), { path: "notes/one.md" }],
   ]);
 });
 
@@ -47,10 +49,11 @@ it("visits complete source lines only for the supplied file selection", async ()
     throw new Error("Expected the core read definition");
   }
   let changeSelection = false;
+  let list = "notes.txt";
   const read = createSuppliedConversationFileReader({
     workspace,
     workspaceInstructions: [],
-    currentInput: () => ({ userContent: "Conversation files: notes.txt" }),
+    currentInput: () => ({ userContent: `Conversation files: ${list}` }),
     session: { getActiveToolNames: () => ["read"], getToolDefinition: () => definition },
     context: { runtime: "openclaw", runId: "file-search" },
     getExecutor: () => async (call) => {
@@ -67,10 +70,15 @@ it("visits complete source lines only for the supplied file selection", async ()
   });
   const visit = vi.fn();
   expect(await read(visit, "original")).toBe(false);
-  expect(visit.mock.calls).toEqual([["notes.txt", "Gate 9\n"]]);
+  expect(visit.mock.calls).toEqual([[{ path: "notes.txt" }, "Gate 9\n"]]);
   changeSelection = true;
   visit.mockClear();
   expect(await read(visit, "changed")).toBe(false);
   expect(visit).not.toHaveBeenCalled();
   expect(readFile).toHaveBeenCalledTimes(1);
+  changeSelection = false;
+  list = Array.from({ length: 65 }, (_, i) => `empty-${i}.txt`).join(", ");
+  readFile.mockClear().mockResolvedValue(Buffer.alloc(0));
+  expect(await read(visit, "empty-files")).toBe(false);
+  expect(readFile).toHaveBeenCalledTimes(64);
 });

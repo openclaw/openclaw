@@ -39,10 +39,7 @@ export async function captureReadFilePage(
     }
     const mime = detectSupportedImageMimeType(buffer);
     const attachment = mime ? undefined : await classifyAttachmentBytes({ buffer });
-    if (
-      params.textOnly &&
-      (mime || attachment?.class === "image" || attachment?.class === "document")
-    ) {
+    if (params.textOnly && attachment?.class !== "text") {
       throw new Error("The supplied file does not contain searchable text.");
     }
     if (mime || attachment?.class === "image") {
