@@ -441,6 +441,11 @@ function registerToolSearchCatalog(params: {
         metadata.toolExecutionAllow.every((name, index) => name === toolExecutionAllow[index]))) &&
     (getToolSearchCatalogDescriptors(existing.entries) === publication.prepared ||
       sameCatalogDescriptors(existing.entries, entries));
+  const directOnlyToolNames = new Set(
+    [...(directTools ?? []), ...(directClientTools ?? [])].map((tool) => tool.name),
+  );
+  params.catalogRef.directOnlyToolNames = directOnlyToolNames;
+  params.catalogRef.baselineDirectOnlyToolNames = directOnlyToolNames;
   if (existing && sameRunCatalog) {
     existing.entries = entries;
     catalogMetadata.set(existing, { toolExecutionAllow, directTools, directClientTools });
@@ -748,10 +753,6 @@ export function applyToolCatalogCompaction(
     toolExecutionAllow: params.toolExecutionAllow,
     directTools,
   });
-  catalogRef.directOnlyToolNames = new Set(
-    visible.filter((tool) => tool.catalogMode === "direct-only").map((tool) => tool.name),
-  );
-  catalogRef.baselineDirectOnlyToolNames = catalogRef.directOnlyToolNames;
   // dispatch_action executes any catalog entry, so it carries every entry's own declaration.
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
   if (dispatcher) {
