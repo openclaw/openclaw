@@ -72,6 +72,32 @@ async function loadRuntime(page: Page): Promise<void> {
 }
 
 suite.define(() => {
+  it("preserves the embedded terminal compilation failure when fallback paths fail", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await page.route("**/ghostty-vt.wasm", (route) => route.fulfill({ status: 404 }));
+      await loadRuntime(page);
+      const failure = await page.evaluate(async () => {
+        const policy = document.createElement("meta");
+        policy.httpEquiv = "Content-Security-Policy";
+        policy.content = "script-src 'self' 'unsafe-inline'";
+        document.head.appendChild(policy);
+        try {
+          const { controller, host } = await (window as RuntimeWindow).createFixtureTerminal();
+          controller.dispose();
+          host.remove();
+          return null;
+        } catch (error) {
+          if (!(error instanceof Error) || !(error.cause instanceof Error)) {
+            throw error;
+          }
+          return { name: error.cause.name, message: error.cause.message };
+        }
+      });
+      expect(failure?.name).toBe("CompileError");
+      expect(failure?.message).toMatch(/content security policy/i);
+    });
+  });
+
   it("confirms successful terminal selection copies without claiming failed or pending copies", async () => {
     await suite.withPage(
       {

@@ -1,7 +1,16 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d5126880518482ee5 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..c517a124f3096f2412bc5d8bcc957b7f824e83ce 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
+@@ -25,7 +25,7 @@ class q {
+       try {
+         return await q.loadFromPath(C);
+       } catch (I) {
+-        E = I instanceof Error ? I : new Error(String(I));
++        E ??= I instanceof Error ? I : new Error(String(I));
+       }
+     throw E || new Error("Failed to load Ghostty WASM");
+   }
 @@ -1900,6 +1900,9 @@ const L = class Y {
     * Cleanup resources
     */

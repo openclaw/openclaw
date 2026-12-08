@@ -222,7 +222,7 @@ patchedDependencies:
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
   baileys@7.0.0-rc14: c3c4601486630c689ffd1a0e7a34f4b8cf8e7231e41c312ad33afdf4487d8ded
   chrome-devtools-mcp@1.12.0: 1512760e206b35bf417387b18d4c1a5d0f68e2ffeef994cb733c9e02ba4eba92
-  ghostty-web@0.4.0: d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524
+  ghostty-web@0.4.0: ada8a735ff77de585aae9d332b6f6f3a7e3e8e82992805cf36d55dcbfa6d06ef
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
   minizlib@3.1.0: 9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c
   playwright-core@1.64.1: eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16
@@ -3276,7 +3276,7 @@ importers:
         version: 3.5.0
       ghostty-web:
         specifier: 0.4.0
-        version: 0.4.0(patch_hash=d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524)
+        version: 0.4.0(patch_hash=ada8a735ff77de585aae9d332b6f6f3a7e3e8e82992805cf36d55dcbfa6d06ef)
       highlight.js:
         specifier: 11.12.0
         version: 11.12.0
@@ -13538,7 +13538,7 @@ snapshots:
 
   '@openclaw/libterminal@0.3.11':
     dependencies:
-      ghostty-web: 0.4.0(patch_hash=d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524)
+      ghostty-web: 0.4.0(patch_hash=ada8a735ff77de585aae9d332b6f6f3a7e3e8e82992805cf36d55dcbfa6d06ef)
 
   '@openclaw/proc-safe-darwin-arm64@0.6.0':
     optional: true
@@ -16480,7 +16480,7 @@ snapshots:
     dependencies:
       resolve-pkg-maps: 1.0.0
 
-  ghostty-web@0.4.0(patch_hash=d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524): {}
+  ghostty-web@0.4.0(patch_hash=ada8a735ff77de585aae9d332b6f6f3a7e3e8e82992805cf36d55dcbfa6d06ef): {}
 
   glob-parent@5.1.2:
     dependencies:
