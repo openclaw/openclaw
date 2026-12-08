@@ -573,6 +573,7 @@ export async function startExtensionRelayServer(params: {
     server.once("error", reject);
     server.listen(params.port, "127.0.0.1", () => resolve());
   });
+  server.unref();
 
   const resolvedPort = () => {
     const address = server.address();
