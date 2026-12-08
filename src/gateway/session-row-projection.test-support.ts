@@ -172,7 +172,9 @@ export function createSessionRowProjectionFixture(params: {
     ),
   );
   const childVisibility = createSessionRowChildVisibility();
-  const revisions = createSessionRowProjectionRevisions(rows, new Map());
+  const revisions = createSessionRowProjectionRevisions(rows, new Map(), (at) =>
+    rowContext.subagentRuns.atTime(at),
+  );
   const store = { ...params.store };
   let disposed = false;
   let revision = 0;

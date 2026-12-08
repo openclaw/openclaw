@@ -94,7 +94,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     env,
   );
   let epoch = 0;
-  const revisions = createSessionRowProjectionRevisions(rows, byKey);
+  const revisions = createSessionRowProjectionRevisions(rows, byKey, (at) =>
+    inOwnerContext(subagents.snapshotIdentity)
+      ? metadata.current.subagentRuns.atTime(at)
+      : undefined,
+  );
   let profileSharingRevision: object | undefined;
   // Fence committed and reconciled membership, not its later copy into a display row.
   membership.onMembershipChange(() => {

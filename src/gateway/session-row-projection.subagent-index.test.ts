@@ -402,6 +402,27 @@ it.each([
   },
 );
 
+it("retires disclosure only when a store-only child touch changes its parent eligibility", async () => {
+  await withRegistryState(async () => {
+    const parentSessionKey = "agent:main:parent";
+    const key = "agent:main:store-only-child";
+    const now = Date.now();
+    const old = now - 2 * 60 * 60 * 1_000;
+    const touch = (updatedAt: number) =>
+      writeRow(key, { parentSessionKey, createdAt: old, updatedAt });
+    writeRow(parentSessionKey);
+    touch(old);
+    using projection = await createTestProjection({ cfg });
+    await projection.ensureMaterialized();
+    const stale = projection.disclosureRevision;
+    touch(now - 1);
+    const current = projection.disclosureRevision;
+    expect(current).not.toBe(stale);
+    touch(now);
+    expect(projection.disclosureRevision).toBe(current);
+  });
+});
+
 it("keeps current row facts when the subagent snapshot changes during a list", async () => {
   await withRegistryState(async () => {
     const scope = { agentId: "main", sessionKey: "agent:main:dashboard:registry-refresh" };

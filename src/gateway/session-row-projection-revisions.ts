@@ -12,14 +12,22 @@ import {
   type Row,
   type SelectionChange,
 } from "./session-row-projection-record.js";
-import { resolveSessionChildController } from "./session-utils-core.js";
+import {
+  resolveSessionChildController,
+  sessionEntryChildOwnersChanged,
+} from "./session-utils-core.js";
 
 type FactsChange = { kind: "reset" } | { kind: "row"; key: string };
+
+function sessionAccessChanged(before: Row["entry"], after: Row["entry"]): boolean {
+  return before !== after && !sessionSharingEntriesEqual(before, after, "session-access");
+}
 
 /** Sharing fences every publication; selection holds only unchanged metadata. */
 export function createSessionRowProjectionRevisions(
   rows: ReadonlyMap<string, Row>,
   byKey: ReadonlyMap<string, ReadonlySet<string>>,
+  readSubagentRuns: Parameters<typeof sessionEntryChildOwnersChanged>[4],
 ) {
   let sharing: object | undefined;
   let disclosure: object | undefined;
@@ -213,15 +221,24 @@ export function createSessionRowProjectionRevisions(
           selectionRow(previous)?.selectionFactsRevision !==
             selectionRow(row)?.selectionFactsRevision);
       invalidate(factsChanged);
-      // Runtime lineage can change without replacing the entry. Recall also reads the selected
-      // entry's chatType, which is absent from compact sharing facts. A deferred archive can
-      // publish its new stored audience before selection acquires it.
+      // Deferred archives publish committed access before selection acquires it. Compare both
+      // transitions, but only once when the selected entries are the committed entries.
+      // chatType belongs to the actual entries, not the compact sharing facts.
+      const now = Date.now();
+      const entryAudienceChanged = (before: Row["entry"], after: Row["entry"]) =>
+        before !== after &&
+        (!before ||
+          !after ||
+          before.chatType !== after.chatType ||
+          sessionEntryChildOwnersChanged(row.key, before, after, now, readSubagentRuns));
       if (
         entryRetired ||
-        previous.entry?.chatType !== row.entry?.chatType ||
-        previous.storedEntry?.chatType !== row.storedEntry?.chatType ||
-        (changed &&
-          !sessionSharingEntriesEqual(previous.sharingEntry, row.sharingEntry, "session-access"))
+        entryAudienceChanged(previous.entry, row.entry) ||
+        ((previous.storedEntry !== previous.entry || row.storedEntry !== row.entry) &&
+          entryAudienceChanged(previous.storedEntry, row.storedEntry)) ||
+        sessionAccessChanged(previous.sharingEntry, row.sharingEntry) ||
+        ((previous.entry !== previous.sharingEntry || row.entry !== row.sharingEntry) &&
+          sessionAccessChanged(previous.entry, row.entry))
       ) {
         invalidateDisclosure();
       }
