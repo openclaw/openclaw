@@ -1027,6 +1027,7 @@ it.each([
       expect(after.agents).toEqual(setup.config.agents);
     }
     expect(after.models).toEqual(setup.config.models);
+    expect(after.auth).toEqual(setup.config.auth);
     expect(after.agents?.defaults).toEqual(setup.config.agents?.defaults);
   },
 );
