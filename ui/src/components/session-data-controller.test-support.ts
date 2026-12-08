@@ -28,6 +28,7 @@ export function createSessionDataHost(
     dismissTransientMenus: () => false,
     expandedAgentId: () => "main",
     promoteCreatedSession: () => undefined,
+    recoverSidebarContinuation: () => Promise.resolve(),
     selectedAgentIdForSessions: () => "main",
     sidebarSessionStatusFilter: () => "active",
     sidebarSessionOwnerFilter: () => ({ ownerId: null, involvingMe: false }),

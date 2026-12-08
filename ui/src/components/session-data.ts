@@ -15,9 +15,15 @@ import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
-import type { SessionCapability } from "../lib/sessions/index.ts";
-import { normalizeAgentId } from "../lib/sessions/session-key.ts";
+import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import {
+  isSubagentSessionKey,
+  normalizeAgentId,
+  resolveUiSessionNavigationParentKey,
+} from "../lib/sessions/session-key.ts";
+import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
+import {
+  collectKnownSessionRows,
   discardEmptyChildSessionSnapshot,
   applySidebarChildSessionSnapshot,
   finishSidebarChildSessionLoad,
@@ -66,6 +72,7 @@ import {
 import { SessionLineageOwner } from "./session-lineage.ts";
 import { SessionMutationOwner } from "./session-mutation-scope.ts";
 import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 /** Gateway-backed session-list and external-catalog data ownership. */
 export class SessionDataOwner implements SessionCatalogDataOwner {
@@ -75,6 +82,132 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   loadingMoreSessionCatalogIds: ReadonlySet<string> = new Set();
   visibleSessionLimits: ReadonlyMap<string, number> = new Map();
   sessionsResult: SessionsListResult | null = null;
+  private continuation?: {
+    snapshot: SessionListSnapshot;
+    blocked?: boolean;
+    observation?: ReturnType<SessionCapability["observeList"]>;
+  };
+  private readonly continuedResult = new SidebarProjectionMemo<SessionsListResult | null>();
+
+  get continuedSessionsResult(): SessionsListResult | null {
+    const base = this.sessionsResult;
+    const snapshot = this.continuation?.snapshot;
+    const result = snapshot?.result;
+    return this.continuedResult.read(
+      () => [base, result, snapshot?.pagination, this.continuation?.blocked],
+      () => {
+        if (!base || !result) {
+          return base;
+        }
+        const rows = new Map(base.sessions.map((row) => [row.key, row]));
+        for (const row of result.sessions) {
+          if (!rows.has(row.key)) {
+            rows.set(row.key, row);
+          }
+        }
+        const sessions = [...rows.values()];
+        const page = this.sidebarContinuationBlocked ? base : (snapshot?.pagination ?? result);
+        return {
+          ...base,
+          sessions,
+          count: sessions.length,
+          hasMore: page.hasMore,
+          nextOffset: page.nextOffset,
+        };
+      },
+    );
+  }
+
+  get sidebarContinuationSnapshot(): SessionListSnapshot | undefined {
+    return this.continuation?.snapshot;
+  }
+
+  get sidebarContinuationBlocked(): boolean {
+    return this.continuation?.blocked === true;
+  }
+
+  async loadMoreSidebarGroup(): Promise<void> {
+    const sessions = this.context.sessions;
+    const scope = {
+      ...prepareSessionRefreshOptions(
+        this.sessionListQuery(this.inputs.expandedAgentId()),
+        this.context.gateway.snapshot,
+      ),
+      excludeSubagents: true,
+    };
+    let entry = this.continuation;
+    if (!entry) {
+      entry = { snapshot: sessions.listSnapshot(scope) };
+      this.continuation = entry;
+      const current = entry;
+      entry.observation = sessions.observeList(scope, (snapshot) => {
+        if (this.continuation !== current) {
+          return;
+        }
+        // Persistent children can be reached through hidden workers. If this
+        // window cannot connect that ancestry, withdraw it and let the existing
+        // paging owner recover the original roster, including between clicks.
+        const known = collectKnownSessionRows(
+          [...(snapshot.result?.sessions ?? []), ...(this.sessionsResult?.sessions ?? [])],
+          this.childSessionRowsByParent,
+        );
+        if (
+          snapshot.result?.sessions.some((row) => {
+            let parent = resolveUiSessionNavigationParentKey(row);
+            const visited = new Set<string>();
+            while (parent && !visited.has(parent)) {
+              visited.add(parent);
+              const ancestor = known.get(parent);
+              if (!ancestor) {
+                return isSubagentSessionKey(parent);
+              }
+              parent = resolveUiSessionNavigationParentKey(ancestor);
+            }
+            return false;
+          })
+        ) {
+          if (!current.blocked) {
+            current.blocked = true;
+            current.snapshot = { ...snapshot, result: null };
+            current.observation?.dispose();
+            void Promise.resolve().then(() => {
+              if (this.continuation === current) {
+                return this.inputs.recoverSidebarContinuation();
+              }
+              return undefined;
+            });
+          }
+        }
+        if (!current.blocked) {
+          current.snapshot = snapshot;
+        }
+        this.sessionListError = snapshot.error;
+        this.requestSessionDataUpdate();
+      });
+    }
+    const { snapshot } = entry;
+    const page = snapshot.pagination ?? snapshot.result;
+    if (!page) {
+      await sessions.refreshList({ ...scope, force: true });
+    } else if (page.hasMore && page.nextOffset !== null) {
+      await sessions.refreshList({
+        ...scope,
+        offset: page.nextOffset ?? snapshot.result?.sessions.length,
+        append: true,
+        force: true,
+      });
+    }
+    if (entry.blocked) {
+      entry.observation?.dispose();
+      entry.observation = undefined;
+    }
+  }
+
+  private retireSidebarContinuation(): void {
+    const entry = this.continuation;
+    this.continuation = undefined;
+    entry?.observation?.dispose();
+  }
   sessionsAgentId: string | null = null;
   sessionsLoading = false;
   sessionsStartupPending = false;
@@ -239,7 +372,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const selected = normalizeAgentId(agentId);
     // The current window, even while empty/loading, supersedes its cached result.
     return this.sessionsAgentId === null || selected === normalizeAgentId(this.sessionsAgentId)
-      ? this.sessionsResult
+      ? this.continuedSessionsResult
       : (this.sessionResultsByAgent[selected] ?? null);
   }
 
@@ -334,6 +467,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       return;
     }
     this.ownerCounts.dispose();
+    this.retireSidebarContinuation();
     this.resetChildSessionState();
     this.retireFilteredSessions();
     this.sessionsSource = null;
@@ -424,6 +558,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
             )
           : [];
       this.sessionCatalogPageDepths.clear();
+    }
+    if (agentChanged) {
+      this.retireSidebarContinuation();
     }
     if (agentChanged && !ownsCurrentCanonicalList) {
       // A replacement capability may publish its new-agent list before selection synchronizes.
@@ -588,6 +725,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   }
 
   private clearSessionCache(): void {
+    this.retireSidebarContinuation();
     this.childSessionCanonicalListRevision = null;
     this.sessionsResult = null;
     this.sessionsAgentId = null;
@@ -742,6 +880,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   dismissSessionListError = clearSidebarSessionListError.bind(null, this);
 
   resetSessionList(): void {
+    this.retireSidebarContinuation();
     this.retireFilteredSessions();
     this.sessionsLoading = false;
     this.visibleSessionLimits = new Map();

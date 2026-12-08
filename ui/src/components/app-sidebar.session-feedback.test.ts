@@ -23,6 +23,7 @@ import {
   createGateway,
   createGatewayHarness,
   createSessionsHarness,
+  createSessionState,
   mountSidebar,
 } from "../test-helpers/app-sidebar.ts";
 import { registerSessionPluginAction } from "../test-helpers/control-ui-plugin-action.ts";
@@ -518,4 +519,154 @@ describe("sidebar session feedback", () => {
       }
     },
   );
+});
+
+it.each([
+  { label: "Inbox with workers", category: "Inbox", workers: true },
+  { label: "Other with workers", category: undefined, workers: true },
+  { label: "Inbox without workers", category: "Inbox", workers: false },
+  {
+    label: "Inbox with missing worker ancestry",
+    category: "Inbox",
+    workers: true,
+    lateChild: true,
+  },
+])("finds older rows without wasted paging ($label)", async ({ category, workers, lateChild }) => {
+  const parent = "agent:main:current";
+  const sibling = "agent:main:sibling";
+  const older = "agent:main:older";
+  const worker = workers ? "agent:main:subagent:active" : "agent:main:active-child";
+  const lateWorker = "agent:main:subagent:late";
+  const grandchild = "agent:main:persistent-grandchild";
+  const keys = [
+    parent,
+    sibling,
+    worker,
+    ...Array.from(
+      { length: workers ? 38 : 398 },
+      (_, index) => `agent:main:${workers ? "subagent:" : ""}quiet-${index}`,
+    ),
+    ...(lateChild ? [lateWorker, grandchild] : []),
+    older,
+  ];
+  const all = createSessionState("main", keys).result;
+  all.sessions = all.sessions.map((row) => ({
+    ...row,
+    updatedAt: 1000 - keys.indexOf(row.key),
+    ...(row.key === parent || row.key === older ? { category } : {}),
+    ...(row.key === sibling ? { category: "Design" } : {}),
+    ...(row.key === parent ? { childSessions: [worker, ...(lateChild ? [lateWorker] : [])] } : {}),
+    ...(row.key === lateWorker ? { spawnedBy: parent, childSessions: [grandchild] } : {}),
+    ...(row.key === grandchild ? { spawnedBy: lateWorker } : {}),
+    ...(row.key === worker
+      ? { spawnedBy: parent, status: "running" as const, hasActiveRun: true }
+      : {}),
+  }));
+  const pageSize = workers ? 20 : 200;
+  const harness = createSessionsHarness("main", []);
+  const page = (options: Parameters<typeof harness.sessions.list>[0] = {}) => {
+    const rows = all.sessions.filter(
+      (row) => !options?.excludeSubagents || !row.key.includes(":subagent:"),
+    );
+    const offset = options?.offset ?? 0;
+    const sessions = rows.slice(offset, offset + (options?.limit ?? pageSize));
+    const next = offset + sessions.length;
+    return {
+      ...all,
+      sessions,
+      count: sessions.length,
+      offset,
+      totalCount: rows.length,
+      hasMore: next < rows.length,
+      nextOffset: next < rows.length ? next : null,
+    };
+  };
+  harness.publishList({ agentId: "main", result: page() });
+  harness.list.mockImplementation(async (options) => page(options));
+  harness.refresh.mockImplementation(async (options) => {
+    const next = page(options);
+    harness.publishList({
+      agentId: "main",
+      result: {
+        ...next,
+        sessions: [...(harness.sessions.state.result?.sessions ?? []), ...next.sessions],
+      },
+    });
+  });
+  const { sidebar } = await mountSidebar(
+    createGateway(
+      createTestGatewayClient((method) =>
+        Promise.reject(new Error(`Unexpected sidebar request: ${method}`)),
+      ),
+    ),
+    harness.sessions,
+  );
+  harness.list.mockClear();
+  harness.refresh.mockClear();
+  const section = category ? "category:" + category : "ungrouped";
+  const siblingSelector = '[data-session-section="category:Design"] [data-session-key]';
+  const siblings = () =>
+    Array.from(sidebar.querySelectorAll(siblingSelector), (row) =>
+      row.getAttribute("data-session-key"),
+    );
+  const before = siblings();
+  const more = sidebar.querySelector<HTMLButtonElement>(
+    `[data-session-section="${section}"] button[aria-label="Show more"]`,
+  );
+  expect(more).not.toBeNull();
+  more!.click();
+  await vi.waitFor(() => {
+    expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull();
+  });
+  expect(siblings()).toEqual(before);
+  const roots = sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState());
+  expect(roots.find((row) => row.key === parent)?.runningChildCount).toBe(1);
+  if (lateChild) {
+    expect(roots.some((row) => row.key === grandchild)).toBe(false);
+    expect(
+      roots.find((row) => row.key === parent)?.children.some((row) => row.key === grandchild),
+    ).toBe(true);
+    expect(harness.sessions.state.result?.sessions).toHaveLength(keys.length);
+  } else if (workers) {
+    const retained = new Set(harness.sessions.state.result?.sessions.map((row) => row.key));
+    for (const [query] of harness.list.mock.calls) {
+      for (const row of harness.sessions.listSnapshot(query ?? {}).result?.sessions ?? []) {
+        retained.add(row.key);
+      }
+    }
+    expect(retained.size).toBe(pageSize + 1);
+    expect(harness.sessions.state.result?.sessions).toHaveLength(pageSize);
+  } else {
+    const reads = [...harness.list.mock.calls, ...harness.refresh.mock.calls].filter(
+      ([query]) => !query?.spawnedBy,
+    );
+    expect(reads).toHaveLength(2);
+  }
+  expect(
+    sidebar.querySelector(`[data-session-section="${section}"] button[aria-label="Show more"]`),
+  ).toBeNull();
+  if (workers && category && !lateChild) {
+    // A fresh managed-query observation must not leave accepted off-page rows
+    // frozen when they acquire an ancestor outside the primary prefix.
+    all.sessions = all.sessions.map((row) =>
+      row.key === older ? { ...row, spawnedBy: lateWorker } : row,
+    );
+    all.sessions.push({
+      ...all.sessions[2]!,
+      key: lateWorker,
+      spawnedBy: parent,
+      status: "done",
+      hasActiveRun: false,
+    });
+    const query = harness.list.mock.calls.find(([options]) => options?.excludeSubagents)?.[0];
+    expect(query).toBeDefined();
+    await harness.sessions.refreshList({ ...query, force: true });
+    await vi.waitFor(() => {
+      const recovered = sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState());
+      expect(recovered.some((row) => row.key === older)).toBe(false);
+      expect(
+        recovered.find((row) => row.key === parent)?.children.some((row) => row.key === older),
+      ).toBe(true);
+    });
+  }
 });

@@ -273,7 +273,7 @@ export class SidebarSessionProjection {
       host.sessionOwnershipVisibility,
       data.sessionsLoading,
       data.sessionsStartupPending,
-      data.sessionsResult?.hasMore,
+      data.continuedSessionsResult?.hasMore,
       data.sessionListError,
       data.sessionCatalogRefreshStatus,
       data.loadingMoreSessionCatalogIds,
@@ -571,7 +571,10 @@ export class SidebarSessionProjection {
       // Re-reading the same accumulated window at offset zero is not a disclosure action.
       // A subsequent membership/activity change still gets ordinary live projection.
       const appended = Boolean(roster?.offset && roster.offset !== previous.roster?.offset);
-      scan.frozen = appended || (scan.frozen && sameVisibleRows(input.rows, previous.rows));
+      scan.frozen =
+        Boolean(scan.pending) ||
+        appended ||
+        (scan.frozen && sameVisibleRows(input.rows, previous.rows));
     }
     const frozen = grouped && scan?.frozen;
     const hideEmptyGroups =

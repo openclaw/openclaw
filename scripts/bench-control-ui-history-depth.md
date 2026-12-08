@@ -74,3 +74,33 @@ base bundle as both `--bundle-dir` and `--compare-bundle-dir` for an A/A control
 
 Results are written before Gateway teardown. A teardown that exceeds its budget
 is recorded in `gateway.cleanup` and does not discard the measurement.
+
+## Sidebar continuation
+
+Pass `--sidebar-sessions 5200 --messages 40` to measure the session sidebar
+instead of older transcript pages. This persists synthetic ordinary and coding
+conversations, named groups, and thousands of linked hidden workers in the isolated
+Gateway. Up to 4,200 workers belong to one saved pin outside the initial roster;
+the warmed chats have eight and zero workers. A persistent child beneath a hidden
+worker is opened through the sidebar after the timing window. Two nonempty transcripts are warmed before the measured actions.
+
+`--sidebar-section` selects `category:Inbox` (default), `ungrouped` (Other), or
+`work` (Coding). Each sample clicks Show more until the older conversation in
+that section appears, checks that sibling membership and order stay unchanged,
+then switches between the warmed transcripts ten times. Held-row reveals and
+server reads are reported separately in `clicks`; `fetchClick` identifies the
+first click that requested a page. The retained count is the union of the primary
+and observed sidebar query windows plus visible descriptor-backed rows, not just
+the rendered conversation count.
+
+Native pointer-to-visible intervals are browser-local, sampled at an animation
+frame with the resulting row or active transcript present. They are not INP or
+compositor paint timestamps. `automationMs` includes Playwright delivery and
+settlement and is reported separately. Samples use fresh browsers; chat switches
+are warm within each sample. The report records bundle identities and per-sample
+host load. Use at least ten serial interleaved pairs for a comparison. Pass the
+base directory again as `--control-bundle-dir` for identical-base control triplets;
+the runner rotates and reverses all three positions. Setting
+`--profile-pages 1` records a separate `sidebar.cpuprofile` run; exclude its
+`profiled: true` samples from timing comparisons. `--sidebar-width` defaults to
+1440 pixels.
