@@ -115,6 +115,9 @@ projection refuse the run.
 Same-agent native helpers of the coding target retain the grant and any
 additional restrictions. They cannot transfer it to a third agent. Completion
 back to the intake agent preserves the intake agent’s original tool snapshot.
+If that snapshot blocks every tool a new grant could add, the spawn fails before
+creating a child. Send a new user message to start the delegation. The intake
+agent can also use `sessions_send` to continue in a child session it can message.
 Removing the target grant or its `allowAgents` admission restores the original
 ceiling on subsequent preparation and rejects retained actions that depended on
 the grant before their effects. Already-started effects are not rolled back.

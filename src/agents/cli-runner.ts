@@ -581,18 +581,27 @@ async function runPreparedCliAgentOwned(
           `CLI backend ${context.backendResolved.id} cannot ${params.controlOperation} without a reusable native session.`,
         );
       }
-      const { output, preparedReply, usedHistoryPrompt } =
-        await executeCliAttempt(reusableCliSessionId);
-      return buildCliRunResult({
-        ...resultContext,
-        output,
-        preparedReply,
-        effectiveCliSessionId: reusableCliSessionId && (output.sessionId ?? reusableCliSessionId),
-        bindingFlushOk: true,
-        assistantTranscriptOwned: false,
-        usedHistoryPrompt,
-        userTurnHandled,
-      });
+      const finishAttempt = async (
+        { output, preparedReply, usedHistoryPrompt }: Awaited<ReturnType<typeof executeCliAttempt>>,
+        nativeSessionId?: string,
+      ) =>
+        buildCliRunResult({
+          ...resultContext,
+          output,
+          preparedReply,
+          effectiveCliSessionId: nativeSessionId && (output.sessionId ?? nativeSessionId),
+          bindingFlushOk: true,
+          assistantTranscriptOwned: false,
+          usedHistoryPrompt,
+          userTurnHandled,
+        });
+      if (params.controlOperation === "fork") {
+        return await runCliRecovery({ context, executeAttempt: executeCliAttempt, finishAttempt });
+      }
+      return await finishAttempt(
+        await executeCliAttempt(reusableCliSessionId),
+        reusableCliSessionId,
+      );
     }
     const contextEngineHistoryMessages = await startCliContextEngineTurn(context);
     const finishCliAttempt = async (

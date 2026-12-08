@@ -63,9 +63,7 @@
 }
 
 .chat-message-disclosure__original {
-  margin-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border-strong);
-  padding-block-start: var(--space-3);
+  margin-block-start: var(--chat-block-gap);
 }
 
 .chat-message-disclosure__toggle {

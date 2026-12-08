@@ -22,7 +22,7 @@ import {
 } from "./session-requests.ts";
 import {
   hasSessionChangedAncestorCoverage,
-  matchesExistingSession,
+  createExistingSessionMatcher,
   parseSessionChangedEvent,
   reconcileParsedSessionChangedRow,
   sessionChangedSnapshots,
@@ -75,6 +75,7 @@ export function canApplySessionListSnapshot(
   if (
     !result ||
     !parsed ||
+    options.archivedFilter === "snoozed" ||
     !isPrimarySessionListQuery({
       ...options,
       archivedFilter: "active",
@@ -130,8 +131,8 @@ export function canApplySessionListSnapshot(
     }
     // The owner-count adapter consumes the aggregate, not the single sampled row.
     let existing =
-      result.sessions.find((row) =>
-        matchesExistingSession(row, info.key, info.agentId ?? options.agentId ?? null),
+      result.sessions.find(
+        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
       ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
@@ -639,9 +640,12 @@ export function sessionListReadNeedsEventRefresh(
       if (rowRevision(row) <= issuedRevision) {
         return false;
       }
+      const matchesKey = createExistingSessionMatcher(
+        row.key,
+        options.agentId ?? row.agentId ?? null,
+      );
       const matches = (candidate: GatewaySessionRow) =>
-        candidate.sessionId === row.sessionId &&
-        matchesExistingSession(candidate, row.key, options.agentId ?? row.agentId ?? null);
+        candidate.sessionId === row.sessionId && matchesKey(candidate);
       const accepted = response?.sessions.find(matches);
       const latest = result?.sessions.find(matches);
       return (
@@ -661,6 +665,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   const query = normalizeManagedSessionListQuery(options);
   return (
     query.archived === undefined &&
+    !query.snoozedOnly &&
     !query.spawnedBy &&
     !query.subagentView &&
     (query.boardFace ?? query.hasBoard) === undefined &&
