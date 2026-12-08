@@ -27,6 +27,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import {
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
@@ -188,7 +189,9 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
       agent.exec(getOpenClawAgentMigrationSchema(43));
       agent.exec(`PRAGMA user_version = 43;
         INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
-          VALUES ('primary', 'agent', 43, 'main', 1, 1);`);
+          VALUES ('primary', 'agent', 43, 'main', 1, 1);
+        INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+          VALUES ('agent:main:upgrade-witness', 'witness-id', '{"sessionId":"witness-id"}', 1);`);
     }
     const configPath = path.join(root, "openclaw.json");
     const config: OpenClawConfig = {
@@ -258,15 +261,30 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     });
     expect(
       upgradedAgent.prepare("SELECT min_reader FROM schema_meta WHERE meta_key = 'primary'").get(),
-    ).toEqual({ min_reader: 43 });
-    for (const file of [statePath, agentPath]) {
-      expect(fs.readdirSync(path.dirname(file)).filter((name) => name.includes(".pre-"))).toEqual(
-        [],
-      );
-    }
+    ).toEqual({ min_reader: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION });
     expect(
-      JSON.parse(fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8")),
-    ).toEqual({ v: 1, runId: pending.runId, files: [] });
+      fs.readdirSync(path.dirname(statePath)).filter((name) => name.includes(".pre-")),
+    ).toEqual([]);
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
+    ) as { v: number; runId: string; files: Array<{ live: string; preimage: string | null }> };
+    expect(manifest).toMatchObject({ v: 1, runId: pending.runId });
+    const agentImage = manifest.files.find((file) => file.live === agentPath)?.preimage;
+    expect(agentImage).toEqual(expect.stringContaining(`${agentPath}.pre-`));
+    using preservedAgent = openNodeSqliteDatabase(agentImage!, { readOnly: true });
+    expect(preservedAgent.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+    expect(
+      preservedAgent
+        .prepare("SELECT current_session_id FROM session_nodes WHERE session_key = ?")
+        .get("agent:main:upgrade-witness"),
+    ).toEqual({ current_session_id: "witness-id" });
+    expect(
+      preservedAgent
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_recipient_authority'",
+        )
+        .get(),
+    ).toBeUndefined();
     expect(fs.readdirSync(root).some((name) => name.startsWith(".upgrade-"))).toBe(false);
   }, 60_000);
 
