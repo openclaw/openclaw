@@ -3,10 +3,13 @@ import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-ho
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 
-export function getLocalEmbeddingRuntimeFacts(provider: MemoryEmbeddingProvider | null): unknown {
-  if (!provider) {
+export function getLocalEmbeddingRuntimeFacts(
+  provider: MemoryEmbeddingProvider | null,
+  request?: { refreshIfUnchanged: unknown },
+): unknown {
+  const getRuntimeFacts = provider && Reflect.get(provider, LOCAL_EMBEDDING_RUNTIME_FACTS);
+  if (typeof getRuntimeFacts !== "function") {
     return undefined;
   }
-  const getRuntimeFacts = Reflect.get(provider, LOCAL_EMBEDDING_RUNTIME_FACTS);
-  return typeof getRuntimeFacts === "function" ? getRuntimeFacts() : undefined;
+  return request ? getRuntimeFacts(request) : getRuntimeFacts();
 }

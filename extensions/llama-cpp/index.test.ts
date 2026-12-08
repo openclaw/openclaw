@@ -31,7 +31,6 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
-  sha256File: async () => "a".repeat(64),
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -40,6 +39,10 @@ vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
 vi.mock("./src/managed-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/managed-server.js")>()),
   ensureLlamaCppModel: mocks.ensureModel,
+  resolveLlamaCppModelFile: async (options: unknown) => ({
+    file: await mocks.ensureModel(options),
+    sha256: "a".repeat(64),
+  }),
   ensureManagedLlamaServerForChat: mocks.ensureChat,
   prepareManagedLlamaServer: mocks.prepareServer,
   reconcileManagedLlamaServer: mocks.reconcileServer,
@@ -64,6 +67,7 @@ import { llamaCppEmbeddingProviderAdapter } from "./src/embedding-provider.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 const runtimeFacts = {
+  state: "ready",
   buildInfo: "b10357 (689e227db)",
   endpoints: { health: "ready", metrics: "ready" },
 };
@@ -270,6 +274,8 @@ describe("llama.cpp provider plugin", () => {
       if (modelPath) {
         fixture.providerConfig.models = [];
       }
+      const route = "openclaw-embedding-second";
+      mocks.prepareServer.mockResolvedValue({ embeddingModelId: route });
       const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
       expectCall(mocks.prepareServer, {
         chatModel: { mode: "preserve" },
@@ -288,8 +294,12 @@ describe("llama.cpp provider plugin", () => {
       const provider = expectDefined(result.provider, "local embedding provider");
       expect(provider.maxInputTokens).toBe(2044);
       await expect(provider.embed("hello")).resolves.toEqual([0.6, 0.8]);
+      expectCall(mocks.genericCreate, { model: route });
+      expectCall(mocks.inspectRuntime, { modelId: route });
       const readFacts = Reflect.get(provider, LOCAL_EMBEDDING_RUNTIME_FACTS);
       expect(readFacts()).toMatchObject(runtimeFacts);
+      await provider.embed("another query");
+      expect(mocks.inspectRuntime).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -332,6 +342,7 @@ describe("llama.cpp provider plugin", () => {
     provider.baseUrl = "http://127.0.0.1:29434/v1";
     provider.params = { modelCacheDir: "/models/embedding-transition-cache" };
     mocks.ensureModel.mockImplementation(async ({ source }) => source);
+    mocks.prepareServer.mockResolvedValue({ reconcileEmbedding: mocks.reconcileServer });
     const sequence = ["/models/a.gguf", "/models/b.gguf", "/models/a.gguf"];
     for (const modelPath of sequence) {
       await createEmbedding({ ...options, local: { modelPath } });

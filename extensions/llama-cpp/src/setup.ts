@@ -304,13 +304,10 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   const activationQuestion = shouldEnableLocalMemory(sourceConfig)
     ? "then use this chat model and enable local memory search?"
     : "then use this model?";
-  if (models.some((candidate) => candidate.source !== embeddingModel.source)) {
-    await ctx.prompter.note(
-      "Configured agents resolve to different local embedding models. Set memory.search.local.modelPath and any per-agent overrides to the same value, then retry llama.cpp setup.",
-      "Setup skipped",
-    );
-    return { profiles: [] };
-  }
+  const multipleModels = models.some((candidate) => candidate.source !== embeddingModel.source);
+  const embeddingDownload = multipleModels
+    ? "the first configured embedding model (other agents’ models download on first use)"
+    : describeEmbeddingDownload(embeddingModel.isDefault);
   // Reclaim interrupted staging before free space constrains the recommendation.
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
@@ -375,7 +372,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         return undefined;
       }
       const consent = await ctx.prompter.confirm({
-        message: `${runtimeNote ? `${runtimeNote}\n` : ""}Download ${candidate.model.name} (${size ? `${(size / BYTES_PER_GB).toFixed(1)} GB` : "size unknown"}), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime on Gateway host ${os.hostname()}, ${activationQuestion}`,
+        message: `${runtimeNote ? `${runtimeNote}\n` : ""}Download ${candidate.model.name} (${size ? `${(size / BYTES_PER_GB).toFixed(1)} GB` : "size unknown"}), ${embeddingDownload}, and the verified ${asset.backend.toUpperCase()} runtime on Gateway host ${os.hostname()}, ${activationQuestion}`,
         initialValue: false,
       });
       return consent ? { kind: "chat", candidate } : undefined;
@@ -418,7 +415,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           : undefined,
         runtimeNote,
         recommendation.reason,
-        !embeddingModelIsDefault
+        !embeddingModelIsDefault || multipleModels
           ? "This estimate includes the default embedding model; your configured embedding model may need more memory and disk space."
           : undefined,
         "OpenClaw will check a real tool call before making this your default model.",
@@ -429,7 +426,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         message: `${recommendationSummary}\n\n${
           cachedPath
             ? `Use cached ${recipe.model.name}, download any missing embedding and ${asset.backend.toUpperCase()} runtime files, ${activationQuestion}`
-            : `Download ${recipe.model.name} (${(recipe.sizeBytes / BYTES_PER_GB).toFixed(1)} GB), ${describeEmbeddingDownload(embeddingModelIsDefault)}, and the verified ${asset.backend.toUpperCase()} runtime, ${activationQuestion}`
+            : `Download ${recipe.model.name} (${(recipe.sizeBytes / BYTES_PER_GB).toFixed(1)} GB), ${embeddingDownload}, and the verified ${asset.backend.toUpperCase()} runtime, ${activationQuestion}`
         }`,
         initialValue: false,
       });
@@ -444,7 +441,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     const embeddingPlan = await resolveEmbeddingOnlyPlan(ctx, candidates, localMemoryIntent);
     if (embeddingPlan) {
       const consent = await ctx.prompter.confirm({
-        message: `${runtimeNote ? `${runtimeNote} ` : ""}Install a verified ${asset.backend.toUpperCase()} llama.cpp server on Gateway host ${os.hostname()} and download only ${describeEmbeddingDownload(embeddingModelIsDefault)}? Your chat model will stay unchanged.`,
+        message: `${runtimeNote ? `${runtimeNote} ` : ""}Install a verified ${asset.backend.toUpperCase()} llama.cpp server on Gateway host ${os.hostname()} and download only ${embeddingDownload}? Your chat model will stay unchanged.`,
         initialValue: false,
       });
       if (consent) {
@@ -502,6 +499,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       ? "EmbeddingGemma 2"
       : "configured embedding model";
     const embeddingModelPath = await ensureLlamaCppModel({
+      purpose: "embedding",
       source: embeddingModel.source,
       cacheDir,
       download: true,
@@ -516,9 +514,8 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
           ? plan.candidate.provider.models.map((model) => model.id)
           : [],
       // Keep media's one-model residency when later setup replaces its router.
-      ...(mediaModels
-        ? { mediaModels: [], modelsMax: 1, localService: managedExisting?.localService }
-        : {}),
+      ...(mediaModels ? { mediaModels: [], modelsMax: 1 } : {}),
+      localService: managedExisting?.localService,
       embeddingModelPath,
       asset,
       isolated: true,
@@ -533,7 +530,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       config: sourceConfig,
       managed,
       plan: plan.kind,
-      embeddingModel: embeddingModel.source,
+      embeddingModel: multipleModels ? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL : embeddingModel.source,
       ...(plan.kind === "chat"
         ? {
             defaultModel: `${LLAMA_CPP_PROVIDER_ID}/${plan.candidate.model.id}`,

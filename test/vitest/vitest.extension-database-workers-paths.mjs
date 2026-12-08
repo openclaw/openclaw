@@ -47,6 +47,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/qa-channel/src/inbound.dispatch-lifecycle.test.ts",
   "extensions/qa-channel/src/inbound.test.ts",
   "extensions/litellm/index.test.ts",
+  "extensions/llama-cpp/src/managed-embedding-cache.test.ts",
   "extensions/omlx/setup.test.ts",
   "extensions/qa-lab/src/codex-plugin-lifecycle.test.ts",
   "extensions/qa-lab/src/gateway-child-artifacts.test.ts",

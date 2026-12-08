@@ -667,10 +667,12 @@ openclaw memory index --force
 openclaw memory status --deep
 ```
 
-`--llama-cpp-embedding-only` installs only the embedding model (about 0.3 GB by
-default) and server runtime. It uses the same setup path as interactive
-embedding-only setup and preserves your chat model. It honors an enabled agent's
-configured embedding model; agents using local memory must agree on that model.
+`--llama-cpp-embedding-only` preserves chat and installs the runtime and the first
+configured embedding model. Other agents' models load on first use. Agents
+using the same GGUF share a native worker. `--models-max` limits how many models
+stay loaded at once. When OpenClaw joins a running server, it reloads a model if it
+cannot verify which weights the worker has loaded.
+
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails
 before downloading anything. Non-interactive managed setup is embedding-only;
@@ -776,6 +778,11 @@ it is not a request to discover a remote model. Recommended model caches retain
 pinned checksums. Custom `hf:` sources still need their upstream integrity
 metadata after a process restart; use explicit local paths when preparing a
 fully offline host.
+
+Keep the HTTPS URL in `modelPath` to reuse a cached GGUF. OpenClaw checks it against
+the saved checksum, or contacts the publisher once if an older index has only the URL.
+Different URLs can use identical filenames. A verified replacement stays available
+offline after restart. Changed weights [rebuild the agent's index](/cli/memory#memory-index).
 
 ONNX model setup has its own artifacts and local export controls; see
 [ONNX](/plugins/onnx). A local GGUF or a working llama.cpp runtime does not satisfy

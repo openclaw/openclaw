@@ -14,15 +14,13 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
-import { sha256File } from "./llama-server-install.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
-  ensureLlamaCppModel,
+  resolveLlamaCppModelFile,
   prepareManagedLlamaServer,
-  resolveKnownLlamaCppModelArtifact,
-  reconcileManagedLlamaServer as reconcileLocalService,
   resolveLlamaCppPresetPath,
+  resolveKnownLlamaCppModelArtifact,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
@@ -53,27 +51,38 @@ async function prepareEmbeddingServer(
   }
   const mediaModels = resolveLlamaCppMediaModels(provider);
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
-  const embeddingModelPath = await ensureLlamaCppModel({
+  const indexed = options.indexedArtifact;
+  const artifact = await resolveLlamaCppModelFile({
     source: embeddingSource,
     cacheDir,
     download: true,
+    purpose: preset ? "embedding" : undefined,
+    indexedSha256:
+      indexed?.provider === "local" && indexed.model === embeddingSource
+        ? indexed.sha256
+        : undefined,
   });
   const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
-  const sha256 =
-    preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
-      ? await sha256File(embeddingModelPath)
-      : undefined;
+  const digest = preset ? (artifact.sha256 ?? pin) : undefined;
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
-    configuredChatModelIds: provider.models.map((model) => model.id),
+    configuredChatModelIds: provider.models.map(({ id }) => id),
     ...(mediaModels ? { mediaModels: [] } : {}),
-    embeddingModelPath,
-    embeddingSha256: sha256,
+    embeddingModelPath: artifact.file,
+    embeddingSourceDirectory: artifact.sourceDirectory,
+    replacedEmbeddingFile: artifact.replacedEmbeddingFile,
+    embeddingSha256: digest,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
-  return { sha256: sha256 === pin ? undefined : sha256, changed: server.embeddingWeightsChanged };
+  return {
+    modelId: server.embeddingModelId ?? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+    sha256: digest === pin ? undefined : digest,
+    changed: server.embeddingWeightsChanged,
+    reconcile: server.reconcileEmbedding,
+    baseUrl: provider.baseUrl ?? "",
+  };
 }
 
 export async function createLlamaCppEmbeddingProvider(
@@ -96,24 +105,15 @@ export async function createLlamaCppEmbeddingProvider(
   const result = await genericAdapter.create({
     ...options,
     provider: LLAMA_CPP_PROVIDER_ID,
-    model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+    model: weights.modelId,
     remote: undefined,
     // The local wrapper owns projection; llama-server always returns native vectors.
     dimensions: undefined,
-    ...(acquireLocalService
+    ...(acquireLocalService && weights.reconcile
       ? {
           acquireLocalService: (
             ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
-          ) =>
-            acquireLocalService(
-              {
-                ...target,
-                reconcile: weights.changed
-                  ? (ctx) => reconcileLocalService(ctx, weights.changed)
-                  : reconcileLocalService,
-              },
-              signal,
-            ),
+          ) => acquireLocalService({ ...target, reconcile: weights.reconcile }, signal),
         }
       : {}),
   });
@@ -122,7 +122,6 @@ export async function createLlamaCppEmbeddingProvider(
   }
   const provider = result.provider;
   const canonicalModel = identity.model;
-  const baseUrl = resolveManagedLlamaCppProviderConfig(options.config).baseUrl ?? "";
   const dimensions = options.dimensions;
   const normalize = (vector: number[]): number[] => {
     if (dimensions !== undefined && vector.length < dimensions) {
@@ -145,8 +144,8 @@ export async function createLlamaCppEmbeddingProvider(
   let runtimeFacts: Awaited<ReturnType<typeof inspectLlamaServerRuntime>> | undefined;
   const refreshFacts = async (loadError?: string) => {
     runtimeFacts = await inspectLlamaServerRuntime({
-      baseUrl,
-      modelId: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+      baseUrl: weights.baseUrl,
+      modelId: weights.modelId,
       loadError,
     });
   };
@@ -154,7 +153,9 @@ export async function createLlamaCppEmbeddingProvider(
     weights.changed?.throwIfAborted();
     try {
       const value = await operation();
-      await refreshFacts();
+      if (runtimeFacts?.state !== "ready") {
+        await refreshFacts();
+      }
       return value;
     } catch (error) {
       const failure = formatLlamaServerRuntimeError(error);
@@ -180,7 +181,12 @@ export async function createLlamaCppEmbeddingProvider(
   };
   Object.defineProperty(wrapped, LOCAL_EMBEDDING_RUNTIME_FACTS, {
     enumerable: false,
-    value: () => runtimeFacts,
+    value: (request?: { refreshIfUnchanged: unknown }) => {
+      if (weights.changed?.aborted) {
+        return undefined;
+      }
+      return request && request.refreshIfUnchanged === runtimeFacts ? refreshFacts() : runtimeFacts;
+    },
   });
   return {
     provider: wrapped,
@@ -190,7 +196,7 @@ export async function createLlamaCppEmbeddingProvider(
       inlineBatchTimeoutMs: 10 * 60_000,
       inlineIndexConcurrency: 1,
       cacheKeyData: identity.cacheKeyData,
-      ...((identity.aliases?.length ?? 0) > 0 ? { indexIdentityAliases: identity.aliases } : {}),
+      indexIdentityAliases: identity.aliases,
     },
   };
 }

@@ -21,66 +21,75 @@ function refreshEmbedding(
     chatModel: { mode: "remove" },
     embeddingModelPath: "/models/embedding.gguf",
     ...options,
-  });
+  }).contents;
 }
 
-describe("managed embedding capacity defaults", () => {
-  it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(
-    "keeps a preset $label slot count without shrinking its context",
-    ({ global, section }) => {
-      const existing = `version = 1\n\n${global}${EMBEDDING}\nmodel = /models/old.gguf\n${section}embedding = true\n`;
-      const preset = refreshEmbedding(existing);
-      expect(preset).not.toContain("parallel = 1");
-      expect(preset).not.toContain("ctx-size");
-      expect(preset).toContain(`${global}${EMBEDDING}\nmodel = /models/embedding.gguf\n${section}`);
-      expect(preset).toContain("ubatch-size = 2048");
-    },
-  );
+it.each(["scoped", "flat"])(
+  "rebinds a discarded %s startup file and retires obsolete copies",
+  (kind) => {
+    const source = tempDirs.make("llama-preset-versions-");
+    const file = (digit: string) => path.join(source, digit.repeat(64), "model.gguf");
+    const old = kind === "flat" ? path.join(source, "model.gguf") : file("a");
+    const previous = `version = 1\n${EMBEDDING}\nmodel = ${old}\nload-on-startup = true\nthreads = 3\n[openclaw-embedding-${"c".repeat(32)}]\nmodel = ${file("c")}\n`;
+    const preset = refreshEmbedding(previous, {
+      preserveEmbeddingBinding: true,
+      embeddingSourceDirectory: source,
+      embeddingModelPath: file("b"),
+      replacedEmbeddingFile: kind === "flat" ? old : undefined,
+    });
+    expect(preset).toContain(`model = ${file("b")}\nload-on-startup = true\nthreads = 3`);
+    expect(preset).not.toMatch(/openclaw-embedding-/u);
+  },
+);
 
-  it.each([
-    {
-      global: "[*]\nLLAMA_ARG_KV_UNIFIED_PER_SLOT = 8192\nLLAMA_ARG_UBATCH = 1024\n\n",
-      section: "",
-    },
-  ])("keeps explicit context and physical batch settings", ({ global, section }) => {
-    const existing = `version = 1\n\n${global}${EMBEDDING}\nmodel = /models/old.gguf\n${section}`;
-    const preset = refreshEmbedding(existing);
-    expect(preset).toContain(`${global}${EMBEDDING}\nmodel = /models/embedding.gguf\n${section}`);
+it("shares tuning without sharing primary LoRA or draft weights", () => {
+  const active = `${EMBEDDING}\nmodel = /models/a.gguf\nthreads = 3\nlora = a.lora\nmodel-draft = a.draft\n`;
+  const rendered = refreshEmbedding(active, {
+    preserveEmbeddingBinding: true,
+    embeddingModelPath: "/models/b.gguf",
+  });
+  const secondary = rendered.slice(0, rendered.indexOf(EMBEDDING));
+  expect(secondary).toContain("threads = 3");
+  expect(secondary).not.toMatch(/a\.lora|a\.draft/u);
+  expect(rendered).toContain("lora = a.lora\nmodel-draft = a.draft");
+});
+
+describe("managed embedding capacity defaults", () => {
+  it("honors a slot count in the primary section", () => {
+    const preset = refreshEmbedding(
+      `${EMBEDDING}\nmodel = /models/old.gguf\nnp = 2\nembedding = true\n`,
+    );
+    expect(preset).toContain(`${EMBEDDING}\nmodel = /models/embedding.gguf\nnp = 2\n`);
+    expect(preset).not.toMatch(/parallel = 1|ctx-size/u);
+    expect(preset).toContain("ubatch-size = 2048");
+  });
+
+  it("honors global context and physical batch sizing", () => {
+    const global = "[*]\nLLAMA_ARG_KV_UNIFIED_PER_SLOT = 8192\nLLAMA_ARG_UBATCH = 1024\n\n";
+    const preset = refreshEmbedding(`${global}${EMBEDDING}\nmodel = /models/old.gguf\n`);
+    expect(preset).toContain(`${global}${EMBEDDING}\nmodel = /models/embedding.gguf\n`);
     expect(preset).toContain("parallel = 1");
     expect(preset).not.toMatch(/ctx-size|ubatch-size/u);
   });
 
-  it.each([{ label: "-np arg", serviceSettings: { args: ["-np", "3"] } }])(
-    "keeps the router service's $label slot/context policy",
-    ({ serviceSettings }) => {
-      const preset = refreshEmbedding(undefined, { serviceSettings });
-      expect(preset).not.toMatch(/parallel|ctx-size/u);
-      expect(preset).toContain("ubatch-size = 2048");
-    },
-  );
+  it.each([
+    { args: ["-np", "3"], parallelDefault: false },
+    { args: ["--kv_unified_per_slot", "8192"], parallelDefault: true },
+  ])("honors service sizing from $args", ({ args, parallelDefault }) => {
+    const preset = refreshEmbedding(undefined, { serviceSettings: { args } });
+    expect(preset.includes("parallel = 1")).toBe(parallelDefault);
+    expect(preset).not.toContain("ctx-size");
+    expect(preset).toContain("ubatch-size = 2048");
+  });
 
-  it.each(["--kv_unified_per_slot"])(
-    "preserves native per-slot sizing from the service's %s option",
-    (option) => {
+  it("honors case-insensitive Windows environment names", () => {
+    withMockedPlatform("win32", () => {
       const preset = refreshEmbedding(undefined, {
-        serviceSettings: { args: [option, "8192"] },
+        serviceSettings: { env: { Llama_Arg_N_Parallel: "4" } },
       });
-      expect(preset).not.toContain("ctx-size");
-      expect(preset).toContain("parallel = 1");
-      expect(preset).toContain("ubatch-size = 2048");
-    },
-  );
-
-  it.each([{ platform: "win32", key: "Llama_Arg_N_Parallel", expectedDefault: false }] as const)(
-    "matches $platform environment names for $key",
-    ({ platform, key, expectedDefault }) => {
-      withMockedPlatform(platform, () => {
-        const preset = refreshEmbedding(undefined, { serviceSettings: { env: { [key]: "4" } } });
-        expect(preset.includes("parallel = 1")).toBe(expectedDefault);
-        expect(preset.includes("ctx-size = 2048")).toBe(expectedDefault);
-      });
-    },
-  );
+      expect(preset).not.toMatch(/parallel = 1|ctx-size/u);
+    });
+  });
 });
 
 describe("managed embedding capacity through server preparation", () => {

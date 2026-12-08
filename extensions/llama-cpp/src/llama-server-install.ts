@@ -205,7 +205,7 @@ function assetUrl(asset: Pick<LlamaServerArchive, "name" | "url">): string {
 const verifiedFiles = new Map<string, { identity: string; sha256: string }>();
 const VERIFIED_FILE_LIMIT = 16;
 
-function fileIdentity(stat: BigIntStats): string {
+export function fileIdentity(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
@@ -229,7 +229,7 @@ export async function watchVerifiedLlamaFile(filePath: string, digest: string) {
       throw new Error(`File changed during integrity verification: ${filePath}. Retry setup.`);
     }
     changed.signal.throwIfAborted();
-    return changed;
+    return { changed, identity };
   } catch (error) {
     invalidate();
     throw error;
@@ -245,7 +245,11 @@ function rememberVerifiedFile(filePath: string, stat: BigIntStats, sha256: strin
 export async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   try {
-    const identity = fileIdentity(await fsp.stat(filePath, { bigint: true }));
+    const stat = await fsp.stat(filePath, { bigint: true });
+    if (!stat.isFile()) {
+      throw new Error(`Expected a regular file: ${filePath}`);
+    }
+    const identity = fileIdentity(stat);
     const verified = verifiedFiles.get(filePath);
     if (verified?.identity === identity) {
       return verified.sha256;
@@ -284,7 +288,7 @@ function readResponseSha256(response: Response): string | undefined {
   return encoded ? Buffer.from(encoded, "base64").toString("hex") : undefined;
 }
 
-export async function downloadVerifiedFile(params: {
+type DownloadOptions = {
   url: string;
   destination: string;
   expectedSha256?: string;
@@ -292,14 +296,25 @@ export async function downloadVerifiedFile(params: {
   requireServerDigest?: boolean;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
-}): Promise<void> {
-  const partialPath = `${params.destination}.partial-${randomUUID()}`;
-  await fsp.mkdir(path.dirname(params.destination), { recursive: true });
+};
+type VerifiedCache = {
+  reuse: (digest: string) => Promise<string | undefined>;
+  publish: (digest: string, partial: string) => Promise<string>;
+};
+export function downloadVerifiedFile(
+  params: DownloadOptions & { verifiedCache: VerifiedCache },
+): Promise<{ file: string; sha256: string }>;
+export function downloadVerifiedFile(params: DownloadOptions): Promise<void>;
+export async function downloadVerifiedFile(
+  params: DownloadOptions & { verifiedCache?: VerifiedCache },
+): Promise<{ file: string; sha256: string } | void> {
+  const directory = path.dirname(params.destination);
   await cleanupLlamaCppModelDownloads(
-    path.dirname(params.destination),
+    directory,
     [path.basename(params.destination)],
     params.signal,
   );
+  let partialPath: string | undefined;
   // Setup/doctor closure must not cold-load the SSRF barrel (DNS, proxy state,
   // logging); defer it to actual download time per the closure guard contract.
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
@@ -319,14 +334,23 @@ export async function downloadVerifiedFile(params: {
       }
       const expectedSha256 = params.expectedSha256 ?? readResponseSha256(response);
       if (!expectedSha256 && params.requireServerDigest) {
-        throw new Error(
-          "the download server did not provide a SHA-256 digest; download the GGUF manually and configure its local path",
-        );
+        const repair = params.verifiedCache
+          ? ""
+          : "; download the GGUF manually and configure its local path";
+        throw new Error(`the download server did not provide a SHA-256 digest${repair}`);
+      }
+      if (expectedSha256 && params.verifiedCache) {
+        const reused = await params.verifiedCache.reuse(expectedSha256);
+        if (reused) {
+          return { file: reused, sha256: expectedSha256 };
+        }
       }
       const contentLength = Number(response.headers.get("content-length"));
       const totalSize =
         params.expectedSize ??
         (Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0);
+      await fsp.mkdir(directory, { recursive: true });
+      partialPath = `${params.destination}.partial-${randomUUID()}`;
       const handle = await fsp.open(partialPath, "wx", 0o600);
       const hash = createHash("sha256");
       let downloadedSize = 0;
@@ -366,12 +390,25 @@ export async function downloadVerifiedFile(params: {
         }
         const completed = await handle.stat({ bigint: true });
         params.signal?.throwIfAborted();
-        await fsp.rename(partialPath, params.destination);
-        const published = await handle.stat({ bigint: true });
+        let destination = params.destination;
+        if (params.verifiedCache) {
+          destination = await params.verifiedCache.publish(actualSha256, partialPath);
+        } else {
+          await fsp.rename(partialPath, destination);
+        }
+        const published = await fsp.stat(destination, { bigint: true });
         // Rename can change ctime. Retain the verified open file's publication identity so
         // setup and cold chat preparation do not rescan a multi-GB download in this process.
-        if (completed.size === published.size && completed.mtimeNs === published.mtimeNs) {
-          rememberVerifiedFile(params.destination, published, actualSha256);
+        if (
+          completed.dev === published.dev &&
+          completed.ino === published.ino &&
+          completed.size === published.size &&
+          completed.mtimeNs === published.mtimeNs
+        ) {
+          rememberVerifiedFile(destination, published, actualSha256);
+        }
+        if (params.verifiedCache) {
+          return { file: destination, sha256: actualSha256 };
         }
       } finally {
         await handle.close();
@@ -380,7 +417,9 @@ export async function downloadVerifiedFile(params: {
       await release();
     }
   } finally {
-    await fsp.rm(partialPath, { force: true }).catch(() => undefined);
+    if (partialPath) {
+      await fsp.rm(partialPath, { force: true }).catch(() => undefined);
+    }
   }
 }
 

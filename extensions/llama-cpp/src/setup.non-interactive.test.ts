@@ -207,19 +207,6 @@ describe("managed llama.cpp non-interactive onboarding", () => {
       },
       error: "Embedding-only setup cannot replace",
     },
-    {
-      name: "conflicting embedding models",
-      config: {
-        memory: { search: { provider: "local" as const } },
-        agents: {
-          entries: {
-            alpha: { memory: { search: { local: { modelPath: "/models/alpha.gguf" } } } },
-            beta: { memory: { search: { local: { modelPath: "/models/beta.gguf" } } } },
-          },
-        },
-      },
-      error: "Configured agents resolve to different",
-    },
   ])("rejects $name before downloads", async ({ config, error }) => {
     const ctx = setupContext();
     ctx.config = config;
