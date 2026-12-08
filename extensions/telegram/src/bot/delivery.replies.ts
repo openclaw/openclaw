@@ -14,12 +14,12 @@ import {
   probeVideoDimensions,
 } from "openclaw/plugin-sdk/media-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import type { ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { appendReplyMediaFailures, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
-import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { danger, logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { LocalMediaAccessError, loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveTelegramInlineButtons, type TelegramInlineButtons } from "../button-types.js";
@@ -260,6 +260,7 @@ function createReplyDeliverer(
         mediaUrl,
         buildOutboundMediaLoadOptions({
           mediaLocalRoots: config.mediaLocalRoots,
+          mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
           maxBytes: config.mediaMaxBytes,
         }),
       );
@@ -590,6 +591,7 @@ async function deliverReplyPlan(
     let reply = canonicalizeTelegramPresentationPayload(originalReply, {
       allowWebAppButtons: resolveTelegramTargetChatType(params.chatId) === "direct",
       richTables: richMessages,
+      htmlText: params.textMode === "html",
     });
     const mediaList = reply.mediaUrls?.length
       ? reply.mediaUrls
@@ -811,4 +813,3 @@ async function deliverReplyPlan(
     ...(sender.parts.length ? { receipt: buildDeliveryReceipt() } : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

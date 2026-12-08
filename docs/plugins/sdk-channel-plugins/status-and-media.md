@@ -66,6 +66,9 @@ provider-specific avatar, attachment, or cover-image params.
 Prefer an action-keyed map such as `{ "set-profile": ["avatarUrl", "avatarPath"] }`
 so unrelated actions do not inherit another action's media args. A flat array
 still works for params intentionally shared across every exposed action.
+Use dotted paths for nested sources, such as `channelData.example.previewUrl`.
+Nested sources are auxiliary media: they do not replace the primary attachment
+or inline buffer, and caller-owned files are staged before Gateway dispatch.
 
 Channels that must expose a temporary public URL for a platform-side media
 fetch can use `createHostedOutboundMediaStore(...)` from
@@ -77,6 +80,13 @@ or unsupported methods, or `{ url, id, token, method }` for the plugin to authen
 It accepts only `GET` and `HEAD` with one `<prefix>_<24-character lowercase hex ID>`
 parameter. `resolveOutboundMediaAccess(params)` combines current `mediaAccess`
 with legacy local-root and reader parameters before loading.
+
+Host `mediaAccess` also carries the operator's
+`tools.web.fetch.ssrfPolicy.blockedHostnames` as `blockedHostnames`, and the
+shared outbound loaders deny those hosts on remote downloads. Forward the host
+`mediaAccess` unchanged. On plugin-owned send paths that hold config but no
+host `mediaAccess`, such as inbound reply delivery, pass
+`resolveOutboundMediaAccessForConfig(cfg)` from `openclaw/plugin-sdk/outbound-media`.
 
 `prepareUrl({ mediaAccess })` forwards host-authorized local media access to
 the shared outbound loader. Hosted media capacity defaults to

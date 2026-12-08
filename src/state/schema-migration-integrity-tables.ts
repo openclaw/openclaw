@@ -9,6 +9,7 @@ type SchemaMigration = {
   kind: "agent" | "state";
   foundVersion: number;
   supportedVersion: number;
+  versionMigrationOnly?: boolean;
 };
 
 const indexStatistics = ["sqlite_stat1", "sqlite_stat4"];
@@ -19,6 +20,7 @@ export const SCHEMA_MIGRATION_HISTORICAL_REPAIR_TABLES: Readonly<
   Record<SchemaMigration["kind"], readonly string[]>
 > = {
   agent: [
+    ...STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS.map(({ tableName }) => tableName),
     "auth_profile_store",
     "auth_profile_state",
     "session_nodes",
@@ -110,6 +112,7 @@ const migrationTables: Readonly<
       "session_canonical_validation_pending",
     ],
     26: ["session_nodes", "context_engine_turn_outbox", "transcript_events"],
+    43: ["session_pending_inputs"],
   },
   state: {
     ...SCHEMA_MIGRATION_BACKUP_TABLES.state,
@@ -222,8 +225,10 @@ export function resolveSchemaMigrationIntegrityTables(
     }
   }
   if (migration.kind === "agent") {
-    for (const { tableName } of STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS) {
-      tables.add(tableName);
+    if (!migration.versionMigrationOnly) {
+      for (const { tableName } of STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS) {
+        tables.add(tableName);
+      }
     }
     if (migration.foundVersion < 20) {
       tables.add("board_widgets");

@@ -47,6 +47,8 @@ export const SetupInferenceFailureStatusSchema = Type.Union([
   Type.Literal("unknown"),
 ]);
 
+export const SetupInferenceActivationRecoverySchema = Type.Literal("claude-code-sign-in");
+
 /** Finalized rejection before the model config commit; saved credentials may remain. */
 export const SetupInferenceActivationRejectionSchema = closedObject({
   disposition: Type.Literal("rejected-before-promotion"),

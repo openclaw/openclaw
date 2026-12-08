@@ -9,7 +9,7 @@ import {
   resetThreadLifecycleTestFixtures,
 } from "./thread-lifecycle.test-fixtures.js";
 import { buildThreadResumeParams } from "./thread-requests.js";
-import { buildTurnStartParams } from "./turn-params.js";
+import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 
 type TurnParams = Parameters<typeof buildTurnStartParams>[0];
 type TurnOptions = Parameters<typeof buildTurnStartParams>[1];
@@ -33,16 +33,6 @@ const deliveryValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =
   turn.additionalContext?.openclaw_source_delivery?.value;
 const temporalValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =>
   turn.additionalContext?.openclaw_temporal_context?.value;
-function permissionChange(notice: string) {
-  return {
-    owner: {},
-    baseExecOverrides: {},
-    notice,
-    request: vi.fn(),
-    applied: () => true,
-    recordApplied: vi.fn(),
-  };
-}
 
 afterEach(() => {
   resetThreadLifecycleTestFixtures();
@@ -59,6 +49,43 @@ it("keeps required-root native environments disabled on warm native turns", asyn
   });
   expect(turn.environments).toEqual([]);
 });
+it.each(["user", "cron"] as const)(
+  "preserves omitted native effort for a %s turn without a collaboration override",
+  async (trigger) => {
+    const { thinkLevel: _hostThinkLevel, ...base } = paramsForTurn();
+    const params: TurnParams = {
+      ...base,
+      trigger,
+      expectedSessionRuntimeOwnership: { model: "native", auth: "native" },
+    };
+    const turn = await buildTurnStartParams(params, turnOptions());
+    expect(turn.model).toBe(params.modelId);
+    expect(turn.input).toEqual(textInput(params.prompt));
+    expect(turn).not.toHaveProperty("effort");
+    expect(turn).not.toHaveProperty("collaborationMode");
+    if (trigger === "cron") {
+      expect(buildCodexParentLocalInstructions(params)).toContain(
+        "This is an OpenClaw cron automation turn",
+      );
+    }
+  },
+);
+it.each([undefined, "high"] as const)(
+  "keeps supervision model, effort and collaboration omissions with %s thinking",
+  async (thinkLevel) => {
+    const params = paramsForTurn(undefined, {
+      thinkLevel,
+      expectedSessionRuntimeOwnership: { model: "native", auth: "native" },
+    });
+    const turn = await buildTurnStartParams(
+      params,
+      turnOptions({ preserveNativeTurnSettings: true }),
+    );
+    expect(turn).not.toHaveProperty("model");
+    expect(turn).not.toHaveProperty("effort");
+    expect(turn).not.toHaveProperty("collaborationMode");
+  },
+);
 it("refreshes and clears presence without rewriting native turn input", async () => {
   const params = paramsForTurn();
   let currentPresence = "active_node=unknown";
@@ -149,7 +176,6 @@ it("carries explicit current policy without changing native turn input", async (
     prompt: "unchanged current request",
     messageChannel: "telegram",
     currentChannelId: "123",
-    permissionChange: permissionChange("Permission changed."),
   });
   const options = turnOptions({
     messageToolAvailable: true,
@@ -179,9 +205,6 @@ it("carries explicit current policy without changing native turn input", async (
   for (const turn of turns) {
     expect(turn.input).toEqual(textInput(params.prompt));
     expect(turn.additionalContext?.openclaw_temporal_context).toBeDefined();
-    expect(turn.additionalContext?.openclaw_permission_change).toEqual(
-      application("Permission changed."),
-    );
     expect(turn.additionalContext?.openclaw_source_delivery?.kind).toBe("application");
     expect(
       Buffer.byteLength(turn.additionalContext!.openclaw_source_delivery!.value, "utf8"),
@@ -230,28 +253,6 @@ it("replaces channel delivery guidance on a routeless operator turn", async () =
   expect(deliveryValue(operatorTurn)).not.toContain("current source");
   expect(deliveryValue(operatorTurn)).not.toContain("final=false");
   expect(operatorTurn.input).toEqual(textInput(paramsForTurn().prompt));
-});
-it("adds a permission notice without overwriting native supervised settings", async () => {
-  const notice = "Permission change. Continue with updated permissions.";
-  const params = paramsForTurn(undefined, {
-    permissionChange: permissionChange(notice),
-  });
-  const request = await buildTurnStartParams(params, {
-    ...turnOptions(),
-    model: "native-model",
-    modelProvider: "native-provider",
-    preserveNativeTurnSettings: true,
-  });
-
-  for (const key of ["model", "effort", "collaborationMode", "personality"]) {
-    expect(request).not.toHaveProperty(key);
-  }
-  expect(request.additionalContext).toEqual({
-    openclaw_active_computer: activeComputer,
-    openclaw_source_delivery: sourceDelivery,
-    openclaw_temporal_context: application(expect.stringContaining("## Temporal Context")),
-    openclaw_permission_change: application(notice),
-  });
 });
 
 it.each([
@@ -307,7 +308,6 @@ describe("Codex app-server turn params", () => {
           headers: {},
         },
         codeModeOnly: false,
-        loopDetectionPreToolUseRelay: true,
         requestTimeoutMs: 60_000,
         approvalPolicy: "on-request" as const,
         approvalsReviewer: "guardian_subagent" as const,

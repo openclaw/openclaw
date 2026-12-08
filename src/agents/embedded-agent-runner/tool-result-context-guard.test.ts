@@ -1,8 +1,11 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Agent, type AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Message } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
+import { renderSolidColorPngBase64 } from "../../../test/helpers/live-image-probe.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
 import { sanitizeToolUseResultPairing } from "../session-transcript-repair.js";
@@ -13,9 +16,13 @@ import {
   makeAgentAssistantMessage,
 } from "../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
+import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
+import { createImageTool } from "../tools/image-tool.js";
+import { log } from "./logger.js";
 import { normalizeMessagesForLlmBoundary } from "./run/attempt-llm-boundary.js";
 import { resolveProjectedRequestPressure } from "./run/preemptive-compaction.js";
 import {
+  TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE,
   estimateMessageCharsCached,
   getToolResultText as getAllToolResultText,
 } from "./tool-result-char-estimator.js";
@@ -246,7 +253,13 @@ describe("installContextEngineLoopHook", () => {
       });
       const { run } = hook(engine, {
         tokenBudget: contextTokenBudget,
-        reserveTokens: () => reserveTokens,
+        getAssemblyBudget: () => ({
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens,
+          promptTokens: 0,
+          source: "transcript_estimate",
+          compactionDeclined: false,
+        }),
         getSystemPrompt: () => systemPrompt,
         getTools: () => tools,
         ...(mode === "deferred"
@@ -272,6 +285,108 @@ describe("installContextEngineLoopHook", () => {
       expect(precheck([...lastAssembled, filler(), ...pending]).route).not.toBe("fits");
     },
   );
+
+  it("scales the history budget by the provider's measurement of the view it sent", async () => {
+    const engine = makeEngine();
+    const budget = {
+      contextWindowTokens: 64_000,
+      reserveTokens: 8_000,
+      promptTokens: 0,
+      source: "transcript_estimate" as const,
+      compactionDeclined: false,
+    };
+    // Production installs the per-result cap outside this hook, so the provider measures
+    // the capped view.
+    const { agent } = hook(engine, { getAssemblyBudget: () => budget });
+    installToolResultContextGuard({ agent, contextWindowTokens: 64_000 });
+    const run = (messages: AgentMessage[]) =>
+      expectDefined(agent.transformContext, "installed guard")(
+        messages,
+        new AbortController().signal,
+      );
+    const first = [makeUser("first"), makeToolResult("one", "result ".repeat(20_000))];
+    const sent = await run(first);
+    expect(engine.assemble.mock.calls[0]?.[0].tokenBudget).toBeGreaterThan(55_000);
+    // The provider counted the view just sent at twice the host's estimate of it.
+    const estimated = sent.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const response = makeAgentAssistantMessage({
+      content: [],
+      usage: {
+        ...createZeroUsageFixture(),
+        contextUsage: {
+          state: "available",
+          promptTokens: estimated * 2,
+          totalTokens: estimated * 2,
+        },
+      },
+    });
+    await run([...first, response, makeToolResult("two", "more")]);
+    const measured = engine.assemble.mock.calls[1]?.[0].tokenBudget ?? 0;
+    expect(measured).toBeGreaterThan(27_000);
+    expect(measured).toBeLessThan(28_500);
+  });
+
+  it("lets a projecting engine fold active-turn tool output and nothing else", async () => {
+    const engine = makeEngine();
+    const user = castAgentMessage({ ...makeUser("inspect"), idempotencyKey: "run:user" });
+    // Host-only symbol keys do not survive the copy the engine receives.
+    const call = Object.assign(makeAssistant("calling", { stopReason: "toolUse" }), {
+      [Symbol("host")]: true,
+    });
+    const output = makeToolResult("call_1", "raw output ".repeat(500));
+    const history = makeUser("earlier turn");
+    const folded = { ...output, content: [textBlock("[folded f1]")] } as AgentMessage;
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    const { run } = hook(
+      { ...engine, info: { ...engine.info, activeTurnProjection: "tool-results" } },
+      {
+        deferredTurn: { prompt: "inspect", availableTools: new Set<string>() },
+        getPrePromptMessageCount: () => 1,
+        getCurrentUserIdempotencyKey: () => "run:user",
+      },
+    );
+    engine.assemble.mockImplementationOnce(async ({ messages }) => ({
+      messages: messages.map((message) =>
+        message.role === "toolResult" && message.toolCallId === "call_1" ? folded : message,
+      ),
+      estimatedTokens: 0,
+    }));
+    const view = await run([history, user, call, output]);
+    expect(view).toEqual([history, user, call, folded]);
+    expect(view[2]).toBe(call);
+    const offered = engine.assemble.mock.lastCall![0].messages;
+    expect(offered.map((message) => message.role)).toEqual([
+      "user",
+      "user",
+      "assistant",
+      "toolResult",
+    ]);
+    expect(offered[1]).toEqual(user);
+    expect(offered[1]).not.toBe(user);
+    // Rewriting the admitted prompt, by replacement or in place, is refused; the
+    // request goes out unassembled with the prompt the host admitted.
+    const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
+    engine.assemble.mockImplementationOnce(async ({ messages }) => ({
+      messages: messages.map((message) =>
+        message.role === "user" && message !== history ? makeUser("rewritten") : message,
+      ),
+      estimatedTokens: 0,
+    }));
+    expect(await run(next)).toBe(next);
+    engine.assemble.mockImplementationOnce(async ({ messages }) => {
+      const admitted = messages.find((message) => message.role === "user" && message !== history);
+      Object.assign(admitted!, { content: "rewritten in place" });
+      return { messages, estimatedTokens: 0 };
+    });
+    const third = [...next, makeAssistant("more"), makeToolResult("c3", "ok")];
+    expect(await run(third)).toBe(third);
+    expect(user).toMatchObject({ content: "inspect" });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("changed the active turn beyond tool result content"),
+    );
+    warn.mockRestore();
+  });
 
   it.each(["before", "upstream", "afterTurn", "ingestBatch", "ingest", "assemble"] as const)(
     "stops the next provider request when cancelled at %s",
@@ -330,6 +445,29 @@ describe("installContextEngineLoopHook", () => {
       }
     },
   );
+
+  it("keeps the admitted user message when the pre-prompt count points past it", async () => {
+    const engine = makeEngine();
+    const stored = makeUser("stored history");
+    engine.assemble.mockResolvedValue({ messages: [stored], estimatedTokens: 0 });
+    const history = makeUser("earlier turn");
+    const user = castAgentMessage({ ...makeUser("please answer"), idempotencyKey: "run:user" });
+    const carrier = castAgentMessage({
+      role: "custom",
+      customType: "openclaw.runtime-context",
+      content: "turn facts",
+      display: false,
+      timestamp: 1,
+    });
+    const { run } = hook(engine, {
+      deferredTurn: { prompt: "please answer", availableTools: new Set<string>() },
+      getPrePromptMessageCount: () => 2,
+      getCurrentUserIdempotencyKey: () => "run:user",
+    });
+
+    expect(await run([history, user, carrier])).toEqual([stored, user, carrier]);
+    expect(engine.assemble).toHaveBeenCalledWith(expect.objectContaining({ messages: [history] }));
+  });
 
   it("advances the ingest fence and checkpoints only new iterations", async () => {
     const engine = makeEngine();
@@ -463,12 +601,35 @@ describe("installContextEngineLoopHook", () => {
     "assemble returns null",
     "assemble omits messages",
   ] as const)("restores hook-mutated history and retries when %s", async (failure) => {
+    using warn = vi.spyOn(log, "warn").mockImplementation(() => {});
     const engine = makeEngine();
     const compacted = [makeUser("compacted")];
-    engine.assemble.mockResolvedValueOnce({ messages: compacted, estimatedTokens: 0 });
-    const { run } = hook(engine);
+    engine.assemble.mockResolvedValueOnce({
+      messages: compacted,
+      estimatedTokens: 0,
+      requestCompaction: true,
+    });
+    const runtimeContext = { tokenBudget: 4_096 };
+    const budget = {
+      contextWindowTokens: 4_096,
+      reserveTokens: 64,
+      promptTokens: 900,
+      source: "provider_context_usage" as const,
+      measuredTokens: 800,
+      compactionDeclined: false,
+    };
+    const onCompactionRequest = vi.fn();
+    const { run } = hook(engine, {
+      getRuntimeContext: () => runtimeContext,
+      getAssemblyBudget: () => budget,
+      onCompactionRequest,
+    });
     const first = exchange();
     expect(await run(first)).toBe(compacted);
+    expect(engine.assemble).toHaveBeenLastCalledWith(
+      expect.objectContaining({ runtimeContext, budget }),
+    );
+    expect(onCompactionRequest).toHaveBeenLastCalledWith(true);
     const original = [...first, makeToolResult("two", "preserve result")];
     const messages = original.slice();
     engine.afterTurn.mockImplementationOnce(async ({ messages: history }) => {
@@ -491,6 +652,23 @@ describe("installContextEngineLoopHook", () => {
       engine.assemble.mockResolvedValueOnce({ estimatedTokens: 0 } as never);
     }
     expect(await run(messages)).toBe(messages);
+    // A failed assembly drops the earlier compaction request.
+    expect(onCompactionRequest).toHaveBeenLastCalledWith(false);
+    // The failure is reported, not swallowed; the turn continues with unassembled history.
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        new RegExp(
+          `context engine test-engine mid-turn assembly failed.*${
+            {
+              "afterTurn throws": "failed after mutation",
+              "assemble throws": "assemble failed",
+              "assemble returns null": "invalid messages",
+              "assemble omits messages": "invalid messages",
+            }[failure]
+          }`,
+        ),
+      ),
+    );
     expect(messages).toEqual(original);
     original.forEach((message, index) => expect(messages[index]).toBe(message));
     const retry = await run(messages);
@@ -543,4 +721,81 @@ describe("installContextEngineLoopHook", () => {
     await expectCollected(assembled);
     expect(agent.transformContext).not.toBe(installed);
   });
+});
+
+async function nativeImageResult(count: number): Promise<AgentMessage> {
+  const tool = expectDefined(
+    createImageTool({
+      config: { agents: { defaults: { imageMaxDimensionPx: 32 } } },
+      agentDir: join(tmpdir(), "openclaw-native-image-context-test"),
+      modelHasVision: true,
+    }),
+    "native-vision image tool is available",
+  );
+  const result = await tool.execute("native-image-context", {
+    paths: Array.from(
+      { length: count },
+      (_, index) =>
+        `data:image/png;base64,${renderSolidColorPngBase64({ r: (index + 1) * 17, g: 60, b: 90 })}`,
+    ),
+  });
+  return castAgentMessage({
+    role: "toolResult",
+    toolCallId: "native-image-context",
+    toolName: "view_image",
+    isError: false,
+    timestamp: 0,
+    ...result,
+  });
+}
+function imageBlocks(message: AgentMessage) {
+  return (message as { content: Array<{ type: string; text?: string }> }).content;
+}
+async function projectImage(source: AgentMessage, tokens = 32000) {
+  const [result] = await project([source], tokens);
+  const projected = expectDefined(result, "guarded native image result");
+  expect(
+    estimateMessageCharsCached(projected, new WeakMap<AgentMessage, number>()),
+  ).toBeLessThanOrEqual(
+    Math.max(1024, Math.floor(tokens * TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE * 0.5)),
+  );
+  expect(projected).not.toHaveProperty("details");
+  const content = imageBlocks(projected);
+  return { content, images: content.filter((block) => block.type === "image") };
+}
+it("explains when no sanitized image fits the context window", async () => {
+  const source = await nativeImageResult(1),
+    original = structuredClone(source);
+  const { content, images } = await projectImage(source, 8000);
+  const text = content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+  expect(images).toEqual([]);
+  expect(text).toMatch(/1 image .*omitted|omitted.*1 image/i);
+  expect(text).toMatch(/context/i);
+  expect(text).toMatch(
+    /no images? (?:fit|included|available)|images? (?:could not|cannot) (?:fit|be included)/i,
+  );
+  expect(source).toEqual(original);
+});
+it("preserves mixed text, unknown blocks, CJK content, image order, and original privacy", async () => {
+  const native = await nativeImageResult(3),
+    blocks = imageBlocks(native),
+    unknown = { type: "custom", value: { label: "bounded metadata" } },
+    cjk = { type: "text", text: "画像の順序を維持する 🖼️" };
+  const source = castAgentMessage({
+    ...native,
+    toolName: "read",
+    content: [blocks[0], blocks[1], unknown, cjk, blocks[2], blocks[3]],
+    details: { media: { outbound: false }, privateReference: "private-fixture-reference" },
+  });
+  const { content, images } = await projectImage(source);
+  expect(images).toEqual([blocks[1]]);
+  expect(content.map((block) => block.type)).toEqual(["text", "image", "custom", "text", "text"]);
+  expect(content).toContain(unknown);
+  expect(content).toContain(cjk);
+  expect(content.at(-1)?.text).toMatch(/2 images? .*omitted|omitted.*2 images?/i);
+  expect(JSON.stringify(content)).not.toContain("private-fixture-reference");
+  expect(source).toMatchObject({ details: { media: { outbound: false } } });
 });

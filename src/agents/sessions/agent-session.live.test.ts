@@ -67,7 +67,7 @@ async function resolveLiveModel(
     throw new Error(`No Anthropic Haiku model found for ${requestedModelId}`);
   }
   return {
-    model: { ...model, maxTokens: Math.min(model.maxTokens, 128) },
+    model: { ...model, maxTokens: Math.min(model.maxTokens, 512) },
     modelRegistry,
   };
 }
@@ -89,7 +89,8 @@ async function createLiveSession(
   const sessionManager = SessionManager.inMemory();
   const settingsManager = SettingsManager.inMemory({
     defaultThinkingLevel: "off",
-    compaction: { enabled: true, reserveTokens: 128, keepRecentTokens: 0 },
+    // A turn-prefix summary gets half the reserve for its three sections.
+    compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 0 },
     retry: {
       enabled: false,
       provider: { timeoutMs: PROVIDER_TIMEOUT_MS, maxRetryDelayMs: 0 },

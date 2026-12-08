@@ -1,21 +1,27 @@
-import { hasRuntimeContextMarker, type AssistantMessage, type Message } from "@openclaw/llm-core";
-import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
+import {
+  hasRuntimeContextMarker,
+  type AssistantMessage,
+  type Message,
+} from "@openclaw/llm-core/types";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../types.js";
-import { createToolCallOccurrenceQueue } from "../session/tool-result-pairing.js";
-import { ELISION_MARKER_RESERVE_CHARS, truncateForSummary } from "./summary-truncation.js";
+
+const ENTRY_SEPARATOR = "\n\n";
+// Room kept for the elision marker inside a truncated tool result.
+const ELISION_MARKER_RESERVE_CHARS = 64;
+
 export type { FileOperations } from "../types.js";
 
 export {
-  createFileOps,
-  mergeSummaryFileOperations,
-  extractFileOpsFromMessages,
-  extractFileOpsFromFacts,
-  prepareFileOperationMessage,
-  type FileOperationMessage,
+  collectFileOperationMessageFact,
   computeFileLists,
+  createFileOps,
+  extractFileOpsFromFacts,
+  extractFileOpsFromMessages,
   formatFileOperations,
+  mergeSummaryFileOperations,
+  type FileOperationMessageFact,
 } from "./file-operations.js";
 
 /** Extract visible summary text without normalizing valid model output. */
@@ -28,9 +34,8 @@ export function extractSummaryText(response: AssistantMessage): string | undefin
 }
 
 const TOOL_RESULT_MAX_CHARS = 2000;
-// Tool output fills most of a long history; when the summary input is sampled,
-// results older than the newest entries keep this much of their head and tail.
-const SAMPLED_TOOL_RESULT_MAX_CHARS = 500;
+const IMPORTANT_TOOL_RESULT_TAIL =
+  /(error|exception|failed|fatal|traceback|panic|stack trace|errno|exit code)/i;
 
 export function stringifyCompactionValue(value: unknown): string {
   try {
@@ -40,43 +45,95 @@ export function stringifyCompactionValue(value: unknown): string {
   }
 }
 
+function truncateForSummary(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const tailChars = Math.min(Math.floor(maxChars * 0.3), 600);
+  const diagnosticSearch = sliceUtf16Safe(text, -maxChars);
+  const diagnosticMatches = [
+    ...diagnosticSearch.matchAll(new RegExp(IMPORTANT_TOOL_RESULT_TAIL.source, "gi")),
+  ];
+  const diagnosticMatch =
+    diagnosticMatches.findLast((match) =>
+      /^(error|exception|fatal|panic|errno)$/i.test(match[0]),
+    ) ?? diagnosticMatches.at(-1);
+  if (diagnosticMatch) {
+    const head = truncateUtf16Safe(text, maxChars - tailChars);
+    const displacedHead = sliceUtf16Safe(text, Math.max(0, head.length - 32), maxChars);
+    // A routine footer can match failure words. Never shorten the original
+    // retained head when doing so would discard an existing diagnostic.
+    if (!IMPORTANT_TOOL_RESULT_TAIL.test(displacedHead)) {
+      const diagnosticOffset = text.length - diagnosticSearch.length + (diagnosticMatch.index ?? 0);
+      const tailStart = Math.min(diagnosticOffset, text.length - tailChars);
+      // An early diagnostic already lives in the retained prefix; reusing it
+      // as a tail would overlap the head and miscount omitted characters.
+      if (tailStart >= head.length) {
+        const tail = sliceUtf16Safe(text, tailStart, tailStart + tailChars);
+        const truncatedChars = text.length - head.length - tail.length;
+        const omissionPosition = tailStart + tail.length < text.length ? "middle/trailing" : "more";
+        // Commands usually report their actual failure last; preserve that tail
+        // so branch and ordinary compaction summaries can explain what failed.
+        return `${head}\n\n[... ${truncatedChars} ${omissionPosition} characters truncated]\n\n${tail}`;
+      }
+    }
+  }
+  const headBudget = maxChars - tailChars - ELISION_MARKER_RESERVE_CHARS;
+  const prefix = truncateUtf16Safe(text, maxChars);
+  // Preserve diagnostics the old prefix already held; ordinary results also
+  // need their terminal facts, with the marker inside the same budget.
+  const tail = IMPORTANT_TOOL_RESULT_TAIL.test(prefix) ? "" : sliceUtf16Safe(text, -tailChars);
+  const head = tail ? truncateUtf16Safe(prefix, headBudget) : prefix;
+  const truncatedChars = text.length - head.length - tail.length;
+  return `${head}\n\n[... ${truncatedChars} more characters truncated]${tail ? `\n\n${tail}` : ""}`;
+}
+
+/** One block projection shared by payload serialization and detached token facts. */
+function projectCompactionContentBlock(block: { type: string; content?: unknown; text?: string }): {
+  text: string;
+  omission?: string;
+} {
+  let text = "";
+  if (
+    (block.type === "text" || block.type === "toolResult" || block.type === "tool_result") &&
+    block.text
+  ) {
+    text = block.text;
+  } else if (
+    (block.type === "toolResult" || block.type === "tool_result") &&
+    typeof block.content === "string"
+  ) {
+    text = block.content;
+  }
+  return {
+    text,
+    ...(block.type !== "text" && !text
+      ? {
+          omission:
+            block.type === "image"
+              ? "[image data omitted from summary input]"
+              : "[non-text data omitted from summary input]",
+        }
+      : {}),
+  };
+}
+
 /** Project summary content once so rendering and token accounting share omission facts. */
 export function getCompactionContent(
   content: string | Array<{ type: string; content?: unknown; text?: string }>,
 ): { text: string; omissionText: string } {
+  if (typeof content === "string") {
+    return { text: content, omissionText: "" };
+  }
   const omissions = new Set<string>();
-  const text =
-    typeof content === "string"
-      ? content
-      : content
-          .map((block) => {
-            let blockText = "";
-            if (
-              (block.type === "text" ||
-                block.type === "toolResult" ||
-                block.type === "tool_result") &&
-              block.text
-            ) {
-              blockText = block.text;
-            } else if (
-              (block.type === "toolResult" || block.type === "tool_result") &&
-              typeof block.content === "string"
-            ) {
-              blockText = block.content;
-            }
-            if (block.type !== "text" && !blockText) {
-              // This projection knows only what it omits, not whether a model processed it.
-              omissions.add(
-                block.type === "image"
-                  ? "[image data omitted from summary input]"
-                  : "[non-text data omitted from summary input]",
-              );
-            }
-            return blockText;
-          })
-          .filter(Boolean)
-          .join("\n");
-  return { text, omissionText: [...omissions].join("\n") };
+  const parts = content.map((block) => {
+    const projected = projectCompactionContentBlock(block);
+    if (projected.omission) {
+      omissions.add(projected.omission);
+    }
+    return projected.text;
+  });
+  return { text: parts.filter(Boolean).join("\n"), omissionText: [...omissions].join("\n") };
 }
 
 const MAX_OMISSION_MESSAGES = 8;
@@ -119,7 +176,8 @@ function formatPersistedSenderSuffix(message: PersistedSenderCarrier): string {
   return sender.id ? ` sender=${JSON.stringify(sender)}` : "";
 }
 
-function compactionUserRole(message: PersistedSenderCarrier): string {
+/** Origin label of a user-role message; compaction indexes and labels share it. */
+export function compactionUserRole(message: PersistedSenderCarrier): string {
   if (hasRuntimeContextMarker(message)) {
     return "Runtime context";
   }
@@ -189,26 +247,17 @@ export function extractCompactionMessageText(message: AgentMessage): string {
   const content = Reflect.get(message, "content");
   const text =
     typeof content === "string"
-      ? content.trim()
+      ? content
       : Array.isArray(content)
         ? content
             .flatMap((block) => {
               const value =
                 block && typeof block === "object" ? Reflect.get(block, "text") : undefined;
-              return typeof value === "string" && value.trim() ? [value.trim()] : [];
+              return typeof value === "string" ? [value] : [];
             })
             .join("\n")
         : "";
   return CREDENTIAL_PATTERNS.reduce((value, pattern) => value.replace(pattern, "[redacted]"), text);
-}
-
-/** Legacy producers cannot search past an independent input for a pending ask. */
-export function extractCurrentCompactionUserRequest(
-  messages: readonly AgentMessage[],
-  getText: (message: Extract<AgentMessage, { role: "user" }>) => string,
-): string | null {
-  const message = messages.findLast((item) => item.role === "user");
-  return message && isCompactionUserRequest(message) ? getText(message) : null;
 }
 
 /** Shared by summary input, preserved excerpts, and their token accounting. */
@@ -216,598 +265,62 @@ export function formatCompactionUserLabel(message: PersistedSenderCarrier): stri
   return `${compactionUserRole(message)}${formatPersistedSenderSuffix(message)}`;
 }
 
-export function removeGeneratedCompactionSection(
-  summary: string | undefined,
-  section: string,
-): string | undefined {
-  if (!summary) {
-    return summary;
-  }
-  if (summary.startsWith(section)) {
-    return summary.slice(section.length);
-  }
-  const delimitedSection = `\n\n${section}`;
-  const sectionIndex = summary.indexOf(delimitedSection);
-  return sectionIndex < 0
-    ? summary
-    : `${summary.slice(0, sectionIndex)}\n\n${summary.slice(sectionIndex + delimitedSection.length)}`;
-}
-
-/** Authoritative request owners clear stale model-written asks without rewriting other sections. */
-export function clearCompactionPendingAskSection(summary: string): string {
-  const heading = /^## Pending user asks[ \t]*$/mu.exec(summary);
-  if (!heading) {
-    return summary;
-  }
-  const contentStart = heading.index + heading[0].length;
-  const remaining = summary.slice(contentStart + 1);
-  const nextHeading = /^##[ \t]+\S.*$/mu.exec(remaining);
-  return `${summary.slice(0, contentStart)}\nNone.${
-    nextHeading ? `\n${remaining.slice(nextHeading.index)}` : ""
-  }`;
-}
-
 /** Serialize LLM messages to plain text for summarization prompts. */
 export function serializeConversation(messages: Message[]): string {
   const parts: string[] = [];
-  indexSerializedConversation(
-    { length: messages.length, get: (index) => messages[index] },
-    (text) => parts.push(text),
-  );
+  let omissionMessages = 0;
+  for (const msg of messages) {
+    // Carriers remain in replay for thinking-prefix binding, never in summaries.
+    if (hasRuntimeContextMarker(msg)) {
+      continue;
+    }
+    if (msg.role === "user" || msg.role === "toolResult") {
+      const { text, omissionText } = getCompactionContent(msg.content);
+      // At most eight per-message omission notes and one aggregate overflow note.
+      const phase = omissionPhase(omissionMessages);
+      if (omissionText) {
+        omissionMessages += 1;
+      }
+      if (omissionText && phase === 1) {
+        parts.push(OMISSION_OVERFLOW);
+      }
+      const content = [
+        phase === 0 ? omissionText : "",
+        msg.role === "toolResult" ? truncateForSummary(text, TOOL_RESULT_MAX_CHARS) : text,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      if (content) {
+        parts.push(
+          msg.role === "toolResult"
+            ? `[Tool result]: ${content}`
+            : `[${formatCompactionUserLabel(msg)}]: ${content}`,
+        );
+      }
+    } else if (msg.role === "assistant") {
+      const textParts: string[] = [];
+      const toolCalls: string[] = [];
+      for (const block of msg.content) {
+        if (block.type === "text") {
+          textParts.push(block.text);
+        } else if (block.type === "toolCall") {
+          const argsStr = Object.entries(block.arguments)
+            .map(([key, value]) => `${key}=${stringifyCompactionValue(value)}`)
+            .join(", ");
+          toolCalls.push(`${block.name}(${argsStr})`);
+        }
+      }
+      if (textParts.length > 0) {
+        parts.push(`[Assistant]: ${textParts.join("\n")}`);
+      }
+      if (toolCalls.length > 0) {
+        parts.push(`[Assistant tool calls]: ${toolCalls.join("; ")}`);
+      }
+    }
+  }
   return parts.join(ENTRY_SEPARATOR);
 }
 
-const ENTRY_SEPARATOR = "\n\n";
-// A sampled tool result names its call; long arguments keep their start.
-const MAX_CALL_LABEL_ARGUMENT_CHARS = 120;
-const MAX_CALL_LABEL_CHARS = 300;
-
-function formatCallLabel(name: string, args: ReadonlyArray<readonly [string, string]>): string {
-  const label = `${name}(${args
-    .map(
-      ([key, text]) =>
-        `${key}=${text.length > MAX_CALL_LABEL_ARGUMENT_CHARS ? `${truncateUtf16Safe(text, MAX_CALL_LABEL_ARGUMENT_CHARS)}...` : text}`,
-    )
-    .join(", ")})`;
-  return label.length > MAX_CALL_LABEL_CHARS
-    ? `${truncateUtf16Safe(label, MAX_CALL_LABEL_CHARS)}...)`
-    : label;
-}
-
-/** Indexed access is snapshot-scoped; implementations need not retain parsed messages. */
-export interface CompactionMessageSource {
-  length: number;
-  get(index: number): Message | undefined;
-}
-
-type SerializedEntry = {
-  messageIndex: number;
-  kind: "content" | "assistant" | "calls" | "overflow";
-  includeOmission?: boolean;
-  callLabel?: string;
-};
-
-function renderSerializedEntry(
-  entry: SerializedEntry,
-  message: Message,
-  sampled: boolean,
-  short = false,
-): string {
-  if (entry.kind === "overflow") {
-    return OMISSION_OVERFLOW;
-  }
-  if (entry.kind === "content" && (message.role === "user" || message.role === "toolResult")) {
-    const { text, omissionText } = getCompactionContent(message.content);
-    const content = [
-      entry.includeOmission ? omissionText : "",
-      message.role === "toolResult"
-        ? truncateForSummary(text, short ? SAMPLED_TOOL_RESULT_MAX_CHARS : TOOL_RESULT_MAX_CHARS)
-        : text,
-    ]
-      .filter(Boolean)
-      .join("\n");
-    const label =
-      message.role === "toolResult"
-        ? sampled
-          ? `Tool result of ${entry.callLabel}`
-          : "Tool result"
-        : formatCompactionUserLabel(message);
-    return `[${label}]: ${content}`;
-  }
-  if (message.role === "assistant") {
-    if (entry.kind === "assistant") {
-      return `[Assistant]: ${message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")}`;
-    }
-    return `[Assistant tool calls]: ${message.content
-      .flatMap((block) =>
-        block.type === "toolCall"
-          ? [
-              `${block.name}(${Object.entries(block.arguments)
-                .map(([key, value]) => `${key}=${stringifyCompactionValue(value)}`)
-                .join(", ")})`,
-            ]
-          : [],
-      )
-      .join("; ")}`;
-  }
-  throw new Error("Compaction serialization source changed during its snapshot");
-}
-
-/** Index sizes and bounded call labels, not rendered conversation payloads. */
-export function createSerializedConversationSource(
-  messages: CompactionMessageSource,
-): SerializedConversationSource {
-  return indexSerializedConversation(messages);
-}
-
-function indexSerializedConversation(
-  messages: CompactionMessageSource,
-  consume?: (text: string) => void,
-): SerializedConversationSource {
-  const index = createConversationSerializationIndex(messages, consume);
-  for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
-    const message = messages.get(messageIndex);
-    if (message) {
-      index.append(messageIndex, message);
-    }
-  }
-  return index.source;
-}
-
-/** Payload-free facts can be reused across independently selected summary ranges. */
-export type PreparedConversationMessage =
-  | { kind: "skip" }
-  | {
-      kind: "content";
-      chars: number;
-      shortChars: number;
-      hasText: boolean;
-      omissionChars: number;
-      user: boolean;
-      tool?: { id: string; name: string };
-    }
-  | {
-      kind: "assistant";
-      textChars?: number;
-      callsChars?: number;
-      calls: { id: string; label: string }[];
-    };
-
-export function prepareConversationMessage(message: Message): PreparedConversationMessage {
-  return prepareMessage(message);
-}
-
-function prepareMessage(
-  message: Message,
-  consumeCalls?: (text: string) => void,
-): PreparedConversationMessage {
-  if (hasRuntimeContextMarker(message)) {
-    return { kind: "skip" };
-  }
-  if (message.role === "user" || message.role === "toolResult") {
-    const { text, omissionText } = getCompactionContent(message.content);
-    const label =
-      message.role === "toolResult" ? "Tool result" : formatCompactionUserLabel(message);
-    const content =
-      message.role === "toolResult" ? truncateForSummary(text, TOOL_RESULT_MAX_CHARS) : text;
-    return {
-      kind: "content",
-      chars: estimateStringChars(`[${label}]: ${content}`),
-      shortChars: estimateStringChars(
-        `[${label}]: ${message.role === "toolResult" ? truncateForSummary(text, SAMPLED_TOOL_RESULT_MAX_CHARS) : text}`,
-      ),
-      hasText: Boolean(text),
-      omissionChars: estimateStringChars(omissionText),
-      user: isCompactionUserRequest(message),
-      ...(message.role === "toolResult"
-        ? { tool: { id: message.toolCallId, name: message.toolName } }
-        : {}),
-    };
-  }
-  if (message.role !== "assistant") {
-    return { kind: "skip" };
-  }
-  const text: string[] = [];
-  const toolCalls: string[] = [];
-  const calls: { id: string; label: string }[] = [];
-  for (const block of message.content) {
-    if (block.type === "text") {
-      text.push(block.text);
-    } else if (block.type === "toolCall") {
-      const args = Object.entries(block.arguments).map(
-        ([key, value]) => [key, stringifyCompactionValue(value)] as const,
-      );
-      calls.push({ id: block.id, label: formatCallLabel(block.name, args) });
-      toolCalls.push(`${block.name}(${args.map(([key, value]) => `${key}=${value}`).join(", ")})`);
-    }
-  }
-  const renderedCalls = toolCalls.length
-    ? `[Assistant tool calls]: ${toolCalls.join("; ")}`
-    : undefined;
-  if (renderedCalls !== undefined) {
-    consumeCalls?.(renderedCalls);
-  }
-  return {
-    kind: "assistant",
-    textChars: text.length ? estimateStringChars(`[Assistant]: ${text.join("\n")}`) : undefined,
-    callsChars: renderedCalls === undefined ? undefined : estimateStringChars(renderedCalls),
-    calls,
-  };
-}
-
-/** Append facts in range order; only selected output rereads the original snapshot. */
-export function createConversationSerializationIndex(
-  messages: CompactionMessageSource,
-  consume?: (text: string) => void,
-) {
-  const entries: SerializedEntry[] = [];
-  const weights: number[] = [];
-  const shortWeights: number[] = [];
-  const userEntries: number[] = [];
-  const callLabels = createToolCallOccurrenceQueue<string>();
-  let omissionMessages = 0;
-  let totalChars = 0;
-  const appendFact = (
-    messageIndex: number,
-    fact: PreparedConversationMessage,
-    message?: Message,
-    renderedCalls?: string,
-  ) => {
-    const add = (entry: SerializedEntry, chars: number, shortChars = chars) => {
-      if (consume) {
-        const payload = message ?? messages.get(messageIndex);
-        if (!payload) {
-          throw new Error("Compaction serialization source is missing a selected message");
-        }
-        consume(
-          entry.kind === "calls" && renderedCalls !== undefined
-            ? renderedCalls
-            : renderSerializedEntry(entry, payload, false),
-        );
-      }
-      totalChars += chars + (entries.length > 0 ? ENTRY_SEPARATOR.length : 0);
-      weights.push(chars + (entry.callLabel ? estimateStringChars(` of ${entry.callLabel}`) : 0));
-      shortWeights.push(
-        shortChars + (entry.callLabel ? estimateStringChars(` of ${entry.callLabel}`) : 0),
-      );
-      entries.push(entry);
-    };
-    if (fact.kind === "content") {
-      // Claim empty results too; omission limits and occurrence ownership belong to the range.
-      const callLabel = fact.tool
-        ? (callLabels.claim(fact.tool.id) ?? `${fact.tool.name}(...)`)
-        : undefined;
-      if (fact.omissionChars && omissionMessages++ === MAX_OMISSION_MESSAGES) {
-        add({ messageIndex, kind: "overflow" }, OMISSION_OVERFLOW.length);
-      }
-      const includeOmission = omissionMessages <= MAX_OMISSION_MESSAGES;
-      if (!fact.hasText && !(includeOmission && fact.omissionChars)) {
-        return;
-      }
-      if (fact.user) {
-        userEntries.push(entries.length);
-      }
-      add(
-        { messageIndex, kind: "content", includeOmission, callLabel },
-        fact.chars +
-          (includeOmission && fact.omissionChars ? fact.omissionChars + (fact.hasText ? 1 : 0) : 0),
-        fact.shortChars +
-          (includeOmission && fact.omissionChars ? fact.omissionChars + (fact.hasText ? 1 : 0) : 0),
-      );
-    } else if (fact.kind === "assistant") {
-      callLabels.clear();
-      for (const call of fact.calls) {
-        callLabels.add(call.id, call.label);
-      }
-      if (fact.textChars !== undefined) {
-        add({ messageIndex, kind: "assistant" }, fact.textChars);
-      }
-      if (fact.callsChars !== undefined) {
-        add({ messageIndex, kind: "calls" }, fact.callsChars);
-      }
-    }
-  };
-  const source: SerializedConversationSource = {
-    get count() {
-      return entries.length;
-    },
-    get totalChars() {
-      return totalChars;
-    },
-    weights,
-    shortWeights,
-    userEntries,
-    render(index, sampled, short) {
-      const entry = entries[index];
-      const message = entry && messages.get(entry.messageIndex);
-      if (!entry || !message) {
-        throw new Error("Compaction serialization source is missing a selected message");
-      }
-      return renderSerializedEntry(entry, message, sampled, short);
-    },
-  };
-  return {
-    append(messageIndex: number, message: Message) {
-      let renderedCalls: string | undefined;
-      const fact = prepareMessage(
-        message,
-        consume
-          ? (text) => {
-              renderedCalls = text;
-            }
-          : undefined,
-      );
-      appendFact(messageIndex, fact, message, renderedCalls);
-    },
-    appendPrepared(messageIndex: number, fact: PreparedConversationMessage) {
-      appendFact(messageIndex, fact);
-    },
-    source,
-  };
-}
-
-/**
- * Upper bound for the conversation text of one summary request, in CJK-weighted
- * characters (about 40k tokens). Summary latency and cost follow this bound, not
- * the session size, so a 1M-token window compacts as fast as a 128k one.
- */
-export const MAX_SUMMARY_INPUT_CHARS = 160_000;
-const MAX_SAMPLED_ENTRY_CHARS = 6_000;
-const MIN_TRIMMED_ENTRY_CHARS = 200;
-const TRIMMED_ENTRY_HEAD_SHARE = 0.7;
-const SUMMARY_INPUT_TAIL_SHARE = 0.5;
-const SUMMARY_INPUT_USER_SHARE = 0.25;
-const SUMMARY_INPUT_HEAD_SHARE = 0.1;
-const SUMMARY_INPUT_MIDDLE_SLICES = 8;
-// Older user messages share their budget evenly, within these bounds each.
-const MAX_USER_ENTRY_CHARS = 2_000;
-const MIN_USER_ENTRY_CHARS = 400;
-// A gap marker ("[... 12345 entries omitted ...]") and its separator stay under 40 characters.
-const OMISSION_MARKER_CHARS = 40;
-
-/**
- * Keep both ends of `text` within `maxChars` CJK-weighted characters: the start
- * usually states the request and the end its latest instruction or result.
- * Weighted length is at least the UTF-16 length, so each binary search is
- * bounded by the weight budget, not by the size of the text.
- */
-function elideMiddleWithinWeight(text: string, maxChars: number): string | undefined {
-  const available = maxChars - ELISION_MARKER_RESERVE_CHARS;
-  if (available < MIN_TRIMMED_ENTRY_CHARS) {
-    return undefined;
-  }
-  const headBudget = Math.floor(available * TRIMMED_ENTRY_HEAD_SHARE);
-  let low = 0;
-  let high = Math.min(text.length, headBudget);
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (estimateStringChars(truncateUtf16Safe(text, mid)) <= headBudget) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  const head = truncateUtf16Safe(text, low);
-  const tailBudget = available - estimateStringChars(head);
-  low = Math.max(head.length, text.length - tailBudget);
-  high = text.length;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (estimateStringChars(sliceUtf16Safe(text, mid)) <= tailBudget) {
-      high = mid;
-    } else {
-      low = mid + 1;
-    }
-  }
-  const tail = sliceUtf16Safe(text, low);
-  return `${head}\n\n[... ${text.length - head.length - tail.length} characters omitted ...]\n\n${tail}`;
-}
-
-export interface BoundedConversation {
-  text: string;
-  /** Entries left out entirely; the text names each gap where it occurs. */
-  omittedEntries: number;
-  /** Entries kept with their middle elided. */
-  trimmedEntries: number;
-}
-
-/** A snapshot's serialization facts; payloads need only be rendered when selected. */
-export interface SerializedConversationSource {
-  count: number;
-  /** Unlabelled CJK-weighted total, including separators, for the unchanged-input path. */
-  totalChars: number;
-  /** CJK-weighted entry sizes with tool-call labels, used when sampling. */
-  weights: readonly number[];
-  shortWeights?: readonly number[];
-  userEntries: readonly number[];
-  /** Render from the same snapshot used to compute the selection facts. */
-  render(index: number, sampled: boolean, short?: boolean): string;
-}
-
-/**
- * Serialize messages for one summary request within `maxChars` CJK-weighted
- * characters. Small inputs are unchanged. Larger inputs keep, in this order:
- * the newest entries verbatim (half the budget); older user messages, which
- * carry the asks, decisions and corrections (a quarter, newest first, each up
- * to 2,000 characters); the oldest entries (a tenth); and eight evenly spaced
- * runs of what remains. Older tool results keep 500 characters of their head
- * and tail instead of 2,000. Sampled entries are trimmed to 6,000 characters, every
- * gap is marked with its entry count, and each tool result names its call,
- * because sampling can separate the two. The transcript itself is not changed.
- */
-export function serializeConversationWithinBudget(
-  messages: Message[],
-  maxChars: number,
-): BoundedConversation {
-  return serializeConversationSourceWithinBudget(
-    createSerializedConversationSource({
-      length: messages.length,
-      get: (index) => messages[index],
-    }),
-    maxChars,
-  );
-}
-
-/** Apply the same sampling policy without retaining unselected serialized payloads. */
-export function serializeConversationSourceWithinBudget(
-  source: SerializedConversationSource,
-  maxChars: number,
-): BoundedConversation {
-  const separatorChars = ENTRY_SEPARATOR.length;
-  if (source.totalChars <= maxChars) {
-    return {
-      text: Array.from({ length: source.count }, (_, index) => source.render(index, false)).join(
-        ENTRY_SEPARATOR,
-      ),
-      omittedEntries: 0,
-      trimmedEntries: 0,
-    };
-  }
-  const { weights } = source;
-
-  const selected = new Map<number, string>();
-  let trimmedEntries = 0;
-  // Every maximal run of left-out entries renders one marker; the whole span starts as one.
-  let usedChars = OMISSION_MARKER_CHARS;
-
-  // Keeps the entry within `limit`, eliding its middle when needed. The cost
-  // includes the change in gap markers: taking an entry inside a gap splits it.
-  const take = (index: number, limit: number, maxEntryChars = limit, short = false): boolean => {
-    if (selected.has(index)) {
-      return true;
-    }
-    const leftOpen = index > 0 && !selected.has(index - 1);
-    const rightOpen = index < source.count - 1 && !selected.has(index + 1);
-    const markerDelta = leftOpen && rightOpen ? 1 : !leftOpen && !rightOpen ? -1 : 0;
-    const markerCost = markerDelta * OMISSION_MARKER_CHARS;
-    const entryLimit = Math.min(limit - markerCost, maxEntryChars + separatorChars);
-    let chars =
-      ((short ? source.shortWeights?.[index] : undefined) ?? weights[index] ?? 0) + separatorChars;
-    // Reject an unaffordable entry before acquiring its payload. The trimming
-    // helper requires this minimum room independent of the entry's contents.
-    if (
-      chars > entryLimit &&
-      entryLimit - separatorChars - ELISION_MARKER_RESERVE_CHARS < MIN_TRIMMED_ENTRY_CHARS
-    ) {
-      return false;
-    }
-    if (chars <= entryLimit && usedChars + chars + markerCost > maxChars) {
-      return false;
-    }
-    const entry = source.render(index, true, short);
-    let text = entry;
-    if (chars > entryLimit) {
-      const trimmed = elideMiddleWithinWeight(entry, entryLimit - separatorChars);
-      if (trimmed === undefined) {
-        return false;
-      }
-      text = trimmed;
-      chars = estimateStringChars(trimmed) + separatorChars;
-    }
-    // Shares only order the passes; the whole input never exceeds maxChars.
-    if (usedChars + chars + markerCost > maxChars) {
-      return false;
-    }
-    if (text !== entry) {
-      trimmedEntries += 1;
-    }
-    selected.set(index, text);
-    usedChars += chars + markerCost;
-    return true;
-  };
-
-  // Newest entries carry the live task, so they stay verbatim. Only the newest
-  // entry may be trimmed, when it alone exceeds the tail share.
-  let tailStart = source.count;
-  const tailLimit = Math.floor(maxChars * SUMMARY_INPUT_TAIL_SHARE);
-  for (let index = source.count - 1; index >= 0; index -= 1) {
-    const remaining = tailLimit - usedChars;
-    const verbatim = (weights[index] ?? 0) + separatorChars <= remaining;
-    if ((!verbatim && tailStart !== source.count) || !take(index, remaining)) {
-      break;
-    }
-    tailStart = index;
-  }
-
-  // Older user messages state what was asked, decided and corrected; a fact the
-  // user gave once must not depend on where the samples fall. When they do not
-  // all fit, they are spread evenly across the history, newest first.
-  const olderUsers = source.userEntries.filter((index) => index < tailStart);
-  if (olderUsers.length > 0) {
-    const userBudget = Math.floor(maxChars * SUMMARY_INPUT_USER_SHARE);
-    const userLimit = usedChars + userBudget;
-    const userEntryChars = Math.min(
-      MAX_USER_ENTRY_CHARS,
-      Math.max(
-        MIN_USER_ENTRY_CHARS,
-        Math.floor(userBudget / olderUsers.length - OMISSION_MARKER_CHARS),
-      ),
-    );
-    const userCosts = olderUsers.reduce(
-      (sum, index) =>
-        sum +
-        Math.min((weights[index] ?? 0) + separatorChars, userEntryChars + separatorChars) +
-        OMISSION_MARKER_CHARS,
-      0,
-    );
-    const stride = Math.max(1, userCosts / userBudget);
-    for (let position = olderUsers.length - 1; position >= 0; position -= stride) {
-      const index = olderUsers[Math.round(position)];
-      if (index === undefined || !take(index, userLimit - usedChars, userEntryChars, true)) {
-        break;
-      }
-    }
-  }
-
-  // The oldest entries usually state the goal and the constraints of the session.
-  let headEnd = 0;
-  const headLimit = usedChars + Math.floor(maxChars * SUMMARY_INPUT_HEAD_SHARE);
-  while (
-    headEnd < tailStart &&
-    take(headEnd, headLimit - usedChars, MAX_SAMPLED_ENTRY_CHARS, true)
-  ) {
-    headEnd += 1;
-  }
-
-  // Evenly spaced runs show how the remaining span developed.
-  const middleCount = tailStart - headEnd;
-  if (middleCount > 0) {
-    const sliceLimit = Math.floor((maxChars - usedChars) / SUMMARY_INPUT_MIDDLE_SLICES);
-    let nextFree = headEnd;
-    for (let slice = 0; slice < SUMMARY_INPUT_MIDDLE_SLICES; slice += 1) {
-      let index = Math.max(
-        nextFree,
-        headEnd + Math.floor((slice * middleCount) / SUMMARY_INPUT_MIDDLE_SLICES),
-      );
-      const sliceEnd = usedChars + sliceLimit;
-      while (
-        index < tailStart &&
-        take(index, sliceEnd - usedChars, MAX_SAMPLED_ENTRY_CHARS, true)
-      ) {
-        index += 1;
-      }
-      nextFree = index;
-    }
-  }
-
-  const parts: string[] = [];
-  let omittedEntries = 0;
-  let gap = 0;
-  // The extra iteration flushes a trailing gap.
-  for (let index = 0; index <= source.count; index += 1) {
-    const text = selected.get(index);
-    if (text === undefined && index < source.count) {
-      gap += 1;
-      continue;
-    }
-    if (gap > 0) {
-      parts.push(`[... ${gap} ${gap === 1 ? "entry" : "entries"} omitted ...]`);
-      omittedEntries += gap;
-      gap = 0;
-    }
-    if (text !== undefined) {
-      parts.push(text);
-    }
-  }
-  return { text: parts.join(ENTRY_SEPARATOR), omittedEntries, trimmedEntries };
+function omissionPhase(count: number): 0 | 1 | 2 {
+  return count < MAX_OMISSION_MESSAGES ? 0 : count === MAX_OMISSION_MESSAGES ? 1 : 2;
 }

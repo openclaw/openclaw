@@ -11,6 +11,7 @@ import {
 
 export function createMockOpenAiRequestLog() {
   const requests: MockOpenAiRequestSnapshot[] = [];
+  const plansBySession = new Map<string | undefined, MockOpenAiRequestSnapshot[]>();
   let nextCursor = 1;
   let stopped = false;
   let hold:
@@ -26,10 +27,46 @@ export function createMockOpenAiRequestLog() {
     record(snapshot: MockOpenAiRequestSnapshotInput) {
       const recorded = { ...snapshot, cursor: nextCursor++ };
       requests.push(recorded);
+      if (recorded.plannedToolCallId) {
+        const plans = plansBySession.get(recorded.sessionId);
+        if (plans) {
+          plans.push(recorded);
+        } else {
+          plansBySession.set(recorded.sessionId, [recorded]);
+        }
+      }
       if (requests.length > MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
-        requests.splice(0, requests.length - MOCK_OPENAI_DEBUG_REQUEST_LIMIT);
+        const expired = requests.shift()!;
+        if (expired.plannedToolCallId) {
+          const plans = plansBySession.get(expired.sessionId)!;
+          plans.shift();
+          if (plans.length === 0) {
+            plansBySession.delete(expired.sessionId);
+          }
+        }
       }
       return recorded;
+    },
+    findToolPlan(sessionId: string | undefined, callId: string) {
+      // Delta requests may carry only the result. A wait continues the call that produced it.
+      let pendingCallId = callId;
+      const plans = plansBySession.get(sessionId) ?? [];
+      for (let index = plans.length - 1; index >= 0; index--) {
+        const request = plans[index];
+        if (
+          !request ||
+          (request.plannedToolCallId !== pendingCallId &&
+            (!request.plannedToolItemId ||
+              `${request.plannedToolCallId}|${request.plannedToolItemId}` !== pendingCallId))
+        ) {
+          continue;
+        }
+        if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
+          return request;
+        }
+        pendingCallId = request.toolOutputCallId;
+      }
+      return undefined;
     },
     handleGet(url: URL, res: ServerResponse) {
       if (url.pathname === "/debug/last-request") {

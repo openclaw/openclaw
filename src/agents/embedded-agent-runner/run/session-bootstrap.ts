@@ -1,11 +1,12 @@
 import path from "node:path";
+import {
+  claimConversationProviderState,
+  type ProviderStateScope,
+} from "@openclaw/ai/internal/runtime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { assertRequiredWorkerSelection } from "../../../config/required-worker-profile.js";
-import {
-  resolveSessionStorePathCore,
-  SESSION_TOTAL_TOKENS_VERSION,
-} from "../../../config/sessions.js";
+import { resolveSessionStorePathCore } from "../../../config/sessions.js";
 import { parseSqliteSessionFileMarker } from "../../../config/sessions/legacy-sqlite-marker.js";
 import {
   resolveSessionTranscriptRuntimeTarget,
@@ -32,6 +33,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ContextEngineSessionTarget } from "../../../context-engine/types.js";
+import { readSessionDelegatedParticipation } from "../../../gateway/session-principal-run-authority.js";
 import {
   emitAgentEventIfCurrent,
   getAgentEventLifecycleGeneration,
@@ -45,12 +47,17 @@ import { getReplyOperationSessionReader } from "../../../sessions/session-contro
 import { supersedeReplyRunByRunId } from "../../../sessions/session-controller.stop-runtime.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../../../sessions/session-id-resolution.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  resolveAdmittedRunActiveAssertion,
+  readAdmittedRunOperatorAuthority,
+  readPreparedRunOperatorAuthority,
+} from "../../admitted-run-context.js";
 import { resolveSessionAgentId } from "../../agent-scope.js";
 import {
   resolveSessionKeyForRequestCore,
   resolveStoredSessionKeyForSessionId,
 } from "../../command/session.js";
+import { intersectParticipationCeilings } from "../../participation-ceiling.js";
 import {
   applyAgentRunSessionTargetIdentity,
   resolveAgentRunSessionTarget,
@@ -69,8 +76,6 @@ import type {
 import type { RunEmbeddedAgentParams } from "./params.js";
 import { revokeAgentSessionWriterClaim } from "./session-writer-revocation.js";
 import { resolveAgentHarnessRunAdmissionError } from "./setup.js";
-
-const NO_REAL_CONVERSATION_MESSAGES_REASON = "no real conversation messages";
 
 function resolveSessionTargetAgentId(
   params: Pick<RunEmbeddedAgentParams, "agentId" | "config" | "sessionTarget">,
@@ -177,61 +182,6 @@ export async function buildContextEngineCompactionSessionTarget(params: {
       ? { threadId: params.sessionTarget.threadId }
       : {}),
   };
-}
-
-export function isNoRealConversationCompactionNoop(params: {
-  ok?: boolean;
-  compacted?: boolean;
-  reason?: string;
-}): boolean {
-  return (
-    params.ok === true &&
-    params.compacted === false &&
-    params.reason === NO_REAL_CONVERSATION_MESSAGES_REASON
-  );
-}
-
-export async function resetNoRealConversationTokenSnapshot(params: {
-  sessionTarget: SessionTranscriptRuntimeTarget | undefined;
-  sessionPersistence?: RunEmbeddedAgentParams["sessionPersistence"];
-  assertActive: SessionSourceAssertion;
-}): Promise<void> {
-  if (!params.sessionTarget || params.sessionPersistence === "detached") {
-    return;
-  }
-  params.assertActive();
-  try {
-    await applySessionEntryOperation(
-      params.sessionTarget,
-      {
-        kind: "fields",
-        patch: {
-          totalTokens: 0,
-          totalTokensFresh: true,
-          totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-          inputTokens: undefined,
-          outputTokens: undefined,
-          cacheRead: undefined,
-          cacheWrite: undefined,
-          contextBudgetStatus: undefined,
-          updatedAt: Date.now(),
-        },
-      },
-      {
-        result: "none",
-        skipMaintenance: true,
-        takeCacheOwnership: true,
-        ...sessionEntryCommitGuardOptions(params.assertActive),
-      },
-    );
-    params.assertActive();
-  } catch (err) {
-    params.assertActive();
-    log.warn(
-      `[context-overflow-precheck] failed to reset stale context snapshot for ` +
-        `${params.sessionTarget.sessionKey}: ${String(err)}`,
-    );
-  }
 }
 
 /** Best-effort identity lookup retains the agent that owns an unqualified stored key. */
@@ -480,7 +430,7 @@ export async function assertAgentHarnessRunAdmission(
     resolveSessionStorePathCore(params.config?.session?.store, { agentId: admissionAgentId });
   const assertActive = params.admittedRunContext
     ? resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
-    : undefined;
+    : params.preparedRunAdmission?.assertSourceCurrent;
   assertActive?.();
   const scope = {
     agentId: admissionAgentId,
@@ -497,6 +447,17 @@ export async function assertAgentHarnessRunAdmission(
     runtimeTarget?: SessionTranscriptRuntimeTarget,
   ) => {
     assertCurrent();
+    const childCeiling = readSessionDelegatedParticipation(entry);
+    if (childCeiling) {
+      const authority =
+        readAdmittedRunOperatorAuthority(params.admittedRunContext) ??
+        readPreparedRunOperatorAuthority(params.preparedRunAdmission);
+      if (!authority?.participationCeiling?.source) {
+        throw new Error("Participant child requires current original-source admission.");
+      }
+      authority.signal?.throwIfAborted();
+      intersectParticipationCeilings(childCeiling, authority.participationCeiling);
+    }
     const admissionError = resolveAgentHarnessRunAdmissionError({
       agentHarnessId: params.agentHarnessId,
       entry,
@@ -562,6 +523,7 @@ async function claimPersistedAgentSessionWriter(
   }
 
   const previousWriterRunId = normalizeOptionalString(snapshot.entry.activeWriterRunId);
+  const authoring = params.skillLibraryAuthoring;
   const claimed = await applySessionEntryOperation(
     {
       ...(snapshot.agentId ? { agentId: snapshot.agentId } : {}),
@@ -569,9 +531,13 @@ async function claimPersistedAgentSessionWriter(
       storePath: snapshot.storePath,
     },
     {
-      kind: "fields",
+      kind: "writer-claim",
       expected: { sessionId: expectedSessionId, lifecycleRevision: expectedLifecycleRevision },
-      patch: { activeWriterRunId: params.runId },
+      runId: params.runId,
+      presentation:
+        authoring && !authoring.expired
+          ? { defaultTarget: authoring.defaultTarget, multipleProfiles: authoring.multipleProfiles }
+          : undefined,
     },
     {
       skipMaintenance: true,
@@ -649,4 +615,16 @@ export async function claimAgentSessionWriter(
 ): Promise<AgentSessionWriterFence | undefined> {
   const snapshot = await assertAgentHarnessRunAdmission(params);
   return snapshot ? claimPersistedAgentSessionWriter(params, snapshot) : undefined;
+}
+
+/**
+ * The run that writes the conversation owns its provider state (continuation, pooled sockets).
+ * Detached runs (forks, memory flush) share its affinity but never write, so they own none.
+ */
+export function claimRunProviderState(
+  params: Pick<RunEmbeddedAgentParams, "sessionId" | "sessionPersistence">,
+): ProviderStateScope | undefined {
+  return params.sessionPersistence === "detached"
+    ? undefined
+    : claimConversationProviderState(params.sessionId);
 }

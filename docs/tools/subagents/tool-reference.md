@@ -72,6 +72,7 @@ apply the inherited spawn limit.
 - **Run timeout:** pass `runTimeoutSeconds` to set a timeout for a specific native, ACP, or visible sub-agent run. When omitted, OpenClaw uses `agents.defaults.subagents.runTimeoutSeconds` if configured; otherwise it falls back to `0` (no timeout). An explicit `0` disables the timeout for that run.
 - **Process lifetime:** a detached OpenClaw sub-agent has its own run lifecycle. A background task created inside an external CLI backend is different: it shares the parent CLI subprocess and stops if that parent reaches `agents.defaults.timeoutSeconds`.
 - **Task delivery:** hidden and visible native sub-agents receive their delegated task in a user message appended after any forked history. Model-only runtime context identifies the current assignment; the Control UI displays only the task text. Hidden sub-agents receive exact child and requester session identities (omitted for `blind` children), their label, and requester channel alongside the assignment. Their system prompt carries shared runtime rules, keeping its prefix reusable across equivalent child spawns. Inherited conversation remains background context.
+- **Parent provenance:** visible children receive a verified parent marker on their opening task and on `sessions_send` follow-ups from their stored spawning parent, including after a reset. The opening task is labeled as a spawning-parent assignment. Follow-ups keep the generic inter-session data warning while carrying the verified parent metadata. Parent messages remain agent-authored and do not grant additional tool permissions or override your explicit instructions; messages from other sessions keep the same warning without the parent marker.
 - **Audience:** when Draft sessions are enabled, a child spawned from a Draft session starts as Draft before receiving its task or forked history. This applies to hidden helpers, visible sessions, and admitted ACP children. `visible: true` controls navigation and persistence, not sharing. Publishing the parent later does not change the child's audience.
 - **Disabled Draft creation:** spawning a new child from an existing Draft is refused while Draft creation is disabled, including when the policy changes during preparation. Continue in the existing Draft or ask an administrator to enable Draft creation. Work in an already-created child can continue.
 
@@ -98,7 +99,26 @@ model response, such as completed tool output, and respects compaction and reset
 boundaries. An oversized fork starts isolated with an explanatory note. Spawns
 also include resolved child model metadata:
 `resolvedModel` contains the applied model ref and `resolvedProvider` contains
-the provider prefix when the ref has one.
+the provider prefix when the ref has one. Native subagent and visible-session
+spawns also report `resolvedRuntime`, the runtime the child resolves to (for
+example `openclaw` or `claude-cli`), and `resolvedAuth`, the credential kind:
+`api-key`, `oauth`, `token`, `native` for a CLI runtime's own login (for
+example the Claude CLI's sign-in, which the CLI owns), `unavailable` when the
+selected route has no credential, or `unknown`. A harness login that reports
+its credential kind shows that kind, so a Codex child signed in with an API key
+reads `api-key`, as `session_status` does. `resolvedAuthProfile`
+names the auth profile that supplies the credential (`personal account` for
+personal account profiles). Together they show whether the child bills through
+an API key or a subscription login, with one exception: `native` does not tell
+a Claude CLI signed in with an API key, an `apiKeyHelper`, or a third-party
+provider login apart from a claude.ai subscription login, because the Claude
+CLI discovery reports one mode for every login method (`session_status` shows
+`native (claude-cli)` for all of them). They describe the primary model at spawn
+time; the run re-resolves credentials when it starts and may use a configured
+fallback. Before the Gateway has published its prepared model facts (for
+example right after startup), a CLI or harness runtime's own login is not
+visible, so those children read `unknown`. Cloud-placed visible sessions omit
+them because the worker's credentials are not visible to the Gateway.
 
 ### Cloud placement
 
@@ -150,6 +170,8 @@ Then start the child using the selected identifiers:
 
 Cloud placement requires a live hosted Gateway session; standalone and local-embedded transports are rejected before creation. Cloud spawning waits for placement before returning acceptance; acceptance does not mean the task has finished. The result includes the resolved placement and the normal child session/run identifiers. The existing spawn policy, child limits, inherited tool restrictions, and Gateway placement authorization still apply.
 
+To run the child on a GitHub repository, add `projectGitUrl` (and optionally `worktreeBaseRef` for a branch, tag, or commit). With profile or device placement the remote worker checks the repository out itself after dispatch, through the same idle `repository` session flow as New session; the task is sent only once placement is active, and no Gateway clone is made. `worktreeName` is unavailable for this remote checkout.
+
 An error with `childSessionKey` means the child was retained. `initialTaskStatus: "not-sent"` means the tool did not submit its initial task; `"unknown"` means task admission was attempted but not confirmed. Inspect that child and its placement before retrying. Do not repeat the spawn merely because provisioning or the initial reply timed out. An attempted task that cannot be registered is settled through exact-run cancellation; its session and worker are preserved for inspection.
 
 To run the child on one paired device instead, pass that device's node ID (the `nodeId` the `nodes` tool reports):
@@ -176,7 +198,7 @@ Selecting a cloud profile or paired device is available only to Gateway-side vis
 
 An explicit default or per-agent setting always wins, including `suggest` in a main session and `prefer` elsewhere. Per-agent overrides use `agents.entries.*.subagents.delegationMode`.
 
-In either mode, internal QA, research, coding, review, and test lanes use ordinary subagents and return their results to the parent task. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
+In either mode, delegated work is work that can run in parallel with the parent or would keep its turn busy for long; it uses ordinary subagents and returns its results to the parent task. The parent does sequential work and checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
 
 ```json5
 {
@@ -211,13 +233,13 @@ In either mode, internal QA, research, coding, review, and test lanes use ordina
   Spawn under another configured agent id when allowed by `subagents.allowAgents`.
 </ParamField>
 <ParamField path="cwd" type="string">
-  Optional task working directory for the child run. Native sub-agents still load bootstrap files from the target agent workspace; `cwd` only changes where runtime tools and CLI harnesses do the delegated work. Workspace-contained OpenClaw file tools resolve paths against `cwd`; configuration-only containment binds their root there. An explicit permission mode keeps the recorded session root, even when `cwd` changes. On the host, file tools also admit registered linked worktrees of the bound repository, checking registration at each write. Other repositories and Git metadata remain excluded; container mount boundaries still apply. Codex-native edits require a worktree selected as the turn cwd, including through `worktree: true`. For visible sessions, paths outside configured agent workspaces require `operator.admin`. With `worktree: true`, omitting `cwd`, `projectId`, and `projectGitUrl` inherits the same-agent parent's live managed repository or directly selected registered project; otherwise the target agent workspace is used. For manually created linked worktrees outside the agent workspace, pass the repository as `cwd` at each spawn level when the session and sender policy permit it. A repository path in `task` or an `exec` `workdir` does not bind file tools. For a configuration-only host root escape, use an existing worker bound to the authorized repository, or start one with that repository as `cwd`; the existing worker cannot rebind itself. A recorded-root rejection requires an operator-authorized session whose root includes the target. This does not lift sender, container mount, or required-root restrictions.
+  Optional task working directory for the child run. Native sub-agents still load bootstrap files from the target agent workspace; `cwd` only changes where runtime tools and CLI harnesses do the delegated work. Workspace-contained OpenClaw file tools resolve paths against `cwd`; configuration-only containment binds their root there. An explicit permission mode keeps the recorded session root, even when `cwd` changes. On the host, file tools also admit registered linked worktrees of the bound repository, checking registration at each write. Other repositories and Git metadata remain excluded; container mount boundaries still apply. Codex-native edits require a worktree selected as the turn cwd, including through `worktree: true`. For visible sessions, paths outside configured agent workspaces require `operator.admin`. With `worktree: true`, omitting `cwd`, `projectId`, and `projectGitUrl` inherits the same-agent parent's live managed repository or registered project, including an existing session opened directly at the registered project root. Otherwise the target agent workspace is used. For manually created linked worktrees outside the agent workspace, pass the repository as `cwd` at each spawn level when the session and sender policy permit it. A repository path in `task` or an `exec` `workdir` does not bind file tools. For a configuration-only host root escape, use an existing worker bound to the authorized repository, or start one with that repository as `cwd`; the existing worker cannot rebind itself. A recorded-root rejection requires an operator-authorized session whose root includes the target. This does not lift sender, container mount, or required-root restrictions.
 </ParamField>
 <ParamField path="projectId" type="string">
   Select a registered project through the same managed-project flow as New session. Native sub-agents only; hidden children ignore this selector unless `worktree: true`. Mutually exclusive with `projectGitUrl` and `cwd` when selecting a project. Registry selection does not grant arbitrary host-path access or bypass sandbox containment.
 </ParamField>
 <ParamField path="projectGitUrl" type="string">
-  Select a GitHub HTTPS or `git@github.com` repository URL for a managed clone through New session's existing preparation flow. Requires `visible: true`; mutually exclusive with `projectId` and `cwd`. Local paths, file URLs, and non-GitHub hosts are rejected. Existing Gateway GitHub credentials and sandbox checks apply.
+  Select a GitHub HTTPS or `git@github.com` repository URL for a managed clone through New session's existing preparation flow. Requires `visible: true`; mutually exclusive with `projectId` and `cwd`. With profile or device `placement`, the remote worker checks the repository out after dispatch instead (see [Cloud placement](#cloud-placement)). Local paths, file URLs, and non-GitHub hosts are rejected. Existing Gateway GitHub credentials and sandbox checks apply. Without `operator.write`, only a URL of a registered project you can open works; it opens like that project's `projectId`.
 </ParamField>
 <ParamField path="runtime" type='"subagent" | "acp"' default="subagent">
   `acp` is only for external ACP harnesses (`claude`, `droid`, `gemini`, `opencode`, or explicitly requested Codex ACP/acpx) and for `agents.entries.*` entries whose `runtime.type` is `acp`.
@@ -304,7 +326,7 @@ their latest assistant turn back to the requester; external delivery stays with
 the parent/requester agent.
 </Warning>
 
-With `visible: true`, `group`, `model`, `cwd`, `projectId`, `projectGitUrl`, and a same-agent `context: "fork"` are supported. Reserve this durable mode for a separate session the user requests or needs to revisit and steer independently; it appears in the sidebar when the web UI is available and still works without it. Internal QA, coding, review, and test lanes stay ordinary subagents even when they produce a PR or report or need isolated source work. Hidden native workers can request a managed worktree with `worktree: true`; an isolated checkout does not require a sidebar session. Pass `group` to place the new session in that sidebar group atomically; omitted or blank values leave it ungrouped. A sandboxed target restricts `cwd` to that agent's workspace. Non-admin callers may use `cwd` only inside a configured agent workspace. With `worktree: true`, omitting `cwd`, `projectId`, and `projectGitUrl` inherits the same-agent parent's live managed repository or directly selected registered project and creates a separate worktree. Other spawns use the target agent workspace. For another repository, omit `cwd` and select exactly one of `projectId` or `projectGitUrl`; both reuse the existing New session preparation flow at ordinary write scope. Add `worktree: true` for a separate managed worktree. Project selection does not bypass the target sandbox or grant permission to run worktree setup scripts. Do not replace a rejected persistent spawn with the synchronous `openclaw agent` CLI, whose command deadline defaults to 600 seconds. Thread binding, `mode: "session"`, thinking overrides, `lightContext`, and attachment staging are unavailable on this path because visible sessions are persistent dashboard sessions created through `sessions.create`. The default `mode: "run"`, empty `attachments`, and an empty `attachAs.mountPath` are accepted without changing that behavior. The new dashboard child inherits the requester's effective tool-policy ceiling before its first turn, except for an operator-configured [deny-only target delegation grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent). Session listing and addressing obey `tools.sessions.visibility`; the default `all` scope covers sessions across agents on the Gateway for unsandboxed callers. Cross-agent access is on by default and governed by `tools.agentToAgent`; use `allow` to restrict agent pairs or set `enabled: false` to block ordinary cross-agent access (requester-owned native subagent and ACP child sessions stay reachable under `tree` or `all`). Set `agent` for same-agent-only access, `tree` for current plus spawned scope (main retains its same-agent exception), or `self` for current-session-only access. Sandbox spawned-only clamps still apply. Cross-agent owned children are included by `tree`, not `agent`; preserve explicit `tree` for that workflow. See [Session tools](/concepts/session-tool#visibility) and [Managed worktrees](/concepts/managed-worktrees).
+With `visible: true`, `group`, `model`, `cwd`, `projectId`, `projectGitUrl`, and a same-agent `context: "fork"` are supported. Reserve this durable mode for a separate session the user requests or needs to revisit and steer independently; it appears in the sidebar when the web UI is available and still works without it. Internal QA, coding, review, and test lanes stay ordinary subagents even when they produce a PR or report or need isolated source work. Hidden native workers can request a managed worktree with `worktree: true`; an isolated checkout does not require a sidebar session. Pass `group` to place the new session in that sidebar group atomically; omitted or blank values leave it ungrouped. A sandboxed target restricts `cwd` to that agent's workspace. Non-admin callers may use `cwd` only inside a configured agent workspace. With `worktree: true`, a same-agent child can inherit the parent’s registered project or managed repository and create a separate worktree, as described under `cwd`. For another repository, omit `cwd` and select exactly one of `projectId` or `projectGitUrl`; both reuse the existing New session preparation flow at ordinary write scope. Add `worktree: true` for a separate managed worktree. Project selection does not bypass the target sandbox or grant permission to run worktree setup scripts. Do not replace a rejected persistent spawn with the synchronous `openclaw agent` CLI, whose command deadline defaults to 600 seconds. Thread binding, `mode: "session"`, thinking overrides, `lightContext`, and attachment staging are unavailable on this path because visible sessions are persistent dashboard sessions created through `sessions.create`. The default `mode: "run"`, empty `attachments`, and an empty `attachAs.mountPath` are accepted without changing that behavior. The new dashboard child inherits the requester's effective tool-policy ceiling before its first turn, except for an operator-configured [deny-only target delegation grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent). Session listing and addressing obey `tools.sessions.visibility`; the default `all` scope covers sessions across agents on the Gateway for unsandboxed callers. Cross-agent access is on by default and governed by `tools.agentToAgent`; use `allow` to restrict agent pairs or set `enabled: false` to block ordinary cross-agent access (requester-owned native subagent and ACP child sessions stay reachable under `tree` or `all`). Set `agent` for same-agent-only access, `tree` for current plus spawned scope (main retains its same-agent exception), or `self` for current-session-only access. Sandbox spawned-only clamps still apply. Cross-agent owned children are included by `tree`, not `agent`; preserve explicit `tree` for that workflow. See [Session tools](/concepts/session-tool#visibility) and [Managed worktrees](/concepts/managed-worktrees).
 
 Hidden native children accept `projectId`, `worktree: true`, `worktreeName`, and `worktreeBaseRef`, including with `completionTarget: "parent"`. They keep the native subagent registry, completion routing, and `cleanup` behavior. Managed preparation records the same session worktree binding used by visible sessions; the first turn starts only when that checkout is ready.
 
@@ -337,8 +359,16 @@ announcing children before answering. It does not collect Swarm results:
 collectors require `agents_wait`, or an awaited `agents.run()` in OpenClaw
 Code Mode, and do not send completion notifications.
 
+`sessions_yield` also awaits wake-armed background commands that the current
+run started: the exec running result says so. Their first exit resumes the
+yielded run with the exit result, bounded by the command's `timeoutSeconds`.
+This is how a hidden subagent or an isolated cron run waits for a command,
+because ending such a run's turn returns its final result instead of waiting.
+A yielded subagent resumes as its original task; a cron run resumes in place,
+and the resumed turn's reply is the run's result.
+
 In automation turns, including cron jobs and jobs running in an existing session,
-`sessions_yield` returns `status: "yielded"` and ends the current model turn.
+`sessions_yield` for children returns `status: "yielded"` and ends the current model turn.
 The scheduler delivers child output under the job's delivery policy; yielding
 does not register an interactive requester continuation or an incoming-message
 wait, even with `waitFor: "message"`.
@@ -392,7 +422,7 @@ message: those completions resume the session. There, `waitFor: "message"` is
 not applied. The yield is an ordinary child wait, the requester gets no pause
 notice, and the `yielded` result carries a `note` saying so. Omit `waitFor`
 when yielding for your own children.
-Without a real pending child/runtime completion or this explicit message intent,
+Without a real pending child/runtime completion, an awaited background command, or this explicit message intent,
 yield is rejected. Return completed work as the normal final response:
 `sessions_yield` is not a final-result submission. An accepted yield pauses
 the child run instead of completing it. For a child with announced completion,
@@ -498,7 +528,8 @@ from user/model-provided spawn arguments.
 
 Later turns also include `Recently Completed Subagents`, capped at the eight
 newest children that ended in the last 30 minutes. This lists execution metadata,
-not an acknowledgment of result delivery.
+not an acknowledgment of result delivery. If a crash left a worker's execution
+unknown, the heading is `Recent Subagents` rather than `Recently Completed Subagents`.
 
 `Child results awaiting delivery` carries retained completion obligations for
 the requester or controller session, even when the child ended more than 30
@@ -516,14 +547,11 @@ Lists native subagent runs owned by the requester session tree. A child can
 only inspect its controlled children. ACP, shell, media, and cron status remain
 with their native owners.
 
-Use `subagents` for on-demand status and debugging. Use `sessions_yield` for
-announced completions, or `action: "wait"` with returned `runIds` (1–32 IDs)
-and `timeoutSeconds` (0–60, default 30) when this turn needs a selected result.
-A zero timeout reads a snapshot. `reason` is `completed`, `attention`,
-`unavailable`, `input`, or `timeout`; `tasks` contains authorized native run snapshots.
-In the built-in runtime, admitted human input or peer mail wakes the wait with
-`reason: "input"`, so the agent can respond without waiting for the child.
-Waiting does not cancel execution or consume completion delivery.
+Use `subagents` for on-demand status, debugging, and cancellation. It has no
+wait action. To wait in this turn, spawn with `collect: true` and call
+[`agents_wait`](/tools/swarm) with the returned `runId` values in `ids`. For
+announced children, use `sessions_yield`. A `subagents` call with
+`action: "wait"` fails schema validation, and the error names `agents_wait`.
 
 List entries include the native `runId`, child `sessionKey`, status, outcome,
 and delivery status. A yielded child remains `waiting` until its continuation.
@@ -531,8 +559,7 @@ For an external wait, its controlling parent can send a continuation with
 `sessions_send`; yielding itself does not schedule external work.
 
 A yielded child that only an external continuation can resume also reports
-`pausedForMs`, the milliseconds since it yielded, in list entries and in
-`action: "wait"` run snapshots. The list text appends it, for example
+`pausedForMs`, the milliseconds since it yielded, in list entries. The list text appends it, for example
 `waiting for external continuation, paused 1d 18h`. The age comes from the
 recorded yield time (`endedAt`). It is absent for running or finished runs,
 parents waiting on children, and collectors. It is read-only: it does not expire
@@ -543,6 +570,12 @@ Use `action: "cancel"` with a returned `runId` to stop that native run and its
 descendants. Cancellation requires current controller authority; read access to
 history or completion results does not grant control. ACP session controls,
 not this tool, own ACP cancellation.
+
+If the Gateway no longer has a live controller for the selected worker,
+cancellation can return `killed: true` with `reason: "no_controller_record"`.
+Local cancellation succeeded. The worker may still finish remotely.
+Check the original worker and its effects before retrying. If you requested
+`cleanup: "delete"`, cancellation can remove the local child session.
 
 Messages and control have distinct effects. `sessions_send` with
 `mode: "steer"` injects guidance into an active supported run and rejects an

@@ -52,7 +52,6 @@ export const pluginApiDefaultHandlers = {
   onConversationBindingResolved: () => {},
   registerCommand: () => {},
   registerContextEngine: () => {},
-  registerCompactionProvider: () => {},
   registerDecisionProvider: () => {},
   registerAgentHarness: () => {},
   registerAgentToolResultMiddleware: () => {},
@@ -141,6 +140,7 @@ export function buildPluginApi(params: BuildPluginApiParams): OpenClawPluginApi 
     pluginConfig: params.pluginConfig,
     runtime: params.runtime,
     logger: params.logger,
+    ...(params.metrics ? { metrics: params.metrics } : {}),
     ...registrations,
     ...(params.registerSubagentProfile
       ? { registerSubagentProfile: params.registerSubagentProfile }

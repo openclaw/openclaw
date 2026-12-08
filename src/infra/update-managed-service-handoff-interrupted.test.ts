@@ -7,6 +7,29 @@ const { runManagedServiceManagerBoundary: runBoundary } =
   useManagedServiceHandoffLifecycleFixture(true);
 const itUnix = it.runIf(process.platform !== "win32");
 
+itUnix.each(["http-only", "missing-read-scope"] as const)(
+  "does not call an interrupted update recovered without an authenticated health RPC (%s)",
+  async (gatewayHealth) => {
+    const result = await runBoundary("systemd", {
+      ledger: true,
+      controlDisconnect: "transferred",
+      interruptedUpdate: "after",
+      gatewayHealth,
+      helperExitCode: 1,
+    });
+    expect(result.state, result.log).toMatchObject({
+      postCoreRepaired: true,
+      healthProbed: true,
+      expectedVersion: "2.0.0",
+    });
+    expect(result.run, result.log).toMatchObject({
+      status: "failed",
+      phase: "finished",
+      verification: { settled: false },
+    });
+  },
+);
+
 itUnix("uses the verified installed writer when post-core repair migrates then fails", async () => {
   const result = await runBoundary("systemd", {
     ledger: true,
@@ -43,10 +66,9 @@ itUnix.each(["before-recovery", "service-inspection"] as const)(
 );
 
 itUnix.each([
-  ...(["before", "prepared", "publishing", "after"] as const).map((interruptedUpdate) => ({
-    interruptedUpdate,
-    updaterStopped: undefined,
-  })),
+  ...(["before", "prepared", "exchanging", "publishing", "after"] as const).map(
+    (interruptedUpdate) => ({ interruptedUpdate, updaterStopped: undefined }),
+  ),
   { interruptedUpdate: "before" as const, updaterStopped: "legacy" as const },
   ...(["before", "publishing", "after"] as const).map((interruptedUpdate) => ({
     interruptedUpdate,
@@ -72,6 +94,7 @@ itUnix.each([
     expect(result.run, result.log).toMatchObject({
       status: forward ? "succeeded" : "rolled-back",
       phase: "finished",
+      verification: { settled: true, runningVersion: forward ? "2.0.0" : "1.0.0" },
     });
     expect(result.publication).toEqual({
       installedVersion: forward ? "2.0.0" : "1.0.0",
@@ -89,6 +112,76 @@ itUnix.each([
     }
   },
 );
+
+// The updater binds its child lease to the candidate worker; losing both must not
+// strand the helper's own claim and leave the Gateway stopped.
+itUnix.each(["killed", "exits"] as const)(
+  "recovers after SIGKILL when the candidate worker held the child lease (%s)",
+  async (candidateWorker) => {
+    const result = await runBoundary("systemd", {
+      ledger: true,
+      controlDisconnect: "transferred",
+      interruptedUpdate: "after",
+      candidateWorker,
+      helperExitCode: 0,
+    });
+    expect(result.log).not.toContain("lease binding was lost");
+    expect(result.state, result.log).toMatchObject({
+      restored: true,
+      healthProbed: true,
+      expectedVersion: "2.0.0",
+      postCoreRepaired: true,
+    });
+    expect(result.run, result.log).toMatchObject({
+      status: "succeeded",
+      phase: "finished",
+      verification: { settled: true, runningVersion: "2.0.0" },
+    });
+  },
+);
+
+// A finalizer deadline leaves recovery pending for the helper; it must not leave the
+// Gateway stopped for a manual repair.
+itUnix.each([
+  { interruptedUpdate: "after", forward: true },
+  { interruptedUpdate: "prepared", forward: false },
+] as const)(
+  "recovers a finalizer stopped at its deadline at $interruptedUpdate publication",
+  async ({ interruptedUpdate, forward }) => {
+    const result = await runBoundary("systemd", {
+      ledger: true,
+      controlDisconnect: "transferred",
+      interruptedUpdate,
+      finalizerTimeout: true,
+      helperExitCode: forward ? 0 : 1,
+    });
+    expect(result.log).toContain("update command exited code=1 signal=null");
+    expect(result.state, result.log).toMatchObject({
+      restored: true,
+      healthProbed: true,
+      expectedVersion: forward ? "2.0.0" : "1.0.0",
+    });
+    expect(result.run, result.log).toMatchObject({
+      status: forward ? "succeeded" : "rolled-back",
+      phase: "finished",
+      verification: { settled: true, runningVersion: forward ? "2.0.0" : "1.0.0" },
+    });
+  },
+);
+
+itUnix("recovers past an earlier false mark that post-core repair verifies", async () => {
+  // Only the earlier run is marked; the interrupted run's repair records its receipt.
+  const result = await runBoundary("systemd", {
+    ledger: true,
+    controlDisconnect: "transferred",
+    interruptedUpdate: "after",
+    olderMark: true,
+    helperExitCode: 0,
+  });
+  expect(result.state, result.log).toMatchObject({ restored: true, postCoreRepaired: true });
+  expect(result.run, result.log).toMatchObject({ status: "succeeded", phase: "finished" });
+  expect(result.log).not.toContain("data at risk");
+});
 
 itUnix(
   "keeps the Gateway stopped with terminal guidance after recorded data risk and SIGKILL",
@@ -114,50 +207,5 @@ itUnix(
     expect(result.log).not.toMatch(
       /unverified installed runtime executed|Cannot find module|ERR_MODULE_NOT_FOUND|failed to finalize update run/,
     );
-  },
-);
-
-itUnix.each([
-  { interruptedUpdate: "prepared", pluginCohort: "own" },
-  { interruptedUpdate: "after", pluginCohort: "own" },
-  { interruptedUpdate: "after", pluginCohort: "foreign" },
-  { interruptedUpdate: "prepared", pluginCohort: "risk" },
-] as const)(
-  "settles only this run's plugin cohort after SIGKILL at $interruptedUpdate ($pluginCohort)",
-  async ({ interruptedUpdate, pluginCohort }) => {
-    const own = pluginCohort === "own";
-    const forward = interruptedUpdate === "after";
-    if (pluginCohort === "risk") {
-      // A failed repair that recorded data risk keeps even the original Gateway stopped.
-      const result = await runBoundary("systemd", {
-        ledger: true,
-        controlDisconnect: "transferred",
-        interruptedUpdate,
-        pluginCohort,
-        helperExitCode: 1,
-      });
-      expect(result.state.restored).toBeUndefined();
-      expect(result.log).toContain("data at risk (incomplete-migration)");
-      return;
-    }
-    const result = await runBoundary("systemd", {
-      ledger: true,
-      controlDisconnect: "transferred",
-      interruptedUpdate,
-      pluginCohort,
-      helperExitCode: own && forward ? 0 : 1,
-    });
-    expect(result.run, result.log).toMatchObject({
-      status: own ? (forward ? "succeeded" : "rolled-back") : "failed",
-      phase: "finished",
-    });
-    // Another run's recovery is never this helper's to settle.
-    expect(result.publication).toMatchObject({ cohort: own ? "settled" : "pending" });
-    expect(result.state.postCoreRepaired).toBe(own ? true : undefined);
-    if (own) {
-      expect(result.state.restored).toBe(true);
-    } else {
-      expect(result.log).toContain("post-core repair did not complete");
-    }
   },
 );

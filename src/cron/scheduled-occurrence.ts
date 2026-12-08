@@ -7,8 +7,11 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
@@ -17,12 +20,12 @@ import type { CronParentUnavailable } from "./types.js";
 
 export type ScheduledExecutionContext = ScheduledExecutionFacts &
   Readonly<{
+    telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
+    /** The requester's role, read at admission; it caps the run's system Gateway calls. */
+    requesterCeiling?: ScheduledRequesterCeiling;
     /** Throws when the parent incarnation or the admitted run is no longer current. */
     assertCurrent: () => void;
-    /**
-     * Set when a requester holds owner authority for this run. Throws once the
-     * requester stops passing its owner check, so owner-only tools refuse mid-run.
-     */
+    /** Owner-only effects retain the same occurrence and run lifetime fence. */
     assertOwnerCurrent?: () => void;
   }>;
 
@@ -32,6 +35,7 @@ type ScheduledOccurrenceRun = {
   agentId: string;
   runId: string;
   runSessionKey: string;
+  executionSessionDelivery?: DeliveryContext;
   toolsAllow?: readonly string[];
   /** Restored operator source authority, when the occurrence carries one. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -60,7 +64,8 @@ export type ScheduledOccurrence = Readonly<{
     /** Set with `binding`; aborts once the parent is reset or removed. */
     signal?: AbortSignal;
   }>;
-  mint: (run: ScheduledOccurrenceRun) => MintedScheduledExecution;
+  /** Admit current ownership when this trigger or payload starts, then fix its run facts. */
+  mint: (run: ScheduledOccurrenceRun) => Promise<MintedScheduledExecution>;
   /** Releases the parent generation; the occurrence owner calls it once the occurrence settles. */
   release: () => void;
 }>;
@@ -77,7 +82,7 @@ export function failedScheduledExecution(error: string): MintedScheduledExecutio
 
 /** An occurrence whose admission could not run; every run it mints is a `fail` result. */
 export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrence {
-  return { mint: () => failedScheduledExecution(error), release() {} };
+  return { mint: async () => failedScheduledExecution(error), release() {} };
 }
 
 /** The single notice a paused job sends; names the parent and the repair. */

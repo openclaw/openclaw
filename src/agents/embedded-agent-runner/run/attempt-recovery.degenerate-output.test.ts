@@ -1,0 +1,117 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { sleepWithAbort } from "../../../infra/backoff.js";
+import { prepareChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
+import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
+import {
+  handleAssistantFailureAfterRecovery,
+  recoverAfterTransportDrop,
+  type TransportDropScenario,
+} from "./attempt-recovery.test-support.js";
+import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
+import { emptyAssistant, makeTerminalInput } from "./terminal-resolution.test-support.js";
+
+vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
+  sleepWithAbort: vi.fn(async () => {}),
+}));
+beforeEach(() => vi.mocked(sleepWithAbort).mockClear());
+
+const runaway = {
+  errorCode: "degenerate_output",
+  errorMessage: "Tool-call argument stream exceeded the consecutive whitespace limit",
+  diagnostics: [],
+  fallbackConfigured: true,
+} satisfies TransportDropScenario;
+
+const commentary = {
+  type: "text" as const,
+  text: "I will check one more detail.",
+  textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+};
+
+it.each<[string, TransportDropScenario]>([
+  ["no prior completed tools", { noTools: true }],
+  ["unrecorded tool results", { missingToolResult: true }],
+  ["admitted tools still active after commentary", { activeCount: 1, content: [commentary] }],
+  ["a pending approval", { didSendDeterministicApprovalPrompt: true }],
+  ["a composed answer", { content: [{ type: "text", text: "Already answered." }] }],
+  [
+    "a composed answer after commentary",
+    {
+      content: [
+        commentary,
+        {
+          type: "text",
+          text: "Already answered.",
+          textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+        },
+      ],
+    },
+  ],
+  ["a delivered source reply", { sourceReplyDelivered: true }],
+  ["provider retries disabled", { retryAvailable: false }],
+])("does not retry a whitespace runaway with %s", async (_name, scenario) => {
+  const fixture = await recoverAfterTransportDrop({ ...runaway, ...scenario });
+  expect(fixture.recovery).toEqual({ action: "proceed" });
+  expect(sleepWithAbort).not.toHaveBeenCalled();
+  expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+  expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
+  expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
+  expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+});
+
+it("continues settled tool results once without a transport retry or profile rotation", async () => {
+  const fixture = await recoverAfterTransportDrop({ ...runaway, replaySafe: false });
+  expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
+  expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+  expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+    unsettledTail: true,
+    includeToolFailureInstruction: false,
+  });
+  expect(await fixture.recover()).toEqual({ action: "proceed" });
+  expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+  expect(sleepWithAbort).not.toHaveBeenCalled();
+  expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
+  expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
+  expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+});
+
+// Unattended runs (subagents, tasks) report to their parent through the run terminal outcome.
+// A runaway arrives there as a failure carrying the same cause-and-next-step copy the person
+// sees, never as an empty success, including after visible progress earlier in the turn.
+it.each([
+  ["reasoning only", [{ type: "thinking" as const, thinking: "Checking which files changed." }]],
+  ["no output", []],
+  ["visible progress first", [{ type: "text" as const, text: "Found the failing test." }]],
+])("hands a whitespace runaway with %s back to the parent as a failure", async (_name, content) => {
+  const assistant = emptyAssistant({
+    content,
+    stopReason: "error",
+    errorCode: "degenerate_output",
+    errorMessage: "Tool-call argument stream exceeded the consecutive whitespace limit",
+  });
+  const resolved = await resolveEmbeddedRunTerminal(makeTerminalInput({ assistant }));
+  if (resolved.action !== "complete") {
+    throw new Error(`expected a completed terminal, got ${resolved.action}`);
+  }
+  expect(resolved.result.meta).toMatchObject({
+    stopReason: "error",
+    error: { code: "degenerate_output" },
+  });
+  const outcome = resolveRunEntryTerminalOutcome({
+    result: resolved.result,
+    fallbackExhausted: false,
+  });
+  expect(outcome).toMatchObject({ status: "error" });
+  // What the parent model reads about its child.
+  const findings = prepareChildCompletionFindings([
+    {
+      childSessionKey: "agent:main:subagent:runaway",
+      task: "Fix the failing test",
+      createdAt: 1,
+      execution: { endedAt: 2, outcome: { status: "error", error: outcome.error } },
+    },
+  ])?.text;
+  expect(findings).toContain("status: error: ⚠️ The model returned only blank output");
+  expect(findings).toContain("ask it to continue, or choose another model.");
+});

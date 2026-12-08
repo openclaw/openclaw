@@ -11,9 +11,59 @@ who contributed, with links to the source changes.
 
 <!-- Keep releases newest first, with a short summary on every card. -->
 
+### December 2026
+
+<CardGroup cols={2}>
+  <Card title="v2026.12.5" href="/releases/2026.12.5">
+    Reliability, context management, and safeguards across OpenClaw.
+  </Card>
+  <Card title="v2026.12.4" href="/releases/2026.12.4">
+    Patch release with fixes for chats, updates, model connections and scheduled work.
+  </Card>
+  <Card title="v2026.12.3" href="/releases/2026.12.3">
+    Patch release with fixes for chats, messaging, updates and model connections.
+  </Card>
+  <Card title="v2026.12.2" href="/releases/2026.12.2">
+    Reliability fixes across updates, long chats, memory, and model sign-ins, plus expanded Gemini, MiniMax, Z.AI, and Antigravity model and media support.
+  </Card>
+  <Card title="v2026.12.1" href="/releases/2026.12.1">
+    OpenClaw v2026.12.1 makes multi-step tasks faster, keeps chats lighter as you connect more apps and plugins, and brings ready-made agents with Templates.
+  </Card>
+</CardGroup>
+
 ### November 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.11.13" href="/releases/2026.11.13">
+    Fixes for models, updates, messaging, Web UI, automations, plugins, memory, native apps, and security.
+  </Card>
+  <Card title="v2026.11.12" href="/releases/2026.11.12">
+    Fixes for models, updates, messaging, memory, native apps, Web UI, automations, and security.
+  </Card>
+  <Card title="v2026.11.11" href="/releases/2026.11.11">
+    Fixes for updates, Doctor recovery, models, messaging, memory, Web UI, automations, plugins, and security.
+  </Card>
+  <Card title="v2026.11.10" href="/releases/2026.11.10">
+    Deep Research with cited sources, the bundled Knowledge memory plugin, browser tab handoff, and improvements across every part of OpenClaw.
+  </Card>
+  <Card title="v2026.11.9" href="/releases/2026.11.9">
+    Fixes for provider caching, Tool Search, Claude CLI, ACP replies, headed Chrome screenshots, and security.
+  </Card>
+  <Card title="v2026.11.8" href="/releases/2026.11.8">
+    Reliability fixes across chats, updates, models, automations, apps, plugins, and the Web UI.
+  </Card>
+  <Card title="v2026.11.7" href="/releases/2026.11.7">
+    Changes to updates, messaging, models and session reliability.
+  </Card>
+  <Card title="v2026.11.6" href="/releases/2026.11.6">
+    Bug fixes and quality-of-life improvements throughout OpenClaw.
+  </Card>
+  <Card title="v2026.11.5" href="/releases/2026.11.5">
+    OpenClaw v2026.11.5 lets you run your agent’s chats through Requesty.
+  </Card>
+  <Card title="v2026.11.4" href="/releases/2026.11.4">
+    Fixes for updates, conversations, data recovery and privacy.
+  </Card>
   <Card title="v2026.11.3" href="/releases/2026.11.3">
     Fixes for update recovery, backup discovery, privacy and reliability.
   </Card>

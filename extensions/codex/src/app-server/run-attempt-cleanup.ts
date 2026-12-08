@@ -113,10 +113,7 @@ export async function cleanupCodexAttempt(
       !runAbortController.signal.aborted &&
       terminalState.settledTurnStatus === "completed";
     const retainLiveIncognitoThread =
-      !pluginRuntimeRefreshing &&
-      (terminalState.settledTurnStatus === "completed" ||
-        (state.permissionChangeRestart === "confirmed" && !params.abortSignal?.aborted)) &&
-      incognito;
+      !pluginRuntimeRefreshing && terminalState.settledTurnStatus === "completed" && incognito;
     // Incognito retains its creation policy without idle eviction.
     // Ordinary failed turns keep loaded configuration too: native unsubscribe delays unload.
     // Retain that configuration owner so later input can reuse the same thread.

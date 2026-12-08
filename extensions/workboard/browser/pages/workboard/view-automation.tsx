@@ -13,7 +13,42 @@ import { automationNextRunTime } from "./view-card-time.tsx";
 import { formatUpdatedTime, type BoardAutomationState } from "./view-helpers.tsx";
 import { workboardPopoverRef } from "./view-popover.ts";
 
-export async function loadBoardAutomation(
+export type AutomationRead = { state: BoardAutomationState; needsRefresh: boolean };
+
+export function syncBoardAutomationReads(params: {
+  client: GatewayBrowserClient;
+  reads: Map<string, AutomationRead>;
+  activeJobIds: ReadonlySet<string>;
+  isDisposed: () => boolean;
+  publish: () => void;
+}) {
+  const { client, reads, activeJobIds, isDisposed, publish } = params;
+  for (const jobId of reads.keys()) {
+    if (!activeJobIds.has(jobId)) {
+      reads.delete(jobId);
+    }
+  }
+  for (const jobId of activeJobIds) {
+    const previous = reads.get(jobId);
+    if (previous && !previous.needsRefresh) {
+      continue;
+    }
+    const pending: AutomationRead = {
+      state: previous?.state.status === "loaded" ? previous.state : { jobId, status: "loading" },
+      needsRefresh: false,
+    };
+    reads.set(jobId, pending);
+    void loadBoardAutomation(client, jobId).then((automation) => {
+      if (isDisposed() || pending.needsRefresh || reads.get(jobId) !== pending) {
+        return;
+      }
+      pending.state = automation;
+      publish();
+    });
+  }
+}
+
+async function loadBoardAutomation(
   client: GatewayBrowserClient,
   jobId: string,
 ): Promise<BoardAutomationState> {
@@ -47,6 +82,16 @@ function automationSchedule(job: CronJob): string {
     return t("workboard.automationOnExit", { command: schedule.command });
   }
   return t("workboard.automationStream", { command: schedule.command.join(" ") });
+}
+
+export function boardAutomationLabel(automation: BoardAutomationState): string {
+  return automation.status === "loaded"
+    ? (automation.job.displayName ?? automation.job.name)
+    : t(
+        automation.status === "loading"
+          ? "workboard.automationLoading"
+          : "workboard.automationUnavailable",
+      );
 }
 
 export function BoardAutomationHeading(props: {
@@ -106,14 +151,10 @@ function BoardAutomationHeadingContent(props: {
             }
           >
             <span class="workboard-heading__automation-icon" aria-hidden="true">
-              {icons.calendarClock}
+              {icons.clock}
             </span>
             <span class="workboard-heading__automation-label">
-              {t(
-                automation().status === "loading"
-                  ? "workboard.automationLoading"
-                  : "workboard.automationUnavailable",
-              )}
+              {boardAutomationLabel(automation())}
             </span>
           </span>
         }
@@ -129,10 +170,10 @@ function BoardAutomationHeadingContent(props: {
               })}
             >
               <span class="workboard-heading__automation-icon" aria-hidden="true">
-                {icons.calendarClock}
+                {icons.clock}
               </span>
               <span class="workboard-heading__automation-label">
-                {loaded().displayName ?? loaded().name}
+                {boardAutomationLabel(automation())}
               </span>
             </a>
             <div
@@ -148,7 +189,9 @@ function BoardAutomationHeadingContent(props: {
                 <dt>{t("workboard.automationState")}</dt>
                 <dd>
                   {t(
-                    loaded().enabled ? "workboard.automationEnabled" : "workboard.automationPaused",
+                    loaded().enabled
+                      ? "workboard.automationEnabled"
+                      : "workboard.automationDisabled",
                   )}
                 </dd>
                 <dt>{t("workboard.automationFrequency")}</dt>
@@ -166,7 +209,9 @@ function BoardAutomationHeadingContent(props: {
               </dl>
             </div>
             <span class="workboard-heading__automation-meta">
-              <span>{loaded().enabled ? updated(loaded()) : t("workboard.automationPaused")}</span>
+              <span>
+                {loaded().enabled ? updated(loaded()) : t("workboard.automationDisabled")}
+              </span>
               <Show when={loaded().enabled && loaded().state.nextRunAtMs}>
                 {(nextRun) => (
                   <span class="workboard-heading__automation-next-run">
@@ -210,20 +255,14 @@ function BoardAutomationContent(props: {
       <span class="workboard-board-draft__automation-label">{t("workboard.boardAutomation")}</span>
       <div class="workboard-board-draft__automation-row">
         <span class="workboard-board-draft__automation-icon" aria-hidden="true">
-          {icons.calendarClock}
+          {icons.clock}
         </span>
         <div class="workboard-board-draft__automation-copy">
           <Show
             when={job()}
             fallback={
               <>
-                <strong>
-                  {t(
-                    props.automation.status === "loading"
-                      ? "workboard.automationLoading"
-                      : "workboard.automationUnavailable",
-                  )}
-                </strong>
+                <strong>{boardAutomationLabel(props.automation)}</strong>
                 <span>{props.automation.jobId}</span>
                 {props.automation.status === "unavailable" ? (
                   <small>{props.automation.error}</small>
@@ -233,10 +272,10 @@ function BoardAutomationContent(props: {
           >
             {(loaded) => (
               <>
-                <strong>{loaded().displayName ?? loaded().name}</strong>
+                <strong>{boardAutomationLabel(props.automation)}</strong>
                 <span>{automationSchedule(loaded())}</span>
                 {!loaded().enabled ? (
-                  <small>{t("workboard.automationPaused")}</small>
+                  <small>{t("workboard.automationDisabled")}</small>
                 ) : loaded().schedule.kind === "event" ? (
                   <small>{t("workboard.automationWaitingForEvent")}</small>
                 ) : loaded().state.nextRunAtMs ? (

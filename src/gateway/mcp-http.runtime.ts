@@ -4,12 +4,21 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
   loadPairedComputerUseAvailabilityForSurface,
   type PairedComputerUseAvailability,
 } from "../agents/computer-use-node-capabilities.js";
-import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolEntryCap,
+} from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -17,6 +26,9 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { toolPolicyNames } from "../agents/tool-operation-identity.js";
+import { filterToolEntries } from "../agents/tool-operation-policy.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
@@ -27,6 +39,7 @@ import { DirectoryCache } from "../infra/outbound/directory-cache.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
   buildMcpToolSchema,
@@ -69,6 +82,7 @@ type McpLoopbackScopeParams = {
   authProfileStore?: AuthProfileStore;
   authProfileStoreAgentDir?: string;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  skillsSnapshot?: SkillSnapshot;
   /** Run-owned configured MCP tools; only an exclusive CLI run supplies them. */
   bundledTools?: readonly AnyAgentTool[];
   /** Host-selected coding owners for pre-grant projection only. */
@@ -116,6 +130,13 @@ async function captureMcpLoopbackScope(params: McpLoopbackScopeParams) {
   });
   return {
     ...params,
+    // Keep the snapshot used for factory construction in the existing catalog key.
+    // A pre-steer lookup may finish later, but cannot repopulate the mixed-input slot.
+    context:
+      params.context.recordedInputProvenance?.kind === "external_user" &&
+      hasMixedCliInput(params.admittedRunContext?.operationalRunInstance)
+        ? { ...params.context, recordedInputProvenance: undefined }
+        : params.context,
     projection,
     assertCurrent: prepared.read,
     [Symbol.dispose]: prepared.release,
@@ -228,7 +249,7 @@ async function resolvePairedComputerNodeScope(
   const policyResolved = await resolveMcpLoopbackTools(params, mode);
   params.assertCurrent();
   const computerAllowed = policyResolved.tools.some(
-    (tool) => readMcpLoopbackToolName(tool) === "computer",
+    (tool) => readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool),
   );
   const pairedComputerUseAvailability = await loadPairedComputerUseAvailabilityForSurface({
     computerAllowed,
@@ -345,6 +366,7 @@ async function constructMcpLoopbackTools(
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
+    skillsSnapshot: params.skillsSnapshot,
     bundledTools: params.bundledTools,
     nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
     agentDir: params.authProfileStoreAgentDir,
@@ -361,17 +383,46 @@ async function constructMcpLoopbackTools(
   };
   const scoped = await resolveGatewayScopedTools(scopeOptions, params.assertCurrent);
   params.assertCurrent();
+  const permissionTools = scoped.permissionTools ?? scoped.tools;
+  const allowedTools = resolveAllowedLoopbackHandles(permissionTools, toolsAllow, mode);
+  // A session's loopback lists one tool set; its grant refuses what it omits at call time.
+  // A sessionless grant, or a grant that allows nothing, keeps removing tools.
   const tools =
-    mode === "exact"
-      ? applyGrantToolsAllow(scoped.tools, toolsAllow)
-      : applyPolicyToolsAllow(scoped.tools, toolsAllow);
+    params.admittedRunContext && toolsAllow?.length
+      ? permissionTools.map((tool) => {
+          const allowed = allowedTools.get(tool);
+          if (allowed) {
+            return allowed;
+          }
+          // An unavailable tool can still run part of its work (a scoped read split), so only
+          // an inert refusal keeps its own message; anything else outside the grant is refused.
+          return readToolExecutionRefusal(tool.execute)?.pureGate === true
+            ? tool
+            : markAgentToolExecutionUnavailable(
+                gateAgentToolExecution(
+                  tool,
+                  `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+                ),
+                true,
+              );
+        })
+      : [...allowedTools.values()];
   const toolSchema = buildMcpToolSchema(tools);
-  scoped.captureFinalCronCreatorTools?.(new Set(toolSchema.map((tool) => tool.name)));
+  // Descendants inherit only the granted operations of schema-visible tools.
+  const schemaNames = new Set(toolSchema.map((tool) => tool.name));
+  scoped.captureFinalToolAllowlists?.(
+    new Set(
+      [...allowedTools.values()]
+        .filter((tool) => schemaNames.has(tool.name))
+        .flatMap(toolPolicyNames),
+    ),
+  );
+  const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools,
-    toolSchema,
+    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
   };
 }
@@ -411,42 +462,37 @@ export function resolveMcpLoopbackPolicyTools(params: McpLoopbackScopeParams): P
   return resolveMcpLoopbackCatalog(params, "policy");
 }
 
-/**
- * Hard-enforces a per-run grant allowlist on the loopback surface. Both
- * tools/list and tools/call consume this list, so a tool outside the
- * allowlist can be neither discovered nor executed even when the CLI runs
- * with a bypass permission mode. An empty allowlist fails closed.
- */
-function applyGrantToolsAllow(
+/** Pair each listed handle with its narrowed executor, not just its presentation name. */
+function resolveAllowedLoopbackHandles(
   tools: McpLoopbackTool[],
   toolsAllow: string[] | undefined,
-): McpLoopbackTool[] {
+  mode: LoopbackToolsAllowMode,
+) {
+  const entries = tools.map((tool) => [tool, tool] as const);
   if (!toolsAllow) {
-    return tools;
+    return new Map(entries);
   }
-  const allowed = new Set(toolsAllow.map((name) => normalizeToolPolicyName(name)).filter(Boolean));
-  return tools.filter((tool) => {
-    const name = readMcpLoopbackToolName(tool);
-    return name !== undefined && allowed.has(normalizeToolPolicyName(name));
-  });
-}
-
-function applyPolicyToolsAllow(
-  tools: McpLoopbackTool[],
-  toolsAllow: string[] | undefined,
-): McpLoopbackTool[] {
-  if (!toolsAllow) {
-    return tools;
+  type Entry = (typeof entries)[number];
+  const toolOf = ([, tool]: Entry) => tool;
+  const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
+  if (mode === "exact") {
+    const allowed = new Set(toolsAllow.map(normalizeToolPolicyName).filter(Boolean));
+    return new Map(
+      filterToolEntries(entries, toolOf, withTool, (name) =>
+        allowed.has(normalizeToolPolicyName(name)),
+      ),
+    );
   }
-  // Grant lists remain exact; only this pre-mint path may expand groups,
-  // globs, plugin ids, and write-to-apply_patch policy semantics.
-  const candidates = tools.flatMap((tool) => {
-    const name = readMcpLoopbackToolName(tool);
-    return name ? [{ name, tool }] : [];
-  });
-  return applyEmbeddedAttemptToolsAllow(candidates, toolsAllow, {
-    toolMeta: (candidate) => getPluginToolMeta(candidate.tool),
-  }).map((candidate) => candidate.tool);
+  // Only the pre-mint policy path expands groups, globs, plugin IDs and coding aliases.
+  return new Map(
+    applyEmbeddedToolEntryCap(
+      entries.filter(([, tool]) => readMcpLoopbackToolName(tool)),
+      toolsAllow,
+      toolOf,
+      withTool,
+      { toolMeta: getPluginToolMeta },
+    ),
+  );
 }
 
 function buildMcpLoopbackToolCacheKey(params: McpLoopbackScopeParams): string {

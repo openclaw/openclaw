@@ -43,11 +43,60 @@ import {
   setupCanvasWidgetTests,
 } from "./canvas-widget-view.test-support.ts";
 import { CanvasWidgetView, type OpenClawCanvasWidgetView } from "./canvas-widget-view.tsx";
-import { WIDGET_PROMPT_EVENT } from "./mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "./mcp-app-pane-events.ts";
 
 setupCanvasWidgetTests();
 
 describe("Canvas widget view", () => {
+  it("keeps a transient frame while input grows, parks hidden updates, and loads only the final document", async () => {
+    const view = mount(client, "input:call", document.body, ["operator.read"], {
+      title: "Survey",
+      html: "<p>First",
+    });
+    view.allowScripts = false;
+    const frame = await frameFor(view);
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    for (const height of [240, 120, 360]) {
+      message(frame, { type: "openclaw:widget-size", height }, [], "null");
+      await settle(view);
+      expect(Number.parseFloat(frame.style.height)).toBe(Math.max(240, height));
+    }
+    message(frame, { type: "openclaw:widget-input-ready" }, [], "null");
+    await settle(view);
+    expect(client.request).not.toHaveBeenCalled();
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    view.inputPreview = { title: "Survey", html: "<p>First complete</p>" };
+    await settle(view);
+    expect(view.querySelector("iframe")).toBe(frame);
+    expect(post.mock.calls.filter(([data]) => data.type === "openclaw:widget-input")).toHaveLength(
+      2,
+    );
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle(view);
+    post.mockClear();
+    view.inputPreview = { title: "Survey", html: "<p>First complete</p><p>Latest" };
+    await settle(view);
+    expect(post).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle(view);
+    expect(post.mock.calls.filter(([data]) => data.type === "openclaw:widget-input")).toHaveLength(
+      1,
+    );
+    view.inputPreview = undefined;
+    view.allowScripts = true;
+    view.docId = "cv_final";
+    await settle(view);
+    const finalFrame = await frameFor(view);
+    expect(finalFrame).not.toBe(frame);
+    message(finalFrame, { type: "openclaw:widget-size", height: 180 });
+    await settle(view);
+    expect(finalFrame.style.height).toBe("180px");
+    expectRead(client, "cv_final");
+    expect(client.request).toHaveBeenCalledOnce();
+  });
+
   it("hands the linked claw shell only to its own bootstrap frame", async () => {
     const origin = "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz";
     const shell = "<p>Trusted shell</p>";
@@ -148,6 +197,7 @@ describe("Canvas widget view", () => {
     message(frame, ready, [], "https://attacker.example");
     message(frame, { ...ready, params: { sandboxUrl: `${frame.src}&stale=1` } });
     expect(post).not.toHaveBeenCalled();
+    Object.defineProperty(frame, "clientWidth", { configurable: true, value: 668 });
     message(frame, ready);
     await expect
       .poll(() =>
@@ -157,7 +207,11 @@ describe("Canvas widget view", () => {
     expect(post).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "ui/notifications/sandbox-resource-ready",
-        params: { html: documentView.html, renderId: expect.any(String) },
+        params: {
+          html: documentView.html,
+          renderId: expect.any(String),
+          slotWidth: 668,
+        },
       }),
       "http://gateway.example:8444",
     );
@@ -398,40 +452,51 @@ describe("Canvas widget view", () => {
     expect(sibling.scrollTop).toBe(0);
   });
 
-  it("opens a guest widget automatically when its result commits", async () => {
-    vi.useFakeTimers();
-    const pending = createDeferred<CanvasDocumentViewResult>();
-    client.request.mockReturnValueOnce(pending.promise);
-    const view = mount(client, "cv_inline", document.body, ["operator.sessions.read"]);
-    await settle(view);
-    const events = gateways.get(view)!.eventListeners;
-    expect(events.size).toBe(1);
-    expect(client.request).toHaveBeenLastCalledWith(
-      "canvas.document.view",
-      { docId: view.docId, sessionKey: view.sessionKey },
-      { timeoutMs: 30_000 },
-    );
-    pending.reject(
-      new GatewayProtocolRequestError({
-        code: "UNAVAILABLE",
-        message: "Waiting for the widget result.",
-        retryable: true,
-        details: { type: "canvas_widget_pending" },
-      }),
-    );
-    await settle(view);
-    expect(notice(view)).toContain("Waiting for the widget result");
-    expect(alert(view)).toBeNull();
-    expect(events.size).toBe(1);
-    commitWidget(view, "agent:main:another");
-    expect(client.request).toHaveBeenCalledOnce();
-    commitWidget(view);
-    await settle(view);
-    expect(client.request).toHaveBeenCalledTimes(2);
-    expect(view.documentHtml).toBe(documentView.html);
-    expect(alert(view)).toBeNull();
-    expect(events.size).toBe(0);
-  });
+  it.each(["pending result", "sandbox startup"])(
+    "opens a guest widget after recoverable %s",
+    async (failure) => {
+      vi.useFakeTimers();
+      const pending = createDeferred<CanvasDocumentViewResult>();
+      client.request.mockReturnValueOnce(pending.promise);
+      const view = mount(client, "cv_inline", document.body, ["operator.sessions.read"]);
+      await settle(view);
+      const events = gateways.get(view)!.eventListeners;
+      expect(events.size).toBe(1);
+      expect(client.request).toHaveBeenLastCalledWith(
+        "canvas.document.view",
+        { docId: view.docId, sessionKey: view.sessionKey },
+        { timeoutMs: 30_000 },
+      );
+      pending.reject(
+        new GatewayProtocolRequestError({
+          code: "UNAVAILABLE",
+          message:
+            failure === "pending result"
+              ? "Waiting for the widget result."
+              : "Sandbox host temporarily unavailable.",
+          retryable: true,
+          ...(failure === "pending result" ? { details: { type: "canvas_widget_pending" } } : {}),
+        }),
+      );
+      await settle(view);
+      expect(notice(view)).toContain(
+        failure === "pending result" ? "Waiting for the widget result" : "reconnects automatically",
+      );
+      expect(alert(view)).toBeNull();
+      expect(events.size).toBe(failure === "pending result" ? 1 : 0);
+      commitWidget(view, "agent:main:another");
+      expect(client.request).toHaveBeenCalledOnce();
+      commitWidget(view);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(client.request).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await settle(view);
+      expect(client.request).toHaveBeenCalledTimes(2);
+      expect(view.documentHtml).toBe(documentView.html);
+      expect(alert(view)).toBeNull();
+      expect(events.size).toBe(0);
+    },
+  );
 
   it("replaces an in-flight guest lookup when its result commits", async () => {
     vi.useFakeTimers();
@@ -449,15 +514,6 @@ describe("Canvas widget view", () => {
     expect(view.documentHtml).toBe(documentView.html);
     expect(alert(view)).toBeNull();
     expect(events.size).toBe(0);
-  });
-
-  it("preserves a loaded full-access frame when a result commits", async () => {
-    const { view, frame } = await loaded();
-    expect(gateways.get(view)!.eventListeners.size).toBe(0);
-    commitWidget(view);
-    await settle(view);
-    expect(view.querySelector("iframe")).toBe(frame);
-    expect(client.request).toHaveBeenCalledOnce();
   });
 
   it("binds guest retry events before each lookup and releases unresolved bindings", async () => {
@@ -619,6 +675,61 @@ describe("Canvas widget view", () => {
     await transition(view, "connected");
     expect(view.querySelector("iframe")).not.toBeNull();
     expect(client.request).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps unavailable widgets terminal across chat events and remounts", async () => {
+    vi.useFakeTimers();
+    client.request.mockRejectedValue(
+      new GatewayProtocolRequestError({
+        code: "UNAVAILABLE",
+        message: "Canvas widget unavailable; reload the chat or ask the agent to recreate it.",
+      }),
+    );
+    let view = mount(client, "cv_missing", document.body, ["operator.sessions.read"]);
+    await settle(view);
+    for (let i = 0; i < 12; i += 1) {
+      commitWidget(view);
+      gateways.get(view)!.emit({
+        type: "event",
+        event: "chat",
+        payload: { sessionKey: view.sessionKey, state: "final" },
+      });
+      await settle(view);
+      view.remove();
+      await settle(view);
+      view = mount(client, "cv_missing", document.body, ["operator.sessions.read"]);
+      await settle(view);
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.request).toHaveBeenCalledOnce();
+    expect(alert(view)?.textContent).toContain("Canvas widget unavailable");
+    expect(view.querySelector("button")).toBeNull();
+    client.request.mockResolvedValue(documentView);
+    view.docId = "cv_recreated";
+    await settle(view);
+    expect(view.documentHtml).toBe(documentView.html);
+    expect(client.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds transient retries even while chat events arrive", async () => {
+    vi.useFakeTimers();
+    client.request.mockRejectedValue(
+      new GatewayProtocolRequestError({
+        code: "UNAVAILABLE",
+        message: "Projection busy",
+        retryable: true,
+      }),
+    );
+    const view = mount(client, "cv_busy", document.body, ["operator.sessions.read"]);
+    await settle(view);
+    for (let i = 0; i < 40; i += 1) {
+      commitWidget(view);
+      await settle(view);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(client.request).toHaveBeenCalledTimes(6);
+    expect(alert(view)?.textContent).toContain("Projection busy");
   });
 
   it("keeps a slow authenticated read alive after the loading notice", async () => {

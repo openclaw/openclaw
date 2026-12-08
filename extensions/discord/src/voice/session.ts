@@ -1,4 +1,3 @@
-import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -48,7 +47,15 @@ export function isDiscordRealtimeVoiceMode(
 export type VoiceRealtimeSpeakerContext = {
   extraSystemPrompt?: string;
   senderIsOwner: boolean;
+  senderName?: string;
+  senderUsername?: string;
   speakerLabel: string;
+};
+
+export type VoiceAgentSessionContext = {
+  groupId?: string;
+  groupSpace?: string;
+  groupChannel?: string;
 };
 
 export type VoiceRealtimeAgentTurnParams = {
@@ -98,14 +105,15 @@ export type VoiceSessionEntry = {
   channelId: string;
   channelName?: string;
   voiceSessionKey: string;
+  agentSessionContext: VoiceAgentSessionContext;
   route: ReturnType<typeof resolveAgentRoute>;
   audio: import("./audio-transport.js").DiscordAudioTransport;
-  playbackQueue: Promise<void>;
+  playbackQueue?: Promise<void>;
   // Conversation-only segments may retain their WAV after this recording frontier settles.
   processingQueue: Promise<void>;
   conversations: import("./voice-conversation-input.js").DiscordVoiceConversationQueue;
-  audioInputBudget: Awaited<
-    ReturnType<PluginRuntime["mediaUnderstanding"]["resolveAudioInputBudget"]>
+  readAudioInputBudget: ReturnType<
+    typeof import("openclaw/plugin-sdk/media-understanding-runtime").createAudioInputBudgetReader
   >;
   ttsStreamFallbackWarned: boolean;
   capture: VoiceCaptureState;

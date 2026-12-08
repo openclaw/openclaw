@@ -29,6 +29,8 @@ export type PortDescriptor = PortSchema & {
   fragments?: readonly (PortSchema & { id: string; dependencies: readonly string[] })[];
   /** Populated from the admitted source, never from the configured feature set. */
   activeFragments?: readonly string[];
+  /** Select the exact historical layout before admitting a backup source. */
+  selectSourceLayout?: (hasColumn: (table: string, column: string) => boolean) => PortDescriptor;
   /** Retired source tables may be omitted only when empty. */
   retainedSqliteTables?: readonly string[];
   /** Inspection notes bound to this admitted source. */
@@ -40,6 +42,8 @@ export type PortDescriptor = PortSchema & {
     source: Extract<PortEndpoint, { engine: "postgres" }>,
   ) => Promise<((namespace: string) => string) | undefined>;
   postgresDerivedTables?: readonly string[];
+  /** Only these views may appear in the base catalog; reference DDL verifies their definitions. */
+  postgresDerivedViews?: readonly string[];
   /** Canonical logical values may have a different physical SQLite encoding. */
   decodeSqlite?: Readonly<Record<string, (row: PortRow) => PortRow>>;
   /** Optional triggers owned by omitted SQLite projections are not installed on the target. */
@@ -58,6 +62,12 @@ export type PortDescriptor = PortSchema & {
   ) => void | Promise<void>;
   admit?: (path: string, input?: DatabaseEngineInput) => void | Promise<void>;
   derive?: Readonly<Record<string, (row: PortRow) => PortRow>>;
+  /** SQLite source columns the port reads through its owner and never copies. */
+  sqliteSourceOnlyColumns?: Readonly<Record<string, readonly string[]>>;
+  /** Reader floor the destination records; absent is the descriptor version. */
+  readMinReader?: (source: PortEndpoint) => Promise<number>;
+  /** Records a lower reader floor on a SQLite destination after its rows are copied. */
+  writeSqliteMinReader?: (db: DatabaseSync, minReader: number) => void;
 };
 export type PortEndpoint =
   | { engine: "sqlite"; db: DatabaseSync }

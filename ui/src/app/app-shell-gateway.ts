@@ -1,5 +1,5 @@
 import type { UiCommandParams } from "@openclaw/gateway-protocol";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { isConversationConfigChange } from "../../../src/config/read-dependencies.js";
 import type { GatewayBrowserClient, GatewayEventFrame, GatewayHelloOk } from "../api/gateway.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import {
@@ -12,32 +12,42 @@ import {
 } from "../components/panel-toggle-contract.ts";
 import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
 import { i18n, isSupportedLocale, t } from "../i18n/index.ts";
-import {
-  invalidateChatMetadataForSessionEvent,
-  invalidateChatMetadataStore,
-} from "../lib/chat/chat-metadata-cache.ts";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store-scope.ts";
 import { currentDisplayConfig } from "../lib/config/config-state-model.ts";
-import {
-  invalidateModelAuthStatusRequests,
-  modelAuthEventInvalidates,
-} from "../lib/model-auth-request-state.ts";
-import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
 import { retireSessionPaneHandoffs } from "../pages/chat/chat-pane-handoff-lifecycle.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
+import { handleShellMetadataEvent } from "./app-shell-metadata.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import { hasOperatorWriteAccess } from "./operator-access.ts";
-import { profilePreferencesState } from "./server-prefs-profile.ts";
+import {
+  profilePreferencesState,
+  resolveProfileAppearanceProfileId,
+} from "./server-prefs-profile.ts";
 import { flushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
 import { capturePlacementStartupConnection } from "./session-placement-startup.ts";
 import { invalidateUserPreferences } from "./user-prefs-cache.ts";
 
 const AGENT_ROSTER_REFRESH_DEBOUNCE_MS = 100;
 const PROFILE_APPEARANCE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+
+// The authenticated document named this viewer's profile, and users.self has not
+// confirmed it yet. Adopting a profileless scope now would repaint the operator
+// appearance until the profile arrives. A failed identity read reports lastError
+// without retrying, so the wait ends there and preferences reconcile without it.
+function awaitsDocumentProfile(
+  snapshot: ApplicationContext["gateway"]["snapshot"],
+  scope: string,
+): boolean {
+  return (
+    snapshot.selfUser === undefined &&
+    !snapshot.lastError &&
+    resolveProfileAppearanceProfileId(scope) !== null
+  );
+}
 
 export type StoredOutboxScopeHost = {
   client: GatewayBrowserClient | null;
@@ -69,8 +79,10 @@ export interface ShellGatewayHost {
 export class ShellGatewayOwner {
   private lastDeletedSessions: ApplicationContext["sessions"]["state"]["deletedSessions"] | null =
     null;
-  private agentsListClient: GatewayBrowserClient | null = null;
-  private agentsListSource: ApplicationContext["agents"] | null = null;
+  private agentsListAttempt: {
+    client: GatewayBrowserClient;
+    source: ApplicationContext["agents"];
+  } | null = null;
   private sessionKeyClient: GatewayBrowserClient | null = null;
   private runtimeConfigClient: GatewayBrowserClient | null = null;
   private runtimeConfigSource: ApplicationContext["runtimeConfig"] | null = null;
@@ -84,6 +96,7 @@ export class ShellGatewayOwner {
     profileId: string;
     runtimeConfig: ApplicationContext["runtimeConfig"];
     invalidationId: number;
+    generation: number;
     failed: boolean;
     retryAttempt: number;
     retryTimer?: ReturnType<typeof globalThis.setTimeout>;
@@ -182,6 +195,9 @@ export class ShellGatewayOwner {
       return;
     }
     const scope = context.gateway.connection.gatewayUrl;
+    if (awaitsDocumentProfile(context.gateway.snapshot, scope)) {
+      return;
+    }
     const sourceClient = runtimeConfig.state.client;
     const generation = this.preferenceGeneration;
     const remainsCurrent = () =>
@@ -255,42 +271,7 @@ export class ShellGatewayOwner {
   }
 
   handleGatewayEvent(event: GatewayEventFrame): void {
-    const sourceContext = this.host.context;
-    const client = sourceContext?.gateway?.snapshot.client;
-    if (client && event.event === "sessions.changed") {
-      invalidateChatMetadataForSessionEvent(client, event.payload, {
-        hello: sourceContext?.gateway.snapshot.hello,
-        agentsList: sourceContext?.agents.state.agentsList,
-      });
-    }
-    const modelInvalidation = modelCatalogEventInvalidation(event);
-    const metadataChange =
-      event.event === "chat.metadata.changed" ? asNullableRecord(event.payload) : undefined;
-    const commandsChanged = metadataChange?.commandsChanged !== false;
-    if (client && modelAuthEventInvalidates(event)) {
-      invalidateModelAuthStatusRequests(
-        client,
-        typeof metadataChange?.agentId === "string" ? metadataChange.agentId : undefined,
-      );
-    }
-    if (
-      client &&
-      (modelInvalidation || (event.event === "chat.metadata.changed" && commandsChanged))
-    ) {
-      invalidateChatMetadataStore(
-        client,
-        typeof metadataChange?.agentId === "string"
-          ? { agentId: metadataChange.agentId }
-          : undefined,
-        undefined,
-        modelInvalidation ?? "preserve",
-        {
-          commandsChanged,
-          // Fulfillment observations change speed hints, not session descriptor facts.
-          refreshSessionFacts: metadataChange?.authChanged !== false,
-        },
-      );
-    }
+    handleShellMetadataEvent(this.host.context, event);
     if (event.event === "sessions.changed") {
       this.host.shellNavigation.recoverDeletedActiveSession();
       return;
@@ -312,7 +293,9 @@ export class ShellGatewayOwner {
         // Save notifications reconcile in place so active editors keep focus and stay interactive.
         void runtimeConfig.refreshDisplay({ background: true });
       }
-      this.scheduleAgentRosterRefresh();
+      if (isConversationConfigChange(event)) {
+        this.scheduleAgentRosterRefresh();
+      }
       return;
     }
     if (event.event === "users.prefs.changed") {
@@ -509,7 +492,7 @@ export class ShellGatewayOwner {
       void connectionBootstrap.run("runtime-config", () =>
         this.ensureRuntimeConfig(snapshot, context.runtimeConfig),
       );
-      if (this.host.routeState.routeId && !context.agents.state.agentsList) {
+      if (context.agents && !context.agents.state.agentsList) {
         void connectionBootstrap.run("agents", () =>
           this.ensureAgentsList(snapshot, context.agents),
         );
@@ -537,6 +520,11 @@ export class ShellGatewayOwner {
       globalThis.clearTimeout(this.profileAppearanceSource?.retryTimer);
       this.profileAppearanceSource = null;
       return Promise.resolve();
+    }
+    if (awaitsDocumentProfile(snapshot, runtimeConfig.state.client?.gatewayUrl ?? "")) {
+      return runtimeConfig.state.bootstrapConfig
+        ? Promise.resolve()
+        : runtimeConfig.ensureDisplayLoaded();
     }
     const profileId = snapshot.selfUser?.id ?? null;
     if (
@@ -585,24 +573,34 @@ export class ShellGatewayOwner {
     return this.runtimeConfigReady;
   }
 
-  ensureAgentsList(
+  async ensureAgentsList(
     snapshot: ApplicationContext["gateway"]["snapshot"],
     agents = this.host.context?.agents,
   ): Promise<void> {
     if (snapshot.phase !== "connected" || !snapshot.client) {
-      this.agentsListClient = null;
-      return Promise.resolve();
+      this.agentsListAttempt = null;
+      return;
     }
-    const routeId = this.host.routeState.routeId;
-    if (!agents || !routeId || agents.state.agentsList) {
-      return Promise.resolve();
+    if (!agents || agents.state.agentsList) {
+      return;
     }
-    if (this.agentsListClient === snapshot.client && this.agentsListSource === agents) {
-      return Promise.resolve();
+    if (
+      this.agentsListAttempt?.client === snapshot.client &&
+      this.agentsListAttempt.source === agents
+    ) {
+      return;
     }
-    this.agentsListClient = snapshot.client;
-    this.agentsListSource = agents;
-    return agents.ensureList().then(() => undefined);
+    const attempt = { client: snapshot.client, source: agents };
+    this.agentsListAttempt = attempt;
+    try {
+      // Keep the guard through synchronous agent notifications. The capability
+      // owns the result cache; a later navigation can try again after failure.
+      await agents.ensureList();
+    } finally {
+      if (this.agentsListAttempt === attempt) {
+        this.agentsListAttempt = null;
+      }
+    }
   }
 
   updateGatewaySessionKey(snapshot: {
@@ -626,10 +624,7 @@ export class ShellGatewayOwner {
   ): Promise<void> {
     const { client, selfUser, phase, hello } = context.gateway.snapshot;
     const profileId = selfUser?.id;
-    if (!profileId) {
-      return Promise.resolve();
-    }
-    if (phase !== "connected" || !client) {
+    if (!profileId || phase !== "connected" || !client) {
       return Promise.resolve();
     }
     const runtimeConfig = context.runtimeConfig;
@@ -638,6 +633,7 @@ export class ShellGatewayOwner {
       previous?.client === client &&
       previous.profileId === profileId &&
       previous.runtimeConfig === runtimeConfig &&
+      previous.generation === this.preferenceGeneration &&
       previous.invalidationId === profilePreferencesState.invalidationId;
     if (!force && sameSource && (!previous.failed || previous.retryTimer !== undefined)) {
       return previous.promise;
@@ -650,6 +646,7 @@ export class ShellGatewayOwner {
       profileId,
       runtimeConfig,
       invalidationId: profilePreferencesState.invalidationId,
+      generation: this.preferenceGeneration,
       failed: false,
       retryAttempt: !force && sameSource ? previous.retryAttempt : retryAttempt,
       promise: Promise.resolve(),
@@ -736,8 +733,7 @@ export class ShellGatewayOwner {
     this.lastDeletedSessions = null;
     this.preferenceGeneration += 1;
     this.runtimeConfigReady = null;
-    this.agentsListClient = null;
-    this.agentsListSource = null;
+    this.agentsListAttempt = null;
     this.sessionKeyClient = null;
     this.runtimeConfigClient = null;
     this.runtimeConfigSource = null;

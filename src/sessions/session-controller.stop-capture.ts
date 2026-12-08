@@ -48,7 +48,11 @@ function isStandaloneStopEffect(
   );
 }
 
-function inputMatchesStopIncarnation(input: SessionControllerInput, incarnation?: string): boolean {
+/** Whether a captured input belongs to the incarnation a narrow Stop was admitted for. */
+export function inputMatchesStopIncarnation(
+  input: SessionControllerInput,
+  incarnation?: string,
+): boolean {
   if (incarnation === undefined) {
     return true;
   }
@@ -72,11 +76,17 @@ export function captureSessionControllerStop(params: {
   includeQueued?: boolean;
   includeActive?: boolean;
   resolveGatewayContext?: GatewayContextResolver;
+  /** The Stop message's own reply-source input: dispatch retires it; it is not stopped work. */
+  ownInput?: SessionControllerInput;
 }): SessionControllerStopCapture {
   const matchesGateway = Object.hasOwn(params, "resolveGatewayContext")
     ? captureGatewayScopeMatcher(params.resolveGatewayContext)
     : () => true;
-  const inputs = new Set([...(params.inputs ?? [])].filter(matchesGateway));
+  const inputs = new Set(
+    [...(params.inputs ?? [])].filter(
+      (input) => matchesGateway(input) && input !== params.ownInput,
+    ),
+  );
   const directInputs = [...inputs];
   const targets = [...(params.targets ?? [])];
   const pendingCaptures = [...(params.pendingCaptures ?? [])];
@@ -119,6 +129,7 @@ export function captureSessionControllerStop(params: {
       for (const input of owner.mailbox?.entries ?? []) {
         if (
           input.phase === "consumed" ||
+          input === params.ownInput ||
           !matchesGateway(input) ||
           !inputMatchesStopIncarnation(input, target.incarnation)
         ) {
@@ -197,17 +208,14 @@ export function captureSessionControllerStop(params: {
         }
       }
       for (const target of targets) {
+        // The owner lookup is the chat's membership; only the agent grouping a storeless
+        // entry shares across agents remains to select within it.
         for (const owner of findSessionControllerEntries(target.sessionKey, target)) {
           for (const input of owner.mailbox?.entries ?? []) {
-            const identity = input.target;
-            const agentId = input.source?.run.agentId ?? identity?.agentId;
-            const sessionKey = input.source?.run.sessionKey ?? identity?.sessionKey;
+            const agentId = input.source?.run.agentId ?? input.target?.agentId;
             if (
               isPending(input) &&
               matchesGateway(input) &&
-              identity?.storeScope === target.storeScope &&
-              sessionKey !== undefined &&
-              target.aliases.includes(sessionKey) &&
               (!target.agentId ||
                 (agentId && normalizeAgentId(agentId) === normalizeAgentId(target.agentId))) &&
               inputMatchesStopIncarnation(input, target.incarnation)
@@ -216,6 +224,9 @@ export function captureSessionControllerStop(params: {
             }
           }
         }
+      }
+      if (params.ownInput) {
+        pending.delete(params.ownInput);
       }
       return [...pending];
     },

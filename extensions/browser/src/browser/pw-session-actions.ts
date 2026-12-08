@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, Page, Response } from "playwright-core";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { readCdpCurrentHistoryUrl } from "./cdp-page-session.js";
 import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import {
   appendCdpPath,
@@ -23,6 +24,10 @@ import {
   type BrowserNavigationPolicyOptions,
 } from "./navigation-guard.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
+import {
+  filterObservedBrowserState,
+  type BrowserObservationPolicy,
+} from "./pw-observation-policy.js";
 import {
   clearBlockedPageRef,
   clearBlockedPageRefsForCdpUrl,
@@ -62,29 +67,53 @@ import { guardHeadlessContexts } from "./pw-session-webauthn.js";
 import {
   BROWSER_REF_MARKER_ATTRIBUTE,
   readDocumentIdentitiesForPage,
+  withPageScopedCdpClient,
 } from "./pw-session.page-cdp.js";
 import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab-store.js";
 
 /** Opening navigation budget when the caller does not request one. */
 const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
 
-export async function getObservedBrowserStateViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
-}): Promise<BrowserObservedState> {
+export async function getObservedBrowserStateViaPlaywright(
+  opts: BrowserObservationPolicy & {
+    cdpUrl: string;
+    targetId?: string;
+    cdpPolicy: SsrFPolicy;
+  },
+): Promise<BrowserObservedState> {
   const page = await getPageForTargetId(opts);
-  return getObservedBrowserStateForPage(page);
+  return await filterObservedBrowserState(getObservedBrowserStateForPage(page), opts);
 }
 
 /** Resolve a page and read its committed document identities. */
 export async function getDocumentIdentitiesViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }) {
   const page = await getPageForTargetId(opts);
-  return await readDocumentIdentitiesForPage(page, opts.timeoutMs);
+  return await readDocumentIdentitiesForPage(page, opts.timeoutMs, opts.signal);
+}
+
+export async function getCurrentHistoryUrlViaPlaywright(opts: {
+  cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
+  targetId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}) {
+  opts.signal?.throwIfAborted();
+  const page = await getPageForTargetId(opts);
+  const url = await withPageScopedCdpClient({
+    page,
+    fn: readCdpCurrentHistoryUrl,
+    timeoutMs: opts.timeoutMs,
+    signal: opts.signal,
+  });
+  opts.signal?.throwIfAborted();
+  return url;
 }
 
 export function refLocator(page: Page, ref: string) {
@@ -158,11 +187,11 @@ function cdpSocketNeedsAttach(wsUrl: string): boolean {
 async function tryTerminateExecutionViaCdp(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   isCurrent: () => boolean;
 }): Promise<void> {
-  await assertCdpEndpointAllowed(opts.cdpUrl, opts.ssrfPolicy);
-  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.ssrfPolicy);
+  await assertCdpEndpointAllowed(opts.cdpUrl, opts.cdpPolicy);
+  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.cdpPolicy);
   const cdpHttpBase = normalizeCdpHttpBaseForJsonEndpoints(opts.cdpUrl);
   const listUrl = appendCdpPath(cdpHttpBase, "/json/list");
 
@@ -222,7 +251,7 @@ export async function forceDisconnectPlaywrightForTarget(opts: {
   cdpUrl: string;
   page: Page;
   targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
 }): Promise<void> {
   const normalized = normalizeCdpUrl(opts.cdpUrl);
   const browser = opts.page.context().browser();
@@ -238,7 +267,7 @@ export async function forceDisconnectPlaywrightForTarget(opts: {
     await tryTerminateExecutionViaCdp({
       cdpUrl: normalized,
       targetId,
-      ssrfPolicy: opts.ssrfPolicy,
+      cdpPolicy: opts.cdpPolicy,
       isCurrent: () => cachedByCdpUrl.get(normalized) === cur,
     }).catch(() => {});
   }
@@ -251,12 +280,12 @@ async function withPlaywrightSafeReadReconnect<T>(
   opts: {
     cdpUrl: string;
     engine?: BrowserEngineId;
-    ssrfPolicy?: SsrFPolicy;
+    cdpPolicy: SsrFPolicy;
     signal: AbortSignal;
   },
   run: (browser: Browser) => Promise<T>,
 ): Promise<T> {
-  const connected = await connectBrowser(opts.cdpUrl, opts.ssrfPolicy, undefined, opts.engine);
+  const connected = await connectBrowser(opts.cdpUrl, opts.cdpPolicy, undefined, opts.engine);
   try {
     return await run(connected.browser);
   } catch (err) {
@@ -271,7 +300,7 @@ async function withPlaywrightSafeReadReconnect<T>(
     if (opts.signal.aborted) {
       throw err;
     }
-    const retry = await connectBrowser(opts.cdpUrl, opts.ssrfPolicy, undefined, opts.engine);
+    const retry = await connectBrowser(opts.cdpUrl, opts.cdpPolicy, undefined, opts.engine);
     return await run(retry.browser);
   }
 }
@@ -280,7 +309,7 @@ async function withPlaywrightSafeReadReconnect<T>(
 export async function listPagesViaPlaywright(opts: {
   cdpUrl: string;
   engine?: BrowserEngineId;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   timeoutMs?: number;
   requireCompleteTargetList?: boolean;
   signal?: AbortSignal;
@@ -312,7 +341,7 @@ export async function listPagesViaPlaywright(opts: {
   try {
     return await racePromiseWithAbortSignal(
       withPlaywrightSafeReadReconnect(
-        { cdpUrl: opts.cdpUrl, ssrfPolicy: opts.ssrfPolicy, signal, engine: opts.engine },
+        { cdpUrl: opts.cdpUrl, cdpPolicy: opts.cdpPolicy, signal, engine: opts.engine },
         async (browser) => {
           signal.throwIfAborted();
           const contexts = opts.requireCompleteTargetList ? browser.contexts() : [];
@@ -490,7 +519,7 @@ export async function createPageViaPlaywright(
     cdpUrl: string;
     engine?: BrowserEngineId;
     url: string;
-    cdpPolicy?: SsrFPolicy;
+    cdpPolicy: SsrFPolicy;
     signal?: AbortSignal;
     /** Caller authority is checked at each effect boundary, independently of cancellation. */
     assertCurrent?: () => void;
@@ -511,6 +540,7 @@ export async function createPageViaPlaywright(
   const navigationPolicy = withBrowserNavigationPolicy(opts.ssrfPolicy, {
     browserProxyMode: opts.browserProxyMode,
     assertNavigationCurrent: opts.assertNavigationCurrent,
+    standingSsrfPolicy: opts.standingSsrfPolicy,
     allowOperatorPages: opts.allowOperatorPages,
   });
   await assertBrowserNavigationAllowed({
@@ -521,7 +551,7 @@ export async function createPageViaPlaywright(
   assertCurrent();
   const { browser, engine, headless } = await connectBrowser(
     opts.cdpUrl,
-    opts.cdpPolicy ?? opts.ssrfPolicy,
+    opts.cdpPolicy,
     undefined,
     opts.engine,
   );
@@ -646,7 +676,7 @@ export async function createPageViaPlaywright(
 export async function closePageByTargetIdViaPlaywright(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   signal?: AbortSignal;
 }): Promise<void> {
   const page = await getPageForTargetId(opts);
@@ -694,7 +724,7 @@ export async function closeResolvedPageViaPlaywright(
 export async function focusPageByTargetIdViaPlaywright(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   signal?: AbortSignal;
   assertCurrent?: () => void | Promise<void>;
 }): Promise<void> {

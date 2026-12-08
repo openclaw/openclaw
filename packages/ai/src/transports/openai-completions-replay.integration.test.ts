@@ -11,13 +11,76 @@ import {
 } from "./openai-completions.test-support.js";
 
 describe.each(["managed", "direct"] as const)("%s", (mode) => {
+  it("continues after an undeclared tool returns an error without assistant prefill", async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    await withServer(
+      (_request, response, body) => {
+        const request = JSON.parse(body) as (typeof requests)[number];
+        requests.push(request);
+        if (request.messages.at(-1)?.role === "assistant") {
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "Assistant prefill is unsupported" } }));
+          return;
+        }
+        startSse(response);
+        writeSse(
+          response,
+          requests.length === 1
+            ? makeCompletionsChunk(
+                makeCompletionsToolDelta("call_missing", "missing_forecast", "{}"),
+                "tool_calls",
+              )
+            : makeCompletionsChunk({ content: "Forecast unavailable." }, "stop"),
+        );
+        response.end("data: [DONE]\n\n");
+      },
+      async (baseUrl) => {
+        const model = makeCompletionsModel({ baseUrl, reasoning: false });
+        const context: Context = {
+          messages: [{ role: "user", content: "What is the forecast?", timestamp: 1 }],
+          tools: [{ name: "weather", description: "", parameters: { type: "object" } }],
+        };
+        const stream =
+          mode === "direct" ? streamOpenAICompletions : createOpenAICompletionsTransportStreamFn();
+        const options = { apiKey: "synthetic-key" };
+        const first = await (await stream(model, context, options)).result();
+        expect(first.stopReason).toBe("toolUse");
+        context.messages.push(
+          first,
+          makeTextToolResult(
+            "call_missing",
+            "missing_forecast",
+            "Tool missing_forecast not found",
+            true,
+            2,
+          ),
+        );
+        const original = structuredClone(context);
+        const second = await (await stream(model, context, options)).result();
+        expect(second.stopReason, second.errorMessage).toBe("stop");
+        expect(requests).toHaveLength(2);
+        expect(requests[1]?.messages.slice(-2)).toEqual([
+          {
+            role: "assistant",
+            content: "[tool call id=call_missing name=missing_forecast] {}",
+          },
+          {
+            role: "user",
+            content: expect.stringContaining("Tool missing_forecast not found"),
+          },
+        ]);
+        expect(context).toEqual(original);
+      },
+    );
+  });
+
   it.each([
     { field: "reasoning", required: true, expected: "reasoning_content" },
     { field: "reasoning_text", required: true, expected: "reasoning_content" },
     { field: "reasoning", expected: "reasoning" },
     { field: "reasoning_text", expected: "reasoning_text" },
     { field: "reasoning_content", expected: "reasoning_content" },
-    { field: "reasoning", provider: "openai" },
+    { field: "reasoning", provider: "openai", expected: "reasoning" },
     { field: "reasoning", switchModel: true },
     { field: "reasoning", provider: "opencode-go", expected: "reasoning_content" },
   ])("replays reasoning with %j", async ({ field, required, expected, provider, switchModel }) => {

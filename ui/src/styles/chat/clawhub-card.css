@@ -1,107 +1,134 @@
 openclaw-chat-clawhub-card {
   display: block;
+  container-type: inline-size;
+  width: 384px;
+  max-width: 100%;
   margin-block: 12px 20px;
 }
 
-.chat-clawhub-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
+/* The enclosing chat surface (including a side pane) sets the breakpoints for
+   recommendations. Template cards still wrap against their own width. */
+.chat-clawhub-install {
+  /* Keep the name and badge beside even a long action; Tab reveals it in the row. */
+  --listing-min: 6rem;
+  container-type: normal;
+  width: 440px;
+  min-width: 0;
+
+  & > .card {
+    overflow-x: auto;
+  }
+}
+
+.card.chat-clawhub-card {
+  min-height: 63px;
+  padding: 9px 12px;
+
+  @container (width < 384px) {
+    gap: var(--space-2);
+    padding-inline: 10px;
+  }
+}
+
+.clawhub-wrap,
+.chat-clawhub-card:has(.chat-clawhub-card__reopen) {
+  flex-wrap: wrap;
 }
 
 .chat-clawhub-card__listing {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  gap: var(--space-3);
-  min-width: 0;
+  flex: 1 1 10rem;
+  gap: inherit;
+  min-width: var(--listing-min, 0px);
   padding: 0;
   border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
+  background: none;
   text-align: start;
 }
 
 .chat-clawhub-card__icon {
   display: grid;
-  flex: 0 0 40px;
-  width: 40px;
-  height: 40px;
-  place-items: center;
-  color: var(--muted);
-}
+  flex: 0 0 32px;
+  height: 32px;
+  padding: 6px;
+  border-radius: 9px;
+  background: var(--brand-logo-chip-bg);
 
-.chat-clawhub-card__icon img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  border-radius: var(--radius-sm);
-}
+  & > * {
+    width: 100%;
+    height: 100%;
+  }
 
-.chat-clawhub-card__icon > svg {
-  width: 24px;
-  height: 24px;
+  & img {
+    object-fit: contain;
+    border-radius: var(--radius-sm);
+  }
 }
 
 .chat-clawhub-card__identity {
-  display: grid;
+  flex: 1;
   min-width: 0;
+  gap: 2px;
   overflow-wrap: anywhere;
 }
 
 .chat-clawhub-card__name {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
+  line-height: 22px;
+
+  & .plugin-card-author {
+    font-size: var(--control-ui-text-sm);
+    font-weight: 400;
+  }
 }
 
-.chat-clawhub-card__name .plugin-card-author {
-  color: var(--muted);
-  font-size: var(--control-ui-text-sm);
-  font-weight: normal;
-}
+.chat-clawhub-card__status {
+  font-size: 13px;
+  line-height: 18px;
 
-.chat-clawhub-card .card-sub {
-  margin-top: 2px;
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  & .row {
+    gap: var(--space-2);
+  }
+
+  &[data-approval-code] {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+    user-select: all;
+  }
 }
 
 .chat-clawhub-card__actions {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
   gap: var(--space-2);
-}
+  justify-content: safe end;
+  max-width: 100%;
+  margin-inline-start: auto;
 
-.chat-clawhub-card__installed {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  white-space: nowrap;
-}
-
-.chat-clawhub-card__installed svg {
-  width: 16px;
-  height: 16px;
-}
-
-@media (max-width: 640px) {
-  .chat-clawhub-card {
-    flex-wrap: wrap;
-  }
-
-  .chat-clawhub-card__actions {
-    justify-content: flex-end;
-    width: 100%;
+  & .btn {
+    min-height: 34px;
+    padding: 4px 10px;
+    border-radius: var(--radius-full);
   }
 }
 
-.chat-clawhub-card__status-skeleton {
-  width: 144px;
-  height: 38px;
+.chat-clawhub-card__secondary {
+  & > svg {
+    display: none;
+  }
+
+  @container (max-width: 480px) {
+    &.btn {
+      width: 34px;
+      padding-inline: 0;
+    }
+    & > svg {
+      display: block;
+    }
+    & > span {
+      display: none;
+    }
+  }
+}
+
+.chat-clawhub-card__details {
+  border-color: transparent;
+  background: none;
 }

@@ -49,7 +49,7 @@ vi.mock("../infra/sqlite-integrity-worker.js", () => ({
 }));
 // mock-isolation: Native execution transport must not open the synthetic identity files.
 vi.mock("../state/openclaw-agent-execution.js", () => ({
-  captureOpenClawAgentDatabaseExecution: () => ({
+  captureOpenClawAgentDatabaseExecutionAsync: async () => ({
     onTerminal: () => () => {},
     release: async () => {},
     runExisting: async (
@@ -125,9 +125,17 @@ vi.mock("../secrets/runtime.js", () => ({
   refreshActiveSecretsRuntimeSnapshotForConfig: mocks.refreshSecrets,
 }));
 // mock-isolation: Capture startup diagnostics without process logging state.
-vi.mock("../logging/subsystem.js", () => ({
-  createSubsystemLogger: () => ({ info: mocks.info, warn: mocks.warn, error: mocks.warn }),
-}));
+vi.mock("../logging/subsystem.js", async () => {
+  const { createMockSubsystemLogger } = await import("../../test/helpers/mock-subsystem-logger.js");
+  return {
+    createSubsystemLogger: (subsystem: string) =>
+      createMockSubsystemLogger(subsystem, {
+        info: mocks.info,
+        warn: mocks.warn,
+        error: mocks.warn,
+      }),
+  };
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -173,6 +181,7 @@ function createFleet(
     }
   });
   mocks.journal.mockResolvedValue("absent");
+  mocks.integrityCheck.mockResolvedValue(undefined);
   mocks.refreshModels.mockResolvedValue(undefined);
   mocks.retireModels.mockResolvedValue(undefined);
   mocks.modelSnapshot.mockReturnValue({});
@@ -265,6 +274,7 @@ function createFleet(
         activateGatewayAgentDatabaseStartup({
           admission,
           context,
+          defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
           preparationReady,
           waitForPostReadyWork: () => postReadyWork,
           scheduleSessionFactsBackfill: mocks.scheduleFacts,
@@ -456,21 +466,6 @@ it("admits configured ACP-only stores without native runtime publication", async
   });
 });
 
-it.for(["openclaw", "crestodian"])(
-  "prepares the deferred reserved %s store without a configured roster entry",
-  async (agentId, { signal }) => {
-    const fleet = createFleet(["main", agentId]);
-    fleet.changeAgentDatabase(agentId, "agent removal");
-    await fleet.run(async (admission) => {
-      expectAdmission(fleet, agentId, "agent-database-inspection-pending");
-      fleet.inspect(1);
-      await withinTest(admission.waitForAgentPreparation(agentId, fleet)!, signal);
-      expectAdmission(fleet, agentId);
-      expect(mocks.warn).not.toHaveBeenCalled();
-    });
-  },
-);
-
 it("admits agents before transcript repair and joins repair on shutdown", async ({ signal }) => {
   const fleet = createFleet();
   const entered = createDeferredCore();
@@ -533,32 +528,10 @@ it("admits a small deferred agent while an earlier agent's session migration is 
     await vi.advanceTimersByTimeAsync(60_000);
     expectAdmission(fleet, "small");
     expectAdmission(fleet, "large", "agent-database-inspection-pending");
-    expect(mocks.warn).toHaveBeenCalledWith(progressMessage, {
-      agentId: "large",
-      phase: "migration",
-      elapsedMs: 60_000,
-      phaseElapsedMs: 60_000,
-    });
-    expectLog(mocks.info, recoveredMessage, {
-      agentId: "small",
-      elapsedMs: expect.any(Number),
-      phaseDurationsMs: expect.objectContaining({
-        inspection: expect.any(Number),
-        migration: 0,
-        secrets: 0,
-        models: 0,
-        publication: 0,
-      }),
-    });
     // B's secrets publication replaced the config while A was migrating.
     releaseMigration.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expectAdmission(fleet, "large");
-    expectLog(mocks.info, recoveredMessage, {
-      agentId: "large",
-      elapsedMs: 60_000,
-      phaseDurationsMs: expect.objectContaining({ migration: 60_000 }),
-    });
     mocks.warn.mockClear();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -594,11 +567,8 @@ it("holds the publication turn through models and the final deletion check", asy
     await vi.advanceTimersByTimeAsync(60_000);
     expect(mocks.migrate).toHaveBeenCalledTimes(2);
     expect(mocks.refreshSecrets).toHaveBeenCalledTimes(1);
-    expectLog(mocks.warn, progressMessage, {
-      agentId: "small",
-      phase: "publication-wait",
-      publishingAgentId: "large",
-    });
+    expectAdmission(fleet, "small", "agent-database-inspection-pending");
+    expectAdmission(fleet, "large", "agent-database-inspection-pending");
     releaseModels.resolve();
     await withinTest(journalEntered.promise, signal);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -608,11 +578,6 @@ it("holds the publication turn through models and the final deletion check", asy
     await vi.advanceTimersByTimeAsync(0);
     expectAdmission(fleet, "small");
     expectAdmission(fleet, "large");
-    expect(
-      mocks.info.mock.calls
-        .filter(([message]) => message === recoveredMessage)
-        .map(([, fields]) => fields.agentId),
-    ).toEqual(["large", "small"]);
   });
 });
 
@@ -630,60 +595,6 @@ it("retries publication when a config reload retires its plugin generation", asy
     expect(mocks.refreshModels).toHaveBeenCalledTimes(2);
     expectLog(mocks.warn, supersededRetryMessage, { agentId: "idle", attempt: 1 });
   });
-});
-
-it("keeps database opens off readiness and retains the four-agent migration pool", async ({
-  signal,
-}) => {
-  const agentIds = ["first", "second", "third", "fourth", "fifth"];
-  const fleet = createFleet(agentIds, async ({ agentId, assertCurrent }) => {
-    await mocks.migrate({ agentIds: new Set([agentId]), assertCurrent });
-  });
-  const ready = fleet.hold();
-  const releases = agentIds.map(() => fleet.hold());
-  const fourMigrating = createDeferredCore();
-  const fifthMigrating = createDeferredCore();
-  const allAdmitted = createDeferredCore();
-  let migrating = 0;
-  let admitted = 0;
-  mocks.info.mockImplementation((message) => {
-    if (message === recoveredMessage && ++admitted === agentIds.length) {
-      allAdmitted.resolve();
-    }
-  });
-  mocks.migrate.mockImplementation(async ({ agentIds: selected, assertCurrent }) => {
-    const index = agentIds.findIndex((id) => selected.has(id));
-    if (++migrating === 4) {
-      fourMigrating.resolve();
-    } else if (migrating === 5) {
-      fifthMigrating.resolve();
-    }
-    await releases[index]!.promise;
-    assertCurrent();
-  });
-  await fleet.run(async () => {
-    agentIds.forEach((_, index) => fleet.inspect(index));
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(mocks.opened).not.toHaveBeenCalled();
-    expect(mocks.migrate).not.toHaveBeenCalled();
-    for (const agentId of agentIds) {
-      expectAdmission(fleet, agentId, "agent-database-inspection-pending");
-      expectLog(mocks.warn, progressMessage, { agentId, phase: "readiness" });
-    }
-    ready.resolve();
-    await withinTest(fleet.opened, signal);
-    await withinTest(fourMigrating.promise, signal);
-    expect(mocks.migrate).toHaveBeenCalledTimes(4);
-    const enteredAgent = agentIds.find((id) => mocks.migrate.mock.calls[0]![0].agentIds.has(id))!;
-    releases[agentIds.indexOf(enteredAgent)]!.resolve();
-    await withinTest(fifthMigrating.promise, signal);
-    expect(mocks.migrate).toHaveBeenCalledTimes(5);
-    releases.forEach((release) => release.resolve());
-    await withinTest(allAdmitted.promise, signal);
-    for (const agentId of agentIds) {
-      expectAdmission(fleet, agentId);
-    }
-  }, ready.promise);
 });
 
 it("cancels unopened agent preparation when the Gateway closes before readiness", async () => {

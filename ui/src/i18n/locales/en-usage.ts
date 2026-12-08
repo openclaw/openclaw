@@ -1,11 +1,34 @@
+import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
 // Analysis copy loads with Usage; shared labels and Settings search stay eager.
 const enUsage = {
   usage: {
+    common: {
+      unknown: "unknown",
+    },
+    loading: {
+      badge: "Loading usage…",
+    },
+    metrics: {
+      tokens: "Tokens",
+      cost: "Cost",
+    },
+    heatmap: {
+      cellTokens: "{tokens} tokens",
+      less: "Less",
+      more: "More",
+    },
+    breakdown: {
+      total: "Total",
+      tokensByType: "Tokens by type",
+      costByType: "Cost by type",
+    },
     moreActions: "More actions",
     partialShort: "Partial results",
+    refreshingNotice:
+      "Some usage is still being summarized. Totals may be incomplete and update automatically.",
     presets: {
       today: "Today",
       last7d: "7d",
@@ -18,12 +41,11 @@ const enUsage = {
       instance: "Current instance",
       instanceHint: "Show only the active session id for each logical session.",
       family: "Historical lineage",
-      familyHint: "Roll up known rotated transcript-backed session ids.",
+      familyHint: "Include earlier chats saved for each session.",
       familyIncluded: "Historical lineage includes {count} session instances.",
     },
     filters: {
       rangeTitle: "Reporting range",
-      rangeHint: "Choose the dates to include in every chart and total.",
       title: "Filters",
       to: "to",
       startDate: "Start date",
@@ -31,26 +53,20 @@ const enUsage = {
       timeZone: "Time zone",
       timeZoneLocal: "Local",
       timeZoneUtc: "UTC",
-      pin: "Pin",
-      pinned: "Pinned",
       selectAll: "Select all",
       clear: "Clear",
       clearAll: "Clear all",
       remove: "Remove filter",
       removeDays: "Remove days filter",
-      removeHours: "Remove hours filter",
       removeSession: "Remove session filter",
       all: "All",
       days: "Days",
-      hours: "Hours",
       session: "Session",
-      agent: "Agent",
       channel: "Channel",
       provider: "Provider",
       model: "Model",
       tool: "Tool",
       daysCount: "{count} days",
-      hoursCount: "{count} hours",
       sessionsCount: "{count} sessions",
       search: {
         creator: "Search identities",
@@ -79,7 +95,6 @@ const enUsage = {
       inRange: "{total} sessions in range",
       ofTotal: "{shown} of {total}",
       short: "Filter sessions…",
-      tip: "Tip: use filters or click bars to refine days.",
     },
     export: {
       label: "Export",
@@ -91,8 +106,6 @@ const enUsage = {
       json: "JSON",
     },
     cacheStatus: {
-      checking: "Updating",
-      warning: "Usage data may be incomplete. Checking for updated totals automatically.",
       paused:
         "Usage data may be incomplete. Automatic checks paused; select Refresh to check again.",
     },
@@ -110,17 +123,14 @@ const enUsage = {
       channelGroup: "{channel} group",
       channelTopic: "{channel} group · topic {topic}",
       system: "System",
-      empty: "No usage for these dates and filters.",
       more: "Show {count} more identities",
     },
     empty: {
       title: "No usage in this date range.",
       subtitle: "Try a wider date range or another identity to explore more history.",
-      hint: "Choose a wider date range or another identity.",
       noData: "No data",
     },
     daily: {
-      title: "Daily usage",
       total: "Total",
       byType: "By type",
       byProvider: "By provider",
@@ -128,14 +138,6 @@ const enUsage = {
       pending: "not loaded yet",
       tokensTitle: "Daily token usage",
       costTitle: "Daily cost",
-      compressedScaleHint: "Square-root scale keeps low-usage days visible.",
-    },
-    costWindows: {
-      title: "Cost windows",
-      subtitle: "Calendar windows ending {date}",
-      selectedRange: "Selected range",
-      lastDays: "Last {count} days",
-      perDay: "/ day",
     },
     overview: {
       messageCounts: "{user} user · {assistant} assistant",
@@ -148,18 +150,13 @@ const enUsage = {
       toolCalls: "Tool calls",
       toolsUsed: "tools used",
       errors: "Errors",
-      errorsHint: "Total message and tool errors in range.",
       toolResults: "tool results",
       avgTokens: "Avg tokens / msg",
-      avgCost: "Avg cost / msg",
-      avgCostHint: "Average cost per message when providers report costs.",
-      avgCostHintMissing:
-        "Average cost per message with reported pricing. Some sessions have no cost data.",
+      missingCostHint: "Some usage has no cost data.",
       acrossMessages: "Across {count} messages",
       sessions: "Sessions",
-      sessionsInRange: "of {count} in range",
       throughput: "Throughput",
-      throughputHint: "Tokens per minute of active time.",
+      throughputHint: "Tokens per minute of recorded turn time.",
       tokensPerMinute: "tok/min",
       perMinute: "/ min",
       errorRate: "Error rate",
@@ -170,7 +167,6 @@ const enUsage = {
       cached: "cached",
       prompt: "prompt",
       calls: "calls",
-      costShare: "{percent}% of cost",
       topModels: "Top models",
       topProviders: "Top providers",
       topTools: "Top tools",
@@ -192,20 +188,16 @@ const enUsage = {
       details: "Session details",
       showTop: "Show top {count}",
       total: "{count} total",
-      avg: "avg",
       all: "All",
-      recent: "Recently viewed",
       recentShort: "Recent",
       sort: "Sort",
       ascending: "Ascending",
       descending: "Descending",
       clearSelection: "Clear selection",
-      noRecent: "No recent sessions yet.",
       noneInRange: "No sessions in this range.",
       more: "+{count} more",
       selected: "Selected ({count})",
       copy: "Copy",
-      limitReached: "Showing first 1,000 sessions. Narrow date range for complete results.",
     },
     details: {
       noUsageData: "No usage data for this session.",
@@ -230,7 +222,6 @@ const enUsage = {
       noContextData: "No context data yet.",
       contextOutOfDate: "These context details are out of date. Refresh usage and try again.",
       systemPromptBreakdown: "System prompt breakdown",
-      collapseAll: "Collapse all",
       expandAll: "Expand all",
       baseContextPerMessage: "Base context per message",
       system: "System",
@@ -239,50 +230,13 @@ const enUsage = {
       tools: "Tools",
       files: "Files",
       ofInput: "of input",
-      of: "of",
-      timelineFiltered: "timeline filtered",
-      loadedIntervalMessages: "Loaded conversation · selected interval",
-      conversation: "Conversation",
-      noMessages: "No messages yet.",
-      tool: "Tool",
-      toolResult: "Tool result",
-      hasTools: "Has tools",
-      searchConversation: "Search conversation",
-      filterByRole: "Filter by role",
-      filterByTool: "Filter by tool",
-      you: "You",
-      noMessagesMatch: "No messages match these filters.",
-    },
-    mosaic: {
-      title: "Activity by time",
-      subtitleEmpty: "Estimates require session timestamps.",
-      subtitle: "Estimated from session spans (first/last activity). Time zone: {zone}.",
-      noTimelineData: "No timeline data yet.",
-      dayOfWeek: "Day of week",
-      midnight: "Midnight",
-      fourAm: "4am",
-      eightAm: "8am",
-      noon: "Noon",
-      fourPm: "4pm",
-      eightPm: "8pm",
-      legend: "Low → high token density",
-      sun: "Sun",
-      mon: "Mon",
-      tue: "Tue",
-      wed: "Wed",
-      thu: "Thu",
-      fri: "Fri",
-      sat: "Sat",
+      loadedIntervalMessages: "Loaded messages · selected interval",
+      intervalCounts: "interval message and tool counts",
+      openConversation: "Open conversation",
     },
   },
 } satisfies TranslationMap;
 
-export const registerUsageEnglish = Object.assign(
-  () => {
-    const { details, overview, ...sections } = enUsage.usage;
-    Object.assign(en.usage, sections);
-    Object.assign(en.usage.details, details);
-    Object.assign(en.usage.overview, overview);
-  },
-  { catalog: enUsage },
-);
+export const registerUsageEnglish = Object.assign(() => mergeCatalog(en.usage, enUsage.usage), {
+  catalog: enUsage,
+});

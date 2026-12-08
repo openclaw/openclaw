@@ -2,10 +2,16 @@ import type { CronConfig } from "../../config/types.cron.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import type { CronNotificationIntent } from "../service/notification-intents.js";
 import type { CronJob } from "../types.js";
-import type { CronRunQueueOperations, CronRunRequestContext } from "./run-queue.types.js";
+import type {
+  CronProviderBackoffSnapshot,
+  CronRunQueueOperations,
+  CronRunRequestContext,
+} from "./run-queue.types.js";
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 
 export type CronScheduleMaintenanceOptions = {
+  /** Recheck user-zone windows on config publication; null selects the host fallback. */
+  activeHoursUserTimezone?: string | null;
   recomputeExpired?: boolean;
   nowMs?: number;
   repairFutureCronNextRunAtMs?: boolean;
@@ -19,7 +25,12 @@ export type CronSchedulerConfig = {
   preparingAgentIds?: string[];
   /** See `cron.drainQueue`. */
   busyConversationJobIds?: string[];
+  /** See `cron.drainQueue`. */
+  memoryAllowsExtraRun?: boolean;
+  /** See `cron.drainQueue`. */
+  providerBackoff?: CronProviderBackoffSnapshot;
   cronConfig?: CronConfig;
+  userTimezone?: string;
   defaultAgentId?: string;
   configuredChannels?: string[];
   maxMissedJobsPerRestart?: number;

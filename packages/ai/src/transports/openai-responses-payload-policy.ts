@@ -1,10 +1,8 @@
 import { resolveModelServiceTierContextTokens } from "@openclaw/model-catalog-core/model-catalog-types";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 /**
  * OpenAI Responses payload policy.
  * Classifies endpoint capabilities and applies store, prompt-cache,
- * server-compaction, service-tier, and reasoning payload rules.
+ * service-tier, and reasoning payload rules.
  */
 import {
   normalizeFastMode,
@@ -13,7 +11,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { supportsOpenAIReasoningEffort } from "../providers/openai-reasoning-effort.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
-import { parsePositiveInteger } from "./positive-integer.js";
+import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 
 type OpenAIResponsesPayloadModel = {
   api?: unknown;
@@ -28,16 +26,13 @@ type OpenAIResponsesPayloadModel = {
 
 type OpenAIResponsesPayloadPolicy = {
   allowsServiceTier: boolean;
-  compactThreshold: number | undefined;
   defaultManagedReasoningEffort: "none" | undefined;
   explicitContinuationOptIn: boolean;
   explicitStore: boolean | undefined;
-  requiresStatelessCompactionReplay: boolean;
   shouldStripDisabledReasoningPayload: boolean;
   shouldStripInputStatus: boolean;
   shouldStripPromptCache: boolean;
   shouldStripStore: boolean;
-  useServerCompaction: boolean;
   usesInstructionsField: boolean;
 };
 
@@ -80,13 +75,14 @@ function resolveOpenAIResponsesEndpointClass(baseUrl: unknown) {
   return "custom";
 }
 
-function isOpenAIResponsesApi(api: string | undefined): boolean {
-  return api !== undefined && OPENAI_RESPONSES_APIS.has(api);
+export function isOpenAIResponsesApi(api: string | null | undefined): boolean {
+  return api != null && OPENAI_RESPONSES_APIS.has(api);
 }
 
 function readCompatPayloadBoolean(
   compat: unknown,
   key:
+    | "cachesInstructions"
     | "supportsInstructions"
     | "supportsPromptCacheKey"
     | "supportsResponsesContinuation"
@@ -156,29 +152,11 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
       OPENAI_RESPONSES_PROVIDERS.has(provider) &&
       usesKnownNativeOpenAIEndpoint,
     explicitContinuationOptIn,
-    requiresStatelessCompactionReplay:
-      endpointClass === "openai-public" || (isOpenAIProvider && endpointClass === "default"),
     shouldStripResponsesPromptCache,
     supportsResponsesStoreField,
     usesKnownNativeOpenAIRoute,
     usesVerifiedInstructionsEndpoint,
   };
-}
-
-function resolveOpenAIResponsesCompactThreshold(model: {
-  contextTokens?: unknown;
-  contextWindow?: unknown;
-}): number {
-  const contextTokens = parsePositiveInteger(model.contextTokens);
-  const contextWindow = parsePositiveInteger(model.contextWindow);
-  const effectiveBudget =
-    contextTokens && contextWindow
-      ? Math.min(contextTokens, contextWindow)
-      : contextTokens || contextWindow;
-  if (effectiveBudget) {
-    return Math.max(1_000, Math.floor(effectiveBudget * 0.7));
-  }
-  return 80_000;
 }
 
 export type OpenAIServiceTier = "auto" | "default" | "flex" | "priority" | "ultrafast";
@@ -231,57 +209,6 @@ export function resolveOpenAIResponsesRequestContextTokens(
     : undefined;
 }
 
-/** Resolve the server-compaction gate and effective threshold for a Responses route. */
-export function resolveOpenAIResponsesServerCompactionPlan(
-  model: OpenAIResponsesPayloadModel,
-  extraParams?: Record<string, unknown>,
-): { enabled: boolean; threshold: number | undefined } {
-  const provider = normalizeOptionalLowercaseString(model.provider);
-  const capabilities = resolveOpenAIResponsesPayloadCapabilities(model);
-  const configured = extraParams?.responsesServerCompaction;
-  const enabled =
-    configured !== false &&
-    capabilities.allowsResponsesStore &&
-    (configured === true || provider === "openai");
-  return {
-    enabled,
-    threshold: enabled
-      ? Math.min(
-          parsePositiveInteger(extraParams?.responsesCompactThreshold) ??
-            resolveOpenAIResponsesCompactThreshold(model),
-          (capabilities.allowsOpenAIServiceTier
-            ? resolveModelServiceTierContextTokens(
-                provider,
-                resolveOpenAIRequestedServiceTier(extraParams),
-              )
-            : undefined) ?? Infinity,
-        )
-      : undefined,
-  };
-}
-
-/** Resolve the Responses compact-endpoint gate for one route. */
-export function resolveOpenAIResponsesCompactEndpointPlan(
-  model: OpenAIResponsesPayloadModel,
-  extraParams?: Record<string, unknown>,
-  /** @deprecated The policy no longer depends on purpose. */
-  _purpose?: "manual" | "budget",
-): { enabled: boolean } {
-  const configured = extraParams?.responsesCompactEndpoint;
-  const provider = typeof model.provider === "string" ? normalizeProviderId(model.provider) : "";
-  const api = normalizeOptionalLowercaseString(model.api);
-  const endpointClass = resolveOpenAIResponsesEndpointClass(model.baseUrl);
-  const enabledByDefault =
-    ((provider === "xai" || provider === "x-ai") && endpointClass === "xai-native") ||
-    (provider === "openai" && api === "openai-responses" && endpointClass === "openai-public");
-  return {
-    enabled:
-      isOpenAIResponsesApi(api) &&
-      configured !== false &&
-      (configured === true || enabledByDefault),
-  };
-}
-
 function stripDisabledOpenAIReasoningPayload(payloadObj: Record<string, unknown>): void {
   const reasoning = payloadObj.reasoning;
   if (reasoning === "none") {
@@ -319,10 +246,8 @@ function stripInputItemStatuses(input: unknown): void {
 export function resolveOpenAIResponsesPayloadPolicy(
   model: OpenAIResponsesPayloadModel,
   options: {
-    extraParams?: Record<string, unknown>;
     storeMode?: "provider-policy" | "transport-default" | "disable" | "preserve";
     enablePromptCacheStripping?: boolean;
-    enableServerCompaction?: boolean;
   } = {},
 ): OpenAIResponsesPayloadPolicy {
   const capabilities = resolveOpenAIResponsesPayloadCapabilities(model);
@@ -354,19 +279,24 @@ export function resolveOpenAIResponsesPayloadPolicy(
   // Strict OpenAI-compatible Responses endpoints reject output-only fields
   // such as `status` on replayed input items. Strip them for non-native routes.
   const shouldStripInputStatus = isResponsesApi && !capabilities.usesKnownNativeOpenAIRoute;
-  const serverCompactionPlan = resolveOpenAIResponsesServerCompactionPlan(
-    model,
-    options.extraParams,
-  );
   // Verified native OpenAI/xAI routes default instructions on; compat overrides.
   // Other endpoints could silently drop this field and the system prompt.
   // Stored-continuation support does not prove instructions support.
+  // The catalog row is shared with subscription runtimes; the cache workaround
+  // applies only to native API-key turns, not to ChatGPT.
   const instructionsCompat = readCompatPayloadBoolean(model.compat, "supportsInstructions");
-  const usesInstructionsField = instructionsCompat ?? capabilities.usesVerifiedInstructionsEndpoint;
+  const embedForNativeCache =
+    readCompatPayloadBoolean(model.compat, "cachesInstructions") === false &&
+    supportsNativeOpenAIResponsesEndpoint({
+      provider: readStringValue(model.provider) ?? "",
+      api: readStringValue(model.api) ?? "",
+      baseUrl: readStringValue(model.baseUrl),
+    });
+  const usesInstructionsField =
+    (instructionsCompat ?? capabilities.usesVerifiedInstructionsEndpoint) && !embedForNativeCache;
 
   return {
     allowsServiceTier: capabilities.allowsOpenAIServiceTier,
-    compactThreshold: serverCompactionPlan.threshold,
     // Managed proxies inherit their provider default; explicit none is a separate capability.
     defaultManagedReasoningEffort:
       capabilities.usesKnownNativeOpenAIRoute &&
@@ -376,7 +306,6 @@ export function resolveOpenAIResponsesPayloadPolicy(
         : undefined,
     explicitContinuationOptIn: capabilities.explicitContinuationOptIn,
     explicitStore,
-    requiresStatelessCompactionReplay: capabilities.requiresStatelessCompactionReplay,
     shouldStripDisabledReasoningPayload,
     shouldStripInputStatus,
     shouldStripPromptCache:
@@ -385,7 +314,6 @@ export function resolveOpenAIResponsesPayloadPolicy(
       explicitStore !== true &&
       readCompatPayloadBoolean(model.compat, "supportsStore") === false &&
       isResponsesApi,
-    useServerCompaction: options.enableServerCompaction === true && serverCompactionPlan.enabled,
     usesInstructionsField,
   };
 }
@@ -396,15 +324,7 @@ export function applyOpenAIResponsesPayloadPolicy(
   policy: OpenAIResponsesPayloadPolicy,
 ): void {
   if (policy.explicitStore !== undefined) {
-    // Storing a replayed checkpoint makes its next replay fail with item_conflict,
-    // even without item IDs. Stateless replay also recovers already-stored checkpoints.
-    payloadObj.store =
-      policy.explicitStore &&
-      !(
-        policy.requiresStatelessCompactionReplay &&
-        Array.isArray(payloadObj.input) &&
-        payloadObj.input.some((item) => isRecord(item) && item.type === "compaction")
-      );
+    payloadObj.store = policy.explicitStore;
   }
   if (policy.shouldStripStore) {
     delete payloadObj.store;
@@ -412,18 +332,6 @@ export function applyOpenAIResponsesPayloadPolicy(
   if (policy.shouldStripPromptCache) {
     delete payloadObj.prompt_cache_key;
     delete payloadObj.prompt_cache_retention;
-  }
-  if (
-    policy.useServerCompaction &&
-    policy.compactThreshold !== undefined &&
-    payloadObj.context_management === undefined
-  ) {
-    payloadObj.context_management = [
-      {
-        type: "compaction",
-        compact_threshold: policy.compactThreshold,
-      },
-    ];
   }
   if (policy.shouldStripDisabledReasoningPayload) {
     stripDisabledOpenAIReasoningPayload(payloadObj);

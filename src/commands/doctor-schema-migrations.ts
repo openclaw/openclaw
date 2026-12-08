@@ -1,12 +1,13 @@
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   hasUpdateDoctorMigrationCapture,
   runUpdateSqliteMigrationAsync,
-} from "../infra/update-doctor-migration-attribution.js";
+} from "../infra/update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
@@ -14,8 +15,8 @@ import {
   ensureOpenClawAgentDatabaseSchemaSteps,
   ensureOpenClawAgentSchema,
 } from "../state/openclaw-agent-db-schema.js";
+import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-doctor-repair.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
-import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-repair.js";
 import {
   openOpenClawStateDatabaseForDoctor,
   prepareOpenClawStateDatabaseSchema,
@@ -158,16 +159,22 @@ export async function prepareDoctorDatabaseMigrations(
               // Version-only preparation has no asynchronous integrity steps.
               await runUpdateSqliteMigrationAsync(database, target.path, () => {
                 lease.assertOwned();
-                return runSqliteIntegrityOperationSync(
-                  ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                    agentId: target.agentId,
-                    path: target.path,
-                    env: params.env,
-                    versionMigrationOnly: true,
-                    integrityCheck: params.check ?? "quick",
-                    onMigrationWarning: (warning) => result.warnings.push(warning),
-                  }),
-                );
+                try {
+                  return runSqliteIntegrityOperationSync(
+                    ensureOpenClawAgentDatabaseSchemaSteps(database, {
+                      agentId: target.agentId,
+                      path: target.path,
+                      env: params.env,
+                      versionMigrationOnly: true,
+                      integrityCheck: params.check ?? "quick",
+                      onMigrationWarning: (warning) => result.warnings.push(warning),
+                    }),
+                  );
+                } catch (error) {
+                  // Backup kept the live full verification for a committed step only.
+                  revokeSqliteDatabaseAdmissions(database);
+                  throw error;
+                }
               });
             }
           } finally {

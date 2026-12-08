@@ -1089,4 +1089,3 @@ describe("Codex app-server elicitation bridge", () => {
     expectNoApproval();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

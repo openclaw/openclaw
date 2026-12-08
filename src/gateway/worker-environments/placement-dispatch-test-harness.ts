@@ -31,7 +31,7 @@ import {
   type WorkerTurnTunnelHandle,
   type WorkerWorkspaceReconcileRequest,
 } from "./tunnel-contract.js";
-import { readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
+import { readLaunchCapabilities } from "./worker-turn-launcher.test-support.js";
 import {
   projectWorkspaceResultConflict,
   type WorkspaceResultConflictLookup,
@@ -93,7 +93,6 @@ export async function createHarness(
     afterMoveBegin?: () => Promise<void> | void;
     afterDestroy?: () => Promise<void> | void;
     afterReconcile?: () => Promise<void> | void;
-    afterStopTunnel?: () => Promise<void> | void;
     deviceRunnerAvailable?: boolean;
     isCurrentNodePlacement?: DispatchOptions["isCurrentNodePlacement"];
   } = {},
@@ -210,7 +209,7 @@ export async function createHarness(
     environmentId: ready.environmentId,
     ownerEpoch,
     measureLaunchTurn: vi.fn(),
-    readLaunchToolNames,
+    readLaunchCapabilities,
     launchTurn: vi.fn(),
     quiesceWorkspace: vi.fn(async () => {
       log.push("workspace:quiesce");
@@ -362,6 +361,7 @@ export async function createHarness(
     supportsProviderExecutionMode: vi.fn(() => true),
     fenceWorkerTurnForRecovery: vi.fn(),
     ensureRetainedRunning: vi.fn(async () => {}),
+    recoverDisconnectedNode: vi.fn(async () => undefined),
     assertPreparedIntentCurrent: vi.fn(),
     prepareProjectIntent: vi.fn(async (_profileId, request) => {
       const {
@@ -418,7 +418,6 @@ export async function createHarness(
     }),
     stopTunnel: vi.fn(async () => {
       log.push("teardown:stop");
-      await options.afterStopTunnel?.();
     }),
     destroy: vi.fn<WorkerDispatchEnvironmentService["destroy"]>(
       async (_environmentId, _abandonment, forceAbandon) => {

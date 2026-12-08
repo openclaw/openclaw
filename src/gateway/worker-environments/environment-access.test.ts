@@ -19,7 +19,7 @@ import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
 import * as support from "./service.test-support.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 import { createWorkerTunnelManager, type WorkerTunnelManager } from "./tunnel.js";
-import { measureLaunchTurn, readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
+import { measureLaunchTurn, readLaunchCapabilities } from "./worker-turn-launcher.test-support.js";
 
 type WorkerEnvironmentServiceError = support.WorkerEnvironmentServiceError;
 
@@ -468,7 +468,7 @@ describe("worker environment service", () => {
         environmentId: request.environmentId,
         ownerEpoch: request.ownerEpoch,
         measureLaunchTurn,
-        readLaunchToolNames,
+        readLaunchCapabilities,
         launchTurn: vi.fn(),
         runWorkspaceCommand: vi.fn(),
         syncWorkspace: vi.fn(),
@@ -747,7 +747,7 @@ describe("worker environment service", () => {
     ).rejects.toMatchObject({
       code: "invalid_state",
       message:
-        "worker desktop observe is disabled; enable the Desktop lab in Control UI Settings -> Labs (config: cloudWorkers.desktop)",
+        "worker desktop observe is disabled; enable the Desktop lab under Settings -> Labs in the OpenClaw app (config: cloudWorkers.desktop)",
     });
     support.testState.config.cloudWorkers!.desktop = true;
 

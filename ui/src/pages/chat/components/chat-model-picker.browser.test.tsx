@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { page, server, userEvent } from "vitest/browser";
 import { registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -22,6 +22,8 @@ const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSe
 const option = (value: string) =>
   container.querySelector<HTMLButtonElement>(modelControlSelector("option", value))!;
 let dispose: (() => void) | undefined;
+// Keep cold Vite compilation outside interaction readiness checks on concurrent shards.
+beforeAll(() => import("./chat-model-picker-panel.tsx"));
 afterEach(() => {
   dispose?.();
   container.replaceChildren();
@@ -81,6 +83,8 @@ function mountPicker(optionsReady = true) {
     flush();
     await new Promise(requestAnimationFrame);
     if (picker.open) {
+      // Settle the first lazy panel import before the fast DOM-only readiness check.
+      await vi.dynamicImportSettled();
       await waitForModelMenu(picker);
       if (params.modelOptions.length) {
         await waitForSolid(() =>
@@ -126,8 +130,30 @@ it("keeps numeric shortcuts functional without visible keycaps", async () => {
   expect(composer.value).toBe("Keep this draft");
 });
 
-it("centers provider icons with their model labels in search results", async () => {
+it("finds only the routed Opus when searching by provider and partial model name", async () => {
   const { params, update, open } = mountPicker();
+  const id = "anthropic/claude-opus-5";
+  const routed = `clawrouter/${id}`;
+  params.modelOptions = [
+    modelOption("clawrouter", id, { label: "Claude Opus" }),
+    modelOption("anthropic", "claude-opus-5", { label: "Claude Opus" }),
+    modelOption("clawrouter", "google/gemini", { label: "Gemini" }),
+  ];
+  update();
+  await open();
+  await page.getByRole("combobox", { name: "Search models" }).fill("clawrouter opu");
+  expect(
+    Array.from(
+      container.querySelectorAll<HTMLElement>("[data-chat-model-option]"),
+      (row) => row.dataset.chatModelOption,
+    ),
+  ).toEqual([routed]);
+  await userEvent.click(option(routed));
+  expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith(routed, "main", undefined);
+});
+
+it("centers provider icons with their model labels in search results", async () => {
+  const { params, update, open, picker } = mountPicker();
   params.modelOptions = [
     modelOption("openai", "sol", { label: "Example Sol" }),
     modelOption("clawrouter", "astra", { label: "Example Astra" }),
@@ -136,13 +162,43 @@ it("centers provider icons with their model labels in search results", async () 
   update();
   await open();
   await page.getByRole("combobox", { name: "Search models" }).fill("Example");
+  // Compare settled geometry, not two samples during the opening transform.
+  const pickerSurface = picker.querySelector<HTMLElement>(".chat-picker-overlay")!;
+  await Promise.all(pickerSurface.getAnimations().map((animation) => animation.finished));
   for (const value of ["openai/sol", "clawrouter/astra"]) {
     const row = option(value);
     const icon = row.querySelector<HTMLElement>(".provider-brand-icon")!.getBoundingClientRect();
-    const name = row
-      .querySelector<HTMLElement>(".chat-controls__model-option-name")!
-      .getBoundingClientRect();
-    expect(Math.abs(icon.y + icon.height / 2 - name.y - name.height / 2)).toBeLessThan(0.5);
+    const label = row.querySelector<HTMLElement>(".chat-controls__model-option-name")!;
+    const name = label.getBoundingClientRect();
+    try {
+      expect(Math.abs(icon.y + icon.height / 2 - name.y - name.height / 2)).toBeLessThan(0.5);
+    } catch (error) {
+      // Preserve the failing sample; collect extra layout state only after the assertion fails.
+      const style = getComputedStyle(label);
+      const surface = row.closest<HTMLElement>(".chat-picker-overlay")!;
+      console.error(
+        "Model picker alignment diagnostics",
+        JSON.stringify({
+          value,
+          browser: server.browser,
+          devicePixelRatio: window.devicePixelRatio,
+          fontsStatus: document.fonts.status,
+          icon: icon.toJSON(),
+          name: name.toJSON(),
+          lineHeight: style.lineHeight,
+          fontFamily: style.fontFamily,
+          rowAlignItems: getComputedStyle(row).alignItems,
+          overlayPhase: surface.dataset.phase,
+          overlayTransform: getComputedStyle(surface).transform,
+          overlayAnimations: surface.getAnimations().map((animation) => ({
+            playState: animation.playState,
+            currentTime: animation.currentTime,
+            timing: animation.effect?.getComputedTiming(),
+          })),
+        }),
+      );
+      throw error;
+    }
     expect(name.x - icon.right).toBeGreaterThanOrEqual(6);
   }
 });
@@ -241,7 +297,7 @@ it("keeps the picker open when clicking its provider title and blank space", asy
 it("does not highlight an unselected model until keyboard navigation", async () => {
   const { picker, open, params, toggle, trigger } = mountPicker();
   await open();
-  await page.getByRole("tab", { name: "Other", exact: true }).click();
+  await page.getByRole("tab", { name: "other", exact: true }).click();
   const gamma = option("other/gamma");
   expect(gamma.getAttribute("aria-selected")).toBe("false");
   expect(gamma.hasAttribute("data-chat-model-highlighted")).toBe(false);
@@ -468,7 +524,7 @@ it.each([
 });
 
 it.each(["trigger", "Escape", "selection"])(
-  "retains provider toggles after closing through %s",
+  "reopens on the selected model's provider after closing through %s",
   async (close) => {
     const { picker, trigger, toggle, open, update, params } = mountPicker();
     await open();
@@ -501,16 +557,14 @@ it.each(["trigger", "Escape", "selection"])(
     expect(search.value).toBe("");
     update();
     await toggle(() => userEvent.click(trigger));
-    expect(option("example/beta")).toBeNull();
-    expectExpanded();
-    await vi.waitFor(() => {
-      const visible = option("other/gamma");
-      expect(visible).toMatchObject({ hidden: false });
-      expect(visible.checkVisibility()).toBe(true);
-    });
-    trigger.focus();
-    await toggle(() => userEvent.keyboard("1"));
-    expect(params.onModelSelect).toHaveBeenLastCalledWith("other/gamma", "main", undefined);
+    // A provider tab without the selected model never survives closing.
+    await vi.waitFor(() =>
+      expect([
+        providerToggle("example").ariaSelected,
+        providerToggle("other").ariaSelected,
+      ]).toEqual(["true", "false"]),
+    );
+    expect(option("other/gamma")).toBeNull();
   },
 );
 
@@ -560,6 +614,25 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
         ?.getAttribute("data-chat-model-option"),
     ).toBe("example/model-0"),
   );
+  search.value = "Mode";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  const viewport = container.querySelector<HTMLElement>("[data-chat-model-window]")!;
+  viewport.scrollTop = 800;
+  await vi.waitFor(() =>
+    expect(option("example/model-0").getBoundingClientRect().bottom).toBeLessThan(
+      viewport.getBoundingClientRect().top,
+    ),
+  );
+  search.value = "Model";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  await vi.waitFor(() => {
+    const bounds = option("example/model-0").getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(clip.top);
+    expect(bounds.bottom).toBeLessThanOrEqual(clip.bottom);
+  });
   search.value = "Model 0999";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   flush();
@@ -628,7 +701,7 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
     await page.getByText("Beta", { exact: true }).hover();
     await vi.waitFor(() => expect(getComputedStyle(beta).backgroundColor).not.toBe(background));
     expect(getSearch().getAttribute("aria-activedescendant")).toBe(highlighted);
-    await page.getByRole("tab", { name: "Other", exact: true }).click();
+    await page.getByRole("tab", { name: "other", exact: true }).click();
     await vi.waitFor(() => expect(option("other/gamma")?.checkVisibility()).toBe(true));
     const search = getSearch();
     search.value = "no matching model";
@@ -646,6 +719,28 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
   }
 });
 
+function preserveProviderOrder() {
+  const key = "openclaw.control.modelProviderOrder.v1";
+  const savedOrder = localStorage.getItem(key);
+  onTestFinished(() => {
+    if (savedOrder === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, savedOrder);
+    }
+  });
+}
+
+it("moves a provider to the destination of a native drag", async () => {
+  await page.viewport(1280, 900);
+  preserveProviderOrder();
+  const { open } = mountPicker();
+  await open();
+  const tabs = page.getByRole("tab");
+  await page.getByRole("tab", { name: "other" }).dropTo(page.getByRole("tab", { name: "example" }));
+  await expect.element(tabs.first()).toHaveAccessibleName("other");
+});
+
 it.each(["cancel", "drop"])(
   "keeps the dragged provider visible and restores tabs on %s",
   async (end) => {
@@ -658,15 +753,7 @@ it.each(["cancel", "drop"])(
     expect(tabs).toHaveLength(3);
     const selected = tabs[0]!;
     const dragged = tabs[1]!;
-    const orderKey = "openclaw.control.modelProviderOrder.v1";
-    const previousOrder = localStorage.getItem(orderKey);
-    onTestFinished(() => {
-      if (previousOrder === null) {
-        localStorage.removeItem(orderKey);
-      } else {
-        localStorage.setItem(orderKey, previousOrder);
-      }
-    });
+    preserveProviderOrder();
     const bounds = dragged.getBoundingClientRect();
     const point = { clientX: Math.round(bounds.x + 18), clientY: Math.round(bounds.y + 18) };
     const destination = { ...point, clientY: point.clientY + 40 };
@@ -695,7 +782,7 @@ it.each(["cancel", "drop"])(
       }
     });
     expect([...picker.querySelectorAll('[role="tab"]')].map((tab) => tab.ariaLabel)).toEqual(
-      end === "drop" ? ["Example", "Third", "Other"] : ["Example", "Other", "Third"],
+      end === "drop" ? ["example", "third", "other"] : ["example", "other", "third"],
     );
   },
 );
@@ -703,15 +790,7 @@ it.each(["cancel", "drop"])(
 it("reveals the selected provider on open, vertical navigation and reorder", async () => {
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
-  const key = "openclaw.control.modelProviderOrder.v1";
-  const savedOrder = localStorage.getItem(key);
-  onTestFinished(() => {
-    if (savedOrder === null) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, savedOrder);
-    }
-  });
+  preserveProviderOrder();
   params.modelOptions = Array.from({ length: 12 }, (_, index) =>
     modelOption(`provider-${index}`, "model", { label: `Model ${index}` }),
   );
@@ -743,6 +822,7 @@ it("opens account choices without covering model choices while closed", async ()
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
   params.accountSection = {
+    prefetch: undefined,
     onClose() {},
     viewProps: (startIndex) => ({
       selectionKind: "automatic",
@@ -752,6 +832,8 @@ it("opens account choices without covering model choices while closed", async ()
       currentValue: "current",
       open: false,
       error: null,
+      loading: null,
+      onNextPage: undefined,
       startIndex,
       onToggle() {},
       onSelect() {},

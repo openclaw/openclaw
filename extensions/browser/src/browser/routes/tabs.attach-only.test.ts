@@ -70,6 +70,7 @@ describe("browser tab routes attachOnly loopback profiles", () => {
           title: "WordPress",
           url: loginUrl,
           wsUrl,
+          wsLookup: expect.any(Function),
           type: "page",
           suggestedTargetId: "t1",
           tabId: "t1",

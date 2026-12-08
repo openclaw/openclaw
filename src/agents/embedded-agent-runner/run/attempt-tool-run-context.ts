@@ -5,6 +5,7 @@ import {
   type DiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
+import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
@@ -12,6 +13,8 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type AttemptToolRunFacts = Pick<
   RunEmbeddedAgentParams,
+  | "admittedRunContext"
+  | "preparedRunAdmission"
   | "clientCaps"
   | "gatewayUiCommandTarget"
   | "pinnedWidgetAuthoring"
@@ -57,6 +60,7 @@ export function buildEmbeddedAttemptToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
     thinkLevel?: ThinkLevel;
+    fastMode?: EmbeddedRunAttemptParams["fastMode"];
     thinkingExplicit?: boolean;
     trigger?: EmbeddedRunTrigger;
     jobId?: string;
@@ -114,6 +118,7 @@ export function buildEmbeddedAttemptToolRunContext(
     operatorProfileId: params.operatorProfileId,
     conversationId: params.conversationId,
     scheduledToolPolicy: params.scheduledToolPolicy,
+    pluginExecutionAuthority: readRunOperatorAuthority(params),
     approvalReviewerDeviceId: params.approvalReviewerDeviceId,
     currentChannelId: params.currentChannelId,
     currentMessagingTarget: params.currentMessagingTarget,
@@ -125,6 +130,7 @@ export function buildEmbeddedAttemptToolRunContext(
     messageToolFinalByDefault: params.messageToolFinalByDefault,
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
     requesterThinkingLevel: params.thinkLevel,
+    requesterFastMode: params.fastMode,
     requesterThinkingExplicit: params.thinkingExplicit,
     // modelId may still be a configured alias; children need the prepared identity.
     requesterModel: params.model

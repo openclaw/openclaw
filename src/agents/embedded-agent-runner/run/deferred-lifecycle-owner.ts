@@ -191,7 +191,7 @@ export function createDeferredEmbeddedRunLifecycleManager(params: {
         ? createAgentRunRestartAbortError()
         : reason === "superseded"
           ? createAgentRunSupersededAbortError()
-          : createAgentRunDirectAbortError(),
+          : createAgentRunDirectAbortError("interrupt"),
     );
   };
   let cliOwner: EmbeddedAgentQueueHandle | undefined;
