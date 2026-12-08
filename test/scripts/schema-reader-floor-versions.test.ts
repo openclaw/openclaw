@@ -1,0 +1,35 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
+
+const versionFile = path.resolve("src/state/openclaw-schema-versions.ts");
+const source = fs.readFileSync(versionFile, "utf8");
+
+afterEach(() => vi.restoreAllMocks());
+
+it("reads the agent version through its exported constant alias", async () => {
+  const { agent } = await readHeadFloorSides();
+  expect(agent.version).toBe(48);
+});
+
+it("keeps reading a numeric version literal", async () => {
+  const literal = source.replace(
+    "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;",
+    "OPENCLAW_AGENT_SCHEMA_VERSION = 48;",
+  );
+  vi.spyOn(fs, "readFileSync").mockReturnValueOnce(literal);
+  const { agent } = await readHeadFloorSides();
+  expect(agent.version).toBe(48);
+});
+
+it("fails closed when a version alias cannot be resolved", async () => {
+  const unresolved = source.replace(
+    "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;",
+    "OPENCLAW_AGENT_SCHEMA_VERSION = MISSING_SCHEMA_VERSION;",
+  );
+  vi.spyOn(fs, "readFileSync").mockReturnValueOnce(unresolved);
+  await expect(readHeadFloorSides()).rejects.toThrow(
+    "Cannot resolve OPENCLAW_AGENT_SCHEMA_VERSION: MISSING_SCHEMA_VERSION",
+  );
+});

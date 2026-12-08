@@ -64,14 +64,35 @@ function gitShow(ref: string, file: string): string | undefined {
   return result.status === 0 ? result.stdout : undefined;
 }
 
-function readConstant(source: string, name: string): number | undefined {
+function readConstant(source: string, name: string, seen = new Set<string>()): number | undefined {
   // Module-private constants (the fresh-store floor) are read the same way as exported ones.
-  const pattern = new RegExp(`^(?:export )?const ${name} = (\\d+);\\s*$`, "gmu");
+  if (seen.has(name)) {
+    throw new Error(`Circular alias for ${name} in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`);
+  }
+  const pattern = new RegExp(`^(?:export )?const ${name} = ([^;\\n]+);\\s*$`, "gmu");
   const matches = [...source.matchAll(pattern)];
   if (matches.length > 1) {
     throw new Error(`Expected one ${name} declaration in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`);
   }
-  return matches[0] ? Number(matches[0][1]) : undefined;
+  const value = matches[0]?.[1]?.trim();
+  if (value === undefined) {
+    return undefined;
+  }
+  if (/^\d+$/u.test(value)) {
+    return Number(value);
+  }
+  if (!/^[A-Za-z_$][\w$]*$/u.test(value)) {
+    throw new Error(
+      `Cannot resolve ${name}: ${value} is not a constant alias in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`,
+    );
+  }
+  const resolved = readConstant(source, value, new Set([...seen, name]));
+  if (resolved === undefined) {
+    throw new Error(
+      `Cannot resolve ${name}: ${value} has no declaration in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`,
+    );
+  }
+  return resolved;
 }
 
 function readVersion(source: string, family: SchemaFamily): number {
