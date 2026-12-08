@@ -23,7 +23,8 @@ const anchorFingerprint = (item: unknown) =>
   createHash("sha256")
     .update(JSON.stringify(item) ?? "")
     .digest("base64url");
-type RelayPlacement = { text: string; anchor?: RelayAnchor };
+type RelayCopy = { text: string; anchor: RelayAnchor };
+type RelayPlacement = { text: string; anchor?: RelayAnchor; earlier?: RelayCopy[] };
 type CarriedBytes = Partial<Record<(typeof RETAINED_FIELDS)[number], number>>;
 const retained = defineCodexBuildState("openclaw.codexPreparedRequests", () => ({
   requests: new Map<
@@ -387,11 +388,12 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       }
       if (kind !== "compaction" && registration.text && threadId) {
         const text = registration.text;
-        const item = {
+        const relayItem = (copy: string) => ({
           type: "message",
           role: "developer",
-          content: [{ type: "input_text", text }],
-        };
+          content: [{ type: "input_text", text: copy }],
+        });
+        const item = relayItem(text);
         placement = placements.get(threadId) ?? registration.forkPlacement;
         const input = preparedBody.input ?? [];
         if (!Array.isArray(input)) {
@@ -403,18 +405,38 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
             placement = { text };
           }
         } else {
-          const kept = placement?.text === text ? placement.anchor : undefined;
+          const holds = (anchor: RelayAnchor | undefined): anchor is RelayAnchor =>
+            anchor !== undefined &&
+            anchor.index <= input.length &&
+            anchorFingerprint(input[anchor.index - 1]) === anchor.after;
+          // A changed text is appended; earlier copies are replayed where the provider first
+          // saw them, so the cached prefix survives. Copies whose history was rewritten
+          // (compaction) are dropped, and past the byte cap the outgoing copy is dropped.
+          const earlier = (placement?.earlier ?? []).filter((copy) => holds(copy.anchor));
+          if (
+            placement &&
+            placement.text !== text &&
+            holds(placement.anchor) &&
+            earlier.reduce((bytes, copy) => bytes + Buffer.byteLength(copy.text), 0) +
+              Buffer.byteLength(placement.text) <=
+              MAX_CONTEXT_BYTES
+          ) {
+            earlier.push({ text: placement.text, anchor: placement.anchor });
+          }
           const anchor =
-            kept &&
-            kept.index <= input.length &&
-            anchorFingerprint(input[kept.index - 1]) === kept.after
-              ? kept
+            placement?.text === text && holds(placement.anchor)
+              ? placement.anchor
               : { index: input.length, after: anchorFingerprint(input.at(-1)) };
-          preparedBody = {
-            ...preparedBody,
-            input: [...input.slice(0, anchor.index), item, ...input.slice(anchor.index)],
-          };
-          placement = { text, anchor };
+          const placed = [...earlier, { text, anchor }];
+          const output: typeof input = [];
+          let next = 0;
+          for (const copy of placed) {
+            output.push(...input.slice(next, copy.anchor.index), relayItem(copy.text));
+            next = copy.anchor.index;
+          }
+          output.push(...input.slice(next));
+          preparedBody = { ...preparedBody, input: output };
+          placement = earlier.length > 0 ? { text, anchor, earlier } : { text, anchor };
         }
         placements.set(threadId, placement);
       }

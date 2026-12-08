@@ -436,7 +436,7 @@ describe("native inference context", () => {
     rejects(source, "current admitted");
     expect(prepare(request("root", second.generation)).body).toEqual({
       ...request("root", second.generation),
-      input: [...(source.input as JsonObject[]), relay("persona B")],
+      input: [...(source.input as JsonObject[]), relay("persona A"), relay("persona B")],
     });
     const child = request("child", second.generation, {
       parent_thread_id: "root",
@@ -495,6 +495,44 @@ describe("native inference context", () => {
     expect(
       prepare({ ...request("root", restored.generation), input: nextTurn }).body.input,
     ).toEqual([...nextTurn, relay("changed context")]);
+  });
+
+  it("replays earlier relay copies in place when the text changes, keeping each request a prefix of the next", async () => {
+    const { register, prepare } = fixture();
+    const native = [...(request("root").input as JsonObject[])];
+    let previous: unknown[] = [];
+    let registration: Awaited<ReturnType<typeof register>> | undefined;
+    const turn = async (text: string, index: number) => {
+      const next = await register(text);
+      registration?.release();
+      registration = next;
+      native.push({ role: "user", content: `task ${index}` });
+      const sent = prepare({ ...request("root", next.generation), input: [...native] }).body
+        .input as unknown[];
+      expect(sent.slice(0, previous.length)).toEqual(previous);
+      previous = sent;
+      native.push({ role: "assistant", content: `answer ${index}` });
+      return sent;
+    };
+    await turn("text A", 1);
+    await turn("text A", 2);
+    await turn("text B", 3);
+    const last = await turn("text A", 4);
+    expect(last).toEqual([
+      native[0],
+      native[1],
+      relay("text A"),
+      ...native.slice(2, 6),
+      relay("text B"),
+      ...native.slice(6, 8),
+      relay("text A"),
+    ]);
+    const compacted = [...native.slice(0, 1), { role: "user", content: "summary" }];
+    const summary = await register("text B");
+    registration?.release();
+    expect(
+      prepare({ ...request("root", summary.generation), input: compacted }).body.input,
+    ).toEqual([...compacted, relay("text B")]);
   });
 
   it("requires exact physical owner, root identity and admitted generation", async () => {

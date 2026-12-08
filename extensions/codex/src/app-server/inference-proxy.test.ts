@@ -884,12 +884,19 @@ it.each([
     expect(received).toHaveLength(3);
     expect(received[2]).toEqual(
       frame(next.generation, {
+        // Changed text keeps the earlier copy in place for the cached prefix; withdrawn
+        // text forgets every copy.
         input: nextText
-          ? [...history, { ...personaMessage, content: [{ type: "input_text", text: nextText }] }]
+          ? [
+              ...body.input,
+              personaMessage,
+              ...history.slice(body.input.length),
+              { ...personaMessage, content: [{ type: "input_text", text: nextText }] },
+            ]
           : history,
       }),
     );
-    expect(JSON.stringify(received[2])).not.toContain("synthetic persona");
+    expect(JSON.stringify(received[2]).includes("synthetic persona")).toBe(Boolean(nextText));
     next.release();
   },
 );

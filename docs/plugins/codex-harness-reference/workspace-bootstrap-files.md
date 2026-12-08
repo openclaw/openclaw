@@ -84,10 +84,13 @@ Codex harness forwards the other bootstrap files as developer instructions:
   `users/<profile-id>/USER.md` overlay, cron policy, plugin system context, and
   per-turn conversation context. While that text is unchanged, the relay keeps the
   message at the same input position, so it stays in the provider's cached prompt
-  prefix; changed text replaces the earlier copy. When changed or withdrawn text
-  would leave the earlier copy in a stored response that a WebSocket continuation
-  builds on, the relay closes that connection instead, and native Codex replays the
-  request in full on a new one. The relay leaves native
+  prefix. Changed text is added as a new message at the end of the input, and
+  earlier copies stay where they were placed, so a change is paid once, in the
+  request where it enters; the latest copy is always the last. History rewritten
+  by compaction drops the copies it moved, and withdrawn text forgets every copy.
+  When a WebSocket continuation would build on a stored response after the text
+  changed or was withdrawn, the relay closes that connection instead, and native
+  Codex replays the request in full on a new one. The relay leaves native
   base/catalog instructions and history intact, so this text is not inherited by
   native Codex subagents.
 - Heartbeat turns receive generic initiative guidance through collaboration
