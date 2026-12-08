@@ -20,59 +20,66 @@ describe("OpenShell creation-source admission", () => {
   beforeEach(resetOpenShellBackendMocks);
   afterEach(() => vi.unstubAllEnvs());
 
-  it("creates from operator policy bytes and reuses the recorded runtime after restart", async () => {
-    await using temp = await createOpenShellTestWorkspace("creation-source");
-    const operator = path.join(temp.dir, "operator");
-    const workspace = path.join(temp.dir, "workspace");
-    await fs.mkdir(operator);
-    await fs.mkdir(workspace);
-    await fs.writeFile(path.join(operator, "policy.yaml"), "operator policy", { mode: 0o600 });
-    await fs.writeFile(path.join(workspace, "policy.yaml"), "agent policy");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(operator, "openclaw.json"));
-    vi.stubEnv("OPENSHELL_SANDBOX_POLICY", path.join(workspace, "policy.yaml"));
-    let recorded: string | undefined;
-    let creations = 0;
-    cliMocks.runOpenShellCli.mockImplementation(async ({ args, cwd, env }) => {
-      if (args[1] === "get") {
-        return recorded
-          ? { code: 0, stdout: recorded, stderr: "" }
-          : { code: 1, stdout: "", stderr: "sandbox not found" };
-      }
-      if (args.includes("--help")) {
-        return { code: 0, stdout: "  --detach", stderr: "" };
-      }
-      if (args[1] === "create") {
-        creations++;
-        expect(cwd).toBe(operator);
-        expect(env.OPENSHELL_SANDBOX_POLICY).toBeUndefined();
-        const policyPath = args[args.indexOf("--policy") + 1];
-        expect(await fs.readFile(policyPath, "utf8")).toBe("operator policy");
-        const [key, value] = args[args.indexOf("--annotation") + 1].split("=");
-        recorded = JSON.stringify({ phase: "Ready", annotations: { [key]: value } });
-      }
-      return { code: 0, stdout: "", stderr: "" };
-    });
-    sandboxMocks.runSshSandboxCommand.mockResolvedValue({
-      stdout: Buffer.from("1\n"),
-      stderr: Buffer.alloc(0),
-      code: 0,
-    });
-    const factory = createOpenShellSandboxBackendFactory({
-      config: {},
-      pluginConfig: resolveOpenShellPluginConfig({ policy: "policy.yaml", mode: "remote" }),
-    });
-    const params = {
-      sessionKey: "agent:main:test",
-      scopeKey: "agent:main",
-      workspaceDir: workspace,
-      agentWorkspaceDir: workspace,
-      cfg: createOpenShellBackendSandboxConfig(),
-    };
-    await (await factory(params)).runShellCommand({ script: "true" });
-    await fs.rm(path.join(operator, "policy.yaml"));
-    await (await factory(params)).runShellCommand({ script: "true" });
-    expect(creations).toBe(1);
-  });
+  it.each([
+    ["policy.yaml", ".yaml"],
+    ["policy.CEDAR", ".cedar"],
+  ])(
+    "creates from operator %s and reuses the recorded runtime after restart",
+    async (name, extension) => {
+      await using temp = await createOpenShellTestWorkspace("creation-source");
+      const operator = path.join(temp.dir, "operator");
+      const workspace = path.join(temp.dir, "workspace");
+      await fs.mkdir(operator);
+      await fs.mkdir(workspace);
+      await fs.writeFile(path.join(operator, name), "operator policy", { mode: 0o600 });
+      await fs.writeFile(path.join(workspace, "policy.yaml"), "agent policy");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(operator, "openclaw.json"));
+      vi.stubEnv("OPENSHELL_SANDBOX_POLICY", path.join(workspace, "policy.yaml"));
+      let recorded: string | undefined;
+      let creations = 0;
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args, cwd, env }) => {
+        if (args[1] === "get") {
+          return recorded
+            ? { code: 0, stdout: recorded, stderr: "" }
+            : { code: 1, stdout: "", stderr: "sandbox not found" };
+        }
+        if (args.includes("--help")) {
+          return { code: 0, stdout: "  --detach", stderr: "" };
+        }
+        if (args[1] === "create") {
+          creations++;
+          expect(cwd).toBe(operator);
+          expect(env.OPENSHELL_SANDBOX_POLICY).toBeUndefined();
+          const policyPath = args[args.indexOf("--policy") + 1];
+          expect(path.extname(policyPath)).toBe(extension);
+          expect(await fs.readFile(policyPath, "utf8")).toBe("operator policy");
+          const [key, value] = args[args.indexOf("--annotation") + 1].split("=");
+          recorded = JSON.stringify({ phase: "Ready", annotations: { [key]: value } });
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      });
+      sandboxMocks.runSshSandboxCommand.mockResolvedValue({
+        stdout: Buffer.from("1\n"),
+        stderr: Buffer.alloc(0),
+        code: 0,
+      });
+      const factory = createOpenShellSandboxBackendFactory({
+        config: {},
+        pluginConfig: resolveOpenShellPluginConfig({ policy: name, mode: "remote" }),
+      });
+      const params = {
+        sessionKey: "agent:main:test",
+        scopeKey: "agent:main",
+        workspaceDir: workspace,
+        agentWorkspaceDir: workspace,
+        cfg: createOpenShellBackendSandboxConfig(),
+      };
+      await (await factory(params)).runShellCommand({ script: "true" });
+      await fs.rm(path.join(operator, name));
+      await (await factory(params)).runShellCommand({ script: "true" });
+      expect(creations).toBe(1);
+    },
+  );
 
   it.each(["workspace", "symlink", "hardlink", "environment", "other-agent", "rootfs"])(
     "rejects %s-owned creation input before provider allocation",

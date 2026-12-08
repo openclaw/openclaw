@@ -189,7 +189,9 @@ export async function withOpenShellCreationSource<T>(params: {
       async ({ dir }) => {
         const snapshot = path.join(
           dir,
-          configuredPolicy.endsWith(".cedar") ? "policy.cedar" : "policy.yaml",
+          path.extname(configuredPolicy).toLowerCase() === ".cedar"
+            ? "policy.cedar"
+            : "policy.yaml",
         );
         await fs.writeFile(snapshot, bytes, { mode: 0o600, flag: "wx" });
         return await run(snapshot, `sha256:${createHash("sha256").update(bytes).digest("hex")}`);
