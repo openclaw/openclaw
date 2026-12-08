@@ -279,10 +279,9 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
   });
 });
 
-it("sends saved images to a fresh native session without replaying them on continuation", async () => {
+it("sends only the screenshots a native session has missed", async () => {
   const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
-  const savedImage = { type: "image" as const, mimeType: "image/png", data: "saved-image" };
-  const currentImage = { ...savedImage, data: "current-image" };
+  const currentImage = { type: "image" as const, mimeType: "image/png", data: "current-image" };
   const input = makeInput({
     images: [currentImage],
     model: { api: "acp", id: "test-model" },
@@ -290,9 +289,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   input.hostCapabilities = {
     ...input.hostCapabilities,
     prepareBoundedSeed: async () => [historical],
-    prepareContextMedia: async ({ maxChars }) => {
+    prepareContextMedia: async ({ message, maxChars }) => {
       assert(Number.isFinite(maxChars) && maxChars > 0);
-      return { text: "Saved screenshot", images: [savedImage] };
+      return { images: [{ ...currentImage, data: `saved-image-${message.timestamp}` }] };
     },
   };
   streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
@@ -301,7 +300,7 @@ it("sends saved images to a fresh native session without replaying them on conti
   const first = streamMock.consume.mock.calls[0]?.[0];
   assert(first, "The first prompt must reach the ACP boundary");
   expect(first.turn.attachments).toEqual([
-    { data: "saved-image", mediaType: "image/png" },
+    { data: "saved-image-1", mediaType: "image/png" },
     { data: "current-image", mediaType: "image/png" },
   ]);
   expect(first.turn.text).toContain("Earlier screenshot");
@@ -310,9 +309,17 @@ it("sends saved images to a fresh native session without replaying them on conti
     models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
     lastRequestId: "previous-user:acp:completed",
   });
+  const missed: AgentMessage = {
+    role: "user",
+    content: "Screenshot for another model",
+    timestamp: 2,
+  };
   sessionMock.openModelContext.mockResolvedValue({
-    getBranch: () => [{ type: "message", id: "previous-user", message: historical }],
-    buildSessionContext: () => ({ messages: [historical] }),
+    getBranch: () => [
+      { type: "message", id: "previous-user", message: historical },
+      { type: "message", id: "missed", parentId: "previous-user", message: missed },
+    ],
+    buildSessionContext: () => ({ messages: [historical, missed] }),
   });
   await runAttempt(
     { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
@@ -320,7 +327,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   );
   const continuation = streamMock.consume.mock.calls[1]?.[0];
   assert(continuation, "The continuation must reach the ACP boundary");
-  expect(continuation.turn.attachments).toBeUndefined();
+  expect(continuation.turn.attachments).toEqual([
+    { data: "saved-image-2", mediaType: "image/png" },
+  ]);
 });
 
 it("bounds restored attachments together without a host-bounded seed", async () => {

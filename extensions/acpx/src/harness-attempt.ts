@@ -305,7 +305,7 @@ export async function runAcpHarnessAttempt(params: {
       `Current turn:\n${built.prompt}`,
     ].filter((part) => part !== undefined);
     const images = [...(input.images ?? [])];
-    if (!lastRequestId && input.hostCapabilities.prepareContextMedia) {
+    if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
       const omitted = "[Earlier attachment contents omitted to fit the model context]";
       const historyIndex = promptParts.length - 1;
       let remaining = Math.max(
