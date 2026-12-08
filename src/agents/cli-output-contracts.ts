@@ -173,6 +173,8 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
+  /** The visible stream reached the end of this exact native transcript row. */
+  onNativeReplyStreamed?: (reply: CliNativeReply) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;

@@ -24,6 +24,7 @@ import { createClaudeNativeReplies } from "./cli-output-native-replies.js";
 import {
   claudeSnapshotEndsAtTool,
   decodeCliRecords,
+  isClaudeStopHookEligibleReason,
   isClaudeStreamJsonDialect,
   isClaudeSyntheticNoResponse,
   isClaudeSubagentRecord,
@@ -65,6 +66,20 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     params,
     () => assistantText.length + pendingClaudeText.length,
   );
+  let pendingStreamReceipt: ReturnType<typeof nativeReplies.record>;
+  const publishStreamReceipt = () => {
+    if (!pendingStreamReceipt || pendingClaudeText) {
+      return;
+    }
+    const { reply, start } = pendingStreamReceipt;
+    // A tool can reclassify buffered words as commentary. Only the assistant stream
+    // can witness this row, at the offset owned by its native message boundary.
+    const tail = assistantText.slice(start);
+    if (tail === reply.text || tail === "\n" + reply.text || tail === "\n\n" + reply.text) {
+      params.onNativeReplyStreamed?.(reply);
+      pendingStreamReceipt = undefined;
+    }
+  };
   let pendingMessageSeparator = false;
   let currentMessageStart = 0;
   let segmentStart = 0;
@@ -141,6 +156,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const beginToolSegment = () => {
+    pendingStreamReceipt = undefined;
     sawToolUseSinceText = true;
     finalItemText = undefined;
     currentMessageHadToolUse = true;
@@ -198,6 +214,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const beginClaudeMessage = (messageId?: string) => {
+    pendingStreamReceipt = undefined;
     finishTaggedReasoningMessage();
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
@@ -393,8 +410,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       const nativeId = pickCliResumeCheckpointId({ ...params, parsed });
       resumeCheckpointId = nativeId ?? resumeCheckpointId;
-      if (nativeReplies.record(parsed, sessionId, nativeId)) {
+      const recorded = nativeReplies.record(parsed, sessionId, nativeId);
+      if (recorded) {
         pendingNativeText = "";
+        if (
+          params.onNativeReplyStreamed &&
+          isClaudeStopHookEligibleReason(parsed.message.stop_reason)
+        ) {
+          pendingStreamReceipt = recorded;
+        }
       }
       params.onAssistantMessage?.(parsed.message);
       if (claudeStreamJson && isClaudeSyntheticNoResponse(parsed)) {
@@ -431,6 +455,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
 
     if (stopHook === "refused") {
+      pendingStreamReceipt = undefined;
       assistantText = nativeReplies.reject(assistantText);
       params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
       resumeCheckpointId = undefined;
@@ -659,6 +684,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         onToolResult: params.onToolResult,
       });
     }
+    publishStreamReceipt();
     if (!delta && isGeminiStreamJsonDialect(params)) {
       if (
         parsed.type === "message" &&

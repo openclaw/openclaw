@@ -213,6 +213,13 @@ export function readChatRunProgressEvents(
     }
     const { event } = entry;
     if (
+      event.stream === "assistant" &&
+      event.data.nativeReplyId &&
+      (toolTextAfterSeq === undefined || event.seq <= toolTextAfterSeq)
+    ) {
+      return freezeTrustedJsonSnapshot({ ...event, data: {} });
+    }
+    if (
       toolTextAfterSeq !== undefined &&
       event.seq > toolTextAfterSeq &&
       event.stream === "tool" &&
@@ -258,16 +265,22 @@ export function updateChatRunProgressSnapshot(
   const isFallbackStatus = event.stream === "lifecycle" && phase === "fallback_step";
   const isFinishing = event.stream === "lifecycle" && phase === "finishing";
   const isCompaction = event.stream === "compaction" && (phase === "start" || phase === "end");
-  const isAssistant =
+  const isNativeReply =
     event.stream === "assistant" &&
-    Boolean(
-      snapshot?.entries.some(
-        ({ facts: candidate }) =>
-          candidate.stream === "run_status" ||
-          (candidate.stream === "lifecycle" &&
-            (candidate.data.phase === "fallback_step" || candidate.data.phase === "finishing")),
-      ),
-    );
+    typeof data.nativeReplyEnd === "number" &&
+    typeof data.nativeReplyId === "string" &&
+    typeof data.cliSessionId === "string";
+  const isAssistant =
+    isNativeReply ||
+    (event.stream === "assistant" &&
+      Boolean(
+        snapshot?.entries.some(
+          ({ facts: candidate }) =>
+            candidate.stream === "run_status" ||
+            (candidate.stream === "lifecycle" &&
+              (candidate.data.phase === "fallback_step" || candidate.data.phase === "finishing")),
+        ),
+      ));
   const preambleItemId =
     typeof data.itemId === "string" && data.itemId.trim()
       ? data.itemId.trim()
@@ -413,7 +426,9 @@ export function updateChatRunProgressSnapshot(
     removeWhere((candidate) => {
       if (
         candidate.stream === "run_status" ||
-        candidate.stream === "assistant" ||
+        (candidate.stream === "assistant" &&
+          (!candidate.data.nativeReplyId ||
+            (isNativeReply && candidate.data.nativeReplyId === data.nativeReplyId))) ||
         (isCompaction && candidate.stream === "compaction") ||
         (candidate.stream === "lifecycle" &&
           (candidate.data.phase === "fallback_step" || candidate.data.phase === "finishing"))
@@ -469,7 +484,13 @@ export function updateChatRunProgressSnapshot(
           ...(phase === "update" && data.outputOnly === true ? { outputOnly: true } : {}),
         }
       : isAssistant
-        ? {} // Reconnect needs the progress sequence, not another copy of buffered assistant text.
+        ? isNativeReply
+          ? {
+              nativeReplyId: data.nativeReplyId,
+              cliSessionId: data.cliSessionId,
+              nativeReplyEnd: data.nativeReplyEnd,
+            }
+          : {} // Never retain a second copy of the streamed text.
         : isPreamble
           ? {
               kind: "preamble",
