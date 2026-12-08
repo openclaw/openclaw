@@ -1,6 +1,10 @@
 import * as dns from "node:dns";
 import type { LookupFunction } from "node:net";
-import { resolvePinnedHostnameWithPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  resolvePinnedHostnameWithPolicy,
+  resolveSsrFPolicyForUrl,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DISCORD_DNS_HOSTS = ["discord.com", "discord.gg", "gateway.discord.gg"];
@@ -55,15 +59,17 @@ export function createDiscordDnsLookup(): LookupFunction {
   };
 }
 
-export function createDiscordEndpointDnsLookup(endpointHostname: string): LookupFunction {
-  const normalizedEndpointHostname = normalizeLowercaseStringOrEmpty(endpointHostname);
+export function createDiscordEndpointDnsLookup(endpointUrl: URL): LookupFunction {
+  const normalizedEndpointHostname = normalizeLowercaseStringOrEmpty(endpointUrl.hostname);
   if (!normalizedEndpointHostname) {
     throw new Error("Discord endpoint Gateway hostname is required");
   }
-  const policy = {
-    allowedHostnames: [normalizedEndpointHostname],
+  const httpEndpointUrl = new URL(endpointUrl.href);
+  httpEndpointUrl.protocol = httpEndpointUrl.protocol.replace(/^ws/, "http");
+  const policy = resolveSsrFPolicyForUrl(httpEndpointUrl, {
+    ...ssrfPolicyFromHttpBaseUrlAllowedOrigin(httpEndpointUrl.href),
     hostnameAllowlist: [normalizedEndpointHostname],
-  };
+  });
   return (hostname, options, callback) => {
     void resolvePinnedHostnameWithPolicy(hostname, { policy }).then(
       (pinned) => pinned.lookup(pinned.hostname, options, callback),

@@ -99,6 +99,29 @@ function fetchResponse(response: Response) {
 }
 
 describe("ClawRouter usage", () => {
+  it.each(["router.lan", "router", "router.example.com", undefined])(
+    "trusts private DNS only for configured usage endpoint %s",
+    async (hostname) => {
+      const fetchImpl = vi.fn(async () =>
+        Response.json({ usage: { summary: { requestCount: 1 } } }),
+      );
+      vi.spyOn(ssrf, "fetchWithSsrFGuard").mockImplementation((params) =>
+        fetchWithSsrFGuard({
+          ...params,
+          fetchImpl,
+          lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+        }),
+      );
+      const pending = fetchUsage({ baseUrl: hostname ? `https://${hostname}/v1` : undefined });
+      if (hostname) {
+        await expect(pending).resolves.toMatchObject({ provider: "clawrouter" });
+      } else {
+        await expect(pending).rejects.toThrow(/private|blocked/i);
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(hostname ? 1 : 0);
+    },
+  );
+
   it("maps the managed monthly budget and usage totals", async () => {
     const resetAt = Date.UTC(2026, 7, 1);
     mockFetchGuard(

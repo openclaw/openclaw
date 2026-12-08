@@ -397,11 +397,14 @@ export async function getCachedLiveProviderModelRows(
     resolveProviderCatalogDiscoveryTimeoutMs(params.providerId, params.timeoutMs),
     () =>
       getCachedLiveCatalogValue({
-        keyParts: params.cacheKeyParts ?? [
-          params.providerId,
-          "model-rows",
-          params.endpoint,
-          liveModelCatalogAuthCacheKey(params),
+        keyParts: [
+          ...(params.cacheKeyParts ?? [
+            params.providerId,
+            "model-rows",
+            params.endpoint,
+            liveModelCatalogAuthCacheKey(params),
+          ]),
+          params.policy,
         ],
         ttlMs: params.ttlMs,
         signal: params.signal,

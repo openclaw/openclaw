@@ -62,6 +62,41 @@ describe("Telegram media acquisition through grammY and the media store", () => 
     return ctx;
   };
 
+  it.each([
+    { apiRoot: "https://telegram.lan:8443", address: "10.0.0.8", allowed: true },
+    { apiRoot: "https://telegram", address: "10.0.0.8", allowed: true },
+    { apiRoot: "https://telegram.example.com", address: "10.0.0.8", allowed: true },
+    { apiRoot: "https://api.telegram.org", address: "10.0.0.8", allowed: false },
+    { apiRoot: "https://telegram.lan", address: "169.254.169.254", allowed: false },
+  ])(
+    "guards configured media at $apiRoot resolving to $address",
+    async ({ apiRoot, address, allowed }) => {
+      lookup.mockResolvedValue([{ address, family: 4 }]);
+      const bytes = await readFile(fixture.photoPath);
+      let mediaFetches = 0;
+      const sourceFetch = async () => {
+        mediaFetches += 1;
+        return new Response(bytes, { headers: { "content-type": "image/png" } });
+      };
+      const acquiring = resolveMedia({
+        budget: new AbortController().signal,
+        ctx: context(),
+        token: fixture.cfg.channels.telegram.botToken,
+        apiRoot,
+        maxBytes: 1024,
+        transport: { fetch: sourceFetch, sourceFetch, close: async () => {} },
+      });
+      if (allowed) {
+        const media = await acquiring;
+        expect(await readFile(media!.path)).toEqual(bytes);
+        expect(mediaFetches).toBe(1);
+      } else {
+        await expect(acquiring).rejects.toMatchObject({ code: "fetch_failed" });
+        expect(mediaFetches).toBe(0);
+      }
+    },
+  );
+
   it("preserves actual bytes and the original filename after getFile recovery", async () => {
     const responses = [createDeferred<void>(), createDeferred<void>()];
     let attempts = 0;

@@ -1,6 +1,17 @@
 // Discord tests cover network config plugin behavior.
 import type * as dns from "node:dns";
+import type { LookupFn } from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const { endpointDnsLookup } = vi.hoisted(() => ({ endpointDnsLookup: vi.fn<LookupFn>() }));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns/promises")>();
+  return {
+    ...actual,
+    lookup: endpointDnsLookup,
+    default: { ...actual, lookup: endpointDnsLookup },
+  };
+});
 
 const dnsMocks = vi.hoisted(() => ({
   lookup: vi.fn(),
@@ -14,7 +25,34 @@ vi.mock("node:dns", async () => {
   };
 });
 
-import { createDiscordDnsLookup } from "./network-config.js";
+import { createDiscordDnsLookup, createDiscordEndpointDnsLookup } from "./network-config.js";
+
+describe("createDiscordEndpointDnsLookup", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { hostname: "gateway.lan", address: "10.0.0.8", allowed: true },
+    { hostname: "gateway", address: "10.0.0.8", allowed: true },
+    { hostname: "gateway.example.com", address: "10.0.0.8", allowed: true },
+    { hostname: "gateway.lan", address: "169.254.169.254", allowed: false },
+    { hostname: "other.example.com", address: "10.0.0.8", allowed: false },
+  ])("guards $hostname resolving to $address", async ({ hostname, address, allowed }) => {
+    endpointDnsLookup.mockResolvedValue([{ address, family: 4 }]);
+    const endpointLookup = createDiscordEndpointDnsLookup(
+      new URL(`wss://${hostname === "other.example.com" ? "gateway.lan" : hostname}:8443`),
+    );
+    const resolving = new Promise((resolve, reject) => {
+      endpointLookup(hostname, {}, (error, resolved) =>
+        error ? reject(error) : resolve(resolved),
+      );
+    });
+    if (allowed) {
+      await expect(resolving).resolves.toBe(address);
+    } else {
+      await expect(resolving).rejects.toThrow(/private|special-use|metadata|allowlist/i);
+    }
+  });
+});
 
 describe("createDiscordDnsLookup", () => {
   afterEach(() => {

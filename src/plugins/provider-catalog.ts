@@ -15,7 +15,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
-import type { ProviderCatalogContext, ProviderCatalogResult, ProviderPlugin } from "./types.js";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin, type SsrFPolicy } from "../infra/net/ssrf.js";
+import type { ProviderCatalogContext, ProviderPlugin } from "./types.js";
 
 /** Finds a provider catalog template entry by normalized provider and template id. */
 export function findCatalogTemplate(params: {
@@ -55,7 +56,7 @@ export async function buildSingleProviderApiKeyCatalog(params: {
   providerId: string;
   buildProvider: () => ModelProviderConfig | Promise<ModelProviderConfig>;
   allowExplicitBaseUrl?: boolean;
-}): Promise<ProviderCatalogResult> {
+}): Promise<{ provider: ModelProviderConfig; policy?: SsrFPolicy } | null> {
   const providerId = normalizeProviderId(params.providerId);
   const apiKey = params.ctx.resolveProviderApiKey(providerId).apiKey;
   if (!apiKey) {
@@ -68,6 +69,7 @@ export async function buildSingleProviderApiKeyCatalog(params: {
   const explicitBaseUrl = normalizeOptionalString(explicitProvider?.baseUrl) ?? "";
 
   return {
+    ...(explicitBaseUrl ? { policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(explicitBaseUrl) } : {}),
     provider: {
       ...(await params.buildProvider()),
       ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),

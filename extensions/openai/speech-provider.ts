@@ -204,7 +204,7 @@ async function requestOpenAISpeech(
   const { assertOkOrThrowProviderError, resolveProviderRequestHeaders } =
     await import("openclaw/plugin-sdk/provider-http");
   const proxyCaptureSdk = await import("openclaw/plugin-sdk/proxy-capture");
-  const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
+  const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
 
   const requestHeaders = resolveOpenAIRealtimeRequestHeaders(
@@ -238,7 +238,7 @@ async function requestOpenAISpeech(
       body: requestBody,
     },
     timeoutMs,
-    policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
+    policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(config.baseUrl),
     capture: false,
     pinDns: debugProxyFetchPatchInstalled ? false : undefined,
     auditContext: "openai-tts",

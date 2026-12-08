@@ -142,7 +142,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
       const { canonicalizeBase64 } = await import("openclaw/plugin-sdk/blob-runtime");
       const { assertOkOrThrowProviderError, readProviderJsonResponse } =
         await import("openclaw/plugin-sdk/provider-http");
-      const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
+      const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
         await import("openclaw/plugin-sdk/ssrf-runtime");
       const voiceDesign = model === XIAOMI_TTS_VOICE_DESIGN_MODEL;
       const resolvedStyle =
@@ -166,7 +166,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
           }),
         },
         timeoutMs: requestTimeoutMs,
-        policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
+        policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(config.baseUrl),
         auditContext: "xiaomi.tts",
       });
       try {

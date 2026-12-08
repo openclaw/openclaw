@@ -13,7 +13,10 @@ import {
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
-import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalObjectRecord,
   filterStringEntries,
@@ -158,7 +161,9 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
         githubDomain,
       }));
     const baseUrl = runtimeAuth.baseUrl;
-    const ssrfPolicy = buildRemoteBaseUrlPolicy(baseUrl);
+    const ssrfPolicy = customBaseUrl
+      ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(customBaseUrl)
+      : buildRemoteBaseUrlPolicy(baseUrl);
     const headers = buildCopilotRuntimeHeaders({
       config: options.config,
       headers: { "Content-Type": "application/json", ...options.remote?.headers },

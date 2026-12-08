@@ -415,6 +415,7 @@ type OpenAICompatibleLiveModelProviderParams = {
   discoveryApiKey?: string;
   profileId?: string;
   modelDiscovery?: OpenAICompatibleModelDiscoveryOptions;
+  policy?: FetchLiveProviderModelRowsParams["policy"];
   fetchGuard?: LiveModelCatalogFetchGuard;
   signal?: AbortSignal;
   discoveryMode?: "strict";
@@ -456,6 +457,7 @@ function prepareOpenAICompatibleLiveModelDiscovery(
     apiKey: auth.apiKey,
     discoveryApiKey: auth.discoveryApiKey,
     fetchGuard: params.fetchGuard,
+    policy: params.modelDiscovery?.endpointUrl ? undefined : params.policy,
     signal: params.signal,
     timeoutMs: params.modelDiscovery?.timeoutMs,
     ttlMs: params.modelDiscovery?.ttlMs ?? 60_000,
@@ -601,6 +603,7 @@ export async function buildOpenAICompatibleProviderCatalog(
   return await buildOpenAICompatibleLiveProviderCatalog({
     providerId: params.providerId,
     providerConfig: result.provider,
+    policy: result.policy,
     apiKey: auth.apiKey,
     discoveryApiKey: auth.discoveryApiKey,
     modelDiscovery: params.modelDiscovery,

@@ -21,6 +21,7 @@ import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtim
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord as readRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { clawrouterMediaUnderstandingProvider } from "./audio-transcription.js";
@@ -301,16 +302,17 @@ export default defineSingleProviderPluginEntry({
                 "No ClawRouter API key is available. Ask an admin to add one in Settings → Models.",
             };
           } else {
-            const baseUrl = normalizeClawRouterRootUrl(
-              config.models?.providers?.clawrouter?.baseUrl,
-            );
+            const explicitBaseUrl = configuredBaseUrl(config)?.trim();
+            const baseUrl = normalizeClawRouterRootUrl(explicitBaseUrl);
             const { response, release } = await fetchWithSsrFGuard(
               withTrustedEnvProxyGuardedFetchMode({
                 url: `${baseUrl}/v1/pool`,
                 init: { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } },
                 timeoutMs: TIMEOUT_MS,
                 signal,
-                policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
+                policy: explicitBaseUrl
+                  ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl)
+                  : ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
                 auditContext: "clawrouter.pool",
               }),
             );

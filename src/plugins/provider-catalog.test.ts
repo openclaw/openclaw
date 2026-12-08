@@ -143,7 +143,12 @@ describe("buildSingleProviderApiKeyCatalog", () => {
         ),
     });
     expect(result).toEqual(
-      apiKey ? { provider: createProviderConfig({ baseUrl: expectedUrl, apiKey }) } : null,
+      apiKey
+        ? {
+            provider: createProviderConfig({ baseUrl: expectedUrl, apiKey }),
+            ...(explicitUrl ? { policy: { allowedOrigins: [new URL(explicitUrl).origin] } } : {}),
+          }
+        : null,
     );
   });
 });

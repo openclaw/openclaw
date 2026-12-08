@@ -10,6 +10,7 @@ import {
   type ModelDefinitionConfig,
   type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asFiniteNumberInRange,
   asOptionalRecord,
@@ -625,6 +626,7 @@ export async function buildClawRouterProviderConfig(params: {
   const rows = await getCachedLiveProviderModelRows({
     providerId: PROVIDER_ID,
     endpoint: `${rootUrl}/v1/catalog`,
+    policy: params.baseUrl?.trim() ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(rootUrl) : undefined,
     apiKey: params.apiKey,
     discoveryApiKey: params.discoveryApiKey,
     readRows: (body) => readCatalogRows(body, `${rootUrl}/v1`),

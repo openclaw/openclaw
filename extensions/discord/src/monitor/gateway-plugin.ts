@@ -157,7 +157,7 @@ export function createDiscordGatewayPlugin(params: {
       ? undefined
       : new HttpsAgent({
           lookup: endpointGatewayUrl
-            ? createDiscordEndpointDnsLookup(endpointGatewayUrl.hostname)
+            ? createDiscordEndpointDnsLookup(endpointGatewayUrl)
             : discordDnsLookup,
         });
 

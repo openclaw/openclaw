@@ -228,7 +228,10 @@ it("narrows the global wildcard allowlist to the normalized CDP host", () => {
       }),
       { allowedHostnames: ["*."], allowedOrigins: ["https://navigation.example"] },
     ),
-  ).toEqual({ allowedHostnames: ["browser.corp.example"] });
+  ).toEqual({
+    allowedHostnames: ["browser.corp.example"],
+    allowedOrigins: ["https://browser.corp.example:9222"],
+  });
 });
 
 it("narrows configured extension loopback outside navigation allowlist", () => {
@@ -236,12 +239,15 @@ it("narrows configured extension loopback outside navigation allowlist", () => {
     resolveCdpReachabilityPolicy(createProfile({ ...localCdp, driver: "extension" }), {
       allowedHostnames: ["*.corp.example"],
     }),
-  ).toEqual({ allowedHostnames: ["127.0.0.1"] });
+  ).toEqual({ allowedHostnames: ["127.0.0.1"], allowedOrigins: ["http://127.0.0.1:9222"] });
 });
 
 it("rejects Chrome MCP explicit CDP URL profiles after default CDP scoping", () => {
   const policy = resolveCdpReachabilityPolicy(chromeProfile, {});
-  expect(policy).toEqual({ allowedHostnames: ["127.0.0.1"] });
+  expect(policy).toEqual({
+    allowedHostnames: ["127.0.0.1"],
+    allowedOrigins: ["http://127.0.0.1:9222"],
+  });
   expect(() => assertChromeMcpCdpTransportAllowed(chromeProfile, policy)).toThrow(
     /cannot carry that pinned transport/i,
   );

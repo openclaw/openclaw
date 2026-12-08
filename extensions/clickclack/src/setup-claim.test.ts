@@ -130,3 +130,16 @@ it.each([
   await pending;
   expect(fetchMock).not.toHaveBeenCalled();
 });
+
+it.each(["clickclack.lan", "clickclack", "clickclack.example.com"])(
+  "claims the configured HTTPS endpoint on private DNS: %s",
+  async (hostname) => {
+    const baseUrl = `https://${hostname}`;
+    const url = `${baseUrl}/api/bot-setup-codes/claim`;
+    fetchMock.mockResolvedValueOnce(Response.json(metadata({ api_base_url: baseUrl })));
+    await expect(
+      claim({ claimUrl: url, expectedClaimUrl: url, lookupFn: createLookupFn("10.0.0.5") }),
+    ).resolves.toMatchObject({ token: "test-token", api_base_url: baseUrl });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  },
+);

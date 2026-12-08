@@ -11,6 +11,7 @@ import type {
   saveRemoteMedia,
 } from "openclaw/plugin-sdk/media-runtime";
 import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -157,7 +158,7 @@ export function createMattermostMonitorResources(params: {
           },
           filePathHint: fileId,
           maxBytes: mediaMaxBytes,
-          ssrfPolicy: { allowedHostnames: [new URL(client.baseUrl).hostname] },
+          ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(client.baseUrl),
           // Without these, a Mattermost host that never returns headers can stall
           // inbound preprocessing indefinitely (idle timeout never starts).
           responseHeaderTimeoutMs: MATTERMOST_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,

@@ -7,6 +7,7 @@ import {
   normalizeHostname,
   type SsrFPolicy,
 } from "openclaw/plugin-sdk/security-runtime";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 
 // Exact-host CDP scoping replaces allowedHostnames. Preserve whether the source
 // policy allowed authority changes before that synthetic allowlist was added.
@@ -75,4 +76,14 @@ export function withExactHostnamePolicy(
     allowsDiscoveredCdpAuthorityChange(ssrfPolicy ?? {}),
   );
   return scopedPolicy;
+}
+
+export function withExactCdpEndpointPolicy(
+  ssrfPolicy: SsrFPolicy | undefined,
+  cdpUrl: string,
+): SsrFPolicy {
+  const url = new URL(cdpUrl);
+  url.protocol = url.protocol.replace(/^ws/, "http");
+  const scopedPolicy = withExactHostnamePolicy(ssrfPolicy, normalizeHostname(url.hostname));
+  return Object.assign(scopedPolicy, ssrfPolicyFromHttpBaseUrlAllowedOrigin(url.href));
 }

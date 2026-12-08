@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { createDeepSeekV4OpenAICompatibleThinkingWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   applyXiaomiConnectionConfig,
@@ -204,6 +205,9 @@ export default definePluginEntry({
             }
             return await buildOpenAICompatibleLiveProviderCatalog({
               discoveryMode: "strict",
+              policy: explicitBaseUrl
+                ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(explicitBaseUrl)
+                : undefined,
               providerId: provider.id,
               providerConfig: {
                 ...provider.buildProvider(),

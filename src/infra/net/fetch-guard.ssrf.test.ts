@@ -254,7 +254,7 @@ describe("guarded fetch policy", () => {
         policy: { allowedOrigins: [origin] },
       });
       try {
-        expect(await result.response.text()).toBe("ok");
+        expect((await readResponseWithLimit(result.response, 32)).toString("utf8")).toBe("ok");
         expect(fetchImpl).toHaveBeenCalledOnce();
       } finally {
         await result.release();

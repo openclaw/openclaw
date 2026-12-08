@@ -63,7 +63,7 @@ async function requestFishAudioTts(params: FishAudioTtsRequest): Promise<{
   response: Response;
   release: () => Promise<void>;
 }> {
-  const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
+  const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
   return await fetchWithSsrFGuard({
     url: `${params.baseUrl}/v1/tts`,
@@ -87,7 +87,7 @@ async function requestFishAudioTts(params: FishAudioTtsRequest): Promise<{
       }),
     },
     timeoutMs: params.timeoutMs,
-    policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(params.baseUrl),
+    policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.baseUrl),
     auditContext: "fish-audio.tts",
   });
 }
@@ -384,14 +384,14 @@ export function buildFishAudioSpeechProvider(): SpeechProviderPlugin {
         }
         const { assertOkOrThrowProviderError, readProviderJsonResponse } =
           await import("openclaw/plugin-sdk/provider-http");
-        const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
+        const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
           await import("openclaw/plugin-sdk/ssrf-runtime");
         const requestHeaders = { Authorization: `Bearer ${apiKey}` };
         const { response, release } = await fetchWithSsrFGuard({
           url: url.toString(),
           init: { headers: requestHeaders },
           timeoutMs,
-          policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
+          policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
           auditContext: "fish-audio.voices",
         });
         try {

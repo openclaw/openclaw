@@ -105,6 +105,34 @@ describe("githubCopilotMemoryEmbeddingProviderAdapter", () => {
     await expect(create()).rejects.toThrow("No embedding models available from GitHub Copilot");
   });
 
+  it.each(["copilot.lan", "copilot", "copilot.example.com"])(
+    "trusts private DNS only for the explicit embeddings endpoint: %s",
+    async (hostname) => {
+      const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/ssrf-runtime")>(
+        "openclaw/plugin-sdk/ssrf-runtime",
+      );
+      const baseUrl = `https://${hostname}/v1`;
+      const fetchImpl = vi.fn(async () =>
+        Response.json({
+          data: [{ id: "text-embedding-3-small", supported_endpoints: ["/v1/embeddings"] }],
+        }),
+      );
+      guardFetch.mockImplementation((params) =>
+        actual.fetchWithSsrFGuard({
+          ...params,
+          fetchImpl,
+          lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+          mode: "strict",
+        }),
+      );
+      await expect(create({ remote: { baseUrl, apiKey: "endpoint-key" } })).resolves.toBeDefined();
+      expect(authenticate).not.toHaveBeenCalled();
+      authenticate.mockResolvedValue({ apiKey: "token-key", baseUrl });
+      await expect(create()).rejects.toThrow(/private|blocked/i);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    },
+  );
+
   it("does not forward a stored GitHub token to a custom remote endpoint", async () => {
     await expect(
       create({

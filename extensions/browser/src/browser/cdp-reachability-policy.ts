@@ -13,6 +13,7 @@ import {
   isCdpHostnameBlockedByPolicy,
   isCdpHostnameTrustedByPolicy,
   withExactHostnamePolicy,
+  withExactCdpEndpointPolicy,
 } from "./ssrf-policy-helpers.js";
 
 // Synthetic exact-host CDP policies must retain the operator's original intent;
@@ -32,7 +33,7 @@ function withCdpControlHostname(
   if (requireAllowlistMatch && !isCdpHostnameTrustedByPolicy(ssrfPolicy, cdpHost)) {
     return ssrfPolicy;
   }
-  const scopedPolicy = withExactHostnamePolicy(ssrfPolicy, cdpHost);
+  const scopedPolicy = withExactCdpEndpointPolicy(ssrfPolicy, profile.cdpUrl);
   cdpControlSourcePolicyByScopedPolicy.set(scopedPolicy, ssrfPolicy);
   return scopedPolicy;
 }

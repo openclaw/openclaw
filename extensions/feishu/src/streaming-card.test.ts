@@ -1,5 +1,6 @@
 // Feishu tests cover streaming card plugin behavior.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { Client } from "@larksuiteoapi/node-sdk";
 import type { LookupFn } from "openclaw/plugin-sdk/ssrf-runtime";
 import { jsonResponse, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -146,6 +147,50 @@ describe("FeishuStreamingSession", () => {
       await serverStops.pop()?.();
     }
   });
+
+  it.each([
+    { domain: "https://feishu.lan:8443", address: "10.0.0.8", allowed: true },
+    { domain: "https://feishu.example.com", address: "169.254.169.254", allowed: false },
+    { domain: "feishu", address: "10.0.0.8", allowed: false },
+    { domain: "lark", address: "10.0.0.8", allowed: false },
+  ] as const)(
+    "guards streaming at $domain resolving to $address",
+    async ({ domain, address, allowed }) => {
+      const requests: string[] = [];
+      const deps = createMemoryFetch((url) => {
+        requests.push(url.pathname);
+        return jsonResponse(
+          url.pathname.includes("/auth/")
+            ? createStreamingTokenPayload()
+            : { code: 0, data: { card_id: "card_ssrf" } },
+        );
+      });
+      deps.lookupFn = async () => [{ address, family: 4 }];
+      const client = new Client({ appId: "ssrf-fixture", appSecret: "test-secret" });
+      vi.spyOn(client.im.message, "create").mockResolvedValue({
+        code: 0,
+        data: { message_id: "om_ssrf" },
+      });
+      const session = createStreamingSession(
+        client,
+        { appId: `ssrf-${domain}`, appSecret: "test-secret", domain },
+        undefined,
+        deps,
+      );
+      if (allowed) {
+        await session.start("chat_ssrf");
+        await session.update("SSRF fixture update");
+        expect(requests).toEqual([
+          "/open-apis/auth/v3/tenant_access_token/internal",
+          "/open-apis/cardkit/v1/cards",
+          "/open-apis/cardkit/v1/cards/card_ssrf/elements/content/content",
+        ]);
+      } else {
+        await expect(session.start("chat_ssrf")).rejects.toThrow(/private|special-use|metadata/i);
+        expect(requests).toEqual([]);
+      }
+    },
+  );
 
   function mockActiveSession(
     options: Omit<Parameters<typeof createActiveSession>[1], "log">,

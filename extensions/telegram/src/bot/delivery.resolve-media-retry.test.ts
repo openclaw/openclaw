@@ -177,7 +177,7 @@ describe("resolveMedia local paths and original filenames", () => {
       url: `${customApiRoot}/file/bot${BOT_TOKEN}/stickers/file_0.webp`,
       ssrfPolicy: {
         hostnameAllowlist: ["api.telegram.org", "localhost"],
-        allowedHostnames: ["localhost"],
+        allowedOrigins: ["http://localhost:8081"],
         allowRfc2544BenchmarkRange: true,
       },
     });
