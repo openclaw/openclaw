@@ -457,6 +457,7 @@ function ProviderActions(props: ProviderRowProps) {
           onClick={() =>
             props.onProbe(
               props.card.id,
+              providerName(props.card),
               props.card.credentialProviderIds.length
                 ? props.card.credentialProviderIds
                 : [props.card.id],

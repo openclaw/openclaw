@@ -12,7 +12,6 @@ import type {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
-import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { invalidateModelAuthStatusRequests } from "../../lib/model-auth-request-state.ts";
@@ -426,7 +425,7 @@ export function createModelProviderProfileActions(options: {
       probeEpochs = new Map();
     },
     clearProbe,
-    async probe(cardId: string, providers: string[]) {
+    async probe(cardId: string, providerName: string, providers: string[]) {
       const client = options.getClient();
       const key = `probe:${cardId}`;
       if (!client || !options.canMutate() || options.isBusy(key)) {
@@ -443,7 +442,7 @@ export function createModelProviderProfileActions(options: {
         if (result.error && result.status !== "ok") {
           showToast({
             severity: "error",
-            message: t("modelProviders.probe.failed", { provider: providerDisplayLabel(cardId) }),
+            message: t("modelProviders.probe.failed", { provider: providerName }),
           });
         }
       };
