@@ -243,7 +243,7 @@ final class GatewayProcessManager {
         }
         if active {
             do {
-                _ = try GatewayEndpointStore.localEndpoint(
+                try GatewayEndpointStore.validateLocalEndpoint(
                     hostingBesideRemotePrimary: self.hostsLocalGatewayWithRemotePrimary)
             } catch let error as GatewayEndpointStore.LocalPortConflict {
                 let conflict = error.localizedDescription

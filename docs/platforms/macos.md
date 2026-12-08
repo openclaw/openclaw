@@ -165,6 +165,20 @@ App-local settings (permissions, Quick Chat, voice, updates) live in
 Dashboard → Settings → This Mac and require a Gateway release that includes those pages.
 The Connection tab's **Open Dashboard Settings** button opens that Dashboard.
 
+Local Gateway authentication supports literal credentials, environment references,
+and `file` SecretRefs in `gateway.auth.token` or `gateway.auth.password`. File
+providers support JSON pointers and `singleValue` mode, using the same private-file,
+ownership, size, and timeout requirements as the
+[SecretRef contract](/gateway/secrets/secretref-contract#provider-config).
+An explicit reference that cannot be resolved does not fall back to another token
+or password. Native local authentication does not execute `exec` providers or read
+`store` providers.
+
+For a matching local Gateway service, file paths use its configured environment
+and working directory. An alternate config or state directory does not borrow
+credentials from the default service. File credentials are resolved asynchronously
+for each connection snapshot; correcting a file takes effect on the next resolution.
+
 ## Updates
 
 Open **Dashboard → Settings → Updates → This Mac** to turn automatic app updates
