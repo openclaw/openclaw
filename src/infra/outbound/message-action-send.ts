@@ -80,7 +80,11 @@ import {
   hasCorePresentationDelivery,
   materializeMessagePresentationFallback,
 } from "./outbound-send-service.js";
-import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import {
+  bindOutboundSessionEntry,
+  ensureOutboundSessionEntry,
+  resolveOutboundSessionRoute,
+} from "./outbound-session.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
 
 const log = createSubsystemLogger("outbound/message-action");
@@ -508,7 +512,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         if (!rootRoute) {
           return;
         }
-        await ensureOutboundSessionEntry({
+        const rootEntry = await bindOutboundSessionEntry({
           cfg,
           channel,
           accountId,
@@ -519,6 +523,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           kind: "root",
           messageId,
           parentSessionKey: rootRoute.sessionKey,
+          parentSessionId: rootEntry.sessionId,
           title: sendPayload.message,
         });
         return;

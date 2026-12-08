@@ -74,6 +74,7 @@ vi.mock("../../tts/tts.runtime.js", () => ({
 }));
 
 vi.mock("./outbound-session.js", () => ({
+  bindOutboundSessionEntry: vi.fn(async () => ({ sessionId: "outbound-root-session" })),
   ensureOutboundSessionEntry: vi.fn(async () => undefined),
   resolveOutboundSessionRoute: vi.fn(async () => null),
 }));

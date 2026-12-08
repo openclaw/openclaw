@@ -6,6 +6,7 @@ import {
   resolveMessageActionTurnAuthorization as resolveAuthorization,
   resolveMessageActionTurnCapability as resolveCapability,
   resolveSessionOpeningReceipt,
+  runSessionOpeningCreationOnce,
   revokeMessageActionTurnCapability as revokeCapability,
 } from "./message-action-turn-capability.js";
 
@@ -119,6 +120,7 @@ describe("message action turn capability", () => {
       kind: "root",
       messageId: "171.222",
       parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      parentSessionId: "root-session",
       title: "2026-12-08, Atomic opener #1, continue",
     });
     expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toMatchObject({
@@ -134,10 +136,23 @@ describe("message action turn capability", () => {
     expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "171.222" })).toEqual({
       messageId: "171.222",
       parentSessionKey: "agent:main:slack:channel:c1:thread:171.222",
+      parentSessionId: "root-session",
       title: "2026-12-08, Atomic opener #1, continue",
       firstReplyConfirmed: true,
     });
     expect(resolveSessionOpeningReceipt({ ...lookup, messageId: "unknown" })).toBeUndefined();
+  });
+
+  it("deduplicates a session opener without requiring a principal or device", async () => {
+    const lookup = issue({});
+    const create = vi.fn(async () => ({ sessionKey: "agent:main:dashboard:created" }));
+
+    const first = await runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create);
+    const retry = await runSessionOpeningCreationOnce({ ...lookup, messageId: "171.222" }, create);
+
+    expect(first).toEqual({ sessionKey: "agent:main:dashboard:created" });
+    expect(retry).toEqual(first);
+    expect(create).toHaveBeenCalledTimes(1);
   });
 
   it("preserves reply-to-first state across capability resolutions", () => {

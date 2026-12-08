@@ -43,10 +43,6 @@ export type SessionsSpawnToolOptions = {
   expectedParentSessionId?: string;
   /** Host-owned sessions_create mode: a visible session without supervision or completion. */
   independent?: boolean;
-  /** Receipt-bound lineage for an independent channel opener; never model-authored. */
-  independentParentSessionKey?: string;
-  /** Retry identity derived from the same provider-confirmed root receipt. */
-  independentIdempotencyKey?: string;
   signal?: AbortSignal;
   /** Retained host invocation, checked before preparation and creation. */
   assertActive?: () => void;

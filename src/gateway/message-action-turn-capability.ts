@@ -87,6 +87,7 @@ type SessionOpeningDelivery =
       kind: "root";
       messageId: string;
       parentSessionKey: string;
+      parentSessionId: string;
       title: string;
     }
   | {
@@ -97,6 +98,7 @@ type SessionOpeningDelivery =
 export type SessionOpeningReceipt = Readonly<{
   messageId: string;
   parentSessionKey: string;
+  parentSessionId: string;
   title: string;
   firstReplyConfirmed: boolean;
 }>;
@@ -150,6 +152,7 @@ type MessageActionTurnCapability = AgentRuntimeMessageActionContext & {
   currentPromptReaction?: CurrentPromptReaction;
   promptReactionBinding?: PromptReactionBinding;
   sessionOpeningReceipts?: Map<string, SessionOpeningReceipt>;
+  sessionOpeningCreations?: Map<string, Promise<unknown>>;
 } & MessageActionAuthorization;
 
 const capabilitiesByToken = new Map<string, MessageActionTurnCapability>();
@@ -339,14 +342,16 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     if (delivery.kind === "root") {
       const messageId = delivery.messageId.trim();
       const parentSessionKey = delivery.parentSessionKey.trim();
+      const parentSessionId = delivery.parentSessionId.trim();
       const title = delivery.title.trim();
-      if (!messageId || !parentSessionKey || !title) {
+      if (!messageId || !parentSessionKey || !parentSessionId || !title) {
         return;
       }
       const receipts = (capability.sessionOpeningReceipts ??= new Map());
       receipts.set(messageId, {
         messageId,
         parentSessionKey,
+        parentSessionId,
         title,
         firstReplyConfirmed: receipts.get(messageId)?.firstReplyConfirmed === true,
       });
@@ -508,6 +513,37 @@ export function resolveSessionOpeningReceipt(
   }
   const receipt = capability.sessionOpeningReceipts?.get(messageId);
   return receipt ? { ...receipt } : undefined;
+}
+
+/**
+ * Runs one persistent-session creation for a provider-confirmed root in this exact turn.
+ * The process-local capability is also the retry owner for unlinked channel callers,
+ * so deduplication does not require manufacturing a human or device identity.
+ */
+export async function runSessionOpeningCreationOnce<T>(
+  params: MessageActionTurnCapabilityLookup & { messageId: string },
+  create: () => Promise<T>,
+): Promise<T> {
+  const capability = resolveStoredMessageActionTurnCapability(params);
+  const messageId = params.messageId.trim();
+  if (!capability || !messageId) {
+    throw new Error("The session-opening turn capability is unavailable.");
+  }
+  const creations = (capability.sessionOpeningCreations ??= new Map());
+  const existing = creations.get(messageId);
+  if (existing) {
+    return (await existing) as T;
+  }
+  const pending = Promise.resolve().then(create);
+  creations.set(messageId, pending);
+  try {
+    return await pending;
+  } catch (error) {
+    if (creations.get(messageId) === pending) {
+      creations.delete(messageId);
+    }
+    throw error;
+  }
 }
 
 /** Publish only after the runtime has committed and consumed this exact user input. */

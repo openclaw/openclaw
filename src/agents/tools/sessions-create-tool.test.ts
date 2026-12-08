@@ -3,11 +3,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { withPersonalToolTurn } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
   mintMessageActionTurnCapability,
   resolveMessageActionTurnAuthorization,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { validateSessionCreateSpawnRequest } from "../../gateway/server-methods/session-create-spawn.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW, type SandboxToolPolicy } from "../sandbox/types.js";
 import { supportedSpawnModelChoice } from "../subagents/spawn/subagent-spawn.test-helpers.js";
@@ -87,66 +90,80 @@ describe("sessions_create", () => {
   });
 
   it("parents a channel opener to its confirmed root with a stable retry identity", async () => {
-    const runId = "opener-run";
-    const messageId = "171.222";
-    const title = "2026-12-08, Atomic opener #1, continue";
-    const parentSessionKey = `${channelKey}:thread:${messageId}`;
-    const token = mintMessageActionTurnCapability({
-      agentId: "main",
-      runId,
-      sessionKey: channelKey,
-    });
-    try {
-      const record = resolveMessageActionTurnAuthorization({
-        token,
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const runId = "opener-run";
+      const messageId = "171.222";
+      const title = "2026-12-08, Atomic opener #1, continue";
+      const parentSessionKey = `${channelKey}:thread:${messageId}`;
+      const parentSessionId = "atomic-root-session";
+      const scopedConfig = { ...config, session: { store: state.path("sessions.json") } };
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: parentSessionKey, storePath: scopedConfig.session.store },
+        { sessionId: parentSessionId, updatedAt: 1 },
+      );
+      const token = mintMessageActionTurnCapability({
         agentId: "main",
         runId,
         sessionKey: channelKey,
-      })?.recordSessionOpeningDelivery;
-      record?.({ kind: "root", messageId, parentSessionKey, title });
-      await expect(
-        createFromChannel(
+      });
+      const toolOptions = {
+        config: scopedConfig,
+        messageActionTurnCapability: token,
+        requesterTurnRunId: runId,
+        senderIsOwner: true,
+      };
+      try {
+        const record = resolveMessageActionTurnAuthorization({
+          token,
+          agentId: "main",
+          runId,
+          sessionKey: channelKey,
+        })?.recordSessionOpeningDelivery;
+        record?.({ kind: "root", messageId, parentSessionKey, parentSessionId, title });
+        await expect(
+          createFromChannel(
+            { label: title, parentMessageId: messageId, message: "continue work" },
+            toolOptions,
+          ),
+        ).rejects.toThrow("Send the first reply");
+        record?.({ kind: "reply", threadId: messageId });
+
+        await createFromChannel(
           { label: title, parentMessageId: messageId, message: "continue work" },
-          {
-            messageActionTurnCapability: token,
-            requesterTurnRunId: runId,
-            senderIsOwner: true,
-          },
-        ),
-      ).rejects.toThrow("Send the first reply");
-      record?.({ kind: "reply", threadId: messageId });
+          toolOptions,
+        );
+        await createFromChannel(
+          { label: title, parentMessageId: messageId, message: "continue work" },
+          toolOptions,
+        );
 
-      await createFromChannel(
-        { label: title, parentMessageId: messageId, message: "continue work" },
-        {
-          messageActionTurnCapability: token,
-          requesterTurnRunId: runId,
-          senderIsOwner: true,
-        },
-      );
-      await createFromChannel(
-        { label: title, parentMessageId: messageId, message: "continue work" },
-        {
-          messageActionTurnCapability: token,
-          requesterTurnRunId: runId,
-          senderIsOwner: true,
-        },
-      );
-
-      const creates = hoisted.inProcessCreationMock.mock.calls.map((call) => call[1]);
-      expect(creates).toHaveLength(2);
-      for (const params of creates) {
-        expect(params).toMatchObject({
-          label: title,
-          task: "continue work",
-          parentSessionKey,
-          idempotencyKey: `session-opener:${runId}:${messageId}`,
+        const creates = hoisted.inProcessCreationMock.mock.calls.map((call) => call[1]);
+        expect(creates).toHaveLength(1);
+        for (const params of creates) {
+          expect(params).toMatchObject({
+            label: title,
+            task: "continue work",
+            parentSessionKey,
+          });
+          expect(params).not.toHaveProperty("idempotencyKey");
+          expect(params).not.toHaveProperty("parentMessageId");
+        }
+        const creation = hoisted.inProcessCreationMock.mock.calls[0]?.[2];
+        expect(creation).toMatchObject({
+          via: "spawn",
+          createdIndependently: true,
+          requesterSessionKey: parentSessionKey,
+          inheritedToolPolicy: { version: 1 },
         });
-        expect(params).not.toHaveProperty("parentMessageId");
+        expect(
+          validateSessionCreateSpawnRequest(creation, {
+            parentSessionKey,
+          }),
+        ).toBeUndefined();
+      } finally {
+        revokeMessageActionTurnCapability(token);
       }
-    } finally {
-      revokeMessageActionTurnCapability(token);
-    }
+    });
   });
 
   it("rejects opener title drift before session creation", async () => {
@@ -168,6 +185,7 @@ describe("sessions_create", () => {
         kind: "root",
         messageId,
         parentSessionKey: `${channelKey}:thread:${messageId}`,
+        parentSessionId: "title-root-session",
         title: "exact title",
       });
       record?.({ kind: "reply", threadId: messageId });

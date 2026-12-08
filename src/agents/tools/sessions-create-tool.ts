@@ -1,6 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
-import { resolveSessionOpeningReceipt } from "../../gateway/message-action-turn-capability.js";
+import {
+  resolveSessionOpeningReceipt,
+  runSessionOpeningCreationOnce,
+} from "../../gateway/message-action-turn-capability.js";
 import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
@@ -40,7 +43,9 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       const { message: _message, parentMessageId: _parentMessageId, ...destination } = params;
       const caller = getGatewayToolCallerIdentity();
       const parentMessageId = readToolStringParam(params, "parentMessageId");
-      let opening: { parentSessionKey: string; idempotencyKey: string } | undefined;
+      let opening:
+        | { parentSessionKey: string; parentSessionId: string; messageId: string }
+        | undefined;
       if (parentMessageId) {
         if (opts?.senderIsOwner !== true) {
           throw new ToolInputError(
@@ -81,7 +86,8 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         }
         opening = {
           parentSessionKey: receipt.parentSessionKey,
-          idempotencyKey: `session-opener:${runId}:${receipt.messageId}`,
+          parentSessionId: receipt.parentSessionId,
+          messageId: receipt.messageId,
         };
       }
       // An unlinked source has no person to select. Ignore only this stray model selector,
@@ -106,19 +112,36 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       }
       const spawn = createSessionsSpawnTool({
         ...opts,
-        independent: true,
+        // The provider-confirmed root is already a canonical session entry. Make it
+        // the trusted spawn requester instead of overriding only the wire parent;
+        // Gateway inheritance and parent validation then remain the same authority.
         ...(opening
           ? {
-              independentParentSessionKey: opening.parentSessionKey,
-              independentIdempotencyKey: opening.idempotencyKey,
+              agentSessionKey: opening.parentSessionKey,
+              expectedParentSessionId: opening.parentSessionId,
             }
           : {}),
+        independent: true,
       });
-      const result = await spawn.execute(
-        toolCallId,
-        { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
-        signal,
-      );
+      const create = () =>
+        spawn.execute(
+          toolCallId,
+          { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
+          signal,
+        );
+      const result = opening
+        ? await runSessionOpeningCreationOnce(
+            {
+              token: opts?.messageActionTurnCapability,
+              agentId: caller?.agentId ?? opts?.requesterAgentIdOverride ?? "",
+              runId: opts?.requesterTurnRunId,
+              sessionKey: opts?.agentSessionKey ?? "",
+              sessionId: opts?.expectedParentSessionId,
+              messageId: opening.messageId,
+            },
+            create,
+          )
+        : await create();
       const created = asOptionalRecord(result.details);
       if (created?.status !== "created") {
         return result;

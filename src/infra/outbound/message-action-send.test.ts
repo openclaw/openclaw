@@ -19,7 +19,11 @@ import {
   expectRecordFields,
   createEnabledMessageActionConfig,
 } from "./message-action-runner.test-helpers.js";
-import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import {
+  bindOutboundSessionEntry,
+  ensureOutboundSessionEntry,
+  resolveOutboundSessionRoute,
+} from "./outbound-session.js";
 
 const cli = { clientName: "cli", mode: "cli" } as const;
 
@@ -194,13 +198,14 @@ describe("runMessageAction plugin dispatch", () => {
         kind: "root",
         messageId: "root-1",
         parentSessionKey: rootRoute.sessionKey,
+        parentSessionId: "outbound-root-session",
         title: "Exact title",
       });
       expect(recordSessionOpeningDelivery).toHaveBeenNthCalledWith(2, {
         kind: "reply",
         threadId: "root-1",
       });
-      expect(ensureOutboundSessionEntry).toHaveBeenCalledWith(
+      expect(bindOutboundSessionEntry).toHaveBeenCalledWith(
         expect.objectContaining({ route: rootRoute }),
       );
     });

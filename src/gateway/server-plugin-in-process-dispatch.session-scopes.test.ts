@@ -45,6 +45,11 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import {
+  mintMessageActionTurnCapability,
+  resolveMessageActionTurnAuthorization,
+  revokeMessageActionTurnCapability,
+} from "./message-action-turn-capability.js";
+import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "./methods/registry.js";
@@ -402,6 +407,16 @@ async function createHostedCreation(
         createdActor: { type: "human", source: "profile", id: "other-person" },
       });
     },
+    seedThreadRoot: async (key: string) => {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: key, storePath },
+        {
+          sessionId: "scope-thread-root-session",
+          updatedAt: 1,
+          sandbox: "required",
+        },
+      );
+    },
     handler,
     chatHandler,
     send: (key: string) =>
@@ -555,6 +570,61 @@ describe("hosted visible spawn permission inheritance", () => {
 });
 
 describe("independent session creation tool", () => {
+  it("creates once through the real Gateway for a confirmed unlinked-channel root", () =>
+    withHostedCreation(async ({ bindTool, seedThreadRoot, read, handler }) => {
+      const runId = "scope-parent-run";
+      const messageId = "171.222";
+      const title = "2026-12-08, Atomic opener #1, continue";
+      const rootKey = `${parentKey}:thread:${messageId}`;
+      const token = mintMessageActionTurnCapability({
+        agentId: "main",
+        runId,
+        sessionKey: parentKey,
+        sessionId: "scope-parent-session",
+      });
+      try {
+        await seedThreadRoot(rootKey);
+        const record = resolveMessageActionTurnAuthorization({
+          token,
+          agentId: "main",
+          runId,
+          sessionKey: parentKey,
+          sessionId: "scope-parent-session",
+        })?.recordSessionOpeningDelivery;
+        record?.({
+          kind: "root",
+          messageId,
+          parentSessionKey: rootKey,
+          parentSessionId: "scope-thread-root-session",
+          title,
+        });
+        record?.({ kind: "reply", threadId: messageId });
+        const { toolCreate } = await bindTool({
+          messageActionTurnCapability: token,
+          requesterTurnRunId: runId,
+          senderIsOwner: true,
+        });
+
+        const args = { label: title, parentMessageId: messageId };
+        const first = await toolCreate(args, "confirmed-root-create");
+        const retry = await toolCreate(args, "confirmed-root-retry");
+        const receipt = first.details as { sessionKey: string; sessionId: string };
+
+        expect(retry.details).toEqual(first.details);
+        expect(handler).toHaveBeenCalledOnce();
+        expect(handler.mock.calls[0]?.[0].params).not.toHaveProperty("idempotencyKey");
+        expect(read(receipt.sessionKey)).toMatchObject({
+          sessionId: receipt.sessionId,
+          parentSessionKey: rootKey,
+          spawnedBy: rootKey,
+          spawnDepth: 1,
+          createdIndependently: true,
+        });
+      } finally {
+        revokeMessageActionTurnCapability(token);
+      }
+    }, "channel"));
+
   it.each([false, true])(
     "creates for an admitted unlinked channel (supplied user=%s)",
     (suppliedUser) =>
