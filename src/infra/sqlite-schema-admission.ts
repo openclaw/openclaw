@@ -12,7 +12,6 @@ import {
   runSqliteSchemaReadSnapshotSync,
 } from "./sqlite-pinned-read-snapshot.js";
 import type { SqliteSchemaFacts } from "./sqlite-schema-scope.js";
-import { readSqliteUserVersion } from "./sqlite-user-version.js";
 
 export type { SqliteSchemaFacts } from "./sqlite-schema-scope.js";
 
@@ -66,7 +65,8 @@ export function captureSqliteSchemaFacts(
   const retainedTextEncoding = getSqliteDatabaseAdmission(database, textEncodingAdmission);
   const captured = runSqliteSchemaReadSnapshotSync(database, (pinnedSchemaVersion) => {
     const schemaVersion = pinnedSchemaVersion ?? readSqliteSnapshotSchemaVersion(database);
-    const userVersion = readSqliteUserVersion(database);
+    const version = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
+    const userVersion = Number(version?.user_version ?? 0);
     // Validate the captured header before catalog errors can mask its refusal.
     validateUserVersion?.(userVersion);
     const textEncoding = retainedTextEncoding ?? readSqliteTextEncoding(database);
