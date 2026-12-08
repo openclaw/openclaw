@@ -7,19 +7,31 @@ import {
   sessionCreatorProfileId,
   type SessionCreatedActor,
 } from "../config/sessions/session-entry-provenance.js";
+import { resolveTargetPrefixedChannel } from "../infra/outbound/channel-target-prefix.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
 import type { CronDeliveryDefaultsScope } from "./delivery-config-defaults.js";
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronAgentScope } from "./types-shared.js";
-import type { CronDelivery, CronJob } from "./types.js";
+import type { CronDelivery, CronJob, CronMessageChannel } from "./types.js";
 
 export {
   resolveCronDefaultDeliveryDestination,
   resolveCronFailureAlertDefaults,
   type CronDeliveryDefaultsScope,
 } from "./delivery-config-defaults.js";
+
+export function resolveAnnounceChannel(params: {
+  channel?: CronMessageChannel;
+  to?: string;
+}): CronMessageChannel {
+  const channel = normalizeMessageChannel(params.channel);
+  if (channel && channel !== "last") {
+    return channel;
+  }
+  return resolveTargetPrefixedChannel(params.to) ?? "last";
+}
 
 /**
  * Builds the defaults scope for one job. The owner follows cron ownership

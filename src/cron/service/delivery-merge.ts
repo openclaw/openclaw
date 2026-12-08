@@ -4,7 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
 import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
-import { resolveAnnounceChannel } from "../delivery-plan.js";
+import { resolveAnnounceChannel } from "../delivery-defaults.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,

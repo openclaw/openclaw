@@ -10,6 +10,7 @@ import { resolveTargetPrefixedChannel } from "../infra/outbound/channel-target-p
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
   cronDeliveryUsesDefaultDestination,
+  resolveAnnounceChannel,
   resolveCronDefaultDeliveryDestination,
   resolveCronDeliveryMode,
   type CronDeliveryDefaultsScope,
@@ -25,19 +26,6 @@ export type CronDeliveryPlan = Pick<
   source: "delivery";
   requested: boolean;
 };
-
-export function resolveAnnounceChannel(params: {
-  channel?: CronMessageChannel;
-  to?: string;
-}): CronMessageChannel {
-  const channel = normalizeMessageChannel(params.channel);
-  if (channel && channel !== "last") {
-    return channel;
-  }
-  // A prefixed recipient like "slack:C123" is enough to infer the channel when
-  // the cron config intentionally leaves channel at "last" or unset.
-  return resolveTargetPrefixedChannel(params.to) ?? "last";
-}
 
 /**
  * Resolves primary delivery config into the runtime mode/channel/target plan.
