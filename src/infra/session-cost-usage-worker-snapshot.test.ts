@@ -180,8 +180,18 @@ function execute(
     {
       kind: "usage-cost",
       location: { agentId: "main", databasePath: ":memory:", storePath: ":memory:", env: {} },
-      databases: [{ agentId: "main", path: ":memory:" }],
-      stores: [],
+      // The synthetic SQLite markers name a store outside the cache database.
+      databases: [
+        { agentId: "main", path: ":memory:" },
+        { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+      ],
+      stores: [
+        {
+          agentId: "main",
+          storePath: "/synthetic/openclaw-agent.sqlite",
+          database: { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+        },
+      ],
       archiveStorePaths: [],
       operation,
     },
@@ -506,6 +516,30 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     expect(await execute(summary)).toMatchObject({
       summary: { totals: { totalTokens: 10 }, cacheStatus: { staleFiles: 0 } },
     });
+  } finally {
+    db.close();
+  }
+});
+
+it("adds rollup facts to report tables created before them, again after a rollback", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(`CREATE TABLE session_usage_sources (
+      source_id INTEGER PRIMARY KEY, rollup_key TEXT NOT NULL UNIQUE,
+      pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
+    ) STRICT`);
+    const columns = () =>
+      db
+        .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")
+        .all()
+        .map((column) => column.name);
+    // A usage write that fails after the install rolls the column back with it.
+    db.exec("BEGIN");
+    ensureSessionUsageTables(db);
+    db.exec("ROLLBACK");
+    expect(columns()).not.toContain("rollup_facts");
+    ensureSessionUsageTables(db);
+    expect(columns()).toContain("rollup_facts");
   } finally {
     db.close();
   }

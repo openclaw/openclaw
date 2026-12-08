@@ -28,7 +28,10 @@ export const LAUNCH_AGENT_POLICY = {
 } as const;
 export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 
-type LaunchAgentCommand = GatewayServiceCommandConfig & { program?: string };
+type LaunchAgentCommand = GatewayServiceCommandConfig & {
+  program?: string;
+  preservePolicy?: string[];
+};
 
 type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
   forRewrite?: boolean;
@@ -333,6 +336,12 @@ export function readLaunchAgentCommandFields(plist: Record<string, unknown> | un
   return { args, workingDirectory, inlineEnvironment };
 }
 
+export function launchAgentStartupPolicyKeys(plist: Record<string, unknown> | undefined): string[] {
+  return ["RunAtLoad", "KeepAlive"].filter(
+    (key) => plist?.[key] !== undefined && plist[key] !== true,
+  );
+}
+
 /** Resolve captured plist metadata through the same generated environment owner as file reads. */
 export async function resolveLaunchAgentProgramArguments(
   plist: Awaited<ReturnType<typeof decodeLaunchdPlistMetadata>>,
@@ -370,7 +379,9 @@ export async function resolveLaunchAgentProgramArguments(
       options?.onEffectiveExecutable?.(executable);
     }
   }
+  const preservePolicy = options?.forRewrite ? launchAgentStartupPolicyKeys(plist) : [];
   return {
+    ...(preservePolicy.length ? { preservePolicy } : {}),
     ...(override ? { program: override } : {}),
     programArguments: effectiveProgramArguments,
     ...(workingDirectory ? { workingDirectory } : {}),

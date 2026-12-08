@@ -101,7 +101,10 @@ afterAll(() => clearRuntimeConfigSnapshot());
 
 describe("subagent registry cleanup scheduling", () => {
   beforeEach(() => {
-    setRuntimeConfigSnapshot({ session: { store: "/synthetic-kill/sessions.sqlite" } });
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {}, worker: {}, research: {} } },
+      session: { store: "/synthetic-kill/sessions.sqlite" },
+    });
     vi.useFakeTimers();
     resetGatewayWorkAdmission();
     vi.mocked(loadSubagentSessionEntry)

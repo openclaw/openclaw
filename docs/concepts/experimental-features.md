@@ -193,12 +193,10 @@ still reach the model provider as part of the prompt.
 
 ## Decision assistance
 
-This opt-in enables experimental conversational tool filtering in the built-in
-OpenClaw runtime. Before an eligible user turn, the configured Decision provider
-judges whether the request needs tools. A conversational result can omit optional
-tools for that turn. Other harnesses keep their normal tools and perform no
-automatic prefilter inference. The switch does not select a provider, provision
-credentials, download models, or enable unrelated consumer modes.
+This opt-in enables [group participation](/concepts/decision-models#group-participation)
+and experimental conversational tool filtering in the built-in OpenClaw runtime.
+Other harnesses keep their normal tools. The switch does not select a provider,
+provision credentials, or download models.
 
 The switch and manually authored config use the same global Boolean:
 
@@ -528,7 +526,7 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
   The page shows who may reach this
   claw through OpenClaw ID; its **People** section lets you invite someone,
   approve or deny their request, change a member's role, and remove members. Use an approved owner
-  browser to change access. Opening a named member or node join request in the Inbox,
+  browser to change access. Opening a named member or node join request in **Notifications**,
   or choosing **Review** in its prompt, shows that request without approving it.
   If it is no longer available, the page does not select another request.
   Devices paired with this Gateway are in
@@ -733,7 +731,7 @@ works with remote access off.
 ### Owner alerts
 
 Browser sign-in requests, join requests, recovery-kit uses and refused keys appear
-in the owner Inbox. They are also sent once each as notifications, through Web Push
+in **Notifications** for owners. Each alert is also sent once through Web Push
 to the claw's owner devices and as chat app direct messages to the person linked
 to the claw's owner account. Join and sign-in requests use **Approval requested**;
 recovery-kit uses and refused keys use **Account security**, which is on by

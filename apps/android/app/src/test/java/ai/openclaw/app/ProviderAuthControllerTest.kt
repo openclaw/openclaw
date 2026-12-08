@@ -1,16 +1,19 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.verbatimText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -32,9 +35,6 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
-import java.util.concurrent.Executor
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderAuthControllerTest {
@@ -95,18 +95,21 @@ class ProviderAuthControllerTest {
     }
 
   @Test
-  fun cancellingAfterBindReleasesThePortBeforeTheCallerResumes() {
-    val address = InetAddress.getByName("127.0.0.1")
-    val port = ServerSocket(0, 1, address).use { it.localPort }
-    val callbacks = LinkedBlockingQueue<Runnable>()
-    val caller = Executor { callbacks.add(it) }.asCoroutineDispatcher()
-    val binding = CoroutineScope(caller).launch(start = CoroutineStart.UNDISPATCHED) { bindLoopbackRedirect(port)?.close() }
-    val resume = requireNotNull(callbacks.poll(3, TimeUnit.SECONDS))
-    binding.cancel()
-    resume.run()
-    assertTrue(binding.isCompleted)
-    ServerSocket(port, 1, address).close()
-  }
+  fun cancellingAfterBindReleasesThePortBeforeTheCallerResumes() =
+    runBlocking {
+      val address = InetAddress.getByName("127.0.0.1")
+      val port = ServerSocket(0, 1, address).use { it.localPort }
+      val io = StandardTestDispatcher()
+      val binding =
+        launch(start = CoroutineStart.UNDISPATCHED) {
+          bindLoopbackRedirect(port, io).use { error("Cancelled bind returned to its caller") }
+        }
+
+      io.scheduler.runCurrent()
+      Socket(address, port).close()
+      binding.cancelAndJoin()
+      ServerSocket(port, 1, address).close()
+    }
 
   @Test
   fun googleDenialReturnsToTheAppWithoutAnnouncingSuccess() =
@@ -130,6 +133,37 @@ class ProviderAuthControllerTest {
         assertTrue(body.contains("Return to OpenClaw to check your sign-in."))
         assertEquals(denial, answer.await())
       }
+    }
+
+  @Test
+  fun billingRouteNoticeShowsWithASuccessfulSaveInsteadOfARefreshPrompt() =
+    runTest {
+      val fixture = Fixture(this)
+      val notice = "Billing route changed for fixture/model: subscription -> metered API key."
+      fixture.reply = { method, _ ->
+        when (method) {
+          "models.authStatus" -> {
+            """{"ts":1,"providers":[{"provider":"fixture","displayName":"Fixture","status":"static","profiles":[]}],"providerCapabilities":[{"provider":"fixture","apiKeySupported":true,"quickApiKeySetup":true}]}"""
+          }
+
+          "models.authSetApiKey" -> {
+            """{"provider":"fixture","profileId":"fixture:manual","billingRouteWarnings":["$notice"]}"""
+          }
+
+          else -> {
+            error("Unexpected method: $method")
+          }
+        }
+      }
+      fixture.controller.refresh()
+      runCurrent()
+      fixture.controller.setApiKey("fixture", "fixture-secret")
+      runCurrent()
+      assertEquals(
+        joinedNativeText("\n", listOf(nativeText("API key saved"), verbatimText(notice))),
+        fixture.controller.state.value.noticeText,
+      )
+      assertNull(fixture.controller.state.value.errorText)
     }
 
   @Test

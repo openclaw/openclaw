@@ -165,8 +165,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
 
   register("get", "/console", "console messages", (input) => {
     const level = normalizeOptionalString(typeof input.level === "string" ? input.level : "");
-    return async (pw, { cdpUrl, cdpPolicy, targetId }) => ({
-      messages: await pw.getConsoleMessagesViaPlaywright({ cdpUrl, cdpPolicy, targetId, level }),
+    return async (pw, target, signal) => ({
+      messages: await pw.getConsoleMessagesViaPlaywright({ ...target, signal, level }),
     });
   });
 
@@ -176,8 +176,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     "page errors",
     (input) => {
       const clear = toBoolean(input.clear) ?? false;
-      return (pw, { cdpUrl, cdpPolicy, targetId }) =>
-        pw.getPageErrorsViaPlaywright({ cdpUrl, cdpPolicy, targetId, clear });
+      return (pw, target, signal) => pw.getPageErrorsViaPlaywright({ ...target, signal, clear });
     },
     EXISTING_SESSION_LIMITS.errors,
   );
@@ -189,8 +188,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     (input) => {
       const filter = normalizeOptionalString(typeof input.filter === "string" ? input.filter : "");
       const clear = toBoolean(input.clear) ?? false;
-      return (pw, { cdpUrl, cdpPolicy, targetId }) =>
-        pw.getNetworkRequestsViaPlaywright({ cdpUrl, cdpPolicy, targetId, filter, clear });
+      return (pw, target, signal) =>
+        pw.getNetworkRequestsViaPlaywright({ ...target, signal, filter, clear });
     },
     EXISTING_SESSION_LIMITS.requests,
   );
@@ -211,8 +210,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
     EXISTING_SESSION_LIMITS.text,
   );
 
-  register("get", "/dialogs", "dialog state", () => async (pw, target) => ({
-    browserState: await pw.getObservedBrowserStateViaPlaywright(target),
+  register("get", "/dialogs", "dialog state", () => async (pw, target, signal) => ({
+    browserState: await pw.getObservedBrowserStateViaPlaywright({ ...target, signal }),
   }));
 
   register("post", "/trace/start", "trace start", (input) => {

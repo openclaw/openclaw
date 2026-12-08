@@ -246,6 +246,9 @@ export function applyJobResult(
   const shouldDelete =
     ownsSchedule &&
     isOneShotSchedule &&
+    (job.schedule.kind !== "on-exit" ||
+      opts.scheduleMode !== "preserve" ||
+      opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
     job.deleteAfterRun === true &&
@@ -338,12 +341,11 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource) &&
-      // Missing account configuration does not revoke the job creator's authority.
-      result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
+      (isPluginCommandCronJob(job) ||
+        (job.operatorSource &&
+          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
     ) {
-      // A permanent error here means a retired plugin or a refused operator source:
-      // the job can never run again as written.
+      // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -421,6 +423,13 @@ export function applyJobResult(
           );
         }
       }
+      if (
+        (terminalOneShot && runFailed) ||
+        (result.status === "ok" && completionStatus === "failed")
+      ) {
+        // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+        job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
+      }
     } else if (
       job.schedule.kind === "on-exit" &&
       opts.onExitWatcherCompletion &&
@@ -431,11 +440,32 @@ export function applyJobResult(
       job.state.nextRunAtMs = undefined;
       terminalOneShot = result.errorClassification?.kind !== "aborted";
     } else if (opts.scheduleMode === "preserve") {
-      // Forced recurring or disabled one-shot runs cannot change a scheduled
-      // slot. Preserve its absence, or its timestamp and paced provenance.
-      job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
-      job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-      job.state.forcePreservedNextRunAtMs = previousScheduleState.nextRunAtMs;
+      const preservedNextRunAtMs = previousScheduleState.nextRunAtMs;
+      // A success after failures ends their backoff or a provider's rate-limit wait, so an
+      // earlier natural slot replaces the delayed one. Paced and trigger jobs keep their floors.
+      const naturalNext =
+        preservedNextRunAtMs !== undefined &&
+        result.status === "ok" &&
+        previousConsecutiveErrors > 0 &&
+        isJobEnabled(job) &&
+        isRecurringTimeSchedule(job.schedule) &&
+        job.pacing === undefined &&
+        !job.trigger
+          ? computeNaturalNext(true, result.endedAt)
+          : undefined;
+      if (
+        preservedNextRunAtMs !== undefined &&
+        naturalNext !== undefined &&
+        naturalNext < preservedNextRunAtMs
+      ) {
+        job.state.nextRunAtMs = naturalNext;
+      } else {
+        // Forced recurring or disabled one-shot runs cannot change a scheduled
+        // slot. Preserve its absence, or its timestamp and paced provenance.
+        job.state.nextRunAtMs = preservedNextRunAtMs;
+        job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
+        job.state.forcePreservedNextRunAtMs = preservedNextRunAtMs;
+      }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
         error: result.error,
@@ -753,6 +783,10 @@ export function applyOutcomeToAuthoritativeJob(
     return false;
   }
 
+  const ownsOnceDisarm =
+    scheduleOwnership === "current" ||
+    (result.onceIntervalChangeId !== undefined &&
+      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
@@ -761,7 +795,7 @@ export function applyOutcomeToAuthoritativeJob(
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
-  applyTriggerRunResult(job, result, { scheduleOwnership, triggerOwnership });
+  applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
   if (opts.request) {
     if (job.schedule.kind === "stream") {

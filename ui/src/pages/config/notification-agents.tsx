@@ -138,25 +138,29 @@ function AgentSelectionDialog(
   },
 ) {
   const [query, setQuery] = createSignal("");
-  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
-  const rows = createMemo(() => {
-    const agents = props.agentCatalog?.agentsList?.agents ?? [];
-    const options = agents.map((agent) => ({
+  const roster = createMemo(() => {
+    const rows = (props.agentCatalog?.agentsList?.agents ?? []).map((agent) => ({
       id: agent.id,
       name: normalizeAgentLabel(agent),
       available: true,
     }));
-    for (const id of new Set([...(props.agentIds ?? []), ...props.selection.ids])) {
-      if (!agents.some((agent) => agent.id === id)) {
-        options.push({ id, name: id, available: false });
-      }
-    }
+    return { rows, ids: new Set(rows.map((row) => row.id)) };
+  });
+  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
+  const options = createMemo(() => {
+    const { rows, ids } = roster();
+    const missing = [...new Set([...(props.agentIds ?? []), ...props.selection.ids])]
+      .filter((id) => !ids.has(id))
+      .map((id) => ({ id, name: id, available: false }));
+    return missing.length ? rows.concat(missing) : rows;
+  });
+  const rows = createMemo(() => {
     const search = query().trim().toLocaleLowerCase();
-    return options.filter(
-      (agent) =>
-        !search ||
-        [agent.name, agent.id].some((value) => value.toLocaleLowerCase().includes(search)),
-    );
+    return search
+      ? options().filter((agent) =>
+          [agent.name, agent.id].some((value) => value.toLocaleLowerCase().includes(search)),
+        )
+      : options();
   });
   const blocked = () =>
     props.disabled ||

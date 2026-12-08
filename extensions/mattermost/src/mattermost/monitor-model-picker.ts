@@ -59,7 +59,6 @@ export function createMattermostModelPickerInteractionHandler(
       postId: params.post.id || params.payload.post_id,
       threadRootId: params.post.root_id,
       channelInfo,
-      teamId: channelInfo?.team_id ?? params.payload.team_id,
       dropLabel: "model picker event",
     });
     if (!eventPlan) {

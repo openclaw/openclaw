@@ -601,7 +601,7 @@ test.each<{
         updatedAt: 1,
         provider: "codex",
         model: "gpt-5.5",
-        route: "compact_then_truncate",
+        route: "compact_only",
         shouldCompact: true,
         estimatedPromptTokens: 250000,
         contextTokenBudget: 128000,

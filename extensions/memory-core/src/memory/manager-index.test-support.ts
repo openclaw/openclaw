@@ -38,11 +38,14 @@ type ManagerResult = Awaited<ReturnType<GetMemorySearchManager>>;
 
 type ManagerIndexFixtureConfig = {
   extraPaths?: MemoryExtraPath[];
+  excludePaths?: string[];
   sources?: Array<"memory" | "sessions">;
   sessionMemory?: boolean;
   rememberAcrossConversations?: boolean;
   provider?: string;
-  fallback?: "none" | "gemini" | "fallback-provider";
+  fallback?: "none" | "gemini" | "fallback-provider" | "local";
+  local?: { modelPath?: string };
+  documentPrefix?: string;
   providerAliases?: NonNullable<NonNullable<ManagerConfig["models"]>["providers"]>;
   batchEnabled?: boolean;
   model?: string;
@@ -55,6 +58,7 @@ type ManagerIndexFixtureConfig = {
 };
 
 type ProviderCall = Pick<ManagerIndexFixtureConfig, "provider" | "model" | "outputDimensionality">;
+type ProviderOptions = ProviderCall & Pick<ManagerIndexFixtureConfig, "local">;
 
 type SessionTranscript = {
   messages: Array<{
@@ -131,9 +135,11 @@ vi.mock("./embeddings.js", async (importOriginal) => {
     return ["alpha", "beta", "image", "audio"].map((token) => lower.split(token).length - 1);
   };
   const resolveFallbackModel = (providerId: string, fallbackSourceModel: string) =>
-    providerId === "gemini" || providerId === "fallback-provider"
+    providerId === "gemini" || providerId === "fallback-provider" || providerId === "local"
       ? `${providerId}-embed`
       : fallbackSourceModel;
+  const selectedModel = (options: ProviderOptions) =>
+    (options.provider === "local" ? options.local?.modelPath : undefined) ?? options.model;
   const aliasIdentity = () => {
     const { provider, canonicalModel, cacheModel } = providerState.identityAlias;
     const key = (model: string) => ({ provider, model });
@@ -150,16 +156,18 @@ vi.mock("./embeddings.js", async (importOriginal) => {
       providerId === "local" ? "local" : "remote",
     resolveEmbeddingProviderIndexIdentity: (
       options: Parameters<typeof actual.resolveEmbeddingProviderIndexIdentity>[0],
-    ) =>
-      options.provider === providerState.identityAlias.provider
-        ? aliasIdentity()
-        : {
-            provider: {
-              id: options.config.models?.providers?.[options.provider]?.api ?? options.provider,
-              model: options.model.trim() || resolveFallbackModel(options.provider, ""),
-            },
-          },
-    createEmbeddingProvider: async (options: ProviderCall) => {
+    ) => {
+      if (options.provider === providerState.identityAlias.provider) {
+        return aliasIdentity();
+      }
+      const id = options.config.models?.providers?.[options.provider]?.api ?? options.provider;
+      const model = selectedModel(options)?.trim() || resolveFallbackModel(options.provider, "");
+      return {
+        provider: { id, model },
+        ...(id === "local" ? { cacheKeyData: { provider: id, model } } : {}),
+      };
+    },
+    createEmbeddingProvider: async (options: ProviderOptions) => {
       providerState.providerCalls.push({
         provider: options.provider,
         model: options.model,
@@ -184,6 +192,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         };
       }
       const providerId =
+        options.provider === "local" ||
         options.provider === "gemini" ||
         options.provider === "fallback-provider" ||
         options.provider === "batch-test" ||
@@ -192,7 +201,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         options.provider === "ollama"
           ? options.provider
           : "mock";
-      const requestedModel = options.model ?? "mock-embed";
+      const requestedModel = selectedModel(options) ?? "mock-embed";
       const model =
         providerId === providerState.identityAlias.provider &&
         (requestedModel === providerState.identityAlias.canonicalModel ||
@@ -357,6 +366,10 @@ export function createManagerIndexFixture(deps: {
           ...(params.provider !== undefined ? { provider: params.provider } : {}),
           model: params.model ?? "mock-embed",
           fallback: params.fallback,
+          local: params.local,
+          ...(params.documentPrefix !== undefined
+            ? { inputFormat: { query: "", document: params.documentPrefix } }
+            : {}),
           outputDimensionality: params.outputDimensionality,
           store: {
             fts: params.ftsTokenizer ? { tokenizer: params.ftsTokenizer } : undefined,
@@ -366,6 +379,7 @@ export function createManagerIndexFixture(deps: {
           query: { minScore: params.minScore ?? 0 },
           cache: params.cacheEnabled !== undefined ? { enabled: params.cacheEnabled } : undefined,
           extraPaths: params.extraPaths,
+          excludePaths: params.excludePaths,
           multimodal: params.multimodal,
           sources: params.sources,
           rememberAcrossConversations:

@@ -2,12 +2,28 @@ import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveBaseConversationId } from "../../channels/plugins/session-conversation.js";
+import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
 } from "../types.js";
+
+function isSameRecipientChat(before: string, after: string, channel?: string): boolean {
+  const prefixes = ["telegram", "tg"];
+  const from = stripPrefixes(before, prefixes);
+  const to = stripPrefixes(after, prefixes);
+  if (channel === "telegram" || from !== before || to !== after) {
+    const chat = (raw: string) =>
+      resolveBaseConversationId("telegram", stripPrefixes(raw, ["group"]));
+    return chat(from) === chat(to);
+  }
+  return channel
+    ? stripPrefixes(before, [channel]) === stripPrefixes(after, [channel])
+    : before === after;
+}
 
 export function mergeCronDelivery(
   existing: CronDelivery | undefined,
@@ -61,6 +77,15 @@ export function mergeCronDelivery(
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
+  } else if (
+    next.threadId != null &&
+    next.to &&
+    next.to !== existing?.to &&
+    (!existing?.to ||
+      next.channel !== existing.channel ||
+      !isSameRecipientChat(existing.to, next.to, next.channel))
+  ) {
+    delete next.threadId;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
@@ -156,12 +181,9 @@ export function mergeCronFailureAlert(
   if (patch === undefined) {
     return existing;
   }
-  const base = existing === false || existing === undefined ? {} : existing;
+  const base: CronFailureAlert = existing || {};
   const next: CronFailureAlert = { ...base };
 
-  if ("threadId" in patch) {
-    next.threadId = normalizeOptionalThreadValue(patch.threadId);
-  }
   if ("after" in patch) {
     const after = typeof patch.after === "number" && Number.isFinite(patch.after) ? patch.after : 0;
     next.after = after > 0 ? Math.floor(after) : undefined;
@@ -171,6 +193,11 @@ export function mergeCronFailureAlert(
   }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
+  }
+  if ("threadId" in patch) {
+    next.threadId = normalizeOptionalThreadValue(patch.threadId);
+  } else if (next.to !== base.to) {
+    delete next.threadId;
   }
   if ("cooldownMs" in patch) {
     const cooldownMs =

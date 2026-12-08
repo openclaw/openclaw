@@ -11,7 +11,7 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { npmCommandArgs } from "../test-utils/npm-command.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { resolvePluginInstallOwnerMigrations } from "./install-transaction.js";
 import {
@@ -75,6 +75,7 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
     ...actual,
     // Channel routing fixtures stub installers; update-channel.consent.test.ts owns staged proof.
     prepareManagedPluginArtifactConsentHandler: async () => ({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       applyAcceptedSurface: <T extends PluginInstallRecord>(_pluginId: string, record: T): T =>
         record,
@@ -85,6 +86,7 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
 vi.mock("./update-capability-consent.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./update-capability-consent.js")>();
   return {
+    ...actual,
     preparePluginUpdateCapabilityConsent: (
       params: Parameters<typeof actual.preparePluginUpdateCapabilityConsent>[0],
     ) => {
@@ -93,6 +95,7 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
         return actual.preparePluginUpdateCapabilityConsent(params);
       }
       return {
+        onPluginArtifactAccept: async () => {},
         onBeforePluginArtifactCommit: async () => {},
         acceptInstallRecord: <T extends PluginInstallRecord>(record: T): T => record,
       };
@@ -576,8 +579,7 @@ describe("updateNpmInstalledPlugins", () => {
     installPluginFromClawHubMock.mockReset();
     fetchClawHubPackageDetailMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReturnValue(new Map());
+    resolveBundledPluginSourcesMock.mockReset().mockReturnValue(new Map());
     runCommandWithTimeoutMock.mockReset();
     validatePackageExtensionEntriesForInstallMock.mockReset();
   });
@@ -1028,6 +1030,25 @@ describe("updateNpmInstalledPlugins", () => {
     expect(result).toMatchObject({ config, changed: false, outcomes: [] });
   });
 
+  it("finishes an empty update without discovering bundled plugins", async () => {
+    const config: OpenClawConfig = {
+      plugins: { entries: { demo: { enabled: true } }, installs: {} },
+    };
+    using sourceIds = vi.spyOn(
+      await import("./bundled-sources.js"),
+      "resolveSourceCheckoutBundledPluginIds",
+    );
+
+    const result = await updateNpmInstalledPlugins({ config });
+
+    expect(result).toEqual({ config, changed: false, outcomes: [] });
+    expect(result.config).toBe(config);
+    expect({
+      bundledSources: resolveBundledPluginSourcesMock.mock.calls.length,
+      sourceIds: sourceIds.mock.calls.length,
+    }).toEqual({ bundledSources: 0, sourceIds: 0 });
+  });
+
   it("does not treat inherited prototype names as install records", async () => {
     const config: OpenClawConfig = { plugins: { installs: {} } };
 
@@ -1410,19 +1431,31 @@ describe("updateNpmInstalledPlugins", () => {
       integrity: "sha512-same",
       shasum: "same",
     });
-    runCommandWithTimeoutMock.mockResolvedValueOnce({
-      code: 1,
-      stdout: "",
-      stderr: "npm error code E404",
+    runCommandWithTimeoutMock.mockImplementation(async (argv) => {
+      const [command, spec] = npmCommandArgs(argv) ?? [];
+      if (command === "view" && spec === "@acme/demo@beta") {
+        return { code: 1, stdout: "", stderr: "npm error code E404" };
+      }
+      if (command === "view" && spec === "@acme/demo@latest") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ name: "@acme/demo", version: "1.2.4" }),
+          stderr: "",
+        };
+      }
+      throw new Error(`Unexpected npm command: ${argv.join(" ")}`);
     });
-    mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.4" });
-    installPluginFromNpmSpecMock.mockRejectedValue(new Error("installer should not run"));
 
     const result = await updatePlugin(config, "demo", { updateChannel: "beta" });
 
     expect(installPluginFromNpmSpecMock).not.toHaveBeenCalled();
-    expect(runCommandWithTimeoutMock.mock.calls).toHaveLength(3);
-    expect(runCommandWithTimeoutMock.mock.calls[2]?.[0]).toContain("@acme/demo@latest");
+    expect(runCommandWithTimeoutMock.mock.calls.map(([argv]) => npmCommandArgs(argv)?.[1])).toEqual(
+      expect.arrayContaining(["@acme/demo@beta", "@acme/demo@latest"]),
+    );
+    expect(result.config.plugins?.installs?.demo).toMatchObject({
+      spec: "@acme/demo@1.2.3",
+      resolvedVersion: "1.2.3",
+    });
     expectOutcome(result, {
       pluginId: "demo",
       status: "unchanged",
@@ -2152,6 +2185,14 @@ describe("updateNpmInstalledPlugins", () => {
       dryRun: true,
     },
     {
+      name: "beta at the pin with a newer latest release",
+      selector: "2026.9.1",
+      tag: "beta",
+      updateChannel: "beta" as const,
+      warns: true,
+      dryRun: true,
+    },
+    {
       name: "matching leading-v version tag",
       selector: "v2026.9.1",
       tag: "v2026.9.1",
@@ -2196,6 +2237,7 @@ describe("updateNpmInstalledPlugins", () => {
       const result = await updateNpmInstalledPlugins({
         config: await reloadPersistedPluginConfig(config),
         dryRun,
+        updateChannel: scenario.updateChannel,
         syncOfficialPluginInstalls: true,
       });
 
@@ -2444,7 +2486,9 @@ describe("updateNpmInstalledPlugins", () => {
     expectDefined(config.plugins?.installs?.[pluginId], "ClawHub install fixture").version =
       "2026.2.9";
     const warnings: string[] = [];
-    const result = await updatePlugin(config, pluginId, {
+    const result = await updateNpmInstalledPlugins({
+      config,
+      pluginIds: [],
       logger: { warn: (message) => warnings.push(message) },
     });
     expect(installPluginFromClawHubMock).not.toHaveBeenCalled();
@@ -2840,6 +2884,7 @@ describe("updateNpmInstalledPlugins", () => {
 
 describe("syncPluginsForUpdateChannel", () => {
   beforeEach(() => {
+    fetchClawHubPackageDetailMock.mockReset();
     installPluginFromNpmSpecMock.mockReset();
     installPluginFromClawHubMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
@@ -2946,7 +2991,6 @@ describe("syncPluginsForUpdateChannel", () => {
       const pluginId = "diagnostics-otel";
       const npmSpec = "@openclaw/diagnostics-otel";
       const clawhubSpec = `clawhub:${npmSpec}`;
-      const coreVersion = "2026.8.1-beta.3";
       const clawhubBetaSpec = `${clawhubSpec}@beta`;
       if (source !== "clawhub") {
         mockNpmViewMetadata({ name: npmSpec, version: "2026.7.1-beta.1" });
@@ -2979,11 +3023,11 @@ describe("syncPluginsForUpdateChannel", () => {
 
       const result = await syncExternalizedPlugin({
         channel: "beta",
-        coreVersion,
+        coreVersion: "2026.8.1-beta.3",
         bridge: {
           bundledPluginId: pluginId,
           npmSpec: source === "clawhub" ? undefined : npmSpec,
-          clawhubSpec: source === "npm" ? undefined : clawhubSpec,
+          clawhubSpec,
           expectedIntegrity: "sha512-catalog-default",
           channelIds: [pluginId],
         },
@@ -2997,6 +3041,7 @@ describe("syncPluginsForUpdateChannel", () => {
           : [{ spec: `${npmSpec}@2026.8.0`, expectedIntegrity: undefined }]),
         ...(source === "npm" ? [] : [{ spec: clawhubBetaSpec }, { spec: clawhubSpec }]),
       ]);
+      expect(fetchClawHubPackageDetailMock).toHaveBeenCalledTimes(source === "npm" ? 0 : 1);
       expect(result.config.plugins?.installs?.[pluginId]).toMatchObject({
         source: source === "npm" ? "npm" : "clawhub",
         spec: source === "npm" ? npmSpec : clawhubSpec,

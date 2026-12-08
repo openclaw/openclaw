@@ -12,6 +12,7 @@ import { shouldRetryFailoverSignal } from "./retry-evidence.js";
 import { renderRateLimitOrOverloadedCopy } from "./user-copy.js";
 
 const noPlugin = { providerPlugin: null };
+const llamaStartupBanner = `llama.cpp backend initialized\n${".".repeat(180)}\n`;
 type Signal = Parameters<typeof classifyFailoverSignal>[0];
 type Options = Parameters<typeof classifyFailoverSignal>[1];
 const validation = { errorType: "invalid_request_error", code: "unknown_parameter" };
@@ -35,6 +36,54 @@ const validationError = {
 };
 
 describe("failover classification", () => {
+  it.each([
+    "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    "CUDA out of memory. Tried to allocate 512 MiB",
+    "llama_model_load: failed to allocate memory",
+    "llama_model_load: unable to allocate CUDA0 buffer",
+    "llama_context: failed to allocate compute buffers",
+    `${llamaStartupBanner}llama_context: failed to allocate compute buffers`,
+    "insufficient memory to load model",
+    "failed to load model: not enough system memory",
+    "process ran out of memory while loading model weights",
+    "llama-server reported out-of-memory during startup: allocation failed",
+  ])("does not replay a model memory failure even with HTTP 500: %s", (message) => {
+    const signal = { status: 500, message, provider: "ollama" };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "route_unavailable" });
+    expect(classifyFailoverReason(message, noPlugin)).toBe("route_unavailable");
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
+
+  it("preserves model memory evidence carried only in the provider body", () => {
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 500,
+          message: "500 Internal Server Error",
+          details: ["model requires more system memory (10.2 GiB) than is available (5.1 GiB)"],
+        },
+        noPlugin,
+      ),
+    ).toEqual({ kind: "reason", reason: "route_unavailable" });
+  });
+
+  it.each([
+    "500 Internal Server Error",
+    "out of memory",
+    "insufficient memory",
+    "failed to allocate memory for the HTTP response",
+    `${llamaStartupBanner}failed to allocate compute buffers`,
+    "model endpoint failed: out of memory in request cache",
+    "oMLX memory guard aborted this request mid-prefill: process memory limit exceeded",
+    "oMLX prefill memory guard rejected this prompt",
+  ])("keeps unrelated HTTP 500s retryable: %s", (message) => {
+    const signal = { status: 500, message, provider: "openai" };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
   it.each([400, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
     const classification = classifyFailoverSignal(signal, {
@@ -45,6 +94,7 @@ describe("failover classification", () => {
     const refused = { code: "ECONNREFUSED", errorType: "local_daemon_connection_refused" };
     const wrapped = { ...refused, message: `Error: ${status} upstream unavailable` };
     expect(shouldRetryFailoverSignal({ signal: wrapped, classification })).toBe(false);
+    expect(shouldRetryFailoverSignal({ signal: refused, classification })).toBe(false);
     expect(shouldRetryFailoverSignal({ signal: { code: refused.code }, classification })).toBe(
       false,
     );
@@ -97,6 +147,13 @@ describe("failover classification", () => {
     ["auth", { message: "Not logged in · Please run /login", provider: "claude-cli" }],
     ["auth", { message: claudeLoginTimeLimit, provider: "claude-cli" }],
     [null, { message: claudeLoginTimeLimit, provider: "openai" }],
+    [
+      "auth_permanent",
+      {
+        message:
+          "Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access",
+      },
+    ],
     [null, { message: "Not logged in · Please run /login", provider: "openai" }],
     [null, "Not logged in · Please run /login"],
     [
@@ -209,4 +266,68 @@ describe("failover classification", () => {
       "⚠️ The AI service needs a short break. Please try again in a few minutes.",
     );
   });
+
+  it.each([
+    [
+      '401: authentication failed (status=503): {"error":"Too many concurrent requests"}',
+      "overloaded",
+    ],
+    ['authentication failed (status=503): {"error":"Too many concurrent requests"}', "overloaded"],
+    ["401: authentication failed (status=503)", "overloaded"],
+    ["401: authentication failed (status=529): Overloaded", "overloaded"],
+    ["401: authentication failed (status=500): Internal Server Error", "server_error"],
+    ["401: authentication failed (status=502): Bad Gateway", "server_error"],
+    ["401: authentication failed (status=504): Gateway Timeout", "timeout"],
+    ['401: authentication failed (status=429): {"error":"Too many requests"}', "rate_limit"],
+    ['401: {"error":"Too many concurrent requests"}', "overloaded"],
+  ] as const)(
+    "treats auth-wrapped upstream transient failures as %s instead of auth: %s",
+    (message, expectedReason) => {
+      const signal: Signal = {
+        status: 401,
+        code: "authentication_error",
+        message,
+        provider: "openai",
+      };
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      expect(classification).toEqual({ kind: "reason", reason: expectedReason });
+      expect(classifyFailoverReason(message, noPlugin)).toBe(expectedReason);
+      expect(isAuthErrorMessage(message)).toBe(false);
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+    },
+  );
+
+  it("preserves auth-wrapped upstream 5xx evidence carried only in error details", () => {
+    const signal: Signal = {
+      status: 401,
+      code: "authentication_error",
+      message: "401 Unauthorized",
+      provider: "openai",
+      details: ['authentication failed (status=503): {"error":"Too many concurrent requests"}'],
+    };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "overloaded" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it.each([
+    ["401: authentication failed (status=401): invalid token", "auth", true],
+    ["401: authentication failed (status=403): forbidden", "auth", true],
+    ["401: authentication failed: invalid_api_key", "auth", true],
+    ["401: authentication failed (status=503): api key revoked", "auth_permanent", true],
+  ] as const)(
+    "keeps genuine HTTP 401 auth rejections classified as %s: %s",
+    (message, expectedReason, isAuth) => {
+      const signal: Signal = {
+        status: 401,
+        code: "authentication_error",
+        message,
+        provider: "openai",
+      };
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      expect(classification).toEqual({ kind: "reason", reason: expectedReason });
+      expect(isAuthErrorMessage(message)).toBe(isAuth);
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    },
+  );
 });

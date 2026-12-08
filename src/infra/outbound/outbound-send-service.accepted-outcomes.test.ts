@@ -17,7 +17,7 @@ vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commitConfirmedVisibleMessage,
   pluginActionSendRecorded: () => false,
-  runPluginActionHistoryScope: (run: () => Promise<unknown>) => run(),
+  runPluginActionHistoryScope: (_producer: unknown, run: () => Promise<unknown>) => run(),
 }));
 
 vi.mock("./message.js", () => ({ sendMessage: mocks.sendMessage }));

@@ -219,6 +219,7 @@ const frozenAdmissionClosure = [
   "scripts/lib/frozen-target-compat.sh",
   "scripts/lib/trusted-native-typescript.mjs",
   "scripts/lib/native-typescript.mts",
+  "scripts/lib/local-check-runtime.mts",
   "scripts/resolve-frozen-codex-live-suite.mjs",
   "scripts/resolve-fs-safe-native-contract.mjs",
   "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
@@ -8245,7 +8246,7 @@ test "$package_manager" = "pnpm@12.1.0"
       'kill -KILL -- "-$pnpm_pid"',
     ]);
     expectTextToIncludeAll(workflowStep(hydrate, "Fetch main ref").run, [
-      "timeout --signal=TERM --kill-after=10s 30s git",
+      "timeout --signal=TERM --kill-after=10s 120s git",
       "fetch --no-tags --prune --no-recurse-submodules --depth=50 origin",
       '"+refs/heads/main:refs/remotes/origin/main"',
     ]);
@@ -8789,6 +8790,12 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(dockerAcceptanceRegistry.if).toBe(
       "inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'existing-only'",
     );
+    expect(parsedWorkflow).toHaveProperty("cache-mode", "read");
+    for (const job of Object.values(parsedWorkflow.jobs ?? {})) {
+      if ("cache-mode" in job) {
+        expect(["read", "none"]).toContain(job["cache-mode"]);
+      }
+    }
     expect(parsedWorkflow.permissions).toEqual({
       actions: "read",
       contents: "read",
@@ -13207,14 +13214,18 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     }
   });
 
-  it("preserves the primary runtime token-efficiency failure", () => {
+  it("runs independent follow-ups after a restart failure without masking core failure", () => {
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const runStep = workflowStep(job, "Run live core runtime-pair lane");
+    const fullAccessStep = workflowStep(job, "Run full-access gateway restart recovery");
     const reportStep = workflowStep(job, "Generate live runtime report");
 
     expect(runStep.run).toContain('mkdir -p "${output_dir}"');
     expect(runStep.run).toContain('> "${output_dir}/runtime-lane-started.txt"');
-    expect(reportStep.if).toContain("steps.run_lane.outcome == 'success'");
+    expect(fullAccessStep.if).toBe(
+      "${{ !cancelled() && matrix.lane == 'parity' && steps.run_lane.outcome == 'success' }}",
+    );
+    expect(reportStep.if).toBe("${{ !cancelled() && steps.run_lane.outcome == 'success' }}");
     expect(job.strategy?.matrix).toMatchObject({ lane: ["parity", "token-efficiency"] });
     expect(job.strategy?.["fail-fast"]).toBe(false);
     expect(job.env?.TOKEN_EFFICIENCY_ARG).toContain(

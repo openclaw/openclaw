@@ -1,6 +1,8 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
 import type { CronConfig } from "../config/types.cron.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS } from "./script-payload.js";
@@ -93,6 +95,24 @@ it("clears a completion webhook explicitly", () => {
   applyJobPatch(current, { delivery: { completionDestination: null } });
   expect(current.delivery?.mode).toBe("announce");
   expect(current.delivery?.completionDestination).toBeUndefined();
+});
+
+it("keeps the explicit topic only for the same Telegram chat", ({ onTestFinished }) => {
+  setActivePluginRegistry(createSessionConversationTestRegistry());
+  onTestFinished(() => resetPluginRuntimeStateForTest());
+  const to = "-100123:topic:77";
+  const current = agentJob({ mode: "announce", to: `telegram:group:${to}`, threadId: 42 });
+  applyJobPatch(current, { delivery: { to } });
+  expect(current.delivery?.threadId).toBe(42);
+  applyJobPatch(current, { delivery: { to: "tg:-100999" } });
+  expect(current.delivery?.threadId).toBeUndefined();
+});
+
+it("drops the previous topic when giving an implicit recipient an explicit destination", () => {
+  const current = agentJob({ mode: "announce", channel: "telegram", threadId: 42 });
+  applyJobPatch(current, { delivery: { to: "-100999" } });
+  expect(current.delivery?.to).toBe("-100999");
+  expect(current.delivery?.threadId).toBeUndefined();
 });
 
 it("normalizes delivery overrides and preserves the account until explicitly cleared", () => {
@@ -502,3 +522,23 @@ it.each(["systemEvent", "agentTurn"] as const)(
     });
   },
 );
+
+it("keeps an older explicit account pin until a model or agent edit, or a reminder clear", () => {
+  const legacyPin = { version: 1, provider: "openai", profileId: "openai:work", source: "user" };
+  const job = {
+    ...cronTestJob({ id: "pinned", payload: agentPayload() }),
+    inferenceBinding: legacyPin,
+  };
+  const update = (patch: CronJobPatch, mutationOptions: { inferenceBinding?: null } = {}) =>
+    planCronJobMutation(
+      { version: 1, jobs: [job] },
+      { kind: "update", id: job.id, patch, options: { captured: false, ...mutationOptions } },
+      { nowMs: NOW, defaultAgentId: "main" },
+    ).job?.inferenceBinding;
+
+  expect(update({ name: "renamed" })).toEqual(legacyPin);
+  expect(update({ payload: { kind: "agentTurn", message: "new text" } })).toEqual(legacyPin);
+  expect(update({ payload: { kind: "agentTurn", model: "openai/gpt-5" } })).toBeUndefined();
+  expect(update({ agentId: "other" })).toBeUndefined();
+  expect(update({}, { inferenceBinding: null })).toBeUndefined();
+});

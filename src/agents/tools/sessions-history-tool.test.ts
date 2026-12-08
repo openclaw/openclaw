@@ -180,6 +180,10 @@ it("declares complete success and closed error contracts", async () => {
   expect(Value.Check(ChatHistoryParamsSchema, { sessionKey: "main", limit: 1001 })).toBe(false);
   expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
   expect(result.details).not.toHaveProperty("sessionLinkRule");
+  expect(result.details).not.toHaveProperty("view");
+  expect(Value.Check(tool.parameters, { sessionKey: "main", view: "exec" })).toBe(true);
+  expect(Value.Check(tool.parameters, { sessionKey: "main", view: "files" })).toBe(true);
+  expect(Value.Check(tool.parameters, { sessionKey: "main", view: "all" })).toBe(false);
   expect(linkedResult.details).toHaveProperty("sessionLinkRule", SESSION_LINK_RULE);
   expect(Value.Check(tool.outputSchema!, { status: "error", error: "missing" })).toBe(true);
   expect(
@@ -221,7 +225,7 @@ it("declares complete success and closed error contracts", async () => {
   ).toBe(false);
   // Compact hints cap literal text; validation still enforces the closed end-cause enum.
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; sessionLinkRule?: string; totalMessages?: number; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
+    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; scan?: { pages: number; requested: number; stopReason: "end" | "target" | "budget" | "noCursor" | "reset"; resultAnchors?: Array<string> }; sessionLinkRule?: string; totalMessages?: number; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
 });
 

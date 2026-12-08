@@ -21,6 +21,7 @@ import {
   publishSqliteDatabaseFact,
   admitSqliteDatabaseFactValue,
   revokeSqliteDatabaseAdmissionFacts,
+  isSqliteDatabaseAdmissionFactCurrent,
   isSqliteDatabaseAdmissionRetired as isRetired,
   type Admission,
   type AdmissionFactValue,
@@ -34,11 +35,10 @@ import {
   SqliteDatabaseCleanCloseSeals,
 } from "./sqlite-database-admission-seal.js";
 import { withSqliteDatabaseAdmissionSettlement } from "./sqlite-database-admission-wait.js";
-import { advanceSqliteDatabaseRowRevisions } from "./sqlite-database-generation.js";
 import { createSqliteDatabaseWriteReceipts } from "./sqlite-database-write-receipts.js";
 import { getSqliteNativeAdmissionFacts } from "./sqlite-native-admission.js";
 import { hasSqlitePostCommitScope, stageSqliteTransactionState } from "./sqlite-post-commit.js";
-import { takeSqliteRowWatchWrite } from "./sqlite-row-watch.js";
+import { settleSqliteRowWatchWrite } from "./sqlite-row-watch.js";
 import { sqliteSchemaOwners } from "./sqlite-schema-scope.js";
 
 export {
@@ -361,7 +361,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   }
   const record = state.dataWriters.get(database);
   state.dataWriters.delete(database);
-  const watchedRows = takeSqliteRowWatchWrite(database);
+  settleSqliteRowWatchWrite(database, noEffect ? undefined : record);
   if (noEffect) {
     scopedWrites.cancel(database);
     if (record) {
@@ -372,7 +372,6 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   state.localWriteRevisions.set(database, (state.localWriteRevisions.get(database) ?? 0) + 1);
   scopedWrites.finish(database, record);
   if (record) {
-    advanceSqliteDatabaseRowRevisions(record, watchedRows);
     advanceSqliteDatabaseGeneration(record, "writeRevision");
     // Clear only after publishing both receipts; a native COMMIT can outlive its worker.
     Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
@@ -563,8 +562,28 @@ export function revokeSqliteDatabaseAdmissions(database: DatabaseSync): void {
   state.local.delete(database);
 }
 
-export function revokeSqliteDatabaseAdmissionsForPath(location: string): void {
-  revoke(pathAdmission(location), location);
+/** A transactional schema owner may keep a live full verification; it checks what it changes. */
+export function revokeSqliteDatabaseAdmissionsForPath(
+  location: string,
+  options: { keepFullVerification?: boolean } = {},
+): void {
+  const record = pathAdmission(location);
+  const verified = options.keepFullVerification
+    ? record?.facts.get(integrityVerificationKey.name)
+    : undefined;
+  const verifiedAt =
+    record && verified && isSqliteDatabaseAdmissionFactCurrent(record, verified)
+      ? verified.value
+      : undefined;
+  revoke(record, location);
+  if (record && verifiedAt !== undefined) {
+    publishFact(
+      record,
+      integrityVerificationKey,
+      { value: verifiedAt },
+      readSqliteDatabaseFactRevision(record, false),
+    );
+  }
 }
 
 /** Closed connections can lose their published admission while the host still owns the file. */

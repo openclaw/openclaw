@@ -31,11 +31,11 @@ import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
   assertSupportedExecParams,
-  assertDurableExecAvailable,
   createExecRequestPreparation,
   type ExecToolArgs,
   resolveExecPreparedRunEnvironment,
@@ -71,6 +71,7 @@ import {
   resolveExecLifetime,
   resolveExecTimeoutDefaults,
 } from "./exec-tool-timeout.js";
+import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
@@ -275,7 +276,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
-      assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
       const startsService = launchesBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
@@ -314,7 +314,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
-        throw new Error(`exec denied: host=${host} security=deny`);
+        throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
       const hostPolicyAllowsFullBypass =
         (approvalPolicy?.security ?? "full") === "full" && (approvalPolicy?.ask ?? "off") === "off";
@@ -426,17 +426,17 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         const subagentExecution = await resolveSubagentExecution();
         signal?.throwIfAborted();
         const storeBindings = storeEnv.secretEgressBindings ?? [];
-        const useSecretEgress = secretEgressEnabled && host === "gateway" && !params.durable;
+        // A service survives Gateway restarts when the host service manager can run it
+        // (bash-process-durable decides). Secret-egress grants end with the Gateway, so with
+        // the proxy enabled a service stays ordinary and keeps it; so does interactive input.
+        const durable =
+          startsService && host === "gateway" && params.pty !== true && !secretEgressEnabled;
+        const useSecretEgress = secretEgressEnabled && host === "gateway";
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
-        if (secretEgressEnabled && params.durable && storeBindings.length) {
-          warnings.push(
-            `Durable execution starts without ${storeBindings.length} secret-store credential${storeBindings.length === 1 ? "" : "s"}: secret-egress grants end when the Gateway restarts. Use the managed GitHub identity, the command's own configuration, or non-durable background execution for commands that need them.`,
-          );
-        }
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
-        const { env, requestedEnv, legacyScratchRequestedEnv, executionContext } =
+        const { env, requestedEnv, hostAddedEnvKeys, legacyScratchRequestedEnv, executionContext } =
           resolvePreparedExecEnvironment({
             execParams: params,
             host,
@@ -496,6 +496,12 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              // Suppress only the source's extra review. The node still prepares
+              // the command and enforces its own policy; no approval is forged.
+              strictInlineEval:
+                defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
+                  ? false
+                  : defaults?.strictInlineEval,
               pty: params.pty,
               workdir,
               executionContext,
@@ -546,9 +552,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             ...hostApprovalParams(),
             title,
             legacyScratchRequestedEnv,
+            hostAddedEnvKeys,
             workdir,
             secretEgressBindings,
-            durable: params.durable ? durableNotifications : undefined,
+            durable: durable ? durableNotifications : undefined,
             githubProfileDir,
             pathPrepend: defaultPathPrepend,
             pty: params.pty === true && !sandbox,
@@ -595,7 +602,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           workdir,
           env,
           secretEgressBindings,
-          durable: params.durable ? durableNotifications : undefined,
+          durable: durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,
           githubProfileDir,
           pathPrepend: defaultPathPrepend,
@@ -614,6 +621,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           ...processOwnership(params.background === true),
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
+          // The producing turn's policy key applies only when the notice returns to its own session.
+          runtimePolicySessionKey:
+            notifySessionKey === (defaults?.runSessionKey ?? defaults?.sessionKey)
+              ? defaults?.sessionKey
+              : undefined,
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
@@ -644,6 +656,27 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let yieldTimer: NodeJS.Timeout | null = null;
       let registeredAbortSignal: AbortSignal | null = null;
       let toolAborted = false;
+      // Neither the race nor its losing process promise may retain this turn's
+      // caller context after a background result has returned.
+      const backgrounded = withoutGatewayToolCallerIdentity(() =>
+        createDeferredCore<{ status: "backgrounded" }>(),
+      );
+      const result = withoutGatewayToolCallerIdentity(() =>
+        Promise.race([
+          run.promise.then((outcome) => ({ status: "settled" as const, outcome })),
+          backgrounded.promise,
+        ]),
+      );
+
+      const onYieldNow = () => {
+        if (yielded || toolAborted || run.session.finalizing || settled) {
+          return;
+        }
+        yielded = true;
+        run.disableUpdates();
+        markBackgrounded(run.session);
+        backgrounded.resolve({ status: "backgrounded" });
+      };
 
       // Invocation disposal stops foreground work. The request owner separately
       // retains cancellation of ordinary commands after this invocation yields.
@@ -657,6 +690,17 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         // retrieve output via process poll/log instead of onUpdate callbacks).
         run.disableUpdates();
         if (yielded || run.session.backgrounded) {
+          return;
+        }
+        // A new message ends the wait, not the command: it keeps running and wakes on exit.
+        if (signal?.reason instanceof ToolInterruptedByUser) {
+          onYieldNow();
+          return;
+        }
+        const reason: unknown = signal?.reason;
+        if (run.session.durable && isAgentRunRestartAbortReason(reason)) {
+          // The launch already has a saved owner. End the invocation even before it yields.
+          backgrounded.reject(reason);
           return;
         }
         // Cancellation must win over foreground-to-background promotion while
@@ -688,27 +732,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         registeredAbortSignal = signal;
       }
 
-      // Neither the race nor its losing process promise may retain this turn's
-      // caller context after a background result has returned.
-      const backgrounded = withoutGatewayToolCallerIdentity(() =>
-        createDeferredCore<{ status: "backgrounded" }>(),
-      );
-      const result = withoutGatewayToolCallerIdentity(() =>
-        Promise.race([
-          run.promise.then((outcome) => ({ status: "settled" as const, outcome })),
-          backgrounded.promise,
-        ]),
-      );
-      const onYieldNow = () => {
-        if (yielded || toolAborted || run.session.finalizing || settled) {
-          return;
-        }
-        yielded = true;
-        run.disableUpdates();
-        markBackgrounded(run.session);
-        backgrounded.resolve({ status: "backgrounded" });
-      };
-
       try {
         if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
@@ -721,7 +744,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           }
         }
         const completed = await result;
-        if (toolAborted && !(signal?.reason instanceof ToolInterruptedByUser)) {
+        if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
         return finish(

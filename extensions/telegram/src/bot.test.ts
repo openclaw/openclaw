@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createEmptyPluginRegistry,
   withPluginRuntimeRegistryScope,
@@ -307,6 +308,7 @@ async function createTelegramPluginCallbackHandler(params: {
     params.pluginRoot ? { pluginRoot: params.pluginRoot } : undefined,
   );
   await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     config: params.config ?? {
       channels: { telegram: openDirect() },
@@ -383,16 +385,24 @@ function pinMediaHostname() {
 }
 
 async function createMessageHandler(
-  options: Omit<Parameters<typeof createTelegramBot>[0], "token"> = {},
+  options: Omit<Parameters<typeof createTelegramBot>[0], "token" | "buildContext"> = {},
 ) {
-  await createTelegramBot({ token: "tok", ...options });
+  await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    ...options,
+  });
   return getOnHandler("message") as (ctx: Record<string, unknown>) => Promise<void>;
 }
 
 async function createCallbackHandler(
-  options: Omit<Parameters<typeof createTelegramBot>[0], "token"> = {},
+  options: Omit<Parameters<typeof createTelegramBot>[0], "token" | "buildContext"> = {},
 ) {
-  await createTelegramBot({ token: "tok", ...options });
+  await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    ...options,
+  });
   return getTelegramCallbackHandlerForTests();
 }
 
@@ -803,7 +813,7 @@ describe("createTelegramBot", () => {
           loadConfig.mockReturnValue(config);
         }
         await installTelegramPollRegistryForTests(entry);
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         await getTelegramPollAnswerHandlerForTests()({
           update: { update_id: updateId },
           me: botInfo,
@@ -891,7 +901,7 @@ describe("createTelegramBot", () => {
         if (checkMembership) {
           getChatSpy.mockResolvedValueOnce({ status: "left" });
         }
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         await getTelegramPollAnswerHandlerForTests()({
           ...(updateId === undefined ? {} : { update: { update_id: updateId } }),
           pollAnswer,
@@ -914,7 +924,7 @@ describe("createTelegramBot", () => {
         makeTelegramPollRegistryEntry({ pollId: "poll-durable-replay", messageId: 326 }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const update = {
         update_id: 9005,
         poll_answer: pollVote("poll-durable-replay", {
@@ -952,7 +962,7 @@ describe("createTelegramBot", () => {
         }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const poll = { id: "poll-closed", is_closed: true };
       await getTelegramPollHandlerForTests()({
         update: { update_id: 9003, poll },
@@ -974,7 +984,7 @@ describe("createTelegramBot", () => {
         }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const update = {
         update_id: 98082,
         poll_answer: pollVote("poll-read-error", { id: 9, first_name: "Ada" }),
@@ -1124,6 +1134,7 @@ describe("createTelegramBot", () => {
       return [];
     });
     await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
       token: "tok",
       config: makeTelegramConfig({
         dmPolicy: "open",
@@ -1262,7 +1273,7 @@ describe("createTelegramBot", () => {
     });
 
     mockTelegramConfig(makeExecApprovalTelegramConfig());
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
 
     await getTelegramCallbackHandlerForTests()(
       makeCallbackContext("cbq-malformed-reserved-approval", "tga1:e:x:req-1", {
@@ -2100,61 +2111,71 @@ describe("createTelegramBot", () => {
     },
   );
 
-  it("defers reply media download until debounce flush", async () => {
-    const DEBOUNCE_MS = 4321;
-    const botShutdown = new AbortController();
-    const mediaAbort = new AbortController();
-    mockTelegramConfig(openDirect(), {
-      agents: { defaults: { userTimezone: "UTC" } },
-      messages: { inbound: { debounceMs: DEBOUNCE_MS } },
-    });
-
-    const mediaFetch = vi.fn(async () => pngResponse());
-    using _ = pinMediaHostname();
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const replyDelivered = waitForReplyCalls(1);
-      const handler = await createMessageHandler({
-        fetchAbortSignal: botShutdown.signal,
-        mediaAbortSignal: mediaAbort.signal,
-        telegramTransport: makeTelegramTransport(mediaFetch as typeof fetch),
+  it.each([false, true])(
+    "hydrates batched reply media after flush (first replies: %s)",
+    async (firstReplies) => {
+      const DEBOUNCE_MS = 4321;
+      const botShutdown = new AbortController();
+      const mediaAbort = new AbortController();
+      mockTelegramConfig(openDirect(), {
+        agents: { defaults: { userTimezone: "UTC" } },
+        messages: { inbound: { debounceMs: DEBOUNCE_MS } },
       });
 
-      for (const [index, text] of ["first", "second"].entries()) {
-        await handler({
-          message: {
-            ...createReplyPhotoMessage(text),
-            date: 1736380800 + index,
-            message_id: 101 + index,
-            from: { id: 42, first_name: "Ada" },
-          },
-          me: { username: "openclaw_bot" },
-          getFile: async () => ({}),
+      const mediaFetch = vi.fn(async () => pngResponse());
+      using _ = pinMediaHostname();
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const replyDelivered = waitForReplyCalls(1);
+        const handler = await createMessageHandler({
+          fetchAbortSignal: botShutdown.signal,
+          mediaAbortSignal: mediaAbort.signal,
+          telegramTransport: makeTelegramTransport(mediaFetch as typeof fetch),
         });
+
+        for (const [index, text] of ["first", "second"].entries()) {
+          await handler({
+            message: {
+              ...createReplyPhotoMessage(text),
+              ...(index === 0 && !firstReplies ? { reply_to_message: undefined } : {}),
+              date: 1736380800 + index,
+              message_id: 101 + index,
+              from: { id: 42, first_name: "Ada" },
+            },
+            me: { username: "openclaw_bot" },
+            getFile: async () => ({}),
+          });
+        }
+
+        expect(replySpy).not.toHaveBeenCalled();
+        expect(getFileSpy).not.toHaveBeenCalled();
+
+        await flushDebounce(setTimeoutSpy, DEBOUNCE_MS);
+        await replyDelivered;
+
+        expect(getFileSpy).toHaveBeenCalledWith("reply-photo-1", expect.any(AbortSignal));
+        expect(mediaFetch).toHaveBeenCalledOnce();
+        expect(replyContext().ReplyChain).toEqual([
+          expect.objectContaining({ mediaPath: expect.any(String), mediaKind: "image" }),
+        ]);
+        expect(replyContext().media).toEqual([
+          expect.objectContaining({ path: expect.any(String), kind: "image" }),
+        ]);
+        const replyGetFileSignal = mockArg(getFileSpy, 0, 1, "reply getFile signal");
+        if (!(replyGetFileSignal instanceof AbortSignal)) {
+          throw new Error("Expected reply media abort signal");
+        }
+        expect(replyGetFileSignal.aborted).toBe(false);
+        mediaAbort.abort();
+        expect(replyGetFileSignal.aborted).toBe(true);
+        expect(botShutdown.signal.aborted).toBe(false);
+      } finally {
+        mediaAbort.abort();
+        botShutdown.abort();
+        setTimeoutSpy.mockRestore();
       }
-
-      expect(replySpy).not.toHaveBeenCalled();
-      expect(getFileSpy).not.toHaveBeenCalled();
-
-      await flushDebounce(setTimeoutSpy, DEBOUNCE_MS);
-      await replyDelivered;
-
-      expect(getFileSpy).toHaveBeenCalledWith("reply-photo-1", expect.any(AbortSignal));
-      expect(mediaFetch).toHaveBeenCalled();
-      const replyGetFileSignal = mockArg(getFileSpy, 0, 1, "reply getFile signal");
-      if (!(replyGetFileSignal instanceof AbortSignal)) {
-        throw new Error("Expected reply media abort signal");
-      }
-      expect(replyGetFileSignal.aborted).toBe(false);
-      mediaAbort.abort();
-      expect(replyGetFileSignal.aborted).toBe(true);
-      expect(botShutdown.signal.aborted).toBe(false);
-    } finally {
-      mediaAbort.abort();
-      botShutdown.abort();
-      setTimeoutSpy.mockRestore();
-    }
-  });
+    },
+  );
 
   it("preserves forwarded origin from external reply targets", async () => {
     onSpy.mockReset();

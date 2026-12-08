@@ -1,4 +1,5 @@
 import { For, Show, onSettled } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -10,6 +11,7 @@ import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { removeDraftAttachment } from "./chat-attachment-draft.ts";
 import { AttachmentRemove, CompactAttachmentFile } from "./chat-attachment-file.tsx";
+import { AttachmentPreviewChip } from "./chat-attachment-preview-chip.tsx";
 import type { AttachmentPreviewEntry } from "./chat-attachments.tsx";
 import { ComposerPastedText } from "./chat-composer-pasted-text.tsx";
 import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
@@ -272,7 +274,26 @@ export function AttachmentPreviewStrip(props: {
         each={props.entries.filter(({ attachment }) => !attachment.selectionAnnotation)}
         keyed={(entry) => entry.attachment.id}
       >
-        {(entry) => <AttachmentTile entry={entry()} controls={props.controls} />}
+        {(entry) => (
+          <Show
+            when={!entry().attachment.workContext}
+            fallback={
+              <AttachmentPreviewChip
+                label={entry().attachment.fileName}
+                icon={<Icon name="panelsTopLeft" />}
+                removal={{
+                  label: t("chat.composer.removeNamedAttachment", {
+                    name: entry().attachment.fileName ?? "",
+                  }),
+                  disabled: Boolean(props.controls.disabled),
+                  onRemove: () => removeDraftAttachment(entry().attachment, props.controls),
+                }}
+              />
+            }
+          >
+            <AttachmentTile entry={entry()} controls={props.controls} />
+          </Show>
+        )}
       </For>
     </div>
   );

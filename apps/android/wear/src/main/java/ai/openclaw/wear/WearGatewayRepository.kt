@@ -158,6 +158,9 @@ internal data class WearTranscript(
   val eventSequence: Long?,
   val phoneNodeId: String,
   val eventStreamId: String? = null,
+  val completedRunId: String? = null,
+  val abortedRunId: String? = null,
+  val failedRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -169,6 +172,7 @@ internal data class WearChatEvent(
   val streamText: String?,
   val streamTextComplete: Boolean,
   val message: WearChatMessage?,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearSendAttempt(
@@ -275,7 +279,7 @@ internal class WearSendAttemptTracker(
 
   fun reconcileTerminalHistory(transcript: WearTranscript): Boolean {
     val current = latestAttempt ?: return false
-    if (transcript.messages.none { it.replyOutcomeForRun(current.idempotencyKey) != null }) return false
+    if (transcript.terminalFor(current.idempotencyKey) == null) return false
     return retire(transcript.sessionKey, transcript.phoneNodeId, current.idempotencyKey)
   }
 }
@@ -283,6 +287,9 @@ internal class WearSendAttemptTracker(
 // Validation and a missing captured Gateway reject this invocation before admission. Neither disproves an earlier uncertain send.
 internal val WearProxyException.definitelyRejectedSend: Boolean
   get() = code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
+
+internal val WearProxyException.cancelledInput: Boolean
+  get() = code == "chat-input-cancelled"
 
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
@@ -492,6 +499,9 @@ internal class WearGatewayRepository(
       messages = (result["messages"] as? JsonArray).orEmpty().mapNotNull(::parseChatMessage),
       activeRunId = inFlight?.string("runId"),
       activeText = inFlight?.string("text"),
+      completedRunId = result.string("completedRunId"),
+      abortedRunId = result.string("abortedRunId"),
+      failedRunId = result.string("failedRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,
@@ -593,6 +603,7 @@ internal fun parseWearChatEvent(payload: JsonElement?): WearChatEvent? {
     streamText = source.string("streamText"),
     streamTextComplete = source.boolean("streamTextComplete") ?: false,
     message = parseChatMessage(source["message"]),
+    gatewayRoute = source.string("gatewayRoute"),
   )
 }
 

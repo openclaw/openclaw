@@ -112,7 +112,6 @@ final class GatewayConnectionController {
             self.ingress = ingress
         }
 
-        GatewaySettingsStore.bootstrapPersistence()
         Self.migrateLegacyDeviceAuth()
         let defaults = UserDefaults.standard
         self.discovery.setDebugLoggingEnabled(defaults.bool(forKey: "gateway.discovery.debugLogs"))

@@ -166,6 +166,7 @@ it.each([
     onDraftChange: () => dismissed.push("mentions"),
   });
   drawComposer({ ...props });
+  await vi.dynamicImportSettled();
   await waitForSolid(() => expect(query(".chat-reply-preview:not([role])")).not.toBeNull());
   await afterLayout();
   await waitForSolid(() => expect(query(".chat-attachment-thumb")).not.toBeNull());

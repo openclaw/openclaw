@@ -18,7 +18,7 @@ import { encodeSessionTranscriptRequestError } from "./session-history-worker-er
 import type { SessionTranscriptMaintenanceRead } from "./session-transcript-hydration.types.js";
 import { withSessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts-scope.js";
 import {
-  closeHistoryDatabaseScopes,
+  closeIdleHistoryDatabaseScopes,
   withHistoryDatabase,
   pruneClosedHistoryDatabaseScopes,
 } from "./session-transcript-worker-scopes.js";
@@ -354,8 +354,23 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         return readExactSessionEntriesWithLifecycleAsync(request, control.signal);
       }
       if (request.kind === "session-row-facts") {
-        const { readSessionRowDatabaseFacts } = await import("./session-entry-read.worker.js");
-        return readSessionRowDatabaseFacts(request);
+        const [{ readSessionRowDatabaseFacts }, title] = await Promise.all([
+          import("./session-entry-read.worker.js"),
+          request.transcript
+            ? Promise.all([
+                import("../../gateway/session-transcript-title-reader.worker.js"),
+                import("../../gateway/derive-goal-session-title.js"),
+              ])
+            : undefined,
+        ]);
+        return readSessionRowDatabaseFacts(
+          request,
+          title &&
+            ((scope) =>
+              title[1].deriveGoalSessionTitle(
+                title[0].readSessionTitleFieldsFromTranscript(scope).firstUserMessage,
+              ) ?? null),
+        );
       }
       if (request.kind === "session-entry-current") {
         const { readSessionEntryCurrentFacts } =
@@ -723,6 +738,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
       );
       pruneClosedHistoryDatabaseScopes();
     },
-    releaseRetainedResources: closeHistoryDatabaseScopes,
+    releaseRetainedResources: closeIdleHistoryDatabaseScopes,
   },
 );

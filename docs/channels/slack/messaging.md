@@ -102,6 +102,8 @@ Set `progress.toolProgress: true` for the detailed Block Kit card: it adds recen
 
 Set `channels.slack.streaming.progress.style` to `"compact"` for one plain-text progress draft instead of either card surface. Explicitly setting `progress.toolProgress: false` also selects compact style when `style` is unset. Set `style: "card"` to keep a card with `toolProgress: false`, or to select a Block Kit card for top-level turns. Commentary appears as italic text, and authored reasoning and approval requests remain visible. Terminal task errors still use normal error delivery. The final response is posted as a new message, then the temporary preview is deleted after Slack confirms delivery. Older previews displaced by human replies are cleaned up with it; durable messages and videos stay in the conversation.
 
+With replies set to `off` in a channel, replying under a live Block Kit card or compact progress message keeps your clarification in the original session. The progress message stays readable as the thread parent, and the original final answer still appears in the channel. With `partial` or `block` streaming, a reply under a live answer preview uses normal thread routing. The preview stays as the thread parent when the final answer is delivered separately, including as a file.
+
 For streamed preambles, Slack waits for the first complete preamble before creating the message, so its notification contains the full thought rather than a single token. Once that message exists, later preambles can stream as edits without another notification.
 
 ```json5

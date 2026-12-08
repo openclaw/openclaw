@@ -46,7 +46,10 @@ export function createTuiLastSessionRestore(params: {
       applied = true;
       provisionalSessionKey = null;
     },
-    async restore(connectionGeneration: number): Promise<void> {
+    async restore(
+      connectionGeneration: number,
+      applySessionSelection: (selection: { key: string; agentId: string }) => void,
+    ): Promise<void> {
       if (applied) {
         return;
       }
@@ -86,6 +89,7 @@ export function createTuiLastSessionRestore(params: {
       if (!isCurrent()) {
         return;
       }
+      const confirmingPreview = provisionalSessionKey === rememberedKey;
       provisionalSessionKey = null;
       if (!description) {
         return;
@@ -97,8 +101,13 @@ export function createTuiLastSessionRestore(params: {
         sessions:
           description.session && description.session.key !== "unknown" ? [description.session] : [],
       });
-      if (restored && restored !== state.currentSessionKey) {
-        state.currentSessionKey = restored;
+      if (restored) {
+        if (confirmingPreview) {
+          // Input typed under the startup preview already belongs to this chat.
+          state.currentSessionKey = restored;
+        } else {
+          applySessionSelection({ key: restored, agentId: currentAgentId });
+        }
       }
     },
   };
