@@ -177,7 +177,6 @@ export function createKnowledgeService(
   /** Handlers bound to one operator viewing selection. Tools always resolve
    * their store from the host audience; `agent` only applies to operators. */
   const storeHandlers = (agent?: string): StoreHandlers => {
-    // Agent tools may provision their store; operator inspection never does.
     const withStore = async <T>(
       context: FeatureInvocationContext,
       mode: "read" | "write" | "progress",

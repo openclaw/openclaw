@@ -153,7 +153,6 @@ export class MemoryScribeWork {
     return undefined;
   }
 
-  /** A premature completion can continue in the same turn. Stop if the same work is still pending. */
   continueIncomplete(finalText: string): string | undefined {
     const next = this.nextAction();
     if (
