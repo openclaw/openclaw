@@ -127,7 +127,6 @@ it.each(["idle target", "missing", "different", "different account", "attach ses
       method === "agent" ? { runId: "fallback-run", status: "accepted", acceptedAt: 1 } : undefined,
     );
     const caller = createSessionsSendTestCaller(requesterKey);
-    // An attach grant binds its session server-side and carries no requester.
     const tool =
       identity === "attach session"
         ? createSessionsSendTool({

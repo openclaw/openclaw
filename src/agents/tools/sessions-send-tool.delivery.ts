@@ -239,8 +239,6 @@ export async function trySessionsSendActiveRunDelivery(
     const { inputProvenance, message: messageText } = params.sendParams;
     if (activeOperation && activeRunSessionId && messageText) {
       const requesterOrigin = selection.requesterOrigin;
-      // An attach grant has no requester; its mail is labelled by the server-bound session.
-      // Any other caller whose requester cannot be verified starts its own turn instead.
       if (!requesterOrigin && params.currentConversationOrigin !== "server-session") {
         return {};
       }
