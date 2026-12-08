@@ -274,6 +274,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
             if (!state.client || !row || !runId) {
               return false;
             }
+            state.chatError = state.lastError = null;
             const result = await requestChatAbort(state.client, {
               sessionKey: row.key,
               agentId: row.agentId,
