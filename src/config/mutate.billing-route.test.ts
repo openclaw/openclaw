@@ -38,7 +38,7 @@ vi.mock("../commands/doctor/shared/model-billing-route-migration.js", async (imp
   };
 });
 const credentialComparisons = () =>
-  comparisons.mock.calls.filter(([params]) => params.credentialChange !== undefined);
+  comparisons.mock.calls.filter(([params]) => params.authStoreChange !== undefined);
 
 // Every config writer reports billing-route moves through this subsystem's log.
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
