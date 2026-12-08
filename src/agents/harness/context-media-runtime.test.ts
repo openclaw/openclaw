@@ -137,6 +137,8 @@ describe("prepareHarnessContextMedia", () => {
       const child = await SessionManager.openAsync({ ...target, ...inherited }, state.workspaceDir);
       await child.appendLeafControlAsync({ targetId: messageId!, appendParentId: messageId! });
       const nested = await fork("agent:main:subagent:nested", inherited.sessionKey);
+      await child.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
+      expect((await bind(inherited)(request)).images).toEqual([]);
       expect((await bind(nested)(request)).images).toEqual(restored.images);
       for (const overrides of [
         { sessionId: "different-physical-session" },
@@ -163,7 +165,7 @@ describe("prepareHarnessContextMedia", () => {
         text: "[Attachment images omitted: this model does not support image input]",
       });
       await manager.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
-      expect((await bind(inherited)(request)).images).toEqual([]);
+      expect((await bind(nested)(request)).images).toEqual([]);
       expect(JSON.stringify(saved)).toBe(source);
       active = false;
       await expect(prepare(request)).rejects.toThrow("host closed");

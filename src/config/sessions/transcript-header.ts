@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sqliteSessionFileMarkerMatchesSession } from "./legacy-sqlite-marker.js";
+import type { InheritedTranscriptMessage } from "./session-transcript-anchor-read.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import {
   selectSessionTranscriptTreePathNodes,
@@ -45,11 +46,11 @@ export function readInheritedThrough(header: unknown): string[] {
 
 export function readInheritedTranscriptEntrySource(
   entry: Pick<SessionEntry, "sessionId" | "forkSource"> | undefined,
-  sessionId: string,
+  { sessionId, messageId, idempotencyKey }: InheritedTranscriptMessage,
   header: unknown,
-  entryId: string,
   readAnchor: (id: string) => TranscriptEntryAnchor | undefined,
   readCopiedNavigation: (tips: string[]) => Iterable<unknown>,
+  readStoredKey: () => string | null | undefined,
 ) {
   const source = entry?.forkSource;
   const row = asOptionalRecord(header);
@@ -68,20 +69,21 @@ export function readInheritedTranscriptEntrySource(
   if (!through.length) {
     return undefined;
   }
-  const message = readAnchor(entryId);
+  const message = readAnchor(messageId);
   const tips = through.map(readAnchor);
+  let copied: boolean;
   if (message && tips.every((tip) => tip !== undefined)) {
-    return tips.some(
+    copied = tips.some(
       (tip) =>
         message.rawSeq <= tip.rawSeq && message.activeMessagePosition <= tip.activeMessagePosition,
-    )
-      ? source
-      : undefined;
+    );
+  } else {
+    const tree = scanSessionTranscriptTree(readCopiedNavigation(through));
+    copied = through.some((tip) =>
+      selectSessionTranscriptTreePathNodes(tree, tip).some((node) => node.id === messageId),
+    );
   }
-  const tree = scanSessionTranscriptTree(readCopiedNavigation(through));
-  return through.some((tip) =>
-    selectSessionTranscriptTreePathNodes(tree, tip).some((node) => node.id === entryId),
-  )
+  return copied && (message?.idempotencyKey ?? readStoredKey()) === idempotencyKey
     ? source
     : undefined;
 }

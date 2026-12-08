@@ -120,9 +120,8 @@ export function readSessionActorMemoryAnchors(
     ...(inheritedMessage && {
       inheritedMessageSource: readInheritedTranscriptEntrySource(
         current,
-        inheritedMessage.sessionId,
+        inheritedMessage,
         window.events[0]?.event,
-        inheritedMessage.messageId,
         (id) => available.get(id),
         (tips) => {
           const end = tips.reduce(
@@ -135,6 +134,10 @@ export function readSessionActorMemoryAnchors(
           );
           return admitted.events.slice(0, end + 1).map(({ event }) => event);
         },
+        () =>
+          window.hot.transcript.idempotency.find(
+            ({ eventId }) => eventId === inheritedMessage.messageId,
+          )?.key,
       ),
     }),
     ...(selection.activePathEntryId !== undefined

@@ -769,10 +769,14 @@ async function resolveInheritedContextImageSessionId(
       async (scope, assertCurrent) => {
         const { inheritedMessageSource } = await readSessionTranscriptAnchorsAsync(
           { ...scope, sessionKey },
-          { entryIds: [], inheritedMessage: { sessionId, messageId } },
+          {
+            entryIds: [],
+            inheritedMessage: { sessionId, messageId, idempotencyKey: params.idempotencyKey },
+          },
         );
-        if (!inheritedMessageSource) {
-          return null;
+        if (!inheritedMessageSource || sessionKey !== params.sessionKey) {
+          assertCurrent();
+          return inheritedMessageSource ?? null;
         }
         const rows = await readSessionMessagesMatchingIdAsync(scope, messageId);
         assertCurrent();

@@ -36,6 +36,7 @@ import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sql
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
+  InheritedTranscriptMessage,
   SessionTranscriptAnchorEntry,
   SessionTranscriptAnchorFacts,
 } from "./session-transcript-anchor-read.types.js";
@@ -52,7 +53,7 @@ import type { InternalSessionEntry } from "./types.js";
 
 export type SessionTranscriptAnchorSelection = {
   entryIds: readonly string[];
-  inheritedMessage?: { sessionId: string; messageId: string };
+  inheritedMessage?: InheritedTranscriptMessage;
   activePathEntryId?: string | null;
   afterSeq?: number;
   /** Payload selection stays in the history lane and shares the anchor snapshot. */
@@ -281,13 +282,13 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         anchors.set(entryId, value);
         return value;
       };
+      const { inheritedMessage } = selection;
       const inherited =
-        selection.inheritedMessage &&
+        inheritedMessage &&
         readInheritedTranscriptEntrySource(
           readExactSessionEntryRow(database, resolved.sessionKey, "full", "canonical")?.entry,
-          selection.inheritedMessage.sessionId,
+          inheritedMessage,
           readTranscriptHeaderFromDatabase(database, resolved.sessionId),
-          selection.inheritedMessage.messageId,
           readAnchor,
           (tips) => {
             const identities = readTranscriptAppendIdentities(
@@ -299,6 +300,13 @@ export function readSessionTranscriptAnchorFactsInDatabase(
             const end = identities.reduce((last, row) => Math.max(last, row.seq), -1);
             return readTranscriptNavigationEvents(database, resolved.sessionId, end);
           },
+          () =>
+            readTranscriptAppendIdentities(
+              database,
+              resolved.sessionId,
+              [inheritedMessage.messageId],
+              [],
+            )[0]?.message_idempotency_key,
         );
       const selected = selection.entryIds.flatMap((entryId) => readAnchor(entryId) ?? []);
       const activePath =
