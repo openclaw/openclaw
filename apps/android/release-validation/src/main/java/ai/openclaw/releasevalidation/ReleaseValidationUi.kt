@@ -472,6 +472,7 @@ internal class ReleaseValidationUi(
     }
 
     val pager = checkNotNull(automation.rootInActiveWindow?.let(::outerPager)) { "Native Wear home pager was not exposed" }
+    val viewport = Rect().also(pager::getBoundsInScreen)
     val previousPage =
       checkNotNull(
         (0 until pager.childCount)
@@ -481,8 +482,26 @@ internal class ReleaseValidationUi(
       ) { "Native Wear home page was not exposed" }
     assertTrue("Native Wear home paging was rejected", pager.performAction(action.id))
     assertTrue(
-      "Native Wear home page did not change",
-      device.wait(Condition<UiDevice, Boolean> { !previousPage.refresh() || !previousPage.isVisibleToUser }, 30_000),
+      "Native Wear home page did not settle",
+      device.wait(
+        Condition<UiDevice, Boolean> {
+          if ((previousPage.refresh() && previousPage.isVisibleToUser) || !pager.refresh()) {
+            false
+          } else {
+            // An outgoing Compose node can disappear before the incoming page is laid out.
+            // Do not inspect its heading or issue another action until it fills the viewport.
+            (0 until pager.childCount)
+              .asSequence()
+              .mapNotNull(pager::getChild)
+              .any { page ->
+                val bounds = Rect()
+                page != previousPage && page.refresh() && page.packageName?.toString() == candidatePackage && page.isVisibleToUser &&
+                  bounds.also(page::getBoundsInScreen).let { it.left == viewport.left && it.right == viewport.right }
+              }
+          }
+        },
+        30_000,
+      ),
     )
   }
 
