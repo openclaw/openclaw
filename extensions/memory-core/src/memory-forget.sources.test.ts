@@ -15,6 +15,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import * as sqliteWorkerRuntime from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { pruneMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
@@ -84,6 +85,46 @@ describe("memory forget source removal", () => {
     expect(
       await readMemoryForgetIndexInWorker({ ...request, removedPaths: ["memory/retained.md"] }),
     ).toMatchObject({ sources: [{ path: "memory/retained.md", source: "memory" }] });
+  });
+
+  it("streams indexed chunk text instead of materializing the full index", async () => {
+    const { db, path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    memoryIndexFixture(db).chunk("selected", "memory/selected.md", {
+      source: "memory",
+      text: "Selected indexed detail.",
+    });
+    memoryIndexFixture(db).chunk("unselected", "memory/other.md", {
+      source: "memory",
+      text: "Unselected indexed detail.",
+    });
+    const request = {
+      kind: "forget-index-plan" as const,
+      agentId: "main",
+      databasePath,
+      stateDir: h.stateDir,
+      changedPaths: ["memory/selected.md"],
+      removedPaths: [],
+      sessionIds: [],
+      excludedSessionIds: [],
+      entryKeys: [],
+      corpusSnippets: [],
+    };
+    const execute = sqliteWorkerRuntime.executeSqliteQuerySync;
+    const materializingRead = vi
+      .spyOn(sqliteWorkerRuntime, "executeSqliteQuerySync")
+      .mockImplementation((connection, query) => {
+        if (query.compile().sql.includes('"memory_index_chunks" as "chunk"')) {
+          throw new Error("memory forget must stream indexed chunk rows");
+        }
+        return execute(connection, query);
+      });
+    try {
+      await expect(readMemoryForgetIndexInWorker(request)).resolves.toMatchObject({
+        chunks: [{ id: "selected", path: "memory/selected.md", source: "memory" }],
+      });
+    } finally {
+      materializingRead.mockRestore();
+    }
   });
 
   it("retains planning input and placement across dispatch without creating missing stores", async () => {
