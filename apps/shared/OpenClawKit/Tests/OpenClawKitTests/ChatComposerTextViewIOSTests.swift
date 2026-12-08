@@ -1,4 +1,5 @@
 #if os(iOS)
+import OpenClawKit
 import Testing
 import UIKit
 import UniformTypeIdentifiers
@@ -6,6 +7,23 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct ChatComposerTextViewIOSTests {
+    private func installInputRouter(
+        on textView: ChatComposerUITextView) -> ChatComposerTextViewIOS.Coordinator
+    {
+        let coordinator = ChatComposerTextViewIOS.Coordinator(.init(
+            text: .constant(""),
+            focusRequested: false,
+            isEnabled: true,
+            minHeight: 0,
+            maxHeight: 120,
+            onFocusChange: { _ in },
+            onHistoryUp: { _ in false },
+            onHistoryDown: { false },
+            onPasteImageAttachment: nil))
+        textView.inputRouter = coordinator
+        return coordinator
+    }
+
     @Test func `configured composer uses native multiline input`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
 
@@ -46,6 +64,58 @@ struct ChatComposerTextViewIOSTests {
         #expect(textView.text.isEmpty)
     }
 
+    @Test func `dictated words follow the draft in the secondary color until they land`() {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        textView.applyDraftText("Repotted it.", provisional: "What plant is this")
+        #expect(textView.text == "Repotted it. What plant is this")
+        let dictated = textView.attributedText.attribute(.foregroundColor, at: 14, effectiveRange: nil) as? UIColor
+        #expect(dictated == OpenClawIOSBrand.secondaryText)
+        let draft = textView.attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+        #expect(draft == .label)
+
+        // The finished words arrive in the draft and the field is plain text again.
+        textView.applyDraftText("Repotted it. What plant is this?")
+        #expect(textView.text == "Repotted it. What plant is this?")
+        let landed = textView.attributedText.attribute(.foregroundColor, at: 14, effectiveRange: nil) as? UIColor
+        #expect(landed == .label)
+        #expect(textView.typingAttributes[.foregroundColor] as? UIColor == .label)
+    }
+
+    @Test func `dictation into an empty field shows only the words`() {
+        #expect(ChatComposerUITextView.joined(draft: "", dictation: "Hello") == "Hello")
+        #expect(ChatComposerUITextView.joined(draft: "Hi ", dictation: "there") == "Hi there")
+        #expect(ChatComposerUITextView.joined(draft: "Hi", dictation: "there") == "Hi there")
+    }
+
+    @Test func `typing waits while dictated words are showing`() {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = ChatComposerTextViewIOS.Coordinator(.init(
+            text: .constant(""),
+            provisionalText: "What plant",
+            focusRequested: false,
+            isEnabled: true,
+            minHeight: 0,
+            maxHeight: 120,
+            onFocusChange: { _ in },
+            onHistoryUp: { _ in false },
+            onHistoryDown: { false },
+            onPasteImageAttachment: nil))
+        #expect(!coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: 0, length: 0),
+            replacementText: "a"))
+        coordinator.parent.provisionalText = ""
+        #expect(coordinator.textView(
+            textView,
+            shouldChangeTextIn: NSRange(location: 0, length: 0),
+            replacementText: "a"))
+    }
+
+    @Test func `dictation bars stay shorter than the glyphs beside them`() {
+        #expect(ChatDictationWaveformRenderer.barHeight(level: 1, serial: 0) <= ChatDictationFooterMetrics.barMaxHeight)
+        #expect(ChatDictationWaveformRenderer.barHeight(level: 0, serial: 3) == ChatDictationFooterMetrics.barWidth)
+    }
+
     @Test func `return insertion respects caret and selection`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.text = "firstsecond"
@@ -65,13 +135,15 @@ struct ChatComposerTextViewIOSTests {
 
     @Test func `physical arrow keys route through the focused editor`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
         var upContexts: [Bool] = []
         var downCalls = 0
-        textView.onHistoryUp = { caretOnFirstLine in
+        coordinator.parent.onHistoryUp = { caretOnFirstLine in
             upContexts.append(caretOnFirstLine)
             return true
         }
-        textView.onHistoryDown = {
+        coordinator.parent.onHistoryDown = {
             downCalls += 1
             return true
         }
@@ -95,8 +167,8 @@ struct ChatComposerTextViewIOSTests {
         #expect(textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: .alphaShift))
         #expect(!textView.handleHardwareKey(.keyboardReturnOrEnter, modifierFlags: []))
 
-        textView.onHistoryUp = { _ in false }
-        textView.onHistoryDown = { false }
+        coordinator.parent.onHistoryUp = { _ in false }
+        coordinator.parent.onHistoryDown = { false }
         #expect(!textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: []))
         #expect(!textView.handleHardwareKey(.keyboardDownArrow, modifierFlags: []))
     }
@@ -107,6 +179,8 @@ struct ChatComposerTextViewIOSTests {
         hasMarkedText: Bool) throws
     {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
         let draft = "  working draft\nstill editing  "
         var history = ChatInputHistory()
         history.record("older")
@@ -117,21 +191,17 @@ struct ChatComposerTextViewIOSTests {
 
         var upCalls = 0
         var downCalls = 0
-        textView.onHistoryUp = { _ in
+        coordinator.parent.onHistoryUp = { _ in
             upCalls += 1
             guard let recalled = history.previous(draft: textView.text) else { return false }
             textView.text = recalled
             return true
         }
-        textView.onHistoryDown = {
+        coordinator.parent.onHistoryDown = {
             downCalls += 1
             guard let recalled = history.next() else { return false }
             textView.text = recalled
             return true
-        }
-        defer {
-            textView.onHistoryUp = nil
-            textView.onHistoryDown = nil
         }
 
         textView.selectedRange = NSRange(location: 0, length: 2)
@@ -180,14 +250,52 @@ struct ChatComposerTextViewIOSTests {
         #expect(downCalls == 2)
     }
 
+    @Test
+    func `The installed router uses the current parent for history and image paste`() throws {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
+        let pasteboard = try #require(UIPasteboard.withUniqueName())
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let png = try #require(UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }.pngData())
+        pasteboard.setData(png, forPasteboardType: UTType.png.identifier)
+
+        var routes: [String] = []
+        coordinator.parent.onHistoryUp = { _ in
+            routes.append("old up")
+            return true
+        }
+        coordinator.parent.onPasteImageAttachment = { _, _, _ in routes.append("old paste") }
+        var destination = coordinator.parent
+        destination.onHistoryUp = { _ in
+            routes.append("new up")
+            return true
+        }
+        destination.onHistoryDown = {
+            routes.append("new down")
+            return true
+        }
+        destination.onPasteImageAttachment = nil
+        coordinator.parent = destination
+
+        #expect(textView.handleHardwareKey(.keyboardUpArrow, modifierFlags: []))
+        #expect(textView.handleHardwareKey(.keyboardDownArrow, modifierFlags: []))
+        #expect(!textView.pasteImageAttachments(from: pasteboard))
+        coordinator.parent.onPasteImageAttachment = { _, _, _ in routes.append("new paste") }
+        #expect(textView.pasteImageAttachments(from: pasteboard))
+        #expect(routes == ["new up", "new down", "new paste"])
+    }
+
     @Test func `pasted images become attachments and text falls through`() throws {
         // A private pasteboard avoids the iOS paste prompt that reading the general one triggers.
         let pasteboard = try #require(UIPasteboard.withUniqueName())
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         let png = try #require(UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }.pngData())
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let coordinator = self.installInputRouter(on: textView)
+        defer { withExtendedLifetime(coordinator) {} }
         var pasted: [ChatComposerPasteSupport.ImageAttachment] = []
-        textView.onPasteImageAttachment = { pasted.append(($0, $1, $2)) }
+        coordinator.parent.onPasteImageAttachment = { pasted.append(($0, $1, $2)) }
 
         pasteboard.setData(png, forPasteboardType: UTType.png.identifier)
         #expect(textView.pasteImageAttachments(from: pasteboard))
@@ -220,7 +328,7 @@ struct ChatComposerTextViewIOSTests {
 
         pasted = []
         pasteboard.image = UIImage(data: png)
-        textView.onPasteImageAttachment = nil
+        coordinator.parent.onPasteImageAttachment = nil
         #expect(!textView.pasteImageAttachments(from: pasteboard))
         #expect(pasted.isEmpty)
     }

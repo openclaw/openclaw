@@ -9,6 +9,7 @@ import type {
   NativeDeviceSettingsSnapshot,
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
+import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
@@ -19,12 +20,16 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsStatus,
+  SettingsToggleRow,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
+import { projectTheme } from "../../lib/reactive/theme.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
 import { resolveTalkModelFamilySettings, type TalkRealtimeSelection } from "./talk-schema.ts";
@@ -72,6 +77,8 @@ type TalkViewProps = {
   catalogScope?: object | null;
   modelDefaultPending?: boolean;
   configBusy: boolean;
+  /** False when config.get sent only the public projection: Talk config values are undisclosed. */
+  settingsDisclosed?: boolean;
   agentSettings?: JSX.Element;
   splitVoice?: (catalog: () => TalkCatalogState) => JSX.Element;
   liveTuning?: JSX.Element;
@@ -548,6 +555,19 @@ function scrollToExpandedTalkContent(event: MouseEvent) {
 }
 
 export function Talk(props: TalkViewProps) {
+  // The application theme owner republishes storage changes, so a second tab stays in sync.
+  const application = useOptionalApplication();
+  const theme = application?.theme ? projectTheme(application.theme) : undefined;
+  const [standalone, setChimes] = createSignal(loadSettings());
+  const chimes = () => (theme ? theme.preferences.read() : standalone());
+  const updateChime = (
+    key: "talkChimeStart" | "talkChimeEnd" | "talkChimeReply",
+    enabled: boolean,
+  ) => {
+    const patch = { [key]: enabled };
+    patchSettings(patch);
+    setChimes((current) => ({ ...current, ...patch }));
+  };
   const splitMode = createMemo(() => props.selection.mode === "stt-tts");
   const speechToTextMode = createMemo(
     () => splitMode() || props.selection.mode === "transcription",
@@ -644,26 +664,35 @@ export function Talk(props: TalkViewProps) {
   return (
     <section class="talk-page" onClick={scrollToExpandedTalkContent}>
       <SettingsPage>
-        <SettingsSection title={t("talkPage.revamp.modeSection")}>
-          <SettingsSelectRow
-            setting={configSettingId(["talk", "realtime", "mode"])}
-            title={t("talkPage.revamp.mode")}
-            value={props.selection.mode ?? "realtime"}
-            options={[
-              { value: "realtime", label: t("talkPage.revamp.live") },
-              { value: "stt-tts", label: t("talkPage.revamp.split") },
-              { value: "transcription", label: t("talkPage.transcription.title") },
-            ]}
-            disabled={props.configBusy || !props.onModeChange}
-            onChange={(mode) => {
-              if (mode === "realtime" || mode === "stt-tts" || mode === "transcription") {
-                props.onModeChange?.(mode);
-              }
-            }}
-          />
-          {readinessRows()}
-        </SettingsSection>
-        {props.agentSettings}
+        <Show
+          when={props.settingsDisclosed !== false}
+          fallback={
+            <SettingsSection>
+              <SettingsUnavailable message={t("configView.readRestricted")} />
+            </SettingsSection>
+          }
+        >
+          <SettingsSection title={t("talkPage.revamp.modeSection")}>
+            <SettingsSelectRow
+              setting={configSettingId(["talk", "realtime", "mode"])}
+              title={t("talkPage.revamp.mode")}
+              value={props.selection.mode ?? "realtime"}
+              options={[
+                { value: "realtime", label: t("talkPage.revamp.live") },
+                { value: "stt-tts", label: t("talkPage.revamp.split") },
+                { value: "transcription", label: t("talkPage.transcription.title") },
+              ]}
+              disabled={props.configBusy || !props.onModeChange}
+              onChange={(mode) => {
+                if (mode === "realtime" || mode === "stt-tts" || mode === "transcription") {
+                  props.onModeChange?.(mode);
+                }
+              }}
+            />
+            {readinessRows()}
+          </SettingsSection>
+          {props.agentSettings}
+        </Show>
         <DeviceTalk
           capability={props.nativeDeviceSettings}
           snapshot={props.nativeDeviceSnapshot}
@@ -679,22 +708,49 @@ export function Talk(props: TalkViewProps) {
             onRetry={props.voiceWake.onRetry}
           />
         )}
-        <Show when={speechToTextMode()} fallback={liveSettings()}>
-          {splitSettings(true, splitMode())}
-        </Show>
-        <SettingsDisclosure
-          info
-          sections
-          title={t(speechToTextMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
-        >
-          <Show when={speechToTextMode()} fallback={splitSettings(false, true)}>
-            {liveVoiceSettings()}
+        <Show when={props.settingsDisclosed !== false}>
+          <Show when={speechToTextMode()} fallback={liveSettings()}>
+            {splitSettings(true, splitMode())}
           </Show>
-        </SettingsDisclosure>
+          <SettingsDisclosure
+            info
+            sections
+            title={t(speechToTextMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
+          >
+            <Show when={speechToTextMode()} fallback={splitSettings(false, true)}>
+              {liveVoiceSettings()}
+            </Show>
+          </SettingsDisclosure>
+        </Show>
+        <SettingsSection title={t("talkPage.chimesSection.title")}>
+          <SettingsToggleRow
+            setting="local.talkChimeStart"
+            title={t("talkPage.chimeStart")}
+            checked={chimes().talkChimeStart === true}
+            onChange={(enabled) => updateChime("talkChimeStart", enabled)}
+          />
+          <SettingsToggleRow
+            setting="local.talkChimeEnd"
+            title={t("talkPage.chimeEnd")}
+            checked={chimes().talkChimeEnd === true}
+            onChange={(enabled) => updateChime("talkChimeEnd", enabled)}
+          />
+          {/* Live is always listening; the disabled row keeps the saved choice. */}
+          <SettingsToggleRow
+            setting="local.talkChimeReply"
+            title={t("talkPage.chimeReply")}
+            description={splitMode() ? undefined : t("talkPage.chimeReplyLive")}
+            checked={splitMode() && chimes().talkChimeReply === true}
+            disabled={!splitMode()}
+            onChange={(enabled) => updateChime("talkChimeReply", enabled)}
+          />
+        </SettingsSection>
       </SettingsPage>
-      <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
-        {props.editor}
-      </SettingsDisclosure>
+      <Show when={props.settingsDisclosed !== false}>
+        <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
+          {props.editor}
+        </SettingsDisclosure>
+      </Show>
     </section>
   );
 }

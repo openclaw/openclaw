@@ -9,11 +9,11 @@ import {
 
 let container: ReturnType<typeof createUpdatesViewDom>["container"];
 let mountUpdates: ReturnType<typeof createUpdatesViewDom>["mountUpdates"];
-let row: ReturnType<typeof createUpdatesViewDom>["row"];
+let now: ReturnType<typeof createUpdatesViewDom>["now"];
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  ({ container, row, mountUpdates } = createUpdatesViewDom());
+  ({ container, now, mountUpdates } = createUpdatesViewDom());
 });
 
 it("renders bounded dev commit details only when supplied", () => {
@@ -28,6 +28,7 @@ it("renders bounded dev commit details only when supplied", () => {
             status: "behind",
             currentSha: "a".repeat(40),
             upstreamSha: "b".repeat(40),
+            repositoryUrl: "https://github.com/openclaw/openclaw",
             commitsBehind: 2,
           },
         },
@@ -55,22 +56,21 @@ it("renders bounded dev commit details only when supplied", () => {
   });
   mountUpdates(props);
 
-  expect(row("Commits").querySelectorAll("[role='listitem']")).toHaveLength(2);
-  expect(row("Commits").textContent).toContain("b123456");
-  expect(row("Commits").textContent).toContain("Show dev commit details");
-  expect(row("Status").textContent).toContain("Update available 2 commits behind");
-  expect(
-    [...row("Status").querySelectorAll(".update-git-revisions code")].map(
-      (code) => code.textContent,
-    ),
-  ).toEqual(["aaaaaaaa", "bbbbbbbb"]);
-  expect(row("Status").textContent).not.toContain("Up to date");
-  expect(row("Status").querySelector(".settings-status__dot")).toBeNull();
+  const commits = () => container.querySelector(".updates-commits");
+  expect(commits()?.querySelectorAll("li")).toHaveLength(2);
+  expect(commits()?.textContent).toContain("b123456");
+  expect(commits()?.textContent).toContain("Show dev commit details");
+  expect(now().querySelector(".updates-event__title")?.textContent).toBe("2 new commits on main");
+  const compare = () => now().querySelector<HTMLAnchorElement>("a[target='_blank']")?.href;
+  expect(compare()).toBe(
+    `https://github.com/openclaw/openclaw/compare/${"a".repeat(40)}...${"b".repeat(40)}`,
+  );
 
   const refreshedGit = {
     status: "behind" as const,
     currentSha: "a".repeat(40),
     upstreamSha: "c".repeat(40),
+    repositoryUrl: "https://github.com/openclaw/openclaw",
     commitsBehind: 2,
   };
   mountUpdates(
@@ -85,13 +85,12 @@ it("renders bounded dev commit details only when supplied", () => {
       },
     }),
   );
-  expect(container.querySelector(".updates-commit-list")).toBeNull();
-  expect(
-    [...row("Status").querySelectorAll(".update-git-revisions code")].map(
-      (code) => code.textContent,
-    ),
-  ).toEqual(["aaaaaaaa", "cccccccc"]);
+  // The commit subjects describe the old upstream; the comparison follows the new one.
+  expect(commits()).toBeNull();
+  expect(compare()).toBe(
+    `https://github.com/openclaw/openclaw/compare/${"a".repeat(40)}...${"c".repeat(40)}`,
+  );
 
   mountUpdates(createProps());
-  expect(container.querySelector(".updates-commit-list")).toBeNull();
+  expect(commits()).toBeNull();
 });

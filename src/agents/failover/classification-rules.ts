@@ -6,9 +6,11 @@ import {
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import {
+  extractAuthWrappedTransientHttpStatus,
   isAuthPermanentErrorMessage,
   isBillingErrorMessage,
   isRateLimitErrorMessage,
+  isTooManyConcurrentRequestsErrorMessage,
 } from "./message-patterns.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
 const NO_BODY_HTTP_WRAPPER_RE =
@@ -31,6 +33,19 @@ export function inferSignalStatus(signal: FailoverSignal): number | undefined {
   const message = stripErrorPrefix(signal.message?.trim() ?? "");
   return extractLeadingHttpStatus(message)?.code ?? extractProviderWrappedHttpStatus(message)?.code;
 }
+/** A refused socket never reached the provider. An HTTP rejection must still fail over. */
+export function isRefusedProviderRoute(
+  reason: FailoverReason | null | undefined,
+  signal?: FailoverSignal,
+): boolean {
+  return (
+    reason === "route_unavailable" &&
+    signal?.code === "ECONNREFUSED" &&
+    signal.errorType === "local_daemon_connection_refused" &&
+    inferSignalStatus(signal) === undefined
+  );
+}
+
 function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): boolean {
   const trimmed = raw?.trim();
   if (!trimmed) {
@@ -180,13 +195,37 @@ export function failoverReasonFromClassification(
   }
   return classification.kind === "reason" ? classification.reason : "context_overflow";
 }
+export function classifyAuthWrappedTransientHttpStatusReason(
+  raw: string | undefined,
+): FailoverReason | null {
+  const wrappedStatus = extractAuthWrappedTransientHttpStatus(raw);
+  if (wrappedStatus === undefined) {
+    return null;
+  }
+  if (wrappedStatus === 429) {
+    return "rate_limit";
+  }
+  if (wrappedStatus === 503 || wrappedStatus === 529) {
+    return "overloaded";
+  }
+  if (wrappedStatus === 504 || wrappedStatus === 522 || wrappedStatus === 524) {
+    return "timeout";
+  }
+  return "server_error";
+}
+function classifyAuthWrappedTransientReason(raw: string | undefined): FailoverReason | null {
+  return (
+    classifyAuthWrappedTransientHttpStatusReason(raw) ??
+    (isTooManyConcurrentRequestsErrorMessage(raw) ? "overloaded" : null)
+  );
+}
 export function classifyFailoverClassificationFromHttpStatus(
   status: number | undefined,
   message: string | undefined,
   messageClassification: FailoverClassification | null,
   explicitStatus: number | undefined,
   provider?: string,
-  opts?: { preserveProviderSignalClassification?: boolean },
+  opts?: { preserveProviderSignalClassification?: boolean; details?: readonly string[] },
 ): FailoverClassification | null {
   const messageReason = failoverReasonFromClassification(messageClassification);
   if (status === undefined || !Number.isFinite(status)) {
@@ -236,6 +275,18 @@ export function classifyFailoverClassificationFromHttpStatus(
     // take precedence over generic auth.
     if (messageReason === "billing") {
       return toReasonClassification("billing");
+    }
+    // Auth edges can wrap an upstream 5xx/429 or concurrency overload inside
+    // HTTP 401/403; treat it as transient rather than poisoning the credential.
+    const wrappedTransientReason =
+      classifyAuthWrappedTransientReason(message) ??
+      opts?.details?.reduce<FailoverReason | null>(
+        (found, detail) => found ?? classifyAuthWrappedTransientReason(detail),
+        null,
+      ) ??
+      null;
+    if (wrappedTransientReason) {
+      return toReasonClassification(wrappedTransientReason);
     }
     return toReasonClassification("auth");
   }
@@ -305,9 +356,10 @@ export function classifyFailoverClassificationFromHttpStatus(
   }
   return null;
 }
-// Only cross-provider structured codes classify in core; provider-native
+// Cross-provider and host-authored structured codes classify in core; provider-native
 // mappings belong to provider hooks.
 const FAILOVER_CODE_REASONS = new Map<string, FailoverReason>([
+  ["OPENAI_ACCESS_PROGRAM_UNAVAILABLE", "format"],
   ["UNKNOWN_PARAMETER", "format"],
   ["RESOURCE_EXHAUSTED", "rate_limit"],
   ["RATE_LIMIT", "rate_limit"],
@@ -389,7 +441,7 @@ export function isReplayInvalidErrorMessage(raw: string): boolean {
 // (anthropic, google, vertex, openai-completions, mistral, bedrock, etc.) when a
 // stream ends with stopReason === "aborted" | "error" without specific info. Treat
 // it as a transient transport failure so the configured fallback chain rotates
-// instead of returning the bare string to the user (#71620).
+// instead of returning the bare string to the user.
 export function isGenericUnknownStreamErrorMessage(raw: string): boolean {
   return /^\s*an unknown error occurred\.?\s*$/i.test(raw);
 }
@@ -402,7 +454,7 @@ export function isClaudeCliAuthError(raw: string, provider?: string): boolean {
   if (normalizeOptionalLowercaseString(provider) !== "claude-cli") {
     return false;
   }
-  return /\bnot logged in\b\s*·\s*please run \/login\b|\bfailed to authenticate:\s*(?:oauth session expired and could not be refreshed|this login reached its time limit and cannot be renewed)\b/i.test(
+  return /\bnot logged in\b\s*·\s*please run \/login\b|\bfailed to authenticate:\s*(?:oauth token revoked|oauth session expired and could not be refreshed|this login reached its time limit and cannot be renewed)\b/i.test(
     raw,
   );
 }

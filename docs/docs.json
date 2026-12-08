@@ -43,6 +43,10 @@
       "destination": "/platforms/linux#retired-linux-canvas"
     },
     {
+      "source": "/plugins/reference/openclaw-id-access",
+      "destination": "/concepts/experimental-features#managing-remote-access"
+    },
+    {
       "source": "/plugins/reference/open-prose",
       "destination": "/prose"
     },
@@ -3280,6 +3284,10 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.5",
+                  "releases/2026.12.4",
+                  "releases/2026.12.3",
+                  "releases/2026.12.2",
                   "releases/2026.12.1",
                   "releases/2026.11.13",
                   "releases/2026.11.12",

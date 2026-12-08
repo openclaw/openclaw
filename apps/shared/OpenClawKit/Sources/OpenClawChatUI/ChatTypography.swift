@@ -14,6 +14,10 @@ public enum OpenClawChatTypography {
     }
 
     static let composerGlyph = Font.system(size: 15, weight: .medium)
+    /// The composer microphone symbols are drawn so this size and weight give the outline mic its
+    /// intended 1.7 pt stroke; Stop shares the regular weight and keeps its square beside it.
+    static let composerMicGlyph = Font.system(size: 15, weight: .regular)
+    static let composerStopGlyph = Font.system(size: 16, weight: .regular)
     static let composerChevronGlyph = Font.system(size: 8, weight: .medium)
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
@@ -24,6 +28,33 @@ public enum OpenClawChatTypography {
     static let bodySize: CGFloat = 17
     /// Messages and tool rows share a reading size without changing the composer or sheets.
     static let transcriptBodySize: CGFloat = 15
+
+    /// The iPhone transcript's reading scale: every ratio and gap a rendered message uses, in one place.
+    /// Ratios are multiples of the prose point size; gaps are points at `transcriptBodySize` and grow
+    /// with the prose.
+    enum Reading {
+        /// Baseline to baseline for message prose. A phone line holds about 46 characters, which
+        /// reads best near 1.5; Inter alone sets 1.21.
+        static let lineHeight: CGFloat = 1.47
+        static let proseNaturalLineHeight: CGFloat = 1.21
+        /// JetBrains Mono at this size matches Inter's x-height and natural line height, so a line
+        /// holding code is no taller than the lines around it.
+        static let inlineCode: CGFloat = 0.92
+        /// Block code sits a step under the prose; its glyphs are half again as wide.
+        static let codeBlock: CGFloat = 0.8
+        static let codeBlockLineSpacing: CGFloat = 0.18
+
+        static let paragraphGap: CGFloat = 12
+        /// A heading belongs to what follows it: more space above than below.
+        static let aboveMajorHeading: CGFloat = 24
+        static let belowMajorHeading: CGFloat = 8
+        static let aboveMinorHeading: CGFloat = 20
+        static let belowMinorHeading: CGFloat = 6
+        static let ruleGap: CGFloat = 16
+        static let cardPadding: CGFloat = 12
+        /// Bullets and numbers step back so the item text leads the line.
+        static let listMarkerOpacity = 0.62
+    }
 
     static var transcriptBody: Font {
         body(size: self.transcriptBodySize, weight: .regular, relativeTo: .body)
@@ -67,25 +98,50 @@ public enum OpenClawChatTypography {
     }
 
     static func heading(level: Int, transcript: Bool = false) -> Font {
+        let spec = self.headingSpec(level: level, transcript: transcript)
+        return spec.isDisplay
+            ? self.display(size: spec.size, weight: spec.weight, relativeTo: spec.relativeTo)
+            : self.body(size: spec.size, weight: spec.weight, relativeTo: spec.relativeTo)
+    }
+
+    struct HeadingSpec {
+        let size: CGFloat
+        let weight: Font.Weight
+        let relativeTo: Font.TextStyle
+        let isDisplay: Bool
+    }
+
+    static func headingSpec(level: Int, transcript: Bool = false) -> HeadingSpec {
         if transcript, level >= 4 {
-            return self.body(size: self.transcriptBodySize, weight: .semibold, relativeTo: .body)
+            return HeadingSpec(size: self.transcriptBodySize, weight: .semibold, relativeTo: .body, isDisplay: false)
         }
         let reduction = transcript ? self.bodySize - self.transcriptBodySize : 0
         return switch level {
         case 1:
-            self.display(size: 24 - reduction, weight: .bold, relativeTo: .title2)
+            HeadingSpec(size: 24 - reduction, weight: .bold, relativeTo: .title2, isDisplay: true)
         case 2:
-            self.display(size: 21 - reduction, weight: .bold, relativeTo: .title3)
+            HeadingSpec(size: 21 - reduction, weight: .bold, relativeTo: .title3, isDisplay: true)
         case 3:
-            self.display(size: 19 - reduction, weight: .semibold, relativeTo: .headline)
+            HeadingSpec(size: 19 - reduction, weight: .semibold, relativeTo: .headline, isDisplay: true)
         case 4:
-            self.body(size: 17, weight: .semibold, relativeTo: .body)
+            HeadingSpec(size: 17, weight: .semibold, relativeTo: .body, isDisplay: false)
         case 5:
-            self.body(size: 16, weight: .semibold, relativeTo: .callout)
+            HeadingSpec(size: 16, weight: .semibold, relativeTo: .callout, isDisplay: false)
         default:
-            self.body(size: 15, weight: .semibold, relativeTo: .subheadline)
+            HeadingSpec(size: 15, weight: .semibold, relativeTo: .subheadline, isDisplay: false)
         }
     }
+
+    #if os(iOS)
+    /// Code inside a sentence set at `size`.
+    static func inlineCode(
+        inTextOfSize size: CGFloat,
+        weight: Font.Weight = .regular,
+        relativeTo textStyle: Font.TextStyle) -> Font
+    {
+        self.mono(size: size * Reading.inlineCode, weight: weight, relativeTo: textStyle)
+    }
+    #endif
 
     static var callout: Font {
         body(size: 16, weight: .regular, relativeTo: .callout)

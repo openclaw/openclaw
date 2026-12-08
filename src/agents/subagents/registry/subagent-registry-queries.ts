@@ -178,9 +178,11 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
   latestRunsByChildSessionKey: ReadonlyMap<string, T>;
   runsByChildSessionKey: ReadonlyMap<string, readonly T[]>;
   activeRequesterSessionKeys(): ReadonlySet<string>;
+  activeChildRunDeadlines(): ReadonlyMap<string, number>;
   countActiveDescendantRuns(rootSessionKey: string): number;
   /** Inclusive grace boundary; time-dependent facts are unchanged through this instant. */
-  nextChangeAt(rootSessionKey: string): number;
+  nextChangeAt(rootSessionKey: string, directOnly?: boolean): number;
+  retainsChildRun(parentKey: string, childKey: string): boolean;
   hasUnendedRuns(rootSessionKey: string): boolean;
   countPendingDescendantRuns(
     rootSessionKey: string,
@@ -379,10 +381,13 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         (runsByChildSessionKey.get(root)?.some((entry) => !hasSubagentRunEnded(entry)) ?? false)
       );
     };
-    const nextChangeAt = (rootSessionKey: string): number => {
+    const nextChangeAt = (rootSessionKey: string, directOnly = false): number => {
       const root = rootSessionKey.trim();
-      active.prepare(clock);
-      let next = active.activeByRoot.get(root)?.nextChange ?? Infinity;
+      let next = Infinity;
+      if (!directOnly) {
+        active.prepare(clock);
+        next = active.activeByRoot.get(root)?.nextChange ?? Infinity;
+      }
       const candidates = runsByChildSessionKey.get(root) ?? [];
       let position = 0;
       while (position < candidates.length) {
@@ -428,12 +433,20 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         readSessionDisplayFacts(selectSessionDisplayRun(key), queryTime),
       latestRunsByChildSessionKey,
       runsByChildSessionKey,
+      activeChildRunDeadlines: () => {
+        active.prepare(clock);
+        return active.activeChildDeadlines;
+      },
       activeRequesterSessionKeys: () => {
         active.prepare(clock);
         return active.activeRequesters;
       },
       countActiveDescendantRuns,
       nextChangeAt,
+      retainsChildRun(parentKey, childKey) {
+        const child = latestRunsByChildSessionKey.get(childKey);
+        return child?.requesterSessionKey === parentKey && isRetainedReadRun(child, clock);
+      },
       hasUnendedRuns,
       countPendingDescendantRuns,
       hasDescendantRunAwaitingSettle,
@@ -448,7 +461,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     clock = Date.now(),
   ): SubagentRunReadIndex<T> {
     const { affected, membershipChanged } = topology.patch(changes, inMemoryChanges);
-    active.patch(affected, membershipChanged, clock);
+    active.patch(affected, membershipChanged);
     return atTime(clock);
   }
   // Capture display classification; descendant queries inspect live owners at use time.

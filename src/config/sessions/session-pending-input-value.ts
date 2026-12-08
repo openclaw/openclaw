@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   prepareModelPromptProjection,
@@ -9,7 +10,11 @@ import {
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
-import type { SessionPendingInput, SessionPendingInputRow } from "./session-pending-input.types.js";
+import type {
+  SessionPendingInput,
+  SessionPendingInputCustodyRow,
+  SessionPendingInputRow,
+} from "./session-pending-input.types.js";
 
 export function parseSessionPendingInputMessage(messageJson: string): PersistedUserTurnMessage {
   const value: unknown = JSON.parse(messageJson);
@@ -20,15 +25,47 @@ export function parseSessionPendingInputMessage(messageJson: string): PersistedU
   return value as PersistedUserTurnMessage;
 }
 
-/** Keep accepted input immutable; only the stored turn supplies its captured prompt. */
+/** Detach only the compact custody facts retained by a durable actor. */
+export function projectSessionPendingInputCustody(
+  row: SessionPendingInputRow | SessionPendingInputCustodyRow,
+): SessionPendingInputCustodyRow {
+  return {
+    accepted_at: row.accepted_at,
+    consumed_event_id: row.consumed_event_id,
+    end_cause: row.end_cause,
+    idempotency_key: row.idempotency_key,
+    input_id: row.input_id,
+    lifecycle_generation: row.lifecycle_generation,
+    request_hash: row.request_hash,
+    run_id: row.run_id,
+    seq: row.seq,
+    session_id: row.session_id,
+    session_key: row.session_key,
+    state: row.state,
+  };
+}
+
+/** A host projection may narrow replay eligibility, never replace the accepted text. */
+export function withPendingInputContextExclusion(
+  accepted: PersistedUserTurnMessage,
+  projection: unknown,
+): PersistedUserTurnMessage {
+  return accepted.excludeFromContext !== true &&
+    asOptionalRecord(projection)?.excludeFromContext === true
+    ? { ...accepted, excludeFromContext: true }
+    : accepted;
+}
+
+/** Keep accepted bytes immutable; the stored turn supplies its model-context projection. */
 export function pendingInputWithStoredProjection(
   admitted: PersistedUserTurnMessage,
   stored: unknown,
 ): PersistedUserTurnMessage {
+  const message = withPendingInputContextExclusion(admitted, stored);
   const projection = readModelPromptProjection(stored);
   return projection === undefined
-    ? admitted
-    : (prepareModelPromptProjection(admitted, projection) ?? admitted);
+    ? message
+    : (prepareModelPromptProjection(message, projection) ?? message);
 }
 
 export function resolvePendingInputRelocation(
@@ -50,6 +87,24 @@ export type OwedKind = "exec";
 /** The owed kind of a stored pending-input message, or undefined for ordinary input. */
 export function readOwedKind(messageJson: string): OwedKind | undefined {
   return asOptionalRecord(JSON.parse(messageJson))?.kind === "exec" ? "exec" : undefined;
+}
+
+/** Shipped pre-kind exec wakes can be saved for display, never used as authority. */
+export function isOwedExecOutputForRetirement(message: PersistedUserTurnMessage): boolean {
+  const kind = asOptionalRecord(message)?.kind;
+  return (
+    kind === "exec" ||
+    (kind === undefined &&
+      isExecCompletionInputProvenance(message.provenance) &&
+      typeof message.idempotencyKey === "string" &&
+      message.idempotencyKey.startsWith("exec:"))
+  );
+}
+
+/** Adoption records the absence explicitly; other unavailable sources retain their own cause. */
+export function isMissingOwedExecRequester(source: unknown): boolean {
+  const value = asOptionalRecord(source);
+  return source == null || (value?.kind === "unavailable" && value.reason === "no-source");
 }
 
 /**

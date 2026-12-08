@@ -5,7 +5,12 @@ import {
 import type { QaParitySuiteSummary } from "./agentic-parity-report.js";
 import { pushQaReportListSection } from "./report.js";
 import type { RuntimeId } from "./runtime-id.js";
-import { normalizeRuntimePair, resolveRuntimeParityUsagePolicy } from "./runtime-parity.js";
+import {
+  hasCompleteCodexYieldUsage,
+  normalizeRuntimePair,
+  resolveRuntimeParityUsagePolicy,
+  runtimeParityCellStatus,
+} from "./runtime-parity.js";
 import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 
 type ProcessedTokenEvidence = "measured" | "derived" | "unavailable";
@@ -232,12 +237,6 @@ function buildAggregate(rows: readonly TokenEfficiencyRow[]) {
 
 function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
   const failures: string[] = [];
-  if (row.openclaw.totalTokens <= 0) {
-    failures.push(`${row.scenarioId} openclaw live usage totalTokens=${row.openclaw.totalTokens}`);
-  }
-  if (row.codex.totalTokens <= 0) {
-    failures.push(`${row.scenarioId} codex live usage totalTokens=${row.codex.totalTokens}`);
-  }
   for (const runtime of ["openclaw", "codex"] as const) {
     if (row[runtime].processedTokenEvidence === "unavailable") {
       failures.push(
@@ -248,12 +247,29 @@ function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
   return failures;
 }
 
-function liveUsageShapeFailures(
+function liveCaptureFailures(
   scenarioId: string,
   runtime: RuntimeId,
-  usage: RuntimeParityCell["usage"],
+  cell: RuntimeParityResult["cells"][RuntimeId],
 ): string[] {
+  const { usage, runtimeSelection, usageRuntimes } = cell;
   const failures: string[] = [];
+  const status = runtimeParityCellStatus(cell);
+  if (status !== "pass") {
+    failures.push(`${scenarioId} ${runtime}: status=${status}; unsuccessful pair excluded.`);
+  }
+  if (usage.totalTokens === 0) {
+    failures.push(`${scenarioId} ${runtime} live usage totalTokens=0`);
+  }
+  if (
+    runtimeSelection !== "configured" ||
+    usageRuntimes?.length !== 1 ||
+    usageRuntimes[0] !== runtime
+  ) {
+    failures.push(
+      `${scenarioId} ${runtime}: expected configured ${runtime} usage, selection=${runtimeSelection ?? "unknown"}, observed=${usageRuntimes?.join(",") || "unknown"}`,
+    );
+  }
   for (const key of ["inputTokens", "outputTokens", "totalTokens"] as const) {
     const value: unknown = usage[key];
     if (
@@ -322,22 +338,21 @@ export function buildTokenEfficiencyReport(params: {
     } as const;
   }
 
-  const selectionFailures: string[] = [];
+  const captureFailures: string[] = [];
   const measuredResults = usageApplicableResults.filter((result) => {
     if (!liveUsage) {
       return true;
     }
-    const failures = runtimePair.flatMap((runtime) => {
-      const { runtimeSelection, usageRuntimes } = result.cells[runtime];
-      return runtimeSelection === "configured" &&
-        usageRuntimes?.length === 1 &&
-        usageRuntimes[0] === runtime
-        ? []
-        : [
-            `${result.scenarioId} ${runtime}: expected configured ${runtime} usage, selection=${runtimeSelection ?? "unknown"}, observed=${usageRuntimes?.join(",") || "unknown"}`,
-          ];
-    });
-    selectionFailures.push(...failures);
+    const failures = runtimePair.flatMap((runtime) =>
+      liveCaptureFailures(result.scenarioId, runtime, result.cells[runtime]),
+    );
+    if (!failures.length && !hasCompleteCodexYieldUsage(result.cells.codex)) {
+      const captured = buildRow({ result, usageSource });
+      failures.push(
+        `${result.scenarioId} codex: missing billed assistant usage for a sessions_yield turn; pair excluded. Captured processed tokens: openclaw=${formatProcessedCount(captured.openclaw)}, codex=${formatProcessedCount(captured.codex)}${captured.flagged ? ` (already ${formatPercent(captured.deltaPercent)} vs OpenClaw, above the ${DEFAULT_THRESHOLD_PERCENT}% threshold)` : ""}.`,
+      );
+    }
+    captureFailures.push(...failures);
     return failures.length === 0;
   });
   const rows = measuredResults.map((result) =>
@@ -347,16 +362,8 @@ export function buildTokenEfficiencyReport(params: {
     }),
   );
   const aggregate = rows.length ? buildAggregate(rows) : ZERO_AGGREGATE;
-  const failures = rows.flatMap((row, index) => {
-    const result = measuredResults[index];
-    const rowFailures =
-      liveUsage && result
-        ? [
-            ...liveUsageShapeFailures(row.scenarioId, "openclaw", result.cells.openclaw.usage),
-            ...liveUsageShapeFailures(row.scenarioId, "codex", result.cells.codex.usage),
-            ...liveEvidenceFailures(row),
-          ]
-        : [];
+  const failures = rows.flatMap((row) => {
+    const rowFailures = liveUsage ? liveEvidenceFailures(row) : [];
     if (row.flagged) {
       rowFailures.push(
         `${row.scenarioId} token delta=${formatPercent(row.deltaPercent)} exceeds ${DEFAULT_THRESHOLD_PERCENT.toFixed(1)}% Codex increase threshold`,
@@ -364,7 +371,7 @@ export function buildTokenEfficiencyReport(params: {
     }
     return rowFailures;
   });
-  failures.push(...missingCaptures, ...selectionFailures);
+  failures.push(...missingCaptures, ...captureFailures);
 
   return {
     status: liveUsage ? "evaluated" : "estimated",

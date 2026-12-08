@@ -48,22 +48,24 @@ because they appeared in an answer.
 
 ## Temporal questions
 
-Use knowledge_chronicle_day for a day/week, knowledge_chronicle_since for an
-occurrence range, knowledge_timeline for an entity's dated records or a chosen
-timeField (group: "source" gives the entity's Timeline: one row per dated
-source with its note, filtered by the source's date; claims dated apart from
-their source keep their own rows), and knowledge_chronicle_last_seen for latest dated context. Resolve
-an entity to a stable page ID first. Dated mentions do not prove attendance.
+Use `knowledge_timeline` for dated records:
+
+- For a calendar day, set `mode: "day"`, `date` and the user's IANA `timezone`;
+  add `week: true` for its Monday–Sunday week.
+- For an occurrence range in chronological order, pass `since`, optional
+  `until`, `order: "asc"` and `timeField: "occurred_at"`.
+- For an entity, resolve its stable page ID first and pass it as `entity`.
+  Add `mode: "last_seen"` for the latest dated context, or `group: "source"`
+  for one row per dated source with its note. Source groups use the source's
+  date; claims dated apart from their source keep their own rows. A dated
+  mention does not prove attendance.
+
 For keyword or inventory queries, use since/until and timeField to filter by date.
-
-<!-- The month-only Chronicle regression is covered in commit b2e67704de2f. -->
-
-Chronicle occurrence ranges require a known day. Also search each named event without
+Timeline occurrence ranges require a known day. Also search each named event without
 date bounds to find claims dated only to a year or month. When those periods
 overlap, use an explicit sequence or report that the order is unknown. occurred_at answers when something happened; recorded_at
 and updated_at answer when records were created/changed. Never substitute one
-for the other. Resolve relative query dates with the user's timezone, preserving
-explicit offsets; day queries accept an IANA timezone. Source date-only values
+for the other. Resolve relative dates in the user's timezone and preserve explicit offsets. Source date-only values
 stay date-only. Follow nextOffset with unchanged filters and returned snapshot.
 Temporal eligibility="include_inactive" includes superseded/expired material,
 never withdrawn records or a reconstruction of past system state. Last-seen uses

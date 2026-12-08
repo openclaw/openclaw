@@ -14,16 +14,28 @@ import type {
 } from "../../api/types.ts";
 import type { ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { SettingsDrafts, settingsDraftFor } from "../config/settings-drafts.ts";
 import { formatUiError } from "../format-error.ts";
 import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
 import { listen } from "../reactive/listener.ts";
+import type {
+  ChannelConfigBase,
+  ChannelConfigEdit,
+  ChannelGatewayClient,
+  ChannelsState,
+} from "./state.ts";
+import { createWhatsAppLogin } from "./whatsapp-login.ts";
 
-type ChannelGatewayClient = {
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
-};
+export type {
+  ChannelConfigBase,
+  ChannelConfigEdit,
+  ChannelGatewayClient,
+  ChannelsState,
+  ChannelRead,
+} from "./state.ts";
 
 type ChannelGatewaySnapshot = {
   client: ChannelGatewayClient | null;
@@ -31,47 +43,6 @@ type ChannelGatewaySnapshot = {
   hello?: {
     auth?: { role?: string; scopes?: readonly string[] } | null;
   } | null;
-};
-
-/** One admitted read; retirement settles even when the transport never responds. */
-export type ChannelRead = {
-  readonly completion: Promise<string | null>;
-};
-
-export type ChannelConfigEdit = { path: Array<string | number>; value: unknown };
-/** The saved value at an edited path when the edit was made; Save compares it with the file. */
-export type ChannelConfigBase = { path: Array<string | number>; value: unknown };
-
-export type ChannelsState = {
-  /** Unsaved form edits per channel. They stay out of the shared config draft, so
-      nothing can autosave them and another page's write cannot carry them along. */
-  configEdits: Readonly<Record<string, readonly ChannelConfigEdit[]>>;
-  /** What each edited path held when first edited, per channel. */
-  configEditBases: Readonly<Record<string, readonly ChannelConfigBase[]>>;
-  /** The Gateway those edits were made against. */
-  configEditsScope: number | null;
-  client: ChannelGatewayClient | null;
-  connected: boolean;
-  channelsLoading: boolean;
-  channelsLoadingProbe?: boolean | null;
-  channelsRefreshSeq?: number;
-  channelsSnapshot: ChannelsStatusSnapshot | null;
-  channelsRead: ChannelRead | null;
-  channelsError: string | null;
-  channelsLastSuccess: number | null;
-  pairingLoading: boolean;
-  pairingRefreshSeq: number;
-  pairingSnapshot: ChannelsPairingListResult | null;
-  pairingRead: ChannelRead | null;
-  /** Admitted mutation failure; read failures belong to their completion receipt. */
-  pairingError: string | null;
-  pairingLastSuccess: number | null;
-  pairingBusy: { requestId: string; action: "approve" | "dismiss" } | null;
-  whatsappLoginMessage: string | null;
-  whatsappLoginQrDataUrl: string | null;
-  whatsappLoginSessionKey: string | null;
-  whatsappLoginConnected: boolean | null;
-  whatsappBusy: boolean;
 };
 
 export type ChannelCapability = ReturnType<typeof createChannelCapability>;
@@ -187,9 +158,14 @@ export function createChannelCapability(gateway: {
   subscribeEvents: (listener: GatewayEventListener) => () => void;
 }) {
   const initialSnapshot = gateway.snapshot;
+  const drafts = new SettingsDrafts<readonly ChannelConfigEdit[]>(() => publish());
   const state: ChannelsState = {
-    configEdits: {},
-    configEditBases: {},
+    get configEdits() {
+      return drafts.edits;
+    },
+    get configEditBases() {
+      return drafts.bases;
+    },
     configEditsScope: null,
     client: initialSnapshot.client ?? null,
     connected: initialSnapshot.phase === "connected",
@@ -208,12 +184,13 @@ export function createChannelCapability(gateway: {
     pairingLastSuccess: null,
     pairingBusy: null,
     whatsappLoginMessage: null,
+    whatsappLoginExpired: false,
     whatsappLoginQrDataUrl: null,
     whatsappLoginSessionKey: null,
     whatsappLoginConnected: null,
     whatsappBusy: false,
   };
-  const lifecycle = { whatsappEpoch: 0, pairingEpoch: 0 };
+  let pairingGeneration = 0;
   let settlePairingRead: ((error: string | null) => void) | undefined;
 
   function invalidatePairingRefresh(): void {
@@ -272,11 +249,11 @@ export function createChannelCapability(gateway: {
     if (!client || !state.connected || state.pairingBusy) {
       return null;
     }
-    const pairingEpoch = lifecycle.pairingEpoch;
+    const pairingEpoch = pairingGeneration;
     const isCurrent = () =>
       state.connected &&
       state.client === client &&
-      lifecycle.pairingEpoch === pairingEpoch &&
+      pairingGeneration === pairingEpoch &&
       state.pairingBusy?.requestId === requestId;
     invalidatePairingRefresh();
     state.pairingBusy = { requestId, action };
@@ -307,121 +284,6 @@ export function createChannelCapability(gateway: {
         state.pairingBusy = null;
       }
     }
-  }
-
-  async function runWhatsAppRequest<T>(
-    request: (client: ChannelGatewayClient) => Promise<T>,
-    onResult: (result: T) => void,
-    onError?: () => void,
-  ): Promise<boolean> {
-    const client = state.client;
-    if (!client || !state.connected || state.whatsappBusy) {
-      return false;
-    }
-    state.whatsappBusy = true;
-    const whatsappEpoch = lifecycle.whatsappEpoch;
-    const isCurrent = () =>
-      state.connected && state.client === client && lifecycle.whatsappEpoch === whatsappEpoch;
-    try {
-      const result = await request(client);
-      if (!isCurrent()) {
-        return false;
-      }
-      onResult(result);
-    } catch (err) {
-      if (isCurrent()) {
-        state.whatsappLoginMessage = formatUiError(err);
-        onError?.();
-      }
-      return false;
-    } finally {
-      if (isCurrent()) {
-        state.whatsappBusy = false;
-      }
-    }
-    return true;
-  }
-
-  function startWhatsAppLogin(force: boolean, accountId?: string) {
-    return runWhatsAppRequest(
-      (client) =>
-        client.request<{
-          message?: string;
-          qrDataUrl?: string;
-          sessionKey?: string;
-          connected?: boolean;
-        }>("web.login.start", {
-          channel: "whatsapp",
-          force,
-          timeoutMs: 30000,
-          ...(accountId ? { accountId } : {}),
-        }),
-      (res) => {
-        state.whatsappLoginSessionKey = res.connected ? null : (res.sessionKey ?? null);
-        state.whatsappLoginMessage = res.message ? formatUiError(res.message) : null;
-        state.whatsappLoginQrDataUrl = res.qrDataUrl ?? null;
-        state.whatsappLoginConnected = typeof res.connected === "boolean" ? res.connected : null;
-      },
-      () => {
-        state.whatsappLoginQrDataUrl = null;
-        state.whatsappLoginSessionKey = null;
-        state.whatsappLoginConnected = null;
-      },
-    );
-  }
-
-  function waitWhatsAppLogin(accountId?: string) {
-    return runWhatsAppRequest(
-      (client) =>
-        client.request<{
-          message?: string;
-          connected?: boolean;
-          qrDataUrl?: string;
-        }>("web.login.wait", {
-          channel: "whatsapp",
-          timeoutMs: 120000,
-          currentQrDataUrl: state.whatsappLoginQrDataUrl ?? undefined,
-          ...(state.whatsappLoginSessionKey ? { sessionKey: state.whatsappLoginSessionKey } : {}),
-          ...(accountId ? { accountId } : {}),
-        }),
-      (res) => {
-        state.whatsappLoginMessage = res.message ? formatUiError(res.message) : null;
-        state.whatsappLoginConnected = res.connected ?? null;
-        if (res.connected) {
-          state.whatsappLoginSessionKey = null;
-        }
-        if (res.qrDataUrl) {
-          state.whatsappLoginQrDataUrl = res.qrDataUrl;
-        } else if (res.connected) {
-          state.whatsappLoginQrDataUrl = null;
-        }
-      },
-      () => {
-        state.whatsappLoginConnected = null;
-      },
-    );
-  }
-
-  function logoutWhatsApp(accountId?: string) {
-    return runWhatsAppRequest(
-      (client) =>
-        client.request<{
-          cleared: boolean;
-        }>("channels.logout", {
-          channel: "whatsapp",
-          ...(accountId ? { accountId } : {}),
-        }),
-      (result) => {
-        if (result.cleared) {
-          state.whatsappLoginMessage = t("channels.whatsapp.loggedOut");
-          state.whatsappLoginQrDataUrl = null;
-          state.whatsappLoginSessionKey = null;
-          state.whatsappLoginConnected = null;
-        } else {
-          state.whatsappLoginMessage = t("channels.whatsapp.logoutNotCleared");
-        }
-      },
-    );
   }
 
   const listeners = new Set<(state: ChannelsState) => void>();
@@ -479,6 +341,18 @@ export function createChannelCapability(gateway: {
     settleChannelRead = resolve;
     state.channelsRead = { completion: promise };
     try {
+      if (!currentChannelReadAccess) {
+        // The Gateway refuses channels.status without operator.read; show that denial without the call.
+        const message = await formatMissingOperatorReadScopeMessage(
+          "channel status",
+          "missing scope: operator.read",
+        );
+        if (isCurrent()) {
+          state.channelsSnapshot = null;
+          state.channelsError = message;
+        }
+        return;
+      }
       const res = await client.request<ChannelsStatusSnapshot | null>("channels.status", {
         probe,
         timeoutMs: 8000,
@@ -518,12 +392,12 @@ export function createChannelCapability(gateway: {
     }
   }
   const refreshChannels = (probe = false): Promise<void> => run(() => loadChannels(probe));
-  const runWhatsApp = (task: () => Promise<boolean>): Promise<void> =>
-    run(async () => {
-      if (await task()) {
-        await refreshChannels(true);
-      }
-    });
+  const { retireWhatsAppRequests, ...whatsappLogin } = createWhatsAppLogin({
+    state,
+    run,
+    refreshChannels,
+    publish,
+  });
   // Gateway changes retire pairing and WhatsApp epochs independently, so pairing scope changes cannot cancel logins.
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
@@ -559,17 +433,22 @@ export function createChannelCapability(gateway: {
       }
     }
     if (clientChanged || connectionChanged || whatsappAdminAccessChanged) {
-      lifecycle.whatsappEpoch += 1;
+      retireWhatsAppRequests();
       state.whatsappBusy = false;
-      if (clientChanged || !nextWhatsAppAdminAccess) {
+      if (
+        clientChanged ||
+        !nextWhatsAppAdminAccess ||
+        (!connected && state.whatsappLoginQrDataUrl)
+      ) {
         state.whatsappLoginSessionKey = null;
         state.whatsappLoginMessage = null;
+        state.whatsappLoginExpired = false;
         state.whatsappLoginQrDataUrl = null;
         state.whatsappLoginConnected = null;
       }
     }
     if (clientChanged || connectionChanged || pairingAuthChanged) {
-      lifecycle.pairingEpoch += 1;
+      pairingGeneration += 1;
       if (clientChanged || pairingAuthChanged) {
         state.pairingSnapshot = null;
         state.pairingRead = null;
@@ -624,50 +503,43 @@ export function createChannelCapability(gateway: {
       if (state.configEditsScope !== scope) {
         state.configEditsScope = scope;
         if (Object.keys(state.configEdits).length > 0) {
-          state.configEdits = {};
-          state.configEditBases = {};
-          publish();
+          drafts.clear();
         }
       }
     },
     /** The first edit at a path keeps its base: later edits there never saw a newer value. */
     editConfig(channelId: string, edit: ChannelConfigEdit, base?: ChannelConfigBase) {
-      const bases = state.configEditBases[channelId] ?? [];
+      const bases = settingsDraftFor(drafts.bases, channelId);
       const key = base ? JSON.stringify(base.path) : null;
-      state.configEdits = {
-        ...state.configEdits,
-        [channelId]: [...(state.configEdits[channelId] ?? []), edit],
-      };
-      if (base && !bases.some((entry) => JSON.stringify(entry.path) === key)) {
-        state.configEditBases = { ...state.configEditBases, [channelId]: [...bases, base] };
-      }
-      publish();
+      drafts.replace(
+        channelId,
+        [...(settingsDraftFor(drafts.edits, channelId) ?? []), edit],
+        base && !bases?.some((entry) => JSON.stringify(entry.path) === key)
+          ? [...(bases ?? []), base]
+          : bases,
+      );
     },
     replaceConfigEdits(
       channelId: string,
       edits: readonly ChannelConfigEdit[],
       bases: readonly ChannelConfigBase[],
     ) {
-      const { [channelId]: _edits, ...otherEdits } = state.configEdits;
-      const { [channelId]: _bases, ...otherBases } = state.configEditBases;
-      state.configEdits = edits.length > 0 ? { ...otherEdits, [channelId]: edits } : otherEdits;
-      state.configEditBases = edits.length > 0 ? { ...otherBases, [channelId]: bases } : otherBases;
-      publish();
+      drafts.replace(channelId, edits.length ? edits : undefined, edits.length ? bases : undefined);
     },
     /** Drops the edits to one field, leaving what's saved in place. */
     restoreConfigField(channelId: string, path: ChannelConfigEdit["path"]) {
       const key = JSON.stringify(path);
-      const { [channelId]: edits = [], ...others } = state.configEdits;
-      const remaining = edits.filter((edit) => JSON.stringify(edit.path) !== key);
-      state.configEdits = remaining.length > 0 ? { ...others, [channelId]: remaining } : others;
-      publish();
+      const remaining = settingsDraftFor(drafts.edits, channelId)?.filter(
+        (edit) => JSON.stringify(edit.path) !== key,
+      );
+      drafts.replace(
+        channelId,
+        remaining?.length ? remaining : undefined,
+        settingsDraftFor(drafts.bases, channelId),
+      );
     },
     discardConfigEdits(channelId: string) {
-      const { [channelId]: _discarded, ...remaining } = state.configEdits;
-      const { [channelId]: _bases, ...remainingBases } = state.configEditBases;
-      state.configEdits = remaining;
-      state.configEditBases = remainingBases;
-      publish();
+      drafts.replace(channelId);
     },
     refreshPairing: (): Promise<void> => run(() => loadChannelPairing()),
     approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
@@ -684,10 +556,7 @@ export function createChannelCapability(gateway: {
           ),
         ),
       ),
-    startWhatsApp: (force: boolean, accountId?: string) =>
-      runWhatsApp(() => startWhatsAppLogin(force, accountId)),
-    waitWhatsApp: (accountId?: string) => runWhatsApp(() => waitWhatsAppLogin(accountId)),
-    logoutWhatsApp: (accountId?: string) => runWhatsApp(() => logoutWhatsApp(accountId)),
+    ...whatsappLogin,
     subscribe: (listener: (state: ChannelsState) => void) => registerListener(listeners, listener),
     dispose() {
       if (disposed) {
@@ -697,8 +566,8 @@ export function createChannelCapability(gateway: {
       retireChannelRead();
       channelsInvalidated = false;
       state.channelsRefreshSeq = (state.channelsRefreshSeq ?? 0) + 1;
-      lifecycle.whatsappEpoch += 1;
-      lifecycle.pairingEpoch += 1;
+      retireWhatsAppRequests();
+      pairingGeneration += 1;
       invalidatePairingRefresh();
       state.pairingBusy = null;
       state.whatsappBusy = false;

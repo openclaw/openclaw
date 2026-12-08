@@ -20,7 +20,7 @@ import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
-import type { SkillSnapshot } from "../skills/types.js";
+import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
 import {
@@ -67,7 +67,7 @@ import { buildHarnessHostRequester } from "./harness/host-requester.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
-import { filterToolsByClientCaps } from "./openclaw-tools.client-caps.js";
+import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
@@ -76,6 +76,7 @@ import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
 import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-paths.js";
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import {
@@ -83,7 +84,7 @@ import {
   expandToolGroups,
   normalizeToolPolicyName,
 } from "./tool-policy.js";
-import { listsFixedToolSet } from "./tool-search-config.js";
+import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
@@ -93,7 +94,7 @@ import { prepareSessionPortalToolAccess } from "./tools/session-portal-target.js
 // Yield preparation requests so sync and async entry points keep the same policy ordering.
 export function* assembleOpenClawCodingTools(
   options?: InternalCodingToolsOptions,
-  skillReadResources?: SkillSnapshot["resolvedSkills"],
+  skillReadResources?: SkillReadResources,
   onPolicyFilter?: (event: ToolPolicyFilterEvent) => void,
   preparedSurface?: { tools: AnyAgentTool[]; policy: ReturnType<typeof prepareCoreToolPolicy> },
   assertLoopbackConfigCurrent = captureLocalBrowserLoopbackConfig(options?.config),
@@ -134,20 +135,20 @@ export function* assembleOpenClawCodingTools(
   const executionSessionKey = options?.runSessionKey ?? options?.sessionKey;
   const attachmentReadRoot = subagentAttachmentRootForRun(executionAgentId, executionSessionKey);
 
-  const toolSearchConfig = resolveToolSearchConfig(options?.config);
+  const toolSearchConfig = options?.toolSearchConfig
+    ? boundPreparedToolSearchConfig(options.toolSearchConfig)
+    : resolveToolSearchConfig(options?.config);
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;
   const toolSearchControlAllowlist = toolSearchControlsEnabled
     ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
     : [];
   // One listing per session: `message` is always offered; a scheduled allowlist gates calls.
-  const fixedListing = listsFixedToolSet(
-    toolSearchConfig,
-    toolSearchControlsEnabled,
-    options?.sessionKey,
-  )
-    ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
-    : undefined;
+  // A memory flush builds its own narrow set; its request reuses the session pin instead.
+  const fixedListing =
+    !isMemoryFlushRun && listsFixedToolSet(options?.sessionKey)
+      ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
+      : undefined;
   const runtimeToolAllowlistIncludesMessage = expandToolGroups(
     options?.runtimeToolAllowlist ?? [],
   ).some((toolName) => {
@@ -169,7 +170,7 @@ export function* assembleOpenClawCodingTools(
     ...(runtimeToolAllowlistIncludesMessage ? ["message"] : []),
     ...toolSearchControlAllowlist,
   ];
-  const sandboxWorkspaceMediaReadAllowed = isConversationToolAllowed(capabilityProfile, "read");
+  const mediaReadAllowed = isConversationToolAllowed(capabilityProfile, "read");
   // Borrowed tool restrictions do not transfer ownership of the policy session's processes.
   const scopeKey = resolveProcessToolScopeKey({
     scopeKey: options?.exec?.scopeKey,
@@ -398,6 +399,7 @@ export function* assembleOpenClawCodingTools(
     agentThreadId: options?.messageThreadId,
     workspaceDir: workspaceRoot,
     fsPolicy,
+    mediaHostReadAllowed: mediaReadAllowed,
     requesterSenderId: options?.senderId,
     memoryFlush,
     sandboxBrowserBridgeUrl: sandbox?.browser?.bridgeUrl,
@@ -416,18 +418,6 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
-  const pluginToolsOnly = filterToolsByClientCaps(
-    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
-      ? []
-      : yield {
-          pluginTools: {
-            options: pluginToolOptions,
-            resolvedConfig: options?.config,
-          },
-        },
-    listingClientCaps,
-    options?.clientCaps,
-  );
   // Neither flush arm may regain execution tools outside its persistence projection.
   const ringZeroTools =
     includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];
@@ -436,6 +426,7 @@ export function* assembleOpenClawCodingTools(
       ? createToolSearchTools({
           ...options,
           runtimeConfig: options?.config,
+          toolSearchConfig,
           agentId,
           catalogRef: options?.toolSearchCatalogRef,
           executeTool: options?.toolSearchCatalogExecutor,
@@ -448,6 +439,28 @@ export function* assembleOpenClawCodingTools(
           : tool,
       )
     : coreTools;
+  const channelTools =
+    !skipOrdinaryToolConstruction && includeChannelTools
+      ? yield { channelTools: { cfg: options?.config } }
+      : [];
+  const existingToolNames = new Set(
+    [...scheduledCoreTools, ...channelTools, ...ringZeroTools, ...toolSearchTools].map(
+      (tool) => tool.name,
+    ),
+  );
+  const pluginToolsOnly = gateToolsByClientCaps(
+    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
+      ? []
+      : yield {
+          pluginTools: {
+            options: pluginToolOptions,
+            resolvedConfig: options?.config,
+            existingToolNames,
+          },
+        },
+    options?.clientCaps,
+    fixedListing ? undefined : (listingClientCaps ?? []),
+  );
   const messageInvocationPolicy = createEmbeddedMessageInvocationPolicy({
     config: options?.config,
     capabilityProfile,
@@ -464,14 +477,13 @@ export function* assembleOpenClawCodingTools(
   });
   const assembledTools: AnyAgentTool[] = [
     ...scheduledCoreTools,
-    ...(!skipOrdinaryToolConstruction && includeChannelTools
-      ? yield { channelTools: { cfg: options?.config } }
-      : []),
+    ...channelTools,
     ...(!skipOrdinaryToolConstruction && includeOpenClawTools
       ? mergeAgentRingZeroTools(
           ringZeroTools,
           yield {
             ...pluginToolOptions,
+            existingToolNames,
             // The planning receipt belongs to a user conversation, not to scheduler or SDK calls.
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
@@ -511,7 +523,7 @@ export function* assembleOpenClawCodingTools(
             sandboxContainerWorkdir: sandbox?.containerWorkdir,
             sandboxFsBridge,
             sandboxReadOnlyResourceMounts: sandbox?.readOnlyResourceMounts,
-            sandboxWorkspaceMediaReadAllowed,
+            sandboxWorkspaceMediaReadAllowed: mediaReadAllowed,
             spawnWorkspaceDir: capabilityProfile.workspace.spawnWorkspaceRoot,
             // Sandboxes execute against copied roots, but accepted suggestions create host
             // worktrees. Unsandboxed task-repo sessions must stay on their runtime cwd.
@@ -618,20 +630,27 @@ export function* assembleOpenClawCodingTools(
   const turnTools = completeTurnTools(
     messageInvocationPolicy.filter(capabilityProfile, onPolicyFilter),
   );
-  const participatingTools = new Set(
-    filterParticipationTools(turnTools, participationCeiling, getPluginToolMeta),
+  const participatingTools = filterParticipationTools(
+    turnTools,
+    participationCeiling,
+    getPluginToolMeta,
   );
+  if (
+    options?.swarmCollector &&
+    swarmStructuredOutputTool &&
+    turnTools.includes(swarmStructuredOutputTool) &&
+    !participatingTools.includes(swarmStructuredOutputTool)
+  ) {
+    participatingTools.push(swarmStructuredOutputTool);
+  }
   const {
     tools: authorizedTools,
     turnAuthorized,
     callableTools,
     exportedTools,
   } = resolveTurnToolSurface({
-    turnTools: turnTools.filter(
-      (tool) =>
-        (tool.name !== "message" || options?.disableMessageTool !== true) &&
-        (participatingTools.has(tool) ||
-          (options?.swarmCollector && tool === swarmStructuredOutputTool)),
+    turnTools: participatingTools.filter(
+      (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
     // Participation narrows the provider schema as well as executable authority.
     sessionTools:
@@ -735,7 +754,7 @@ export function* assembleOpenClawCodingTools(
       tools: finalizedTools,
       sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
         toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).map((tool) => tool.name),
+          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
           // Provider-hosted search has no function tool; keep this turn's decision for it.
           ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
           isConversationToolAllowed(capabilityProfile, "web_search")

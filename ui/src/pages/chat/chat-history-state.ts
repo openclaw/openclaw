@@ -43,6 +43,8 @@ type ChatHistoryLoadRequest = {
   startup: boolean;
 };
 
+type ChatHistoryConnection = Pick<ChatState, "client" | "sessions" | "connectionEpoch">;
+
 type ChatHistoryLoadState =
   | { phase: "idle" }
   | ({ phase: "pending-connection" } & ChatHistoryLoadRequest)
@@ -92,13 +94,7 @@ type ChatHistoryPaneRequests = {
   historyRead?: AbortController;
   syncRetries: Map<
     "subscription" | "history",
-    {
-      client: ChatState["client"];
-      sessions: ChatState["sessions"];
-      connectionEpoch: number;
-      sessionKey: string;
-      agentId?: string;
-    }
+    ChatHistoryConnection & { sessionKey: string; agentId?: string }
   >;
   historyLoad: ChatHistoryLoadState;
   acceptedHistory: Extract<ChatHistoryLoadState, { phase: "committed" }> | undefined;
@@ -160,15 +156,27 @@ export function setChatHistoryRetrying(
   state.historyRecoveryChanged?.();
 }
 
+function matchesHistoryConnection(
+  state: ChatState,
+  scope: ChatHistoryConnection,
+  requireCurrentEpoch = true,
+): boolean {
+  return (
+    state.client === scope.client &&
+    state.sessions === scope.sessions &&
+    (!requireCurrentEpoch || state.connectionEpoch === scope.connectionEpoch)
+  );
+}
+
 export function isChatHistoryRetrying(state: ChatState): boolean {
-  return [...chatHistoryRequests(state).syncRetries.values()].some(
-    (retry) =>
-      state.connected &&
-      retry.client === state.client &&
-      retry.sessions === state.sessions &&
-      retry.connectionEpoch === state.connectionEpoch &&
-      retry.sessionKey === state.sessionKey &&
-      retry.agentId === resolveUiSelectedSessionAgentId(state),
+  return (
+    state.connected &&
+    [...chatHistoryRequests(state).syncRetries.values()].some(
+      (retry) =>
+        matchesHistoryConnection(state, retry) &&
+        retry.sessionKey === state.sessionKey &&
+        retry.agentId === resolveUiSelectedSessionAgentId(state),
+    )
   );
 }
 
@@ -228,7 +236,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   const requests = chatHistoryRequests(state);
   const wasLoading = isChatHistoryLoading(requests.historyLoad);
   requests.historyLoad = load;
-  if (load.phase === "failed") {
+  if (load.phase === "failed" && !getAcceptedChatHistorySession(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     requests.acceptedHistory = load;
@@ -255,10 +263,7 @@ export function getChatHistoryLoadState(state: ChatState): ChatHistoryLoadState 
     state.chatLoading = false;
   } else if (
     load.phase === "in-flight" &&
-    (!state.connected ||
-      load.client !== state.client ||
-      load.sessions !== state.sessions ||
-      load.connectionEpoch !== state.connectionEpoch)
+    (!state.connected || !matchesHistoryConnection(state, load))
   ) {
     // Reconnect can finish before stale work settles, so transfer its intent
     // before the connected transition decides whether to reissue history.
@@ -273,28 +278,32 @@ export function getChatHistoryLoadState(state: ChatState): ChatHistoryLoadState 
   return requests.historyLoad;
 }
 
-/** A global key routes to the selected agent, so another agent's read proves nothing about it. */
-function isAcceptedForSelectedAgent(state: ChatState, requestAgentId: string | undefined) {
+export function matchesChatHistoryTarget(
+  state: ChatState,
+  sessionKey: string,
+  requestAgentId: string | undefined,
+): boolean {
   return (
-    !isUiSelectedGlobalSessionKey(state, state.sessionKey) ||
-    resolveUiSelectedSessionAgentId(state) === requestAgentId
+    state.sessionKey === sessionKey &&
+    // A global session key routes to the selected agent.
+    (!isUiSelectedGlobalSessionKey(state, sessionKey) ||
+      resolveUiSelectedSessionAgentId(state) === requestAgentId)
   );
+}
+
+function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
+  const accepted = chatHistoryRequests(state).acceptedHistory;
+  return accepted &&
+    matchesHistoryConnection(state, accepted, requireCurrentEpoch) &&
+    matchesChatHistoryTarget(state, accepted.sessionKey, accepted.requestAgentId)
+    ? accepted
+    : undefined;
 }
 
 /** Same-session refreshes retain the accepted transcript's identity until replacement commits. */
 export function getAcceptedChatHistorySession(state: ChatState) {
-  const accepted = chatHistoryRequests(state).acceptedHistory;
-  return accepted &&
-    state.connected &&
-    state.client === accepted.client &&
-    state.sessions === accepted.sessions &&
-    state.connectionEpoch === accepted.connectionEpoch &&
-    state.sessionKey === accepted.sessionKey &&
-    isAcceptedForSelectedAgent(state, accepted.requestAgentId) &&
-    accepted.sessionInfo?.sessionId &&
-    state.currentSessionId === accepted.sessionInfo.sessionId
-    ? accepted.sessionInfo
-    : undefined;
+  const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
+  return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
 }
 
 /** A successful read on this connection can prove a session has no row; roster absence cannot. */
@@ -302,16 +311,10 @@ export function isChatSessionProvenAbsent(
   state: ChatState,
   sessionKey = state.sessionKey,
 ): boolean {
-  const accepted = chatHistoryRequests(state).acceptedHistory;
   return (
-    accepted?.sessionId === null &&
     state.connected &&
-    state.client === accepted.client &&
-    state.sessions === accepted.sessions &&
-    state.connectionEpoch === accepted.connectionEpoch &&
     state.sessionKey === sessionKey &&
-    accepted.sessionKey === sessionKey &&
-    isAcceptedForSelectedAgent(state, accepted.requestAgentId)
+    getAcceptedPaneHistory(state)?.sessionId === null
   );
 }
 
@@ -331,21 +334,15 @@ export function isExpiredIncognitoSession(
 
 /** Cached identity alone cannot authorize delivery before the first authoritative history result. */
 export function isInitialChatHistoryUnavailable(state: ChatState): boolean {
-  const requests = chatHistoryRequests(state);
-  const accepted = requests.acceptedHistory;
   // Established panes retain their existing refresh and offline queue behavior.
   if (
     state.currentSessionId &&
-    accepted &&
-    state.client === accepted.client &&
-    state.sessions === accepted.sessions &&
-    (!state.connected || state.connectionEpoch === accepted.connectionEpoch) &&
-    accepted.sessionKey === state.sessionKey &&
-    isAcceptedForSelectedAgent(state, accepted.requestAgentId) &&
-    accepted.sessionInfo?.sessionId === state.currentSessionId
+    getAcceptedPaneHistory(state, state.connected)?.sessionInfo?.sessionId ===
+      state.currentSessionId
   ) {
     return false;
   }
+  const requests = chatHistoryRequests(state);
   const load = requests.historyLoad;
   return load.phase === "idle"
     ? state.chatLoading && (!state.currentSessionId || Boolean(requests.initialSnapshotHydration))
@@ -377,10 +374,8 @@ export function ownsHistoryRequest(
 ): boolean {
   return (
     chatHistoryRequests(state).historyVersion === ownership.version &&
-    state.client === ownership.client &&
-    state.sessions === ownership.sessions &&
     state.connected &&
-    state.connectionEpoch === ownership.connectionEpoch
+    matchesHistoryConnection(state, ownership)
   );
 }
 
@@ -390,9 +385,7 @@ export function acceptsHistoryResult(
 ): boolean {
   return (
     ownsHistoryRequest(state, ownership) &&
-    state.sessionKey === ownership.sessionKey &&
-    (!isUiSelectedGlobalSessionKey(state, ownership.sessionKey) ||
-      resolveUiSelectedSessionAgentId(state) === ownership.agentId)
+    matchesChatHistoryTarget(state, ownership.sessionKey, ownership.agentId)
   );
 }
 
@@ -444,16 +437,9 @@ export function setChatError(
 /** Read-only catalog input from the adopted transcript; never starts a history read. */
 export function readChatTranscriptAttachmentSource(state: ChatState) {
   const load = getChatHistoryLoadState(state);
-  const accepted = chatHistoryRequests(state).acceptedHistory;
+  const accepted = getAcceptedPaneHistory(state);
   const known = Boolean(
-    accepted &&
-    accepted.sessionKey === state.sessionKey &&
-    accepted.sessions === state.sessions &&
-    accepted.client === state.client &&
-    accepted.connectionEpoch === state.connectionEpoch &&
-    (accepted.sessionInfo?.sessionId ?? accepted.sessionId) === state.currentSessionId &&
-    (!isUiSelectedGlobalSessionKey(state, state.sessionKey) ||
-      accepted.requestAgentId === resolveUiSelectedSessionAgentId(state)),
+    accepted && (accepted.sessionInfo?.sessionId ?? accepted.sessionId) === state.currentSessionId,
   );
   return {
     sessionKey: state.sessionKey,

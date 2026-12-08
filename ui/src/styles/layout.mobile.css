@@ -212,7 +212,7 @@
     border-radius: 0;
   }
 
-  .sidebar-rail .sidebar-brand__desktop-control {
+  .sidebar-rail .sidebar-brand__desktop-control:not(.sidebar-brand__search) {
     display: none;
   }
 
@@ -452,7 +452,8 @@
 
   /* The header carries the title; the heading stays for assistive tech. */
   & .content .content-header .page-title,
-  & .content openclaw-plugin-page .plugin-page-title {
+  & .content openclaw-plugin-page .plugin-page-title,
+  & .content .ocid-access .plugin-page-title {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -584,7 +585,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
 
   .card {
     padding: 12px;
-    border-radius: var(--radius-md);
   }
 
   .card-title {

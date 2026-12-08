@@ -24,6 +24,7 @@ import { createAgentRunStaleLifecycleError } from "./agent-lifecycle-error.js";
 import {
   getAgentRunContext,
   getAgentRunLifecycleGeneration,
+  listAgentRunsForSession,
   recordAgentRunModel,
   registerAgentRunSequenceResetHandler,
   resetAgentRunRegistryForTest,
@@ -440,6 +441,7 @@ function enrichAgentEvent(
     seq: nextSeq,
     ts: Date.now(),
   };
+  Reflect.deleteProperty(enriched, "execSourceRunId");
   if (event.stream === "lifecycle") {
     // A listener can synchronously emit a terminal before this event reaches the publisher.
     // Internal settlement observers consume the event without claiming publication.
@@ -475,6 +477,19 @@ function enrichAgentEvent(
   Object.defineProperty(enriched, "assistantSource", metadata);
   metadata.value = assistantProjection;
   Object.defineProperty(enriched, "assistantProjection", metadata);
+  if (
+    context?.execSourceRunId &&
+    event.stream === "lifecycle" &&
+    data.phase === "start" &&
+    sessionKey &&
+    agentId === context.agentId &&
+    listAgentRunsForSession({ sessionKey, sessionId }).some(
+      ({ runId }) => getAgentRunContext(runId) === context,
+    )
+  ) {
+    metadata.value = context.execSourceRunId;
+    Object.defineProperty(enriched, "execSourceRunId", metadata);
+  }
   if (lifecycleGeneration) {
     // Persistence needs restart ownership, but agent events are also spread into
     // public payloads. Keep the internal generation readable without serializing it.

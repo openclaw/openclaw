@@ -10,6 +10,7 @@ import {
   validatePluginsListParams,
   validatePluginsSearchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveIsConfigReadOnly } from "../../config/paths.js";
 import { resolveClawHubBaseUrl } from "../../infra/clawhub-client.js";
 import {
   fetchClawHubPluginCatalog,
@@ -44,7 +45,9 @@ import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-reque
 import { buildPluginSdkDeprecationNotices } from "../../plugins/sdk-deprecation-notices.js";
 import { listPluginServiceHealthFailures } from "../../plugins/service-health.js";
 import { validatePluginSkillPath } from "../../skills/loading/plugin-skill-bundle.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { catalogHandlers } from "./catalog.js";
+import { readArchivedApp } from "./plugins-archived-app.js";
 import { pluginCredentialHandlers } from "./plugins.credentials.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -115,11 +118,15 @@ export const pluginsHandlers: GatewayRequestHandlers = {
   "plugins.list": defineValidatedGatewayHandler(
     "plugins.list",
     validatePluginsListParams,
-    async ({ respond, context }) => {
+    async ({ params, respond, context }) => {
       const catalog = await listManagedPlugins({
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
       });
+      if (params.projection === "names") {
+        respond(true, { plugins: catalog.plugins.map(({ name }) => ({ name })) }, undefined);
+        return;
+      }
       const registry = getPluginRegistryForContext();
       // The first loaded record owns shadowed IDs; read runtime facts after catalog I/O.
       const records = new Map(registry?.plugins.toReversed().map((record) => [record.id, record]));
@@ -304,7 +311,17 @@ export const pluginsHandlers: GatewayRequestHandlers = {
   "plugins.catalog.browse": defineValidatedGatewayHandler(
     "plugins.catalog.browse",
     validatePluginsCatalogBrowseParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, client, signal }) => {
+      if (params.archivedApp) {
+        const archivedApp = await readArchivedApp(
+          context.getRuntimeConfig(),
+          params.archivedApp,
+          hasGatewayAdminScope(client) && !resolveIsConfigReadOnly(),
+          signal,
+        ).catch(() => undefined);
+        respond(true, { items: [], ...(archivedApp ? { archivedApp } : {}) }, undefined);
+        return;
+      }
       if (params.query?.trim() && params.cursor) {
         respondError(
           respond,

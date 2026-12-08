@@ -428,7 +428,9 @@ it("retains the reference draft and Cancel until a failed write's retry succeeds
   editInput(id, "CHANGED_KEY");
   flush();
   click("Save");
-  await vi.waitFor(() => expect(text('[role="alert"]')).toContain("could not be saved"));
+  await vi.waitFor(() =>
+    expect(text('[role="alert"]')).toContain("OpenClaw couldn’t confirm the save."),
+  );
   expect(id.value).toBe("CHANGED_KEY");
   expect(button(editor, "Cancel")).toBeDefined();
   editInput(id, "RETRIED_KEY");
@@ -454,7 +456,9 @@ it("clears a rejected discard while retrying without losing the reference draft"
   editInput(id, "CHANGED_KEY");
   await vi.waitFor(() => expect(button(editor, "Save").disabled).toBe(false));
   button(editor, "Save").click();
-  await vi.waitFor(() => expect(text('[role="alert"]')).toContain("could not be saved"));
+  await vi.waitFor(() =>
+    expect(text('[role="alert"]')).toContain("OpenClaw couldn’t confirm the save."),
+  );
   button(editor, "Cancel").click();
   await vi.waitFor(() => expect(text('[role="alert"]')).toContain("Discard unavailable"));
 

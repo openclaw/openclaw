@@ -5,6 +5,7 @@ import type { Static } from "typebox";
 import type { ChatAppContextAttachment } from "../../../packages/gateway-protocol/src/chat-app-context.js";
 import {
   GATEWAY_CLIENT_CAPS,
+  isControlUiClient,
   isNativeAppUiClient,
   hasGatewayClientCap,
   type GatewayClientInfo,
@@ -18,6 +19,7 @@ import type {
   ChatSendParamsSchema,
   QueueMode,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
 import {
@@ -57,6 +59,7 @@ import {
   type ChatSendExplicitOrigin,
 } from "./chat-origin-routing.js";
 import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { fingerprintSessionGoalRequest } from "./session-goal-request.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -98,6 +101,8 @@ export type NormalizedChatSendRequest = {
   systemInputProvenance?: InputProvenance;
   systemProvenanceReceipt?: string;
   suppressCommandInterpretation: boolean;
+  /** True when p.widgetPrompt claimed agent-authored widget provenance. */
+  widgetPrompt?: true;
   toolBindings?: Readonly<Record<string, unknown>>;
   stopCommand: boolean;
   turnKind: "btw" | "main";
@@ -220,6 +225,12 @@ export function normalizeChatSendRequest(params: {
     return reject("Provider continuation no longer matches the reviewed input.");
   }
   const suppressCommandInterpretation = p.suppressCommandInterpretation === true;
+  // Agent-authored widget prompts are conversational text with the operator's
+  // click as their only human gesture; they can never become commands or
+  // directives, whatever the client-side filter allowed through. The claim is
+  // one-way: it only removes command privilege, so any authenticated client
+  // may set it and no scope gate is needed.
+  const widgetPromptSuppression = p.widgetPrompt === true;
   const explicitOriginResult = normalizeExplicitChatSendOrigin({
     originatingChannel: p.originatingChannel,
     originatingTo: p.originatingTo,
@@ -229,19 +240,26 @@ export function normalizeChatSendRequest(params: {
   if (!explicitOriginResult.ok) {
     return explicitOriginResult;
   }
+  if (p.systemInputProvenance || p.systemProvenanceReceipt || explicitOriginResult.value) {
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
+      p.systemInputProvenance || p.systemProvenanceReceipt
+        ? "system provenance"
+        : "originating route",
+    );
+    if (error) {
+      return reject(error);
+    }
+  }
   if (
-    p.systemInputProvenance ||
-    p.systemProvenanceReceipt ||
-    (suppressCommandInterpretation &&
-      recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true) ||
-    explicitOriginResult.value
+    suppressCommandInterpretation &&
+    recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true
   ) {
     const error = gatewayInputOriginScopeError(
       params.client,
       params.trustedSystemInput,
-      p.systemInputProvenance || p.systemProvenanceReceipt || suppressCommandInterpretation
-        ? "system provenance"
-        : "originating route",
+      "system provenance",
     );
     if (error) {
       return reject(error);
@@ -261,6 +279,7 @@ export function normalizeChatSendRequest(params: {
       p.systemInputProvenance !== undefined ||
       p.systemProvenanceReceipt !== undefined ||
       p.suppressCommandInterpretation !== undefined ||
+      p.widgetPrompt !== undefined ||
       sanitizedMessageResult.message !== p.message.normalize("NFC"))
   ) {
     return reject(
@@ -291,6 +310,7 @@ export function normalizeChatSendRequest(params: {
   const hasGoalOperation = params.goalResume !== undefined || p.intent !== undefined;
   const commandInterpretationSuppressed =
     suppressCommandInterpretation ||
+    widgetPromptSuppression ||
     hasGoalOperation ||
     providerReview !== undefined ||
     params.activeSteer !== undefined;
@@ -304,7 +324,21 @@ export function normalizeChatSendRequest(params: {
   }
   const systemProvenanceReceipt = systemReceiptResult.receipt;
   const stopCommand = !commandInterpretationSuppressed && isAbortRequestText(inboundMessage);
-  if (p.toolBindings) {
+  if (p.toolBindings && Object.hasOwn(p.toolBindings, "knowledge_scribe")) {
+    // The Scribes page starts a one-time run as its operator. No other bindings or
+    // delegated caller may use this path, including a paired browser copilot.
+    const scribe = p.toolBindings.knowledge_scribe;
+    if (
+      !client ||
+      client.connect.role !== "operator" ||
+      !isControlUiClient(clientInfo) ||
+      isSyntheticGatewayCaller(client) ||
+      Object.keys(p.toolBindings).length !== 1 ||
+      !isKnowledgeScribeScope(scribe)
+    ) {
+      return reject("Start this Knowledge Scribe from the Scribes page.");
+    }
+  } else if (p.toolBindings) {
     if (
       !client ||
       !isBrowserCopilotClient(clientInfo) ||
@@ -387,6 +421,9 @@ export function normalizeChatSendRequest(params: {
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
     p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
+    ...(p.toolBindings?.knowledge_scribe
+      ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
+      : []),
     ...(workContext ? [workContext.snapshot] : []),
     ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
@@ -419,6 +456,7 @@ export function normalizeChatSendRequest(params: {
       shouldNormalizeTalkThinking({ p, systemInputProvenance }),
     systemProvenanceReceipt,
     suppressCommandInterpretation: commandInterpretationSuppressed,
+    ...(widgetPromptSuppression ? { widgetPrompt: true } : {}),
     toolBindings: p.toolBindings,
     stopCommand,
     turnKind,

@@ -1,10 +1,9 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show, onSettled } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading, Show, onSettled } from "solid-js";
 import {
   isPluginsHubRoute,
   isRailSectionPin,
   SIDEBAR_NAV_ROUTES,
-  USERS_SECTION_PLUGIN_PAGES,
   sidebarSectionForRoute,
   parseSidebarEntry,
   titleForRoute,
@@ -43,6 +42,11 @@ import {
   SessionIcon,
   renderSessionUnreadBadge,
 } from "./solid/session-presentation.tsx";
+
+// Portal pin links load with the first portal pin, off the boot path.
+const PortalPinLink = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
+  export: "PortalPinLink",
+});
 
 type SidebarZone = ReturnType<AppSidebarRenderHost["reconciledSidebarZone"]>;
 type RailPinTouchPress = {
@@ -256,6 +260,14 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     return sidebarNavigationDestinations(host);
   });
   const current = (key: string, section: boolean) => {
+    if (key.startsWith("portal:")) {
+      opened();
+      // A pinned portal is current while the Portals page shows it, expanded or in the list.
+      return (
+        host.activeRouteId === "portals" &&
+        new URLSearchParams(window.location.search).get("portal") === key.slice(7)
+      );
+    }
     const items = destinations();
     const item = items.find((candidate) => candidate.key === key);
     return item
@@ -269,9 +281,9 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     const route = host.activeRouteId;
     const pluginPage = host.activePluginTabId;
     const menuRoute = route && isPluginsHubRoute(route) ? "plugins" : route;
-    const inMenu = pluginPage
-      ? !USERS_SECTION_PLUGIN_PAGES.has(pluginPage)
-      : menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute);
+    const inMenu =
+      Boolean(pluginPage) ||
+      (menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute));
     if (!inMenu) {
       return false;
     }
@@ -279,6 +291,9 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       const entry = parseSidebarEntry(key);
       if (entry?.type === "route") {
         return isSidebarRouteActive(route, entry.route);
+      }
+      if (entry?.type === "portal") {
+        return current(key, false);
       }
       if (entry?.type !== "plugin") {
         return false;
@@ -368,16 +383,18 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       onOpenChange={setPagesMenuOpen}
       ref={(handle) => (pagesMenu = handle)}
     >
-      <SidebarPagesMenu
-        host={host}
-        destinations={destinations()}
-        openChild={openChildren()[0]}
-        current={current}
-        onNavigate={(entry) => {
-          pagesMenu?.hide();
-          revealDestination(entry);
-        }}
-      />
+      <Loading>
+        <SidebarPagesMenu
+          host={host}
+          destinations={destinations()}
+          openChild={openChildren()[0]}
+          current={current}
+          onNavigate={(entry) => {
+            pagesMenu?.hide();
+            revealDestination(entry);
+          }}
+        />
+      </Loading>
     </Popover>,
   ];
 }
@@ -413,14 +430,16 @@ function renderRailPin(
       : undefined;
   const tab = () => (entry.type === "plugin" ? zone().pluginTabs.get(entry.key) : undefined);
   const label = () =>
-    entry.type === "route"
-      ? titleForRoute(entry.route)
-      : entry.type === "person"
-        ? owner()?.label || (online() ? presenceViewerLabel(online()!) : t("nav.owner"))
-        : session()?.label ||
-          plugin()?.value.label ||
-          tab()?.label ||
-          t(entry.type === "session" ? "sessionsView.openSession" : "tabs.plugin");
+    entry.type === "portal"
+      ? entry.key
+      : entry.type === "route"
+        ? titleForRoute(entry.route)
+        : entry.type === "person"
+          ? owner()?.label || (online() ? presenceViewerLabel(online()!) : t("nav.owner"))
+          : session()?.label ||
+            plugin()?.value.label ||
+            tab()?.label ||
+            t(entry.type === "session" ? "sessionsView.openSession" : "tabs.plugin");
   const person = () =>
     entry.type === "person"
       ? personActivityLink(
@@ -456,6 +475,15 @@ function renderRailPin(
       </a>
     ) : entry.type === "route" ? (
       host.sidebarMenus.renderRoute(entry.route, host, triggerRef, { rail: true })
+    ) : entry.type === "portal" ? (
+      <Loading>
+        <PortalPinLink
+          host={host}
+          portalKey={entry.key}
+          current={isCurrent(serialized, false)}
+          triggerRef={triggerRef}
+        />
+      </Loading>
     ) : entry.type === "plugin" ? (
       renderAppSidebarPluginEntry(
         host,
@@ -520,8 +548,10 @@ function renderRailPin(
       host.sidebarMenus.railPins.delete(serialized);
     }
   });
+  // A pinned portal stays on the rail while it is closed, so it can still be unpinned there.
   const available = () =>
     entry.type === "person" ||
+    entry.type === "portal" ||
     Boolean(session()) ||
     (entry.type === "route" && host.sidebarMenus.isRouteEnabled(entry.route)) ||
     (entry.type === "plugin" && Boolean(tab() || plugin()));
@@ -541,7 +571,8 @@ function renderRailPin(
         ]}
         data-sidebar-entry={serialized}
         tabindex={-1}
-        title={host.sidebarMenus.railPinMenuPosition ? "" : label()}
+        // A portal link carries its own title once its portal is known.
+        title={host.sidebarMenus.railPinMenuPosition || entry.type === "portal" ? "" : label()}
         draggable={!host.sidebarSnapshot ? "true" : "false"}
         onContextMenu={openMenu}
         onKeyDown={openMenu}

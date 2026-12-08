@@ -89,7 +89,12 @@ const controlUiPerformanceBudgets = {
   // Peter requested the single Daybreak toggle (2026-11-23): model-switch remap and
   // stale-program repair measured +451 B over paired base 1,334,559 B at 34c8570c; on top of
   // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
-  chatBootJsGzipBytes: 1_336_272,
+  // Talk status chimes (#204355): measured 1,336,653 B (+469 B over paired base 1,336,184 B at
+  // 032a2b33), the synchronous iOS audio unlock plus three persisted cue prefs; lazy-loading
+  // the gesture module measured at most -141 B and risks the unlock; plus 64 B headroom.
+  // HTTP auth capability ownership: matched chat graph +908 B at e5386c0ca04c.
+  // Preserve existing headroom; the startup growth allowance is unchanged.
+  chatBootJsGzipBytes: 1_337_625,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
@@ -125,12 +130,19 @@ const controlUiPerformanceBudgets = {
   // measured 337,248 B gzip (+209 B over main) / 1,740,170 B raw (+2,064 B), plus 64 B each.
   // Ayaan accepted the automations and catalog/Skill Workshop redesign styles (2026-11-22):
   // measured on main 265577c4 at 344,948 B gzip / 1,779,112 B raw, with no added headroom.
-  // The redesign CSS still needs trimming.
+  // Track the remaining redesign CSS reductions in #203445; measure them with pnpm ui:check-performance.
   // Vyctor approved the Gridlines layout-fix batch (2026-11-25): main b21965c2 plus 30 of its
   // 34 CSS PRs measured 348,171 B gzip / 1,792,058 B raw; 512 B / 2,048 B cover the other four.
-  totalCssGzipBytes: 348_683,
-  totalCssRawBytes: 1_794_106,
+  // Josh approved moving the OpenClaw ID Access page from its plugin into core (2026-12-03):
+  // its stylesheet now counts here. Measured 351,912 B gzip / 1,799,387 B raw, plus 64 B each.
+  // Settings → Updates history and debug report styles (2026-12-04): measured
+  // 352,885 B gzip / 1,801,055 B raw (+909 B / +1,604 B over the prior ceiling), plus 64 B each.
+  totalCssGzipBytes: 352_949,
+  totalCssRawBytes: 1_801_119,
 } satisfies Record<string, number>;
+// Keep the measured math allowance separate from upstream baseline updates.
+// Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.
+controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
 function readAssetMetrics(

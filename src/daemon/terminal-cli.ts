@@ -51,9 +51,9 @@ async function publish(
   if (!isPathInside(physicalRoot, physical)) {
     throw new Error("terminal integration path is linked outside its configured directory");
   }
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.mkdir(path.dirname(physical), { recursive: true });
   await replaceFileAtomic({
-    filePath: file,
+    filePath: physical,
     content,
     mode,
     dirMode: "preserve",

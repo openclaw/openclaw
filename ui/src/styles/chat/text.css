@@ -40,17 +40,12 @@
   overflow: hidden;
 }
 
-.chat-message-disclosure--forwarded:not(.is-expanded) > .chat-message-disclosure__content {
-  max-height: calc(var(--chat-text-size) * 1.6 * 2.5);
-}
-
-.chat-message-disclosure--forwarded:has(> .chat-message-disclosure__toggle[hidden])
-  > .chat-message-disclosure__content {
-  max-height: none;
-}
-
-.chat-message-disclosure:not(.is-expanded):has(> .chat-message-disclosure__toggle:not([hidden]))
-  > .chat-message-disclosure__content {
+.chat-message-disclosure:not(.is-expanded):not(.chat-message-disclosure--description):has(
+    > .chat-message-disclosure__toggle:not([hidden])
+  )
+  > .chat-message-disclosure__content,
+.chat-message-disclosure--description:not(.is-expanded)
+  > .chat-message-disclosure__content[data-preview-overflow] {
   mask-image: linear-gradient(
     to bottom,
     black calc(100% - var(--chat-disclosure-fade-size, var(--chat-text-size) * 1.6 * 0.5)),
@@ -61,6 +56,16 @@
   .chat-group.user & :where(pre, .code-block-viewport) {
     overflow: clip;
   }
+}
+
+.chat-message-disclosure__description {
+  overflow-wrap: anywhere;
+}
+
+.chat-message-disclosure__original {
+  margin-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border-strong);
+  padding-block-start: var(--space-3);
 }
 
 .chat-message-disclosure__toggle {
@@ -81,12 +86,18 @@
   cursor: var(--cursor-action);
 }
 
+.chat-message-disclosure--description > .chat-message-disclosure__toggle {
+  scroll-margin-block: var(--space-3);
+}
+
 .chat-bubble--with-images .chat-message-disclosure__toggle {
   top: 3px;
 }
 
 /* Forwarded assistant cards have 13px padding instead of the user's 16px. */
-.chat-group.assistant .chat-message-disclosure--forwarded > .chat-message-disclosure__toggle {
+.chat-group.assistant.chat-group--forwarded
+  .chat-message-disclosure
+  > .chat-message-disclosure__toggle {
   top: 4.5px;
 }
 
@@ -148,20 +159,29 @@
   &:not(:is(strong, b) *) {
     font-weight: 500;
   }
+
+  > img {
+    width: 0.85em;
+    margin-inline-end: 0.3em;
+    vertical-align: -0.05em;
+    border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-radius: 3px;
+    pointer-events: none;
+    user-select: none;
+  }
 }
 
-.markdown-hex-color__swatch {
-  display: inline-block;
-  width: 0.85em;
-  height: 0.85em;
-  margin-inline-end: 0.3em;
-  vertical-align: -0.05em;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-radius: 3px;
-  background: repeating-conic-gradient(var(--bg-elevated) 0% 25%, var(--border) 0% 50%) 50% / 8px
-    8px;
-  pointer-events: none;
-  user-select: none;
+.chat-text:not(:has(.hex-palette)),
+.chat-thinking:not(:has(.hex-palette)) {
+  --hex-palette: none;
+
+  .hex-pending {
+    all: unset;
+
+    > img {
+      display: none;
+    }
+  }
 }
 
 .chat-text :where(p, ul, ol, pre, blockquote, table, details, .markdown-table) {
@@ -204,24 +224,28 @@
 }
 
 .markdown-table__viewport {
+  --table-fade: 28px;
+
   max-width: 100%;
   overflow-x: auto;
 }
 
 .markdown-table--can-scroll-right .markdown-table__viewport {
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  scroll-padding-right: var(--table-fade);
+  mask-image: linear-gradient(to right, black calc(100% - var(--table-fade)), transparent);
 }
 
 .markdown-table--can-scroll-left .markdown-table__viewport {
-  mask-image: linear-gradient(to right, transparent, black 28px);
+  scroll-padding-left: var(--table-fade);
+  mask-image: linear-gradient(to right, transparent, black var(--table-fade));
 }
 
 .markdown-table--can-scroll-left.markdown-table--can-scroll-right .markdown-table__viewport {
   --markdown-table-scroll-mask: linear-gradient(
     to right,
     transparent,
-    black 28px,
-    black calc(100% - 28px),
+    black var(--table-fade),
+    black calc(100% - var(--table-fade)),
     transparent
   );
   mask-image: var(--markdown-table-scroll-mask);
@@ -885,6 +909,7 @@
   --github-item-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z'/></svg>");
 }
 
+.chat-composer-editor span.markdown-session-link,
 :is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
   a.markdown-session-link {
   position: relative;
@@ -901,28 +926,40 @@
   text-decoration: none;
   overflow-wrap: anywhere;
   word-break: break-word;
-}
 
-/* Keep the static claw out of flow so it cannot wrap away from the label.
-   Empty generated content adds no accessible or copied text; em sizing and
-   currentColor follow the surrounding link. */
-:is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
-  a.markdown-session-link::before {
-  --session-link-mark: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M8.2 10A5.2 5.2 0 1 0 8.2 20.4 5.2 5.2 0 0 0 8.2 10ZM10.2 20c4.3.8 8.8-1.4 12.1-6.8-1.3-.3-2.6-.5-3.9-.4l-.9 1.8-1.5-1.7-1.7 1.6-.8-1.5-2 1.2ZM5.6 12.2C5.2 5.6 10.4 1.4 15.6 2c3.8.6 6.2 3.2 7 6.2-1.7-.5-3.4-.6-5-.3l-.7-1.6-1.7 2.2c-1.6.9-3 2.4-3.6 3.9l-4.8.6Z'/></svg>");
+  /* The claw stays with the label without adding accessible or copied text. */
+  &::before {
+    content: "";
+    background: currentColor;
+    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M8.2 10A5.2 5.2 0 1 0 8.2 20.4 5.2 5.2 0 0 0 8.2 10ZM10.2 20c4.3.8 8.8-1.4 12.1-6.8-1.3-.3-2.6-.5-3.9-.4l-.9 1.8-1.5-1.7-1.7 1.6-.8-1.5-2 1.2ZM5.6 12.2C5.2 5.6 10.4 1.4 15.6 2c3.8.6 6.2 3.2 7 6.2-1.7-.5-3.4-.6-5-.3l-.7-1.6-1.7 2.2c-1.6.9-3 2.4-3.6 3.9l-4.8.6Z'/></svg>")
+      center / contain no-repeat;
+  }
 
-  content: "";
-  background: currentColor;
-  mask: var(--session-link-mark) center / contain no-repeat;
-}
+  &::before,
+  &:where(.chat-reply-attribution *) > .session-link-icon {
+    position: absolute;
+    inset-inline-start: 0.2em;
+    top: calc((1lh - 1em) / 2);
+    width: 1em;
+    height: 1em;
+  }
 
-:is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
-  a.markdown-session-link::before,
-.chat-reply-attribution a.markdown-session-link > .session-link-icon {
-  position: absolute;
-  inset-inline-start: 0.2em;
-  top: calc((1lh - 1em) / 2);
-  width: 1em;
-  height: 1em;
+  &:where(a):is(:hover, :focus-visible) {
+    color: var(--chat-text-link-hover, var(--link-hover));
+    text-decoration: underline;
+  }
+
+  &:where(.markdown-session-link--titled) {
+    display: inline-block;
+    max-width: min(28em, 100%);
+    padding: 0.08em 0.45em;
+    padding-inline-start: 1.5em;
+    background: var(--accent-subtle);
+    font-family: var(--font-body);
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
 }
 
 .chat-reply-attribution a.markdown-session-link--automation::before {
@@ -934,30 +971,15 @@
   height: 100%;
 }
 
-:is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
-  a.markdown-session-link:hover,
-:is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
-  a.markdown-session-link:focus-visible {
-  color: var(--chat-text-link-hover, var(--link-hover));
-  text-decoration: underline;
-}
-
-:is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
-  a.markdown-session-link--titled {
-  display: inline-block;
-  max-width: min(28em, 100%);
-  padding: 0.08em 0.45em;
-  padding-inline-start: 1.5em;
-  background: var(--accent-subtle);
-  font-family: var(--font-body);
-  font-weight: 600;
-  line-height: 1.25;
-  white-space: nowrap;
-}
-
 /* Keep the label inline-level so native paragraph selection crosses the chip.
    Clip only horizontally: visible vertical overflow preserves its text baseline. */
-:is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
+:is(
+    .chat-composer-editor,
+    .chat-text,
+    .sidebar-markdown,
+    .chat-reply-attribution,
+    .chat-question-panel__source
+  )
   .markdown-session-link--titled
   > .session-label {
   display: inline-block;
@@ -969,10 +991,15 @@
 /* Session and template references share the GitHub chip's opaque neutral
    surface and regular weight: every reference chip in a message reads the same,
    and its ink keeps its contrast on any bubble color. */
+.chat-composer-editor span.markdown-session-link,
 .chat-text a.markdown-session-link,
 .chat-text a.markdown-template-link {
   background: color-mix(in srgb, var(--github-item-bg) 60%, var(--bg));
   font-weight: 400;
+}
+
+.chat-composer-editor span.markdown-session-link {
+  cursor: text;
 }
 
 .chat-text a.markdown-template-link {
@@ -1007,14 +1034,11 @@
   border-radius: 0;
   background: transparent;
   font: inherit;
-}
 
-.chat-reply-attribution a.markdown-session-link--automation:hover,
-.chat-reply-attribution a.markdown-session-link--automation:focus-visible,
-.chat-reply-attribution--forwarded a.markdown-session-link:hover,
-.chat-reply-attribution--forwarded a.markdown-session-link:focus-visible {
-  opacity: 0.75;
-  text-decoration: none;
+  &:is(:hover, :focus-visible) {
+    opacity: 0.75;
+    text-decoration: none;
+  }
 }
 
 .chat-reply-attribution--forwarded a.markdown-session-link--agent {
@@ -1177,7 +1201,6 @@
   margin-top: 0.75em;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-md);
   background: transparent;
   cursor: zoom-in;
 }
@@ -1195,7 +1218,6 @@
   height: auto;
   margin-top: 0.75em;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--secondary) 70%, transparent);
   object-fit: contain;
 }
@@ -1204,18 +1226,15 @@
   margin-top: 0;
 }
 
-:is(.chat-text, .sidebar-markdown) .markdown-external-image {
+:where(.chat-text, .sidebar-markdown) .markdown-external-image {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.35em 0.75em;
   width: 100%;
-  max-width: 100%;
   margin-top: 0.75em;
   padding: 0.7em 0.8em;
-  border: 0;
-  border-radius: var(--radius-md);
   background: var(--bg-muted);
   color: var(--muted);
 }
@@ -1434,7 +1453,10 @@
 }
 
 .code-block-wrapper.has-horizontal-overflow:not(.is-wrapped) .code-block-viewport {
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  --code-block-fade: 28px;
+
+  scroll-padding-right: var(--code-block-fade);
+  mask-image: linear-gradient(to right, black calc(100% - var(--code-block-fade)), transparent);
 }
 
 /* Human fences wrap by default, so the toggle appears only while it changes the
@@ -1451,6 +1473,7 @@
 }
 
 /* Include the end padding in the scrollable width so every line can clear the fade. */
+.chat-group.assistant .code-block-wrapper.has-horizontal-overflow:not(.is-wrapped) pre,
 .chat-group.user .code-block-wrapper--wrap-only:not(.is-wrapped) pre {
   width: max-content;
   min-width: 100%;
@@ -1460,6 +1483,7 @@
 .code-block-wrapper--wrap-only.has-horizontal-overflow:not(.is-wrapped) .code-block-viewport {
   --code-block-first-row: calc(10px + var(--code-block-line-height));
 
+  scroll-padding-right: 48px;
   mask-image:
     linear-gradient(to right, black calc(100% - 48px), transparent calc(100% - 34px)),
     linear-gradient(to right, black calc(100% - 28px), transparent);
@@ -1572,8 +1596,7 @@
 
 /* Only top-level blocks share message rhythm; list/quote interiors keep their
    own spacing. Reset edge margins so a first or last block adds no extra gap. */
-.chat-text > *,
-.chat-text > .markdown-external-image {
+.chat-text > * {
   margin-block: 0;
 }
 
@@ -1621,18 +1644,20 @@
   margin-block-start: inherit;
 }
 
-.chat-text > :where(:not(:first-child)),
-.chat-text > .markdown-external-image:where(:not(:first-child)) {
-  margin-block-start: var(--chat-block-gap);
+/* Put the gap on the preceding block. A heading + * selector can invalidate
+   the entire document when an unrelated tooltip is removed during streaming. */
+.chat-text > :where(:not(:last-child)) {
+  margin-block-end: var(--chat-block-gap);
 }
 
-.chat-text > :where(h1, h2, h3, h4, h5, h6):where(:not(:first-child)) {
-  margin-block-start: calc(var(--chat-block-gap) * 1.5);
+.chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
+  margin-block-end: calc(var(--chat-block-gap) * 1.5);
 }
 
-/* A heading sits close to what it introduces, including a sub-heading. */
-.chat-text > :where(h1, h2, h3, h4, h5, h6) + * {
-  margin-block-start: calc(var(--chat-block-gap) * 0.4);
+/* A heading introduces even another heading; image cards keep a full gap. */
+.chat-text
+  > :where(h1, h2, h3, h4, h5, h6):where(:not(:last-child, :has(+ .markdown-external-image))) {
+  margin-block-end: calc(var(--chat-block-gap) * 0.4);
 }
 
 .chat-text :where(h1, h2, h3, h4, h5, h6) {

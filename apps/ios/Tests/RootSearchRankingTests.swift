@@ -1,6 +1,8 @@
 import Foundation
+import Observation
 import OpenClawChatUI
 import Testing
+import XCTest
 @testable import OpenClaw
 
 @MainActor
@@ -16,7 +18,7 @@ struct RootSearchRankingTests {
     @Test func `pages rank exact then prefix then contains, alphabetical inside a rank`() {
         let base = ["Skill Workshop", "Usage", "Sessions"].map { Self.page($0) }
         let catalog = ["Skills", "speech skills", "Azure skill", "skill"].map { Self.page($0, kind: .skill) }
-        let titles = RootSearchRanking.pages(base: base, catalog: catalog, query: "skill").map(\.title)
+        let titles = RootSearchRanking.pages(base: base, catalog: catalog, query: "  SkIlL\n").map(\.title)
         #expect(titles == ["skill", "Skill Workshop", "Skills", "Azure skill", "speech skills"])
     }
 
@@ -34,7 +36,7 @@ struct RootSearchRankingTests {
             Self.session("c", label: "Wedding speech draft", updatedAt: 5),
             Self.session("d", label: "Grocery list", updatedAt: 9),
         ]
-        #expect(RootSearchRanking.sessions(sessions, query: "Speech").map(\.key) == ["b", "c", "a"])
+        #expect(RootSearchRanking.sessions(sessions, query: "  sPeEcH\n").map(\.key) == ["b", "c", "a"])
     }
 
     @Test func `messages skip sessions already found by title and keep one row per session`() {
@@ -53,6 +55,49 @@ struct RootSearchRankingTests {
         let messages = RootSearchRanking.messages(hits: hits, sessions: sessions, excluding: ["c"])
         #expect(messages.map(\.session.key) == ["b", "a"])
         #expect(messages.last?.snippet == "turn on speech for walking")
+    }
+
+    @Test func `removing a title match refreshes archived chats and discards stale transcript hits`() async {
+        let model = RootSearchModel()
+        model.query = "Orchid"
+        model.sessionKeys = ["a"]
+        await model.runServerSearch(agentID: nil) { request in
+            if request.method == "sessions.list" { return Data(#"{"sessions":[]}"#.utf8) }
+            return Data(#"""
+            {"sessions":[{"key":"a"},{"key":"b"}],"results":[
+              {"sessionKey":"a","snippet":"Orchid","score":2},{"sessionKey":"b","snippet":"Orchid","score":1}]}
+            """#.utf8)
+        }
+        #expect(model.messages.map(\.id) == ["b"])
+        let searchID = model.serverSearchID
+        model.sessionKeys = []
+        #expect(model.messages.isEmpty)
+        #expect(model.archivedPhase == .loading && model.serverSearchID != searchID)
+    }
+
+    @Test(arguments: [false, true])
+    func `messages arrive before archived titles`(supersedeQuery: Bool) async {
+        let model = RootSearchModel()
+        model.query = "Orchid"
+        let published = XCTestExpectation(description: "Transcript matches appeared")
+        withObservationTracking { _ = model.messages } onChange: { published.fulfill() }
+
+        await model.runServerSearch(agentID: nil) { request in
+            if request.method == "sessions.search" {
+                return Data(#"""
+                {"sessions":[{"key":"a"},{"key":"b"}],"results":[
+                  {"sessionKey":"a","snippet":"Orchid","score":2},{"sessionKey":"b","snippet":"Orchid","score":1}]}
+                """#.utf8)
+            }
+            _ = await XCTWaiter.fulfillment(of: [published], timeout: 3)
+            await MainActor.run {
+                #expect(model.messages.map(\.id) == ["a", "b"])
+                if supersedeQuery { model.query = "Tulip" }
+            }
+            return Data(#"{"sessions":[{"key":"a","label":"Orchid notes","archived":true}]}"#.utf8)
+        }
+        #expect(model.messages.map(\.id) == (supersedeQuery ? [] : ["b"]))
+        #expect(model.archived.map(\.key) == (supersedeQuery ? [] : ["a"]))
     }
 
     @Test func allResultsShowPagesThenSessionsThenMessages() {
@@ -78,7 +123,7 @@ struct RootSearchRankingTests {
         let request: RootSearchModel.Request = { try await gateway.request($0) }
         let expectedKeys = archiveHasMatch ? ["agent:main:archived"] : []
         model.query = "speech"
-        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        await model.runServerSearch(agentID: "main", request: request)
         #expect(model.archivedPhase == .done)
         #expect(model.archived.map(\.key) == expectedKeys)
         #expect(model.messagePhase == .failed)
@@ -86,21 +131,21 @@ struct RootSearchRankingTests {
         model.retryMessages()
         #expect(model.archivedPhase == .done)
         #expect(model.archived.map(\.key) == expectedKeys)
-        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        await model.runServerSearch(agentID: "main", request: request)
         #expect(model.archived.map(\.key) == expectedKeys)
         #expect(model.messagePhase == .done)
         #expect(await gateway.archiveCalls == 1)
         #expect(await gateway.messageQueries == ["speech", "speech"])
 
         let id = model.serverSearchID
-        model.serverScopeChanged()
+        model.refreshServerSearch()
         #expect(model.archived.isEmpty)
         #expect(model.archivedPhase == .loading)
         #expect(model.serverSearchID != id)
 
         model.query = "another query"
         #expect(model.archived.isEmpty)
-        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        await model.runServerSearch(agentID: "main", request: request)
         #expect(await gateway.archiveCalls == 2)
         #expect(await gateway.messageQueries == ["speech", "speech", "another query"])
     }

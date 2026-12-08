@@ -8,6 +8,7 @@ import {
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { contact } from "./test-helpers/chat-transcript-native.tsx";
 
 const page = (seq: number, nextOffset: number, hasMore = true): ChatHistoryResult => ({
   messages: [nativeHistoryMessage(seq)],
@@ -96,6 +97,31 @@ it.each(["failure", "exhaustion"] as const)("stops automatic fills after %s", as
   }
 });
 
+it("pages only when a vertical pull reaches the transcript", async () => {
+  const { pane, thread, request, setHeight } = setup();
+  setHeight(2000);
+  const output = thread.appendChild(document.createElement("pre"));
+  output.style.overflowY = "auto";
+  Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 400 } });
+  for (const type of ["touchstart", "touchmove"]) {
+    thread.addEventListener(type, (event) => pane.handleTranscriptHistoryIntent(event));
+  }
+  const swipe = (clientX: number) => {
+    const start = contact(1, output, 200, 100);
+    output.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [start] }));
+    const end = contact(1, output, clientX, 112);
+    output.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [end] }));
+  };
+  swipe(85);
+  output.scrollTop = 100;
+  swipe(200);
+  expect(request).not.toHaveBeenCalled();
+  output.scrollTop = 0;
+  swipe(200);
+  expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
+  await pane.loadOlderMessages();
+});
+
 it("reopens a trimmed cache boundary before its single automatic fill", async () => {
   const { pane, state, request, evaluate } = setup();
   state.currentSessionId = "current";
@@ -145,12 +171,18 @@ it.each([
     sessionId: state.currentSessionId ?? undefined,
   });
   setHeight(height);
+  const geometryReads = vi.spyOn(thread, "scrollHeight", "get");
   vi.useFakeTimers();
   try {
     await evaluate();
     expect(request).not.toHaveBeenCalled();
     expect(state.chatHistoryPagination).toEqual(pagination);
+    if (cold) {
+      expect(geometryReads).not.toHaveBeenCalled();
+    }
     thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
+    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, shiftKey: true }));
+    expect(request).not.toHaveBeenCalled();
     thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
     expect(request).toHaveBeenCalledOnce();
     await pane.loadOlderMessages();

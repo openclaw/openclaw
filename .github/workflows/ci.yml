@@ -1715,12 +1715,6 @@ jobs:
           source .ci-harness/.github/actions/setup-pnpm-store-cache/ensure-node.sh
           openclaw_ensure_node "$REQUESTED_NODE_VERSION"
 
-      - name: Check release fast lane test-line budget
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && github.event_name == 'pull_request' && needs.preflight.outputs.release_fast_lane == 'true' }}
-        env:
-          BASE_SHA: *diff_base
-        run: node scripts/check-test-lines-ratchet.mts --base "$BASE_SHA" --no-merge-base
-
       - name: Setup protocol coverage compatibility dependencies
         id: protocol_dependencies
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.checkout_revision != github.workflow_sha }}
@@ -2445,11 +2439,13 @@ jobs:
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
 
-      - name: Check Control UI performance against base
+      - name: Check Control UI performance
         shell: bash
         run: |
           set -euo pipefail
-          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
+          elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
             pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
             echo "Skipping separate Control UI performance check: unavailable on the selected compatibility target; its artifact build retains its historical policy." >> "$GITHUB_STEP_SUMMARY"
@@ -2750,7 +2746,7 @@ jobs:
           remaining = 64 * 1024 * 1024
           # Only this mocked-Gateway job exports raw browser state and screenshots.
           # The JSON includes the final URL and bounded timestamped browser event ring.
-          for name in ("failure.private.json", "failure.private.png"):
+          for name in ("failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"):
               for capture in sorted(source.glob("failure-*")):
                   artifact = capture / name
                   if not artifact.is_file():
@@ -3143,7 +3139,7 @@ jobs:
               process.exit(Object.hasOwn(scripts, process.argv[1]) ? 0 : 1);
             ' "$1"
           }
-          for required_script in check:max-lines-ratchet check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
+          for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
             if ! has_package_script "$required_script"; then
               echo "Current CI targets must provide ${required_script}." >&2
               exit 1
@@ -3172,18 +3168,13 @@ jobs:
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
-            run_check max-lines pnpm check:max-lines-ratchet "${ratchet_base_args[@]}"
-            if [[ -n "${RATCHET_PR_HEAD_SHA:-}" ]]; then
-              run_check line-cap pnpm check:line-cap-ratchet "${ratchet_base_args[@]}"
-            fi
+            run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
+            run_check lint-disables pnpm check:lint-disables
             run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
             run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
             run_check database-dialect pnpm check:database-dialect-ratchet "${ratchet_base_args[@]}"
             run_check timeout-race pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"
             run_check mock-exports pnpm check:test-mock-exports "${ratchet_base_args[@]}"
-            if has_package_script check:test-lines-ratchet; then
-              run_check test-lines pnpm check:test-lines-ratchet "${ratchet_base_args[@]}"
-            fi
             run_check config-docs pnpm config:docs:check
             run_check plugin-inventory pnpm plugins:inventory:check
           fi
@@ -3221,7 +3212,7 @@ jobs:
           cmp "$OWNER_PATH" .ci-harness/.github/actions/git-owner/owner.py
           python3 -I -S "$OWNER_PATH" --git 0 --version
       - name: Prepare release-gate ratchet merge tree
-        if: (matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
+        if: (matrix.task == 'bundled-protocol' || matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: *pr_number
@@ -3259,6 +3250,8 @@ jobs:
             bundled-protocol)
               if [[ "$RUN_BUNDLED_TESTS" == "true" ]]; then
                 run_check bundled-tests pnpm test:bundled
+              else
+                run_check gateway-validators pnpm gateway:validators:check
               fi
               test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"
               run_check protocol pnpm protocol:check
@@ -3822,6 +3815,14 @@ jobs:
       - name: Install ripgrep for native grep tests
         if: matrix.requires_ripgrep == true && runner.os == 'Linux'
         uses: ./.ci-harness/.github/actions/setup-ripgrep
+
+      - name: Install strace for the Code Mode thread test
+        if: matrix.requires_strace == true && runner.os == 'Linux'
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends strace
+          fi
 
       - name: Prepare Docker sandbox image
         if: matrix.requires_sandbox_image == true && runner.os == 'Linux'
@@ -5033,7 +5034,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":"windows-2025"}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP))) || 'windows-2025' }}
     timeout-minutes: 60
     env:
-      # Node 24.20 fixes Windows scheduler shutdown (nodejs/node#61999).
+      # Node 24.20 fixes Windows scheduler shutdown.
       NODE_VERSION: "24.22.1"
       NODE_OPTIONS: --max-old-space-size=8192
       OPENCLAW_TEST_SKIP_FULL_EXTENSIONS_SHARD: 1
@@ -5737,19 +5738,25 @@ jobs:
         timeout-minutes: 1
         env:
           CACHE_STARTED: ${{ steps.swift-cache-clock.outputs.started }}
+          JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
+          AUTOMATIC_TESTS: ${{ matrix.phase == 'tests' && (github.event_name == 'push' || github.event_name == 'schedule') && env.HISTORICAL_TARGET != 'true' }}
         run: |
           python3 -I -S - <<'PYTHON'
           import os
           import time
           try:
-              elapsed = time.monotonic() - float(os.environ.get("CACHE_STARTED", ""))
-              allowed = 0 <= elapsed < 20 * 60
+              started = float(os.environ.get("CACHE_STARTED", ""))
           except ValueError:
-              allowed = False
+              started = float("nan")
+          elapsed = time.monotonic() - started
+          early = 0 <= elapsed < 20 * 60
+          window = (int(os.environ["JOB_TIMEOUT_MINUTES"]) - 5) * 60
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"allowed={str(allowed).lower()}", file=output)
-          if not allowed:
-              print("::notice::Skipping optional Swift cache saves: insufficient or unknown job budget.")
+              print(f"allowed={str(early).lower()}", file=output)
+              if 0 <= elapsed <= window - 60 and (early or os.environ["AUTOMATIC_TESTS"] == "true"):
+                  print(f"build_cutoff={started + window}", file=output)
+              else:
+                  print("::notice::Skipping optional Swift cache saves: insufficient or unknown job budget.")
           PYTHON
 
       - name: Save SwiftPM cache
@@ -5765,13 +5772,23 @@ jobs:
         id: record-swift-build-cache-metadata
         continue-on-error: true
         timeout-minutes: 1
-        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && steps.swift-cache-budget.outputs.allowed == 'true' && env.HISTORICAL_TARGET != 'true'
-        run: python3 -I -S scripts/swift-build-cache-metadata.py record
+        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && steps.swift-cache-budget.outputs.build_cutoff != '' && env.HISTORICAL_TARGET != 'true'
+        env:
+          BUILD_CUTOFF: ${{ steps.swift-cache-budget.outputs.build_cutoff }}
+        run: |
+          python3 -I -S scripts/swift-build-cache-metadata.py record
+          python3 -I -S - <<'PYTHON'
+          import os
+          import time
+          remaining = float(os.environ["BUILD_CUTOFF"]) - time.monotonic()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"minutes={max(0, min(2, int(remaining // 60)))}", file=output)
+          PYTHON
 
       - name: Save Swift build directory cache
         continue-on-error: true
-        timeout-minutes: 2
-        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && steps.swift-cache-budget.outputs.allowed == 'true' && (env.HISTORICAL_TARGET == 'true' || steps.record-swift-build-cache-metadata.outcome == 'success')
+        timeout-minutes: ${{ fromJSON(steps.record-swift-build-cache-metadata.outputs.minutes || '2') }}
+        if: needs.preflight.outputs.cache_write_allowed == 'true' && steps.swift-build-cache.outputs.cache-hit != 'true' && ((env.HISTORICAL_TARGET == 'true' && steps.swift-cache-budget.outputs.allowed == 'true') || (steps.record-swift-build-cache-metadata.outcome == 'success' && steps.record-swift-build-cache-metadata.outputs.minutes > 0))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/macos/.build
@@ -6903,6 +6920,7 @@ jobs:
     with:
       candidate_artifact_id: ${{ needs.build-artifacts.outputs.published_driver_artifact_id }}
       candidate_sha256: ${{ needs.build-artifacts.outputs.published_driver_sha256 }}
+      shell_installer_ref: ${{ github.event_name == 'pull_request' && github.sha || '' }}
       target_context_ref: ${{ inputs.target_context_ref || github.base_ref || github.ref_name }}
       qualification_baselines_json: ${{ inputs.qualification_baselines_json }}
 

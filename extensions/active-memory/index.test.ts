@@ -1490,6 +1490,7 @@ describe("active-memory plugin", () => {
       ),
     ).toBe(true);
     expect(hasWarnLine("preflight timed out")).toBe(false);
+    expect(hasInfoLine("trigger lookup timed out")).toBe(rollback);
   });
 
   it("normalizes the LanceDB allowlist: reserved-only fallback", async () => {
@@ -2819,5 +2820,3 @@ describe("active-memory plugin", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

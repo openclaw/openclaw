@@ -109,6 +109,9 @@ async function configureSelfHostedTestProvider(params: {
   providerId?: string;
   providerLabel?: string;
   envVar?: string;
+  reasoning?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
 }) {
   return await configureOpenAICompatibleSelfHostedProviderNonInteractive({
     ctx: params.ctx,
@@ -117,6 +120,9 @@ async function configureSelfHostedTestProvider(params: {
     defaultBaseUrl: "http://127.0.0.1:8000/v1",
     defaultApiKeyEnvVar: params.envVar ?? "VLLM_API_KEY",
     modelPlaceholder: "Qwen/Qwen3-32B",
+    reasoning: params.reasoning,
+    contextWindow: params.contextWindow,
+    maxTokens: params.maxTokens,
   });
 }
 
@@ -133,6 +139,7 @@ function queueJsonResponse(body: unknown, finalUrl: string) {
 const vllmUrl = "http://127.0.0.1:8000/v1";
 const llamaUrl = "http://127.0.0.1:8080/v1";
 const vllm = { providerId: "vllm", providerLabel: "vLLM", envVar: "VLLM_API_KEY" };
+const sglang = { providerId: "sglang", providerLabel: "SGLang", envVar: "SGLANG_API_KEY" };
 const lmstudio = { providerId: "lmstudio", providerLabel: "LM Studio", envVar: "LM_API_TOKEN" };
 function queueCatalog(data: unknown[], baseUrl = vllmUrl) {
   return queueJsonResponse({ data }, `${baseUrl}/models`);
@@ -357,6 +364,77 @@ describe("discoverOpenAICompatibleLocalModels", () => {
 });
 
 describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
+  it.each([vllm, sglang])(
+    "keeps $providerLabel setup and discovery reasoning capabilities aligned",
+    async (provider) => {
+      const expected = [
+        { id: "deepseek-v4-flash", reasoning: true },
+        { id: "nemotron-3-super", reasoning: true },
+        { id: "Qwen/Qwen2.5-7B-Instruct", reasoning: false },
+        { id: "yk_nemotron-3-super", reasoning: true },
+        { id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", reasoning: true },
+        { id: "nemotron-3-ultra", reasoning: true },
+        { id: "nvidia/nemotron-3-8b-chat-4k-sft", reasoning: false },
+        { id: "yk_deepseek_v4", reasoning: true },
+        { id: "DeepSeek-V4-Flash", reasoning: true },
+        { id: "DeepSeek-R1", reasoning: true },
+        { id: "local-reasoner", reasoning: true },
+        { id: "local-thinking", reasoning: true },
+        { id: "deepseek-chat", reasoning: false },
+        { id: "plain-chat", reasoning: false },
+      ];
+      const configured = [];
+      for (const { id } of expected) {
+        const ctx = createContext({ providerId: provider.providerId, modelId: id });
+        const cfg = await configureSelfHostedTestProvider({ ctx, ...provider });
+        const model = cfg?.models?.providers?.[provider.providerId]?.models[0];
+        configured.push({ id: model?.id, reasoning: model?.reasoning });
+      }
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+      queueCatalog(expected.map(({ id }) => ({ id })));
+      const discovered = await discoverModels(provider.providerLabel, vllmUrl, {
+        discoverRuntimeContext: false,
+      });
+      expect(discovered.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual(expected);
+      expect(configured).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { modelId: "deepseek-v4-flash", reasoning: false },
+    { modelId: "Qwen/Qwen2.5-7B-Instruct", reasoning: true },
+  ])("honors explicit reasoning=$reasoning for $modelId", async ({ modelId, reasoning }) => {
+    const cfg = await configureSelfHostedTestProvider({
+      ctx: createContext({ modelId }),
+      reasoning,
+    });
+    expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(reasoning);
+  });
+
+  it.each([
+    { modelId: "deepseek-v4-flash", saved: false, expected: false },
+    { modelId: "plain-chat", saved: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, override: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, otherServer: true, expected: true },
+  ])("reconfigures $modelId with saved reasoning=$saved: %j", async (row) => {
+    const ctx = createContext({ modelId: row.modelId });
+    ctx.config.models = {
+      providers: {
+        vllm: {
+          baseUrl: vllmUrl + "/",
+          models: [
+            expectedModel(row.modelId, {
+              reasoning: row.saved,
+              ...(row.otherServer ? { baseUrl: "http://127.0.0.1:9000/v1" } : {}),
+            }),
+          ],
+        },
+      },
+    };
+    const cfg = await configureSelfHostedTestProvider({ ctx, reasoning: row.override });
+    expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(row.expected);
+  });
+
   it("stops setup when the auth profile cannot be persisted", async () => {
     const ctx = createContext();
     const configBefore = structuredClone(ctx.config);
@@ -368,39 +446,156 @@ describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
     expect(ctx.runtime.log).not.toHaveBeenCalled();
   });
 
-  it("configures provider config and auth profile", async () => {
-    const params = {
-      ...vllm,
-      baseUrl: "http://127.0.0.1:8100/v1/",
-      apiKey: "vllm-test-key",
-      modelId: "Qwen/Qwen3-8B",
-    };
-    const ctx = createContext(params);
+  it.each([vllm, sglang])(
+    "configures first-time $providerLabel defaults and auth profile",
+    async (provider) => {
+      const params = {
+        ...provider,
+        baseUrl: "http://127.0.0.1:8100/v1/",
+        apiKey: "vllm-test-key",
+        modelId: "Qwen/Qwen3-8B",
+      };
+      const ctx = createContext(params);
 
-    const cfg = await configureSelfHostedTestProvider({ ctx, ...params });
+      const cfg = await configureSelfHostedTestProvider({ ctx, ...params });
 
-    const profileId = `${params.providerId}:default`;
-    expect(cfg?.auth?.profiles?.[profileId]).toEqual({
-      provider: params.providerId,
-      mode: "api_key",
-    });
-    expect(cfg?.models?.providers?.[params.providerId]).toEqual({
-      baseUrl: params.baseUrl.replace(/\/+$/, ""),
-      api: "openai-completions",
-      apiKey: params.envVar,
-      models: [expectedModel(params.modelId, { maxTokens: 32_768 })],
-    });
-    expect(readPrimaryModel(cfg)).toBe(`${params.providerId}/${params.modelId}`);
-    expect(upsertAuthProfileWithLockOrThrow).toHaveBeenCalledWith({
-      profileId,
-      agentDir: ctx.agentDir,
-      credential: {
-        type: "api_key",
+      const profileId = `${params.providerId}:default`;
+      expect(cfg?.auth?.profiles?.[profileId]).toEqual({
         provider: params.providerId,
-        key: params.apiKey,
+        mode: "api_key",
+      });
+      expect(cfg?.models?.providers?.[params.providerId]).toEqual({
+        baseUrl: params.baseUrl.replace(/\/+$/, ""),
+        api: "openai-completions",
+        apiKey: params.envVar,
+        models: [expectedModel(params.modelId, { maxTokens: 32_768 })],
+      });
+      expect(readPrimaryModel(cfg)).toBe(`${params.providerId}/${params.modelId}`);
+      expect(upsertAuthProfileWithLockOrThrow).toHaveBeenCalledWith({
+        profileId,
+        agentDir: ctx.agentDir,
+        credential: {
+          type: "api_key",
+          provider: params.providerId,
+          key: params.apiKey,
+        },
+      });
+    },
+  );
+
+  it.each([vllm, sglang])(
+    "keeps saved $providerLabel limits, other models, and provider settings",
+    async (provider) => {
+      const ctx = createContext({ providerId: provider.providerId, modelId: "served-model" });
+      const other = expectedModel("other-model", { contextWindow: 65_536, maxTokens: 2048 });
+      const saved = expectedModel("served-model", {
+        name: "My local model",
+        input: ["text", "image"],
+        cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 200_000,
+        maxTokens: 8192,
+        params: { temperature: 0.4 },
+      });
+      const existing = {
+        baseUrl: vllmUrl,
+        api: "openai-completions" as const,
+        apiKey: "old-key",
+        maxTokens: 4096,
+        timeoutSeconds: 1234,
+        headers: { "X-Test-Header": "saved" },
+        models: [other, saved],
+      };
+      ctx.config.models = { providers: { [provider.providerId]: existing } };
+
+      const cfg = await configureSelfHostedTestProvider({ ctx, ...provider });
+
+      expect(cfg?.models?.providers?.[provider.providerId]).toEqual({
+        ...existing,
+        apiKey: provider.envVar,
+      });
+    },
+  );
+
+  it("starts the new endpoint with its own catalog and keeps other providers unchanged", async () => {
+    const ctx = createContext({ modelId: "served-model", baseUrl: llamaUrl });
+    const other = { baseUrl: "https://unrelated.example.invalid/v1", models: [] };
+    ctx.config.models = {
+      providers: {
+        other,
+        vllm: {
+          baseUrl: vllmUrl,
+          timeoutSeconds: 456,
+          models: [expectedModel("old-only"), expectedModel("served-model", { maxTokens: 1024 })],
+        },
+      },
+    };
+
+    const cfg = await configureSelfHostedTestProvider({ ctx });
+
+    expect(cfg?.models?.providers).toEqual({
+      other,
+      vllm: {
+        baseUrl: llamaUrl,
+        api: "openai-completions",
+        apiKey: "VLLM_API_KEY",
+        models: [expectedModel("served-model", { contextWindow: 128_000, maxTokens: 32_768 })],
       },
     });
   });
+
+  it.each([
+    { contextWindow: 65_536, maxTokens: 2048, expectedContext: 65_536, expectedMax: 2048 },
+    { contextWindow: 65_536, expectedContext: 65_536, expectedMax: 8192 },
+    { maxTokens: 2048, expectedContext: 200_000, expectedMax: 2048 },
+  ])("uses explicit limits before saved limits independently: %j", async (limits) => {
+    const ctx = createContext({ modelId: "served-model" });
+    ctx.config.models = {
+      providers: {
+        vllm: {
+          baseUrl: vllmUrl,
+          models: [expectedModel("served-model", { contextWindow: 200_000, maxTokens: 8192 })],
+        },
+      },
+    };
+
+    const cfg = await configureSelfHostedTestProvider({ ctx, ...limits });
+
+    expect(cfg?.models?.providers?.vllm?.models).toEqual([
+      expectedModel("served-model", {
+        contextWindow: limits.expectedContext,
+        maxTokens: limits.expectedMax,
+      }),
+    ]);
+  });
+
+  it.each([vllm, sglang])(
+    "adds a new $providerLabel model with defaults without removing saved rows",
+    async (provider) => {
+      const ctx = createContext({ providerId: provider.providerId, modelId: "new-model" });
+      const saved = expectedModel("saved-model", { contextWindow: 200_000, maxTokens: 8192 });
+      ctx.config.models = {
+        providers: {
+          [provider.providerId]: {
+            baseUrl: vllmUrl,
+            maxTokens: 4096,
+            timeoutSeconds: 1234,
+            models: [saved],
+          },
+        },
+      };
+
+      const cfg = await configureSelfHostedTestProvider({ ctx, ...provider });
+
+      expect(cfg?.models?.providers?.[provider.providerId]).toEqual({
+        baseUrl: vllmUrl,
+        api: "openai-completions",
+        apiKey: provider.envVar,
+        maxTokens: 4096,
+        timeoutSeconds: 1234,
+        models: [saved, expectedModel("new-model", { contextWindow: 128_000, maxTokens: 32_768 })],
+      });
+    },
+  );
 
   it("reuses an existing provider auth profile in ref mode", async () => {
     const params = vllm;

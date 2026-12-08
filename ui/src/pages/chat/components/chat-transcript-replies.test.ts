@@ -83,16 +83,14 @@ it.each([
   { name: "reduced motion", reducedMotion: true, textless: false },
   { name: "textless original", reducedMotion: false, textless: true },
 ])(
-  "reveals loaded replies and owns their flash lifetime: $name",
+  "reveals read-only loaded replies and owns their flash lifetime: $name",
   async ({ reducedMotion, textless }) => {
-    const flushFrames = stubAnimationFrames();
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("prefers-reduced-motion") && reducedMotion,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     }));
     const [source, reply] = replyMessages();
-    const access = replyAccess();
     const props = replyProps([
       textless
         ? {
@@ -104,10 +102,9 @@ it.each([
         : source,
       reply,
     ]);
-    props.replyMessageAccess = access;
     const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
 
     const preview = await waitForSolid(() =>
       expectDefined(container.querySelector<HTMLButtonElement>(inlineReply), "reply preview"),
@@ -118,6 +115,7 @@ it.each([
     expect(preview?.textContent).not.toContain("source");
 
     const sourceBubble = requireElement(container, ".chat-bubble[data-entry-id='source']");
+    const flushFrames = stubAnimationFrames();
     const clickReply = async () => {
       preview?.click();
       await Promise.resolve();
@@ -130,7 +128,6 @@ it.each([
     const duration = reducedMotion ? 1_000 : 1_200;
     vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     await clickReply();
-    expect(access.open).not.toHaveBeenCalled();
     expect(sourceBubble.classList.contains(replyTarget)).toBe(true);
     if (!textless) {
       sourceBubble.firstElementChild!.dispatchEvent(new Event("animationend", { bubbles: true }));
@@ -442,7 +439,7 @@ it.each([
   await Promise.resolve();
 
   expect(searchContainer.querySelector("input")).toBeNull();
-  if (loaded) {
+  if (readOnly) {
     expect(access.open).not.toHaveBeenCalled();
     const target = requireElement(threadContainer, sourceSelector);
     emitTranscriptResize(expectDefined(target.closest(".chat-virtual-row"), "reply row"), 800, 100);

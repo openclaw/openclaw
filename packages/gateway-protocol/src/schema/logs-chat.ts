@@ -39,6 +39,9 @@ export const LogsTailResultSchema = closedObject({
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  resumeToolEventsForRun: Type.Optional(
+    Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  ),
   cursor: Type.Optional(Type.String()),
   // Receipts are useful only with the exact retained fields, not the transcript cursor alone.
   knownState: Type.Optional(
@@ -49,12 +52,6 @@ export const ChatHistoryParamsSchema = closedObject({
     }),
   ),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
-  restoreRange: Type.Optional(
-    closedObject({
-      startMessageId: Type.String({ minLength: 1, maxLength: 1024 }),
-      fallbackLimit: Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES }),
-    }),
-  ),
   maxBytes: Type.Optional(Type.Integer({ minimum: 1024 })),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   pendingBefore: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -376,6 +373,8 @@ export const ChatAttachmentSchema = Type.Object(
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
     origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
+    // Only an admitted chat.send can claim a video staged on this connection.
+    videoUploadId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     // Runtime normalization also accepts ArrayBuffer views from native/browser callers.
     content: Type.Optional(Type.Unknown()),
     sizeBytes: Type.Optional(Type.Number()),
@@ -477,6 +476,12 @@ export const ChatSendParamsSchema = closedObject({
   systemInputProvenance: Type.Optional(InputProvenanceSchema),
   systemProvenanceReceipt: Type.Optional(Type.String()),
   suppressCommandInterpretation: Type.Optional(Type.Boolean()),
+  // One-way provenance claim: this text came from an agent-authored widget prompt
+  // (inline show_widget frames, board widget frames, or MCP App message channels).
+  // The server forces command/directive interpretation off for such sends; setting
+  // this flag can only reduce privilege, never elevate it, so any authenticated
+  // client may send it. A widget prompt is conversational text, never a command.
+  widgetPrompt: Type.Optional(Type.Literal(true)),
   // Transcript-branch CAS for non-steer interactive sends: the client's displayed
   // branch leaf (null = authoritative empty transcript). Steer sends ignore it;
   // the Gateway steers the session's direct run or starts a turn when idle.

@@ -32,8 +32,14 @@ final class GatewayConnectionController {
     }
 
     private(set) var gateways: [GatewayDiscoveryModel.DiscoveredGateway] = []
-    private(set) var discoveryStatusText: String = "Idle"
-    private(set) var discoveryDebugLog: [GatewayDiscoveryModel.DebugLogEntry] = []
+    var discoveryStatusText: String {
+        self.discovery.statusText
+    }
+
+    var discoveryDebugLog: [GatewayDiscoveryModel.DebugLogEntry] {
+        self.discovery.debugLog
+    }
+
     private(set) var pendingTrustPrompt: TrustPrompt?
     let operatorFleet = GatewayOperatorFleet()
     @ObservationIgnored lazy var ingress = GatewayIngressController { [weak self] origin in
@@ -106,7 +112,6 @@ final class GatewayConnectionController {
             self.ingress = ingress
         }
 
-        GatewaySettingsStore.bootstrapPersistence()
         Self.migrateLegacyDeviceAuth()
         let defaults = UserDefaults.standard
         self.discovery.setDebugLoggingEnabled(defaults.bool(forKey: "gateway.discovery.debugLogs"))
@@ -1001,8 +1006,6 @@ extension GatewayConnectionController {
     private func updateFromDiscovery(allowAutoConnect: Bool = true) {
         let newGateways = self.discovery.gateways
         self.gateways = newGateways
-        self.discoveryStatusText = self.discovery.statusText
-        self.discoveryDebugLog = self.discovery.debugLog
         self.updateLastDiscoveredGateway(from: newGateways)
         self.scheduleOperatorFleetReconcile()
         if allowAutoConnect {
@@ -1013,8 +1016,6 @@ extension GatewayConnectionController {
     private func observeDiscovery() {
         withObservationTracking {
             _ = self.discovery.gateways
-            _ = self.discovery.statusText
-            _ = self.discovery.debugLog
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }

@@ -104,9 +104,42 @@ extension OpenClawChatViewModel {
         isSendingAttachmentDraft = !draft.attachments.isEmpty || !draft.preparationIDs.isEmpty
         self.statusStrip.didSend()
         self.showOptimisticSend(draft)
-        let task = Task { await self.performSend(draft) }
+        let task = Task { _ = await self.performSend(draft) }
         self.composerDraftSync.send = task
         return task
+    }
+
+    /// The viewer owns this text and attachment. Sending it must never consume or restore the chat composer.
+    func sendImageComment(
+        _ text: String,
+        attachment: OpenClawPendingAttachment,
+        replyingTo sourceID: String?,
+        in session: SessionSnapshot)
+        async -> Bool
+    {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let attachment = await self.imageAttachmentForComment(attachment, in: session),
+              self.isCurrentSession(session), !self.usesWebConversation,
+              !self.isSubmittingDraft, !self.isSending, !self.isSwitchingSessionBranch,
+              !self.hasBlockingRunActivity || self.canSendDuringRun else { return false }
+        var draft = SendDraft(
+            input: text,
+            attachments: [attachment],
+            preparationIDs: [],
+            trimmed: trimmed,
+            session: session,
+            replyTarget: nil,
+            queueMode: self.hasBlockingRunActivity ? self.defaultFollowUpMode : nil,
+            composerSessionKey: self.visibleComposerKey,
+            composerRevision: self.composerRevision(for: session.key),
+            optimisticMessageID: nil,
+            isDraftStored: false)
+        draft.isImageComment = true
+        draft.imageSourceMessageID = sourceID
+        self.isSubmittingDraft = true
+        self.isSendingAttachmentDraft = true
+        return await self.performSend(draft)
     }
 
     public func loadSlashCommandsIfNeeded() {
@@ -320,6 +353,8 @@ extension OpenClawChatViewModel {
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
         /// People picked in the composer; spans are found in the text that is actually sent.
+        var isImageComment = false
+        var imageSourceMessageID: String?
         var mentionPicks: [ChatMentionPick] = []
 
         var outgoingMentions: [OpenClawChatHumanMention] {
@@ -329,17 +364,12 @@ extension OpenClawChatViewModel {
         /// An attachment-only send carries empty text, as the Control UI sends it. A reply to a recorded
         /// message is sent linked to it, with its own text only (web `chat-send-submit.ts`).
         var outgoingMessageText: String {
-            self.replyToID == nil ? self.quotedMessageText : self.trimmed
-        }
-
-        /// The reply as a quote of the original, for a send that can't carry the link.
-        var quotedMessageText: String {
-            guard let replyTarget else { return self.trimmed }
+            guard let replyTarget, self.replyToID == nil else { return self.trimmed }
             return ChatReplyQuote.prepend(message: self.trimmed, replyTarget: replyTarget)
         }
 
         var replyToID: String? {
-            self.replyTarget?.sourceMessageID
+            self.imageSourceMessageID ?? self.replyTarget?.sourceMessageID
         }
     }
 
@@ -358,7 +388,7 @@ extension OpenClawChatViewModel {
         case liveOnly
     }
 
-    private func performSend(_ captured: SendDraft) async {
+    private func performSend(_ captured: SendDraft) async -> Bool {
         // Admission covers every validation/probe; local /compact uses the separate isSending flag.
         defer {
             // Whatever stopped the send before it was sent or queued gives the message back.
@@ -367,8 +397,8 @@ extension OpenClawChatViewModel {
             self.isSubmittingDraft = false
         }
 
-        guard let draft = await self.stagedSendDraft(captured) else { return }
-        guard await self.validateSendDraft(draft) else { return }
+        guard let draft = await self.stagedSendDraft(captured) else { return false }
+        if !draft.isImageComment, await !(self.validateSendDraft(draft)) { return false }
 
         isSending = true
         defer {
@@ -378,14 +408,13 @@ extension OpenClawChatViewModel {
             self.applyDeferredExternalStateIfReady()
         }
 
-        guard await self.prepareNewChatDraftSettings(for: draft.session) else { return }
-        guard await self.prepareLiveRoute(for: draft) else { return }
-        guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session) else { return }
-        guard self.composerModelAvailabilityMessage == nil else {
-            return
-        }
+        guard await self.prepareNewChatDraftSettings(for: draft.session) else { return false }
+        if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return accepted }
+        guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session)
+        else { return false }
+        guard self.composerModelAvailabilityMessage == nil else { return false }
         let attempt = self.beginLiveSend(draft)
-        await self.deliverLiveSend(attempt)
+        return await self.deliverLiveSend(attempt)
     }
 
     /// Shows the message in the transcript at the tap and empties the composer for the next one. The stored
@@ -569,15 +598,19 @@ extension OpenClawChatViewModel {
             hasAttachments: !draft.attachments.isEmpty)
     }
 
-    private func prepareLiveRoute(for draft: SendDraft) async -> Bool {
+    private enum SendRoute {
+        case live
+        case finished(Bool)
+    }
+
+    private func prepareLiveRoute(for draft: SendDraft) async -> SendRoute {
         if !healthOK {
             await pollHealthIfNeeded(force: true, sessionSnapshot: draft.session)
-            guard isCurrentSession(draft.session) else { return false }
+            guard isCurrentSession(draft.session) else { return .finished(false) }
             // Offline capture: queue the full draft durably instead of
             // dropping user text or attachment bytes.
             if !healthOK, outbox != nil {
-                await self.enqueueOutboxDraft(draft)
-                return false
+                return await .finished(self.enqueueOutboxDraft(draft))
             }
         }
 
@@ -588,7 +621,7 @@ extension OpenClawChatViewModel {
         let shouldPersistAttachmentDraft: Bool
         switch attachmentDecision {
         case .stop:
-            return false
+            return .finished(false)
         case .persistIfAvailable:
             shouldPersistAttachmentDraft = true
         case .liveOnly:
@@ -613,27 +646,27 @@ extension OpenClawChatViewModel {
             // Busy sends reuse durable delivery without replacing the active
             // run's stream or tools. A menu choice also takes this path if the
             // original run completed while the menu was open.
-            await self.enqueueOutboxDraft(draft)
-            return false
+            return await .finished(self.enqueueOutboxDraft(draft))
         }
-        return true
+        return .live
     }
 
-    private func enqueueOutboxDraft(_ draft: SendDraft) async {
+    private func enqueueOutboxDraft(_ draft: SendDraft) async -> Bool {
         let accepted = await self.enqueueOutboxCommand(
             id: draft.sendID,
-            // A queued command carries text only, so a reply keeps its quote there.
-            text: draft.quotedMessageText,
-            draftInput: draft.input,
+            text: draft.outgoingMessageText,
+            draftInput: draft.isImageComment ? nil : draft.input,
             draftRevision: draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
+            replyToId: draft.replyToID,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
             self.finishAcceptedComposerSend(draft)
         }
+        return accepted
     }
 
     private func attachmentPersistenceDecision(
@@ -718,14 +751,14 @@ extension OpenClawChatViewModel {
 
         // The composer emptied at the tap without touching the stored draft; with nothing typed since, the
         // cleared composer is now an edit to save.
-        if input.isEmpty, composerRevision(for: sessionKey) == draft.composerRevision {
+        if !draft.isImageComment, input.isEmpty, composerRevision(for: sessionKey) == draft.composerRevision {
             self.noteComposerInputChanged()
         }
         let sentAttachmentIDs = Set(draft.attachments.map(\.id))
         attachments.removeAll { sentAttachmentIDs.contains($0.id) }
         self.settleOptimisticSend(draft)
         // A live send has no outbox insert to clear its draft, so write the cleared composer now.
-        self.flushComposerDraftText()
+        if !draft.isImageComment { self.flushComposerDraftText() }
 
         return LiveSendAttempt(
             draft: draft,
@@ -756,7 +789,7 @@ extension OpenClawChatViewModel {
         return content
     }
 
-    private func deliverLiveSend(_ attempt: LiveSendAttempt) async {
+    private func deliverLiveSend(_ attempt: LiveSendAttempt) async -> Bool {
         let sessionKey = attempt.draft.session.key
         var preparedDelivery: (settings: OpenClawChatSessionSettingsExpectation, thinking: String)?
         do {
@@ -770,9 +803,9 @@ extension OpenClawChatViewModel {
                         code: 1,
                         userInfo: [NSLocalizedDescriptionKey: settingsError]),
                     attempt: attempt)
-                return
+                return false
             }
-            guard isCurrentSession(attempt.draft.session) else { return }
+            guard isCurrentSession(attempt.draft.session) else { return false }
             let sendSessionSettingsExpectation = self.composerSessionSettingsExpectation()
             let thinkingLevel = effectiveThinkingLevelForSend(attempt.storedThinkingLevel)
             preparedDelivery = (self.durableSessionSettingsExpectation(), thinkingLevel)
@@ -793,14 +826,16 @@ extension OpenClawChatViewModel {
                 if response.status != "error", response.status != "timeout" {
                     self.finishAcceptedComposerSend(attempt.draft)
                 }
-                return
+                return response.status != "error" && response.status != "timeout"
             }
             await self.handleLiveSendResponse(response, attempt: attempt)
+            return response.status != "error" && response.status != "timeout"
         } catch {
             await self.handleLiveSendFailure(
                 error,
                 attempt: attempt,
                 preparedDelivery: preparedDelivery)
+            return false
         }
     }
 
@@ -888,6 +923,7 @@ extension OpenClawChatViewModel {
             let preserved = await preserveFailedLiveSend(
                 runId: attempt.runId,
                 text: attempt.draft.outgoingMessageText,
+                replyToId: attempt.draft.replyToID,
                 thinking: preparedDelivery.thinking,
                 messageID: attempt.userMessageID,
                 session: attempt.draft.session,
@@ -905,7 +941,7 @@ extension OpenClawChatViewModel {
             }
             guard isCurrentSession(attempt.draft.session) else { return }
         }
-        self.restoreDraftAfterLiveSendFailure(attempt)
+        if !attempt.draft.isImageComment { self.restoreDraftAfterLiveSendFailure(attempt) }
         removePendingLocalUserEcho(for: attempt.runId)
         runMessageScopesByRunID.removeValue(forKey: attempt.runId)
         // The message is back in the composer, so no line under a message says it failed.
@@ -936,6 +972,7 @@ extension OpenClawChatViewModel {
 
     private func finishAcceptedComposerSend(_ draft: SendDraft) {
         if self.newChatDraft?.key == draft.session.key { self.newChatDraft = nil }
+        guard !draft.isImageComment else { return }
         self.recordSuccessfulInput(
             draft.trimmed,
             transcriptEcho: draft.outgoingMessageText,

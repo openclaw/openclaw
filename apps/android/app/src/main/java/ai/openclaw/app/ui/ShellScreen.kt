@@ -968,11 +968,6 @@ internal fun overviewMetricCardSpecs(
   )
 }
 
-/**
- * The overview's ACTIVE AGENT follows the agent selected from the sidebar/chat. The gateway
- * default is only a fallback until an explicit selection exists; using the default directly
- * makes the overview ignore sidebar agent switches.
- */
 internal fun overviewActiveAgentId(
   selectedAgentId: String?,
   defaultAgentId: String?,

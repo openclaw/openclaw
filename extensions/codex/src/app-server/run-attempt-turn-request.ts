@@ -12,6 +12,7 @@ import {
   createCodexModelCallDiagnosticEmitter,
   utf8JsonByteLength,
 } from "./attempt-diagnostics.js";
+import { codexPreparedInferenceApi } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   requireCodexSupervisionModelSelection,
@@ -114,7 +115,10 @@ export async function prepareCodexAttemptTurnRequest(
       agentId: sessionAgentId,
       callId: codexModelCallId,
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      api: usesSupervisionConnection ? runtimeParams.model.api : params.model.api,
+      api: codexPreparedInferenceApi(
+        connection.startupPreparedAuth,
+        usesSupervisionConnection ? runtimeParams.model.api : params.model.api,
+      ),
       transport: appServer.start.transport,
       observationUnit: "turn",
       ...hookContextWindowFields,
@@ -208,9 +212,9 @@ export async function prepareCodexAttemptTurnRequest(
           }),
       preserveNativeTurnSettings: usesSupervisionConnection,
       parentLocalEgress: inferenceRoute !== undefined,
-      messageToolAvailable: toolBridge.availableTools.some((tool) => tool.name === "message"),
+      messageToolAvailable: toolBridge.callableTools.some((tool) => tool.name === "message"),
       requireExplicitMessageTarget: attemptTools.requireExplicitMessageTarget,
-      sessionStatusAvailable: toolBridge.availableTools.some(
+      sessionStatusAvailable: toolBridge.callableTools.some(
         (tool) => tool.name === "session_status",
       ),
     });
