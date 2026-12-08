@@ -464,7 +464,7 @@ describe("renderUpdates", () => {
         .join(" ");
       expect(primaryText).not.toContain("openclaw triage");
       const details = entry.querySelector("details")!;
-      expect(details.textContent).toContain("runtime-artifact-publication");
+      expect(details.textContent).toContain("Cannot replace [redacted-path]");
       expect(details.open).toBe(false);
     },
   );

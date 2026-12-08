@@ -41,7 +41,6 @@ export function selectUpdateFailureReportSteps<
   return firstFact && !recent.includes(firstFact) ? [firstFact, ...recent.slice(-2)] : recent;
 }
 
-/** Keep the shared-install refusal and its recovery together in CLI and UI summaries. */
 export function formatSharedInstallGatewayFailure(run: {
   reason: string | null;
   steps?: readonly {
