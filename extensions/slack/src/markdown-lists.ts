@@ -148,14 +148,10 @@ function renderListItem(
     const elementStyle = Object.keys(style).length ? style : undefined;
     const link = links.find((span) => span.start <= start && span.end >= end);
     start = end;
-    if (link && !style.code) {
-      elements.push(
-        isSlackRichTextUrl(link.href)
-          ? { type: "link", url: link.href, text, style: elementStyle }
-          : { type: "text", text, style: elementStyle },
-      );
-    } else if (style.code) {
-      elements.push({ type: "text", text, style });
+    if (link && isSlackRichTextUrl(link.href)) {
+      elements.push({ type: "link", url: link.href, text, style: elementStyle });
+    } else if (link || style.code) {
+      elements.push({ type: "text", text, style: elementStyle });
     } else if (!pushInlineText(elements, text, elementStyle)) {
       return undefined;
     }

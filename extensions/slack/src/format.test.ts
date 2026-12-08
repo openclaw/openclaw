@@ -471,6 +471,36 @@ describe("Slack Markdown message lists", () => {
     ]);
   });
 
+  it("keeps an explicit link whose label is inline code", () => {
+    expect(
+      markdownToSlackMessages("- [`README.md`](https://example.com/readme)", 4000)[0]?.blocks,
+    ).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            indent: 0,
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  {
+                    type: "link",
+                    url: "https://example.com/readme",
+                    text: "README.md",
+                    style: { code: true },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
+
   it("links a bare URL that follows a colon", () => {
     expect(markdownToSlackMessages("- Docs:https://a.com", 4000)[0]?.blocks).toEqual([
       {
