@@ -484,6 +484,14 @@ node scripts/crabbox-wrapper.mjs staging recover <id> \
 ```
 
 Witness verification proves that the selected ref's objects are present and connected.
+For settled capsules, the same witness can also preserve regular-file outputs added
+outside the sealed source and Git metadata. Retain their exact relative paths, modes,
+and bytes in the selected ref before retrying recovery. Recovery verifies those
+outputs again before removal; changed sealed files, added symlinks, and files or
+directories absent from the witness remain protected. This does not
+replace recorded writer settlement or diagnostic preservation. Failure downloads
+using `--download-on-failure remote=local` resolve relative local destinations
+from the original checkout, just like successful downloads, instead of staging.
 On Git 2.50+, it skips unrelated reference-database checks, so stray files such as
 Finder `.DS_Store` under `.git/refs` do not block recovery. Explicit `staging recover`
 scales its work budget with witness object storage: 120 seconds plus 30 seconds per

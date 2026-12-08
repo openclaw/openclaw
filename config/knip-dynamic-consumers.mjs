@@ -339,9 +339,63 @@ function optionalImportMemberEdges(source, consumerFile) {
     plugins: ["typescript"],
     createImportExpressions: true,
   });
-  // Link the optional prelaunch import to calls on that same retained binding.
+  const addBindingMembers = (binding, specifier, callsOnly) => {
+    if (!binding) {
+      return;
+    }
+    const targetFile = path.resolve(path.dirname(consumerFile), specifier);
+    const names = edges.get(targetFile) ?? new Set();
+    for (const reference of binding.referencePaths) {
+      const member = reference.parentPath;
+      if (
+        member.isMemberExpression() &&
+        !member.node.computed &&
+        member.node.object === reference.node &&
+        member.node.property.type === "Identifier" &&
+        (!callsOnly ||
+          (member.parentPath.isCallExpression() && member.parentPath.node.callee === member.node))
+      ) {
+        names.add(member.node.property.name);
+      }
+    }
+    if (names.size > 0) {
+      edges.set(targetFile, names);
+    }
+  };
   // Syntax and binding identity exclude types, text and shadowed namespaces.
   traverse(ast, {
+    VariableDeclarator(declaration) {
+      const { id, init } = declaration.node;
+      const call = init?.type === "AwaitExpression" ? init.argument : undefined;
+      if (
+        id.type !== "ArrayPattern" ||
+        call?.type !== "CallExpression" ||
+        call.callee.type !== "MemberExpression" ||
+        call.callee.computed ||
+        call.callee.object.type !== "Identifier" ||
+        call.callee.object.name !== "Promise" ||
+        call.callee.property.type !== "Identifier" ||
+        call.callee.property.name !== "all" ||
+        call.arguments[0]?.type !== "ArrayExpression"
+      ) {
+        return;
+      }
+      for (const [index, identifier] of id.elements.entries()) {
+        const imported = call.arguments[0].elements[index];
+        if (
+          identifier?.type === "Identifier" &&
+          imported?.type === "ImportExpression" &&
+          imported.source.type === "StringLiteral" &&
+          imported.source.value.startsWith(".")
+        ) {
+          addBindingMembers(
+            declaration.scope.getBinding(identifier.name),
+            imported.source.value,
+            false,
+          );
+        }
+      }
+    },
     AssignmentExpression(assignment) {
       const { left, right, operator } = assignment.node;
       if (
@@ -367,28 +421,7 @@ function optionalImportMemberEdges(source, consumerFile) {
       ) {
         return;
       }
-      const binding = assignment.scope.getBinding(left.name);
-      if (!binding) {
-        return;
-      }
-      const targetFile = path.resolve(path.dirname(consumerFile), caught.object.source.value);
-      const names = edges.get(targetFile) ?? new Set();
-      for (const reference of binding.referencePaths) {
-        const member = reference.parentPath;
-        if (
-          member.isMemberExpression() &&
-          !member.node.computed &&
-          member.node.object === reference.node &&
-          member.node.property.type === "Identifier" &&
-          member.parentPath.isCallExpression() &&
-          member.parentPath.node.callee === member.node
-        ) {
-          names.add(member.node.property.name);
-        }
-      }
-      if (names.size > 0) {
-        edges.set(targetFile, names);
-      }
+      addBindingMembers(assignment.scope.getBinding(left.name), caught.object.source.value, true);
     },
   });
   return edges;
@@ -708,12 +741,16 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     addNamedImport([...names], targetFile);
   }
 
-  const anchorPath = "src/process/supervisor/service-child-group-anchor.ts";
-  for (const [targetFile, names] of optionalImportMemberEdges(
-    fs.readFileSync(anchorPath, "utf8"),
-    anchorPath,
-  )) {
-    addNamedImport([...names], targetFile);
+  for (const consumerPath of [
+    "src/process/supervisor/service-child-group-anchor.ts",
+    "scripts/lib/live-gateway-dist-fence.mts",
+  ]) {
+    for (const [targetFile, names] of optionalImportMemberEdges(
+      fs.readFileSync(consumerPath, "utf8"),
+      consumerPath,
+    )) {
+      addNamedImport([...names], targetFile);
+    }
   }
 
   const generationBenchmarkPath = "scripts/perf/update-doctor-generation-measure.ts";

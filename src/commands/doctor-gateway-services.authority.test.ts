@@ -436,6 +436,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         USER: "doctor-fixture",
         LOGNAME: "doctor-fixture",
         SUDO_USER: undefined,
+        XDG_CONFIG_HOME: undefined,
         XDG_RUNTIME_DIR: runtimeDir,
         DBUS_SESSION_BUS_ADDRESS: busAddress,
         OPENCLAW_HOME: undefined,

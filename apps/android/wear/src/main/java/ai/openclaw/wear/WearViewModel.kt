@@ -597,6 +597,17 @@ internal class WearViewModel(
     restartAgentPulsePolling()
   }
 
+  fun openNotificationSession(
+    sessionKey: String,
+    phoneNodeId: String,
+    gatewayRoute: String,
+  ) {
+    endRealtimeTalkForNavigation()
+    loadSessions(
+      requestedSession = WearSession(sessionKey, null, null, false, phoneNodeId, gatewayRoute = gatewayRoute),
+    )
+  }
+
   fun searchSessions(query: String) {
     if (WearProxyCapability.SessionSearchPagination !in mutableState.value.proxyCapabilities) return
     val normalized = query.trim()
@@ -1177,7 +1188,10 @@ internal class WearViewModel(
     }
   }
 
-  private fun loadSessions(expectedNodeId: String? = null) {
+  private fun loadSessions(
+    expectedNodeId: String? = null,
+    requestedSession: WearSession? = null,
+  ) {
     sessionSearchJob?.cancel()
     invalidateAgentPulse(clearSnapshot = true)
     cancelLoad()
@@ -1186,7 +1200,12 @@ internal class WearViewModel(
       viewModelScope.launch {
         mutableState.update { it.copy(loading = true, failure = null) }
         try {
-          val status = repository.status(expectedNodeId)
+          val status = repository.status(if (requestedSession == null) expectedNodeId else null)
+          if (requestedSession != null &&
+            (requestedSession.phoneNodeId != status.phoneNodeId || (status.connected && requestedSession.gatewayRoute != status.gatewayRoute))
+          ) {
+            throw WearProxyException("selection_not_found", "The notification's phone or Gateway is not selected")
+          }
           val agents =
             if (status.connected && WearProxyCapability.AgentControls in status.capabilities) {
               repository.agents(status.phoneNodeId, status.capabilities)
@@ -1194,13 +1213,13 @@ internal class WearViewModel(
               emptyList()
             }
           val previousSession = mutableState.value.selectedSession
-          if (previousSession != null && previousSession.phoneNodeId != status.phoneNodeId) {
+          if (requestedSession == null && previousSession != null && previousSession.phoneNodeId != status.phoneNodeId) {
             loadJob = null
             reloadForPreferredPhone(status.phoneNodeId)
             return@launch
           }
           val remembered = mutableState.value.sessionToRestore?.takeIf { it.phoneNodeId == status.phoneNodeId }
-          val preferredSession = previousSession ?: remembered
+          val preferredSession = requestedSession ?: previousSession ?: remembered
           val sessionList =
             if (status.connected) {
               repository.sessions(
@@ -1218,7 +1237,7 @@ internal class WearViewModel(
               )
             }
           if (status.connected && status.gatewayRoute != sessionList.gatewayRoute) {
-            loadSessions(status.phoneNodeId)
+            loadSessions(status.phoneNodeId, requestedSession)
             return@launch
           }
           val activeSessionKey =
@@ -1256,13 +1275,18 @@ internal class WearViewModel(
                 ) + listedSessions
               } ?: listedSessions
           val selectedSession =
-            projectedSessions.firstOrNull { session ->
-              session.key == previousSession?.key && session.gatewayRoute == previousSession.gatewayRoute && session.phoneNodeId == previousSession.phoneNodeId
+            if (requestedSession != null) {
+              projectedSessions.firstOrNull { session -> wearTranscriptRequestIsCurrent(requestedSession, session, sessionList.phoneNodeId) }
+                ?: if (status.connected) throw WearProxyException("selection_not_found", "The notification's chat is unavailable") else null
+            } else {
+              projectedSessions.firstOrNull { session ->
+                session.key == previousSession?.key && session.gatewayRoute == previousSession.gatewayRoute && session.phoneNodeId == previousSession.phoneNodeId
+              }
+                ?: projectedSessions.firstOrNull { session -> session.key == activeSessionKey }
+                ?: retainedSession
+                ?: projectedSessions.firstOrNull { session -> session.key == phoneActiveKey }
+                ?: projectedSessions.firstOrNull()
             }
-              ?: projectedSessions.firstOrNull { session -> session.key == activeSessionKey }
-              ?: retainedSession
-              ?: projectedSessions.firstOrNull { session -> session.key == phoneActiveKey }
-              ?: projectedSessions.firstOrNull()
           val selectedModelRef =
             selectedSession?.modelRef
               ?: wearSelectedModelRef(selectedSession?.key, phoneActiveKey, status.selectedModelRef)
@@ -1295,7 +1319,7 @@ internal class WearViewModel(
               secondStreamId = modelList.eventStreamId,
             )
           ) {
-            loadSessions(status.phoneNodeId)
+            loadSessions(status.phoneNodeId, requestedSession)
             return@launch
           }
           if (mutableState.value.selectedSession != previousSession) return@launch
@@ -1347,7 +1371,7 @@ internal class WearViewModel(
           }
         } catch (err: Throwable) {
           if (err is CancellationException) throw err
-          if (err is WearProxyException && err.code == "phone_changed") {
+          if (requestedSession == null && err is WearProxyException && err.code == "phone_changed") {
             loadJob = null
             reloadForPreferredPhone(nodeId = null)
             return@launch
@@ -1365,7 +1389,7 @@ internal class WearViewModel(
               modelCatalogRefreshFailed = false,
               proxyCapabilities = emptySet(),
               messages = emptyList(),
-              failure = err.toWearConversationFailure(),
+              failure = if (err is WearProxyException && err.code == "phone_changed") WearConversationFailure.NOT_FOUND else err.toWearConversationFailure(),
             )
           }
           loadJob = null
@@ -1753,7 +1777,7 @@ internal class WearViewModel(
       if (!snapshot.connected) recoverRosterIfIdle(inbound.sourceNodeId)
       return
     }
-    if (event.sessionKey != selected.key) return
+    if (event.sessionKey != selected.key || (event.gatewayRoute != null && selected.gatewayRoute != null && event.gatewayRoute != selected.gatewayRoute)) return
     when (event.state) {
       "status" -> {
         val runId = event.runId
