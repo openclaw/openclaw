@@ -144,7 +144,9 @@ Flux supports `eager_eot_threshold`, `eot_threshold`, `eot_timeout_ms`,
 options such as `detect_language`, `punctuate`, and `smart_format` on Flux.
 Language hints apply only to `flux-general-multi`: OpenClaw maps the model entry's
 `language` setting to `language_hint`, with an explicit provider option taking
-precedence. Both settings are ignored for the English-only `flux-general-en` model.
+precedence. For a single file, `openclaw infer audio transcribe --language fr`
+overrides the saved hint. Both settings are ignored for the English-only
+`flux-general-en` model.
 
 ## Voice Call streaming STT
 

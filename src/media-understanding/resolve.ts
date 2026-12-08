@@ -119,13 +119,20 @@ export async function resolveImageRequestEndpoint(
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
   const request = entry && resolveModelRequest ? await resolveModelRequest(entry) : entry?.request;
+  const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
+  const inheritsAuth =
+    !request?.auth &&
+    !Object.keys(modelHeaders ?? {}).some((name) => name.toLowerCase() === "authorization");
+  const imageAuth = inheritsAuth
+    ? (image && resolveModelRequest ? await resolveModelRequest(image) : image?.request)?.auth
+    : undefined;
+  const auth = request?.auth ?? imageAuth;
   const selected = mergeProviderRequestHeaders(
     image?.headers,
     image?.request?.headers,
-    entry?.headers,
-    request?.headers,
-    request?.auth?.mode === "authorization-bearer"
-      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(request.auth.token)}` }
+    modelHeaders,
+    auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }
       : undefined,
   );
   const headers: Record<string, string> = {};
