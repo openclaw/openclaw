@@ -9,8 +9,13 @@ import {
   hasCompleteCodexYieldUsage,
   normalizeRuntimePair,
   resolveRuntimeParityUsagePolicy,
+  runtimeParityCellStatus,
 } from "./runtime-parity.js";
-import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
+import type {
+  RuntimeParityCell,
+  RuntimeParityResult,
+  RuntimeParityResultCell,
+} from "./runtime-parity.types.js";
 
 type ProcessedTokenEvidence = "measured" | "derived" | "unavailable";
 
@@ -249,8 +254,13 @@ function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
 function liveCaptureFailures(
   scenarioId: string,
   runtime: RuntimeId,
-  { usage, runtimeSelection, usageRuntimes }: RuntimeParityCell,
+  cell: RuntimeParityResultCell,
 ): string[] {
+  const status = runtimeParityCellStatus(cell);
+  if (status !== "pass") {
+    return [`${scenarioId} ${runtime}: functional status=${status}; pair excluded.`];
+  }
+  const { usage, runtimeSelection, usageRuntimes } = cell;
   const failures: string[] = [];
   if (usage.totalTokens === 0) {
     failures.push(`${scenarioId} ${runtime} live usage totalTokens=0`);
