@@ -239,8 +239,11 @@ function wrapResolvedContextEngine(
         const invokeRaw = (params: Record<string, unknown>) =>
           method.call(engine, prepareParams(methodName, params));
         if (!legacyForCall) {
+          if (!fallbackLifetime) {
+            return invokeRaw;
+          }
           return (params: Record<string, unknown>) =>
-            fallbackLifetime?.signal.aborted
+            fallbackLifetime.signal.aborted
               ? Promise.reject(new DOMException("Context engine has been disposed", "AbortError"))
               : invokeRaw(params);
         }
@@ -547,17 +550,20 @@ async function createOwnedContextEngine(
     if (contractError) {
       throw new Error(`${options.contractErrorPrefix ?? ""}${contractError}`);
     }
-    return wrapResolvedContextEngine(engine, {
+    const metadata: Parameters<typeof wrapResolvedContextEngine>[1] = {
       source: options.source,
       ownsSource: options.ownsSource,
-      logicalTurn: options.logicalTurn,
-      fallbackLifetime: options.fallbackLifetime,
       engineId,
       owner: entry.owner,
       factory: entry.factory,
       defaultEngineId: options.defaultEngineId,
       factoryCtx,
-    });
+    };
+    if (options.fallbackLifetime) {
+      metadata.fallbackLifetime = options.fallbackLifetime;
+      metadata.logicalTurn = options.logicalTurn;
+    }
+    return wrapResolvedContextEngine(engine, metadata);
   } catch (error) {
     const dispose = () => engine?.dispose?.();
     await Promise.resolve()
@@ -655,11 +661,13 @@ export async function resolveLogicalTurnContextEngines(
       const resolution: LogicalTurnContextEngineResolution = {
         configured: fallback,
         configuredId: configuredEngineId,
-        configuredFailure: options?.configuredFailure,
-        fallbackLifetime,
         fallback,
         sourceResources,
       };
+      if (fallbackLifetime) {
+        resolution.fallbackLifetime = fallbackLifetime;
+        resolution.configuredFailure = options?.configuredFailure;
+      }
       if (configuredEngineId === defaultEngineId) {
         return resolution;
       }

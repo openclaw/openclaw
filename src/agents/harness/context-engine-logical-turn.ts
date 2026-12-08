@@ -9,6 +9,7 @@ import { ensureContextEnginesInitialized } from "../../context-engine/init.js";
 import {
   hasSameContextEngineInstance,
   resolveLogicalTurnContextEngines,
+  type LogicalTurnContextEngineResolution,
 } from "../../context-engine/registry.js";
 import { disposeContextEngineSources } from "../../context-engine/registry.resources.js";
 import type { ContextEngine, ContextEngineOperation } from "../../context-engine/types.js";
@@ -53,6 +54,10 @@ export type ContextEngineLogicalTurnLease = {
   dispose: () => Promise<void>;
 };
 
+function getEffectiveEngineRef(resolution: LogicalTurnContextEngineResolution) {
+  return resolution.configuredFailure === undefined ? resolution.configured : resolution.fallback;
+}
+
 export async function createContextEngineLogicalTurnLease(params: {
   identity: { runId: string; sessionId: string };
   config?: OpenClawConfig;
@@ -72,8 +77,6 @@ export async function createContextEngineLogicalTurnLease(params: {
     });
   let resolution = await resolve();
   let state: LogicalTurnSelectionState = "unselected";
-  const effective = () =>
-    resolution.configuredFailure === undefined ? resolution.configured : resolution.fallback;
   let warned = false;
   const disposalHolds = new Set<Promise<unknown>>();
   const settlements = new Map<string, () => Promise<void>>();
@@ -82,7 +85,7 @@ export async function createContextEngineLogicalTurnLease(params: {
     resolution.configured.registeredId === resolution.fallback.registeredId;
 
   const asEffective = (): EffectiveContextEngineRef => ({
-    ...effective(),
+    ...getEffectiveEngineRef(resolution),
     mode: resolution.configuredFailure ? "legacy-degraded" : "configured",
     ...(resolution.configuredFailure ? { reason: resolution.configuredFailure } : {}),
   });
@@ -126,7 +129,7 @@ export async function createContextEngineLogicalTurnLease(params: {
     requiresDurableCommit: boolean;
   }): string | undefined => {
     const support = evaluateContextEngineHostSupport({
-      contextEngineInfo: effective().engine.info,
+      contextEngineInfo: getEffectiveEngineRef(resolution).engine.info,
       operation: selection.operation,
       host: selection.host,
     });
@@ -144,14 +147,14 @@ export async function createContextEngineLogicalTurnLease(params: {
       // would let an engine that declares durable advancement but omits current-turn fencing run
       // on fresh turns, which the documented contract sends to legacy.
       selection.requiresDurableCommit &&
-      effective().engine.info.transcriptSemantics?.currentTurnFence !==
+      getEffectiveEngineRef(resolution).engine.info.transcriptSemantics?.currentTurnFence !==
         "before-current-turn-entry-v1"
     ) {
       return "current-turn transcript fencing is not declared";
     }
     if (
       selection.requiresDurableCommit &&
-      !supportsContextEngineDurableTurnAdvancement(effective().engine)
+      !supportsContextEngineDurableTurnAdvancement(getEffectiveEngineRef(resolution).engine)
     ) {
       return "atomic idempotent turn advancement is not declared";
     }
@@ -191,16 +194,16 @@ export async function createContextEngineLogicalTurnLease(params: {
 
   const lease: ContextEngineLogicalTurnLease = {
     get engine() {
-      return effective().engine;
+      return getEffectiveEngineRef(resolution).engine;
     },
     get effectiveEngine() {
-      return effective().engine;
+      return getEffectiveEngineRef(resolution).engine;
     },
     get effectiveEngineId() {
-      return effective().registeredId;
+      return getEffectiveEngineRef(resolution).registeredId;
     },
     get effectiveEnginePluginId() {
-      return effective().ownerPluginId;
+      return getEffectiveEngineRef(resolution).ownerPluginId;
     },
     get degraded() {
       return resolution.configuredFailure !== undefined;
