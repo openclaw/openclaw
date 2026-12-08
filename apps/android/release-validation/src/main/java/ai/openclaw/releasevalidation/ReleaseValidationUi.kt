@@ -239,21 +239,10 @@ internal class ReleaseValidationUi(
     expected: String,
     forward: Boolean,
   ) {
-    repeat(6) {
-      // Headers scroll with their pages; Voice also has its own nested horizontal pager.
-      for (scroll in 0..12) {
-        val header =
-          listOf("CHAT", "CONTROLS", "PULSE").firstOrNull { label ->
-            device.hasObject(By.pkg(candidatePackage).text(label))
-          }
-        if (header != null) {
-          if (header == expected) return
-          break
-        }
-        if (!device.hasObject(By.pkg(candidatePackage).scrollable(true))) break
-        swipe(forward = false)
-      }
-      horizontalSwipe(forward)
+    if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
+    repeat(3) {
+      pageWear(forward)
+      if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
     }
     error("Native Wear $expected page was not reachable")
   }
@@ -471,12 +460,30 @@ internal class ReleaseValidationUi(
     return true
   }
 
-  private fun horizontalSwipe(forward: Boolean) {
-    val left = device.displayWidth * 18 / 100
-    val right = device.displayWidth * 82 / 100
-    val y = device.displayHeight / 2
-    assertTrue(device.swipe(if (forward) right else left, y, if (forward) left else right, y, 20))
-    device.waitForIdle(500)
+  private fun pageWear(forward: Boolean) {
+    val action = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_RIGHT else AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_LEFT
+
+    fun outerPager(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+      if (node.packageName?.toString() == candidatePackage && node.isVisibleToUser && node.isEnabled && action in node.actionList) return node
+      repeat(node.childCount) { index ->
+        node.getChild(index)?.let { child -> outerPager(child)?.let { return it } }
+      }
+      return null
+    }
+
+    val pager = checkNotNull(automation.rootInActiveWindow?.let(::outerPager)) { "Native Wear home pager was not exposed" }
+    val previousPage =
+      checkNotNull(
+        (0 until pager.childCount)
+          .asSequence()
+          .mapNotNull(pager::getChild)
+          .firstOrNull { it.packageName?.toString() == candidatePackage && it.isVisibleToUser },
+      ) { "Native Wear home page was not exposed" }
+    assertTrue("Native Wear home paging was rejected", pager.performAction(action.id))
+    assertTrue(
+      "Native Wear home page did not change",
+      device.wait(Condition<UiDevice, Boolean> { !previousPage.refresh() || !previousPage.isVisibleToUser }, 30_000),
+    )
   }
 
   private fun imeBounds(): Rect? =
