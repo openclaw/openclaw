@@ -115,6 +115,7 @@ vi.mock("../../agents/embedded-agent.js", () => ({
 }));
 
 // The request uses the real runner and release owner; only model compaction is scripted.
+// mock-isolation: This test controls the compaction result while exercising the real request and release path.
 vi.mock("../../agents/embedded-agent-runner/compact.queued.js", () => ({
   compactQueuedEmbeddedAgentSession: (params: unknown) =>
     compactState.compactEmbeddedAgentSessionMock(params),
