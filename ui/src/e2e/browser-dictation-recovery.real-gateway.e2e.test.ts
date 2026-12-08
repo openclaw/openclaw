@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { devices, type BrowserContext, type Page } from "playwright";
 import { expect, it } from "vitest";
 import WebSocket from "ws";
@@ -154,7 +155,7 @@ async function observeAudio(context: BrowserContext) {
       }
     });
     server.on("message", (message) => {
-      const text = message.toString();
+      const text = rawDataToString(message);
       const frame = JSON.parse(text) as {
         type?: string;
         id?: string;

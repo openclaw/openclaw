@@ -5,9 +5,10 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
-import type {
-  ComposerDictationRecoveryTarget,
-  DictationDraftResult,
+import {
+  ComposerDictationRecovery,
+  type ComposerDictationRecoveryTarget,
+  type DictationDraftResult,
 } from "./composer-dictation-recovery.ts";
 import {
   loadChatComposerState,
@@ -178,6 +179,8 @@ export class ChatComposerPersistence {
       );
     };
     return {
+      // New Session shares the recorder, but only existing chats own recovery.
+      Controller: ComposerDictationRecovery,
       sessionId,
       scopeIdentity: identity,
       list: async () => {
@@ -215,18 +218,18 @@ export class ChatComposerPersistence {
     await this.restoring;
     const state = this.#getState();
     if (!state || !canApply() || this.#publishing) {
-      return;
+      return undefined;
     }
     this.persistNow();
     const text = prepare(normalizeChatComposerDraft(state.chatMessage));
     if (text === undefined) {
-      return;
+      return undefined;
     }
     const revision = this.#latestDraftRevision;
     const snapshot = this.#snapshot(state, nextDraftRevision(revision));
     const durable = snapshot.durable;
     if (!durable || !isChatComposerOwnerCurrent(state, snapshot.owner)) {
-      return;
+      return undefined;
     }
     const signature = this.#currentContentSignature(state);
     const current = () =>
@@ -252,11 +255,11 @@ export class ChatComposerPersistence {
         this.#durablePersistence.resetRestoreScope();
         this.#synchronizeDurablePersistence();
       }
-      return;
+      return undefined;
     }
     if (result.status !== "persisted") {
       reportChatComposerDraftStorageError(state, "save");
-      return;
+      return undefined;
     }
     if (!current()) {
       return "handled";

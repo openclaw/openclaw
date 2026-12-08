@@ -10,6 +10,7 @@ import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { renderComposerVoiceButtonSolid } from "./components/chat-composer-controls.tsx";
+import { ComposerDictationRecovery } from "./composer-dictation-recovery.ts";
 import { ComposerDictationSession, placeComposerDictation } from "./composer-dictation-session.ts";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { MockDictationAudioContext, type MockAudioProcessor } from "./talk/input.test-support.ts";
@@ -919,6 +920,7 @@ describe("ComposerDictationOwner", () => {
         sessionKey: "agent:main:dictation",
         recovery: {
           sessionId: "session-id",
+          Controller: ComposerDictationRecovery,
           scopeIdentity: "scope",
           list: async () => [...pending],
           track: async (id) => {
@@ -993,6 +995,7 @@ describe("ComposerDictationOwner", () => {
         sessionKey: "agent:main:dictation",
         recovery: {
           sessionId: "session-id",
+          Controller: ComposerDictationRecovery,
           scopeIdentity: "scope",
           track,
           discard,

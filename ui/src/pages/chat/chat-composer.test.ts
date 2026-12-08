@@ -15,7 +15,10 @@ import {
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import type { ChatQuestionCard } from "./components/chat-question-card.ts";
-import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
+import {
+  ComposerDictationRecovery,
+  type ComposerDictationRecoveryTarget,
+} from "./composer-dictation-recovery.ts";
 import { MockDictationAudioContext } from "./talk/input.test-support.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
@@ -437,12 +440,13 @@ it.each(["insert", "dismiss"])(
   async (action) => {
     const recording = { recordingId: "recording", text: "Recovered notes" };
     let pending = true;
-    const request = vi.fn(async () => ({ status: "ready", text: recording.text }));
+    const request = vi.fn(async (_method: string) => ({ status: "ready", text: recording.text }));
     const restore = vi.fn<ComposerDictationRecoveryTarget["commit"]>(async (_id, prepare) => {
       if (prepare("A typed draft")) {
         pending = false;
         return "saved";
       }
+      return undefined;
     });
     const discard = vi.fn(async () => {
       pending = false;
@@ -461,6 +465,7 @@ it.each(["insert", "dismiss"])(
         } as unknown as GatewayBrowserClient,
         dictationRecovery: {
           sessionId: "session-id",
+          Controller: ComposerDictationRecovery,
           scopeIdentity: "scope",
           list: async () => (pending ? [recording.recordingId] : []),
           track: async () => true,

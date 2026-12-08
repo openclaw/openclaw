@@ -5,6 +5,7 @@ type ReadyDictation = { recordingId: string; text: string };
 export type DictationDraftResult = "saved" | "handled" | undefined;
 
 export type ComposerDictationRecoveryTarget = {
+  Controller: typeof ComposerDictationRecovery;
   sessionId: string;
   scopeIdentity: string;
   list: () => Promise<readonly string[]>;

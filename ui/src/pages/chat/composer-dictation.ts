@@ -3,9 +3,9 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
-import {
+import type {
   ComposerDictationRecovery,
-  type ComposerDictationRecoveryTarget,
+  ComposerDictationRecoveryTarget,
 } from "./composer-dictation-recovery.ts";
 import type {
   ComposerDictationCommits,
@@ -213,12 +213,12 @@ export class ComposerDictationOwner extends EventTarget {
       existing?.dispose();
       this.recovery =
         !this.disposed && connected && client?.connected && recovery && sessionKey
-          ? new ComposerDictationRecovery(
+          ? new recovery.Controller(
               client,
               sessionKey,
               recovery,
               () =>
-                this.options.realtimeTalkActive !== true &&
+                !this.options.realtimeTalkActive &&
                 !this.locksComposer &&
                 !this.transcribing &&
                 this.options.canRestore?.() !== false,
