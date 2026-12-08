@@ -1593,7 +1593,7 @@ async function runTuiUnlocked(
         state.autoMessageSent = true;
         if (sessionRestore.missingAfterRetry) {
           chatLog.addSystem(
-            "initial message not sent — the remembered chat is no longer available",
+            "initial message not sent — remembered chat deleted; choose a chat and resend",
           );
         } else if (resolveMessageAdmission(autoMessage).status === "blocked") {
           chatLog.addSystem("initial message not sent — retry it after the session is ready");
