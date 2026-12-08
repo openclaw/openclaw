@@ -1240,7 +1240,12 @@
   color: var(--danger);
 }
 
+.session-detail-header-left {
+  flex: 1;
+}
+
 .session-detail-title {
+  overflow-wrap: anywhere;
   color: var(--text-strong);
   font-size: 15px;
   font-weight: 700;
@@ -1615,9 +1620,8 @@
 
 .session-bar-title {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-weight: 600;
   color: var(--text-strong);
 }

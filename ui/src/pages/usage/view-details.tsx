@@ -1,5 +1,4 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createMemo, For, Show } from "solid-js";
 import "../../components/tooltip.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -95,9 +94,7 @@ export function SessionDetailPanel(props: {
   const state = createMemo(() => {
     const session = props.session;
     const detail = props.detail;
-    const name = usageSessionName(session);
-    const label = name ?? usageSessionKeyLabel(session.key);
-    const displayLabel = label.length > 50 ? truncateUtf16Safe(label, 50) + "…" : label;
+    const label = usageSessionName(session) ?? usageSessionKeyLabel(session.key);
     const usage = session.usage;
     const { timeSeriesCursorStart, timeSeriesCursorEnd } = detail;
 
@@ -118,8 +115,7 @@ export function SessionDetailPanel(props: {
     return {
       includedSessionCount,
       filteredLogs,
-      displayLabel,
-      fullName: displayLabel === label ? undefined : name,
+      label,
       cursorIndicator,
       headerStats,
       filteredUsage,
@@ -130,7 +126,7 @@ export function SessionDetailPanel(props: {
       <div class="session-detail-header">
         <div class="session-detail-header-left">
           <div class="session-detail-title">
-            <span title={state().fullName}>{state().displayLabel}</span>
+            <span>{state().label}</span>
             {state().cursorIndicator ? (
               <>
                 {" "}
