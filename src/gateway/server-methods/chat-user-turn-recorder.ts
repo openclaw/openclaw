@@ -65,10 +65,7 @@ type GatewayChatUserTurnController = {
   persist: GatewayChatUserTurnPersist;
   persistBestEffort: GatewayChatUserTurnPersist;
   recorder: UserTurnTranscriptRecorder;
-  titleInput?: Promise<{
-    anchor: UserTurnOriginalInputCommit["anchor"];
-    request: Pick<NormalizedChatSendRequest, "rawMessage" | "normalizedAttachments">;
-  }>;
+  titleInput?: Promise<UserTurnOriginalInputCommit>;
   replyContextFieldsPromise?: Promise<ChatSendReplyContextFields>;
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -521,20 +518,10 @@ export function createGatewayChatUserTurnController(params: {
       return await persist(options).catch(() => undefined);
     },
     recorder,
-    titleInput: committedInput?.promise.then(async ({ message, anchor }) => {
-      if (submittedInput) {
-        await submittedInput.promise;
-      }
-      return {
-        anchor,
-        request: requiresRuntimeApproval
-          ? {
-              rawMessage: extractTextFromChatContent(message.content) ?? "",
-              normalizedAttachments: [],
-            }
-          : request,
-      };
-    }),
+    titleInput:
+      committedInput && submittedInput
+        ? submittedInput.promise.then(() => committedInput.promise)
+        : committedInput?.promise,
     replyContextFieldsPromise,
     getSessionInitializationOptions: () => ({
       requestedSessionId: session.requestedSessionId,

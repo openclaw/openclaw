@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, test, vi, onTestFinished } from "vitest";
+import { afterEach, expect, test, vi, onTestFinished } from "vitest";
 import type WebSocket from "ws";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import {
@@ -65,6 +65,10 @@ const {
   createSelectedGlobalSessionStore,
   resetConfiguredGlobalAgentSessionStore,
 } = setupSessionCreateTestHarness();
+
+afterEach(() => {
+  dispatchInboundMessageMock.mockReset();
+});
 
 type CreatedSessionPayload = {
   key?: string;
@@ -224,7 +228,7 @@ test("chat.send names its session before startup or progress", async ({ signal }
   const dispatchPending = createDeferredCore();
   let dispatchFinished = false;
   let stopTitleObserver = () => {};
-  let sessionKey: string | undefined;
+  const sessionKey = "agent:main:dashboard:title-before-reply";
   dashboardTitleGenerationMocks.generate.mockResolvedValue("Generated Dashboard Title");
   dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
     dispatchStarted.resolve();
@@ -237,8 +241,8 @@ test("chat.send names its session before startup or progress", async ({ signal }
     return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
   });
   try {
-    const created = await createDashboard(ws, "agent:main:dashboard:title-before-reply");
-    sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
+    const created = await createDashboard(ws, sessionKey);
+    expect(created.payload?.key).toBe(sessionKey);
     stopTitleObserver = observeTitle(storePath, sessionKey, titlePersisted);
     await sendTitleTurn(ws, sessionKey, "dashboard-title-before-reply");
     await dispatchStarted.promise;
@@ -299,7 +303,8 @@ test.for([false, true])(
           throw new Error("Missing first-turn recorder");
         }
         expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
-        await recorder.persistApproved();
+        const committed = await recorder.persistApproved();
+        expect(committed?.admission.sessionId).toBe(scope.sessionId);
         prepared.resolve();
       } catch (error) {
         prepared.reject(error);
@@ -307,9 +312,28 @@ test.for([false, true])(
       }
       return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
     });
-    await sendTitleTurn(ws, scope.sessionKey, `ios-first-send-${gated}`);
-    await prepared.promise;
+    const source = "Plan the release agenda";
+    const sent = await rpcReq(ws, "chat.send", {
+      sessionKey: scope.sessionKey,
+      idempotencyKey: `ios-first-send-${gated}`,
+      message: gated ? "" : source,
+      attachments: gated
+        ? [
+            {
+              type: "file",
+              mimeType: "text/plain",
+              fileName: "notes.txt",
+              content: Buffer.from(source).toString("base64"),
+            },
+          ]
+        : [],
+    });
+    expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
+    await withinTest(prepared.promise, signal);
     await withinTest(titlePersisted.promise, signal);
+    expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: source }),
+    );
     expect(loadSessionEntry(scope)?.displayName).toBe("Generated Dashboard Title");
   },
 );

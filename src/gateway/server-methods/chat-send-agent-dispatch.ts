@@ -25,6 +25,7 @@ import {
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
@@ -35,6 +36,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
@@ -322,10 +324,29 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       titleTurn.promise,
     );
   if (userTurn.titleInput) {
-    void userTurn.titleInput.then(({ anchor, request: input }) => {
-      if (anchor.sessionKey === sessionKey) {
-        scheduleTitle(anchor.sessionId, anchor.storePath, input);
+    void userTurn.titleInput.then(({ anchor, message }) => {
+      if (anchor.sessionKey !== sessionKey) {
+        return;
       }
+      const attachmentsByRef = new Map(
+        attachments.offloadedRefs.map((ref) => [
+          ref.mediaRef,
+          request.normalizedAttachments[ref.sourceIndex],
+        ]),
+      );
+      const normalizedAttachments =
+        readPersistedMediaFacts(message)?.flatMap(({ url, contentType }) => {
+          const attachment = url && attachmentsByRef.get(url);
+          return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
+        }) ?? [];
+      scheduleTitle(anchor.sessionId, anchor.storePath, {
+        rawMessage:
+          extractTextFromChatContent(message.content, {
+            joinWith: "\n",
+            normalizeText: (text) => text,
+          }) ?? "",
+        normalizedAttachments,
+      });
     });
   } else {
     scheduleTitle(admission.admittedSessionId, storePath, request);
