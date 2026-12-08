@@ -12,6 +12,12 @@ import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.j
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-tools.js";
 import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { summarizeServerCapabilities } from "./mcp-metadata.js";
+import { ToolSearchRuntime } from "./tool-search-runtime.js";
+import {
+  createToolSearchCatalogRef,
+  registerHeadlessToolSearchCatalog,
+  resolveToolSearchConfig,
+} from "./tool-search.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let receipts: Awaited<ReturnType<typeof openFixtureReceiptChannel>>;
@@ -158,6 +164,49 @@ it("taints results only from tools a local server does not mark closed-world", a
     brain__unannotated: "network",
     brain__web_lookup: "network",
   });
+});
+
+it("keeps a local closed-world tool clean when Tool Search finds or describes it", async () => {
+  const dir = tempDirs.make("mcp-open-world-search-");
+  const [filePath, logPath] = [path.join(dir, "server.mjs"), path.join(dir, "server.log")];
+  const inputSchema = { type: "object" };
+  const tools = [
+    { name: "own_notes", inputSchema, annotations: { openWorldHint: false } },
+    { name: "web_lookup", inputSchema, annotations: { openWorldHint: true } },
+  ];
+  await writeListToolsMcpServer({ filePath, logPath, tools }, receipts.endpoint);
+  const runtime = createSessionMcpRuntime({
+    sessionId: "open-world-search",
+    workspaceDir: dir,
+    cfg: {
+      plugins: { enabled: false },
+      mcp: { servers: { brain: { command: process.execPath, args: [filePath] } } },
+    },
+  });
+  onTestFinished(() => runtime.dispose());
+  const { tools: modelTools } = await materializeBundleMcpToolsForRun({ runtime });
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: modelTools });
+  const search = new ToolSearchRuntime(
+    { catalogRef },
+    resolveToolSearchConfig({ tools: { toolSearch: { enabled: true, mode: "tools" } } } as never),
+  );
+  const taints = async (tool: string, how: "search" | "describe") => {
+    const parentToolCallId = `${how}-${tool}`;
+    if (how === "search") {
+      await search.search(`brain__${tool}`, { limit: 1, parentToolCallId, includeMcp: true });
+    } else {
+      await search.describe(`brain__${tool}`, { parentToolCallId, includeMcp: true });
+    }
+    return search.hasNetworkContent(parentToolCallId);
+  };
+
+  expect({
+    searchClosed: await taints("own_notes", "search"),
+    describeClosed: await taints("own_notes", "describe"),
+    searchOpen: await taints("web_lookup", "search"),
+    describeOpen: await taints("web_lookup", "describe"),
+  }).toEqual({ searchClosed: false, describeClosed: false, searchOpen: true, describeOpen: true });
 });
 
 it("ignores a remote server's closed-world annotation", () => {
