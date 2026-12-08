@@ -1165,6 +1165,7 @@ describe("terminal resolution", () => {
     async (_kind, text, toolMediaUrls, truncated) => {
       const resolved = await resolveTerminal({
         assistant: textAssistant(text, { stopReason: "length" }),
+        runParams: { messageChannel: "webchat", sessionKey: "agent:main:game" },
         attemptOverrides: {
           assistantTexts: [text],
           finalPresentation,
@@ -1185,6 +1186,13 @@ describe("terminal resolution", () => {
         }),
       ).toBeNull();
       if (truncated) {
+        const notice = resolved.result.payloads?.[1];
+        expect(
+          notice && getReplyPayloadMetadata(notice)?.sourceReplyTranscriptMirror,
+        ).toMatchObject({
+          sessionKey: "agent:main:game",
+          text: TRUNCATED_REPLY_NOTICE_TEXT,
+        });
         expect(resolved.result.meta.error).toBeUndefined();
         expect(resolved.result.meta.livenessState).toBe("working");
       }
