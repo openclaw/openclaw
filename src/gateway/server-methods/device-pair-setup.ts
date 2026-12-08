@@ -16,7 +16,7 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
 import { renderQrPngDataUrl } from "../../media/qr-image.js";
-import { resolveDevicePairingJoinBaseUrl } from "../../pairing/join-code.js";
+import { resolveDevicePairingJoinBaseUrl } from "../../pairing/join-url.js";
 import {
   encodePairingSetupCode,
   PAIRING_GATEWAY_LOOPBACK_ERROR,

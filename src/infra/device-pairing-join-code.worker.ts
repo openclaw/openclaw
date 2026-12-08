@@ -1,5 +1,5 @@
-import { resolveDevicePairingJoinBaseUrl } from "../pairing/join-code.js";
-import { decodePairingSetupCode } from "../pairing/setup-code.js";
+import { resolveDevicePairingJoinBaseUrl } from "../pairing/join-url.js";
+import { decodePairingSetupCode } from "../pairing/setup-code-payload.js";
 import { ensureDevicePairingJoinCodeSchema } from "../state/openclaw-state-db-schema-additive.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
