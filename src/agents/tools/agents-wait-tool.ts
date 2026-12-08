@@ -358,6 +358,13 @@ async function waitForCollector(params: CollectorWaitParams) {
   if (params.signal?.aborted) {
     throw params.abortError();
   }
+  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
+  if (run) {
+    retireAcceptedSessionSpawnCollectionForRun(
+      run,
+      completed.map((entry) => entry.runId),
+    );
+  }
   const collected = { ...state, completed };
   // One network child marks the whole collection; clean or pending siblings cannot clear it.
   return completed.some((child) => getInternalToolResultContentSource(child) === "network")
@@ -546,15 +553,6 @@ async function collectNativeSubagentResults(
     assertCurrent: params.assertCurrent,
     abortError: () => createAbortError("agents_wait aborted."),
   });
-  // Every harness runs tools under its admitted run, so collection settles that run's receipts.
-  // A completed entry is terminal for every status; the parent now holds the result to handle.
-  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
-  if (run) {
-    retireAcceptedSessionSpawnCollectionForRun(
-      run,
-      result.completed.map((entry) => entry.runId),
-    );
-  }
   const noAuthorizedTargets =
     result.completed.length === 0 && result.pending.length === 0 && Boolean(result.errors?.length);
   return noAuthorizedTargets ? { ...result, success: false as const } : result;
