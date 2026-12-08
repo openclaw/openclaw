@@ -50,7 +50,6 @@ it("admits only bounded methods for a send invitation with read scope", async ()
       "agent",
       "send",
       "chat.steerNow",
-      "chat.steer",
       "sessions.send",
       "sessions.steer",
       "sessions.abort",

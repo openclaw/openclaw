@@ -61,10 +61,11 @@ export async function executePendingInputAction(
     }
     setChatError(state, null);
     try {
-      const result = await client.request<ChatSteerResult>("chat.steer", {
+      const result = await client.request<ChatSteerResult>("chat.steerNow", {
         ...scope,
         sessionId,
         runId: input.runId,
+        action: "retry-queued",
       });
       if (current() && result.status === "queued") {
         setChatError(state, t("chat.queue.steerRefused." + result.reason));

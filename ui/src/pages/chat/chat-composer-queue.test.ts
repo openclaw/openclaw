@@ -177,7 +177,7 @@ describe("chat composer steering queue", () => {
       agentsSelectedId: "main",
       chatMessage: "Unsent draft",
       requestHandlers: {
-        "chat.steer": steer,
+        "chat.steerNow": steer,
         "chat.history": { sessionId, pendingInputs: page },
       },
     });
@@ -198,6 +198,7 @@ describe("chat composer steering queue", () => {
       agentId: "main",
       sessionId,
       runId: input.runId,
+      action: "retry-queued",
     });
     result.resolve({ status: "queued", reason: "incompatible" });
     await waitForSolid(() => expect(host.chatError).toContain("It will stay queued."));

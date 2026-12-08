@@ -299,25 +299,28 @@ export const ChatPendingInputsDismissResultSchema = closedObject({
 
 export type ChatPredictParams = Static<typeof ChatPredictParamsSchema>;
 
-/** Interrupt only the tools delaying one already accepted steering input. */
 export const ChatSteerNowParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   sessionId: NonEmptyString,
   runId: Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  action: Type.Optional(Type.Literal("retry-queued")),
 });
 
-export const ChatSteerNowResultSchema = closedObject({
-  status: Type.Enum(["interrupted", "idle", "blocked", "settled", "unavailable"]),
-  tools: Type.Array(NonEmptyString),
-});
-
-export const ChatSteerResultSchema = Type.Union([
+const ChatSteerResultSchema = Type.Union([
   closedObject({ status: Type.Enum(["accepted", "settled"]) }),
   closedObject({
     status: Type.Literal("queued"),
     reason: Type.Enum(["no_active_run", "unavailable", "incompatible", "busy"]),
   }),
+]);
+
+export const ChatSteerNowResultSchema = Type.Union([
+  closedObject({
+    status: Type.Enum(["interrupted", "idle", "blocked", "settled", "unavailable"]),
+    tools: Type.Array(NonEmptyString),
+  }),
+  ChatSteerResultSchema,
 ]);
 
 export type ChatSteerResult = Static<typeof ChatSteerResultSchema>;
