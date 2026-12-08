@@ -116,6 +116,31 @@ function createOwnerDeps(params?: {
 }
 
 describe("post-compaction delegate cancellation ownership", () => {
+  it("refuses a staged delegate when its source session owner is unavailable", async () => {
+    const sessionKey = "agent:main:missing-source-owner";
+    const recordId = (
+      await stagePostCompactionDelegate(sessionKey, delegate("keep this delegate staged"))
+    ).recordId;
+    const deps = createOwnerDeps();
+
+    await expect(
+      dispatchPostCompactionDelegates(
+        {
+          cfg,
+          compactionCount: 1,
+          followupRun: followupRun(),
+          postCompactionDelegatesToPreserve: [],
+          sessionKey,
+        },
+        deps,
+      ),
+    ).rejects.toThrow("Post-compaction delegate source session owner is unavailable.");
+
+    expect(deps.enqueuePostCompactionDelegateDelivery).not.toHaveBeenCalled();
+    expect(deps.releasePostCompactionDelegateToQueue).not.toHaveBeenCalled();
+    expect(await readCustodyRecordForTest(recordId)).toMatchObject({ recordId });
+  });
+
   it("keeps a delegate exclusively custody-owned after a revision advance", async () => {
     const sessionKey = "agent:main:revision-advance";
     const recordId = (
