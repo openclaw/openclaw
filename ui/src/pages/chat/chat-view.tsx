@@ -1,6 +1,6 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, lazy, merge, Show } from "solid-js";
+import { createMemo, createUniqueId, For, lazy, merge, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
@@ -43,6 +43,10 @@ import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { ChatComposer } from "./components/chat-composer.tsx";
 import { ChatConversationHistoryError } from "./components/chat-conversation-history-error.tsx";
 import { ChatConversationMobile } from "./components/chat-conversation-presentation.ts";
+import {
+  GitHubPublicationAction,
+  GitHubPublicationDetails,
+} from "./components/chat-github-publication.tsx";
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { ChatPullRequests } from "./components/chat-pull-requests.tsx";
@@ -139,6 +143,27 @@ function ChatFooterContent(
           publication={publicationOutsidePills(input.activities, input.props.githubPublication)}
         />
       </Show>
+      <For
+        each={[
+          ...(input.props.githubPublication?.result?.status === "needs_confirmation"
+            ? [input.props.githubPublication]
+            : []),
+          ...(input.props.githubPublicationTasks ?? []),
+        ]}
+        keyed={(view) => view.result?.requestId ?? view.readiness.retired}
+      >
+        {(publication) => (
+          <article class="chat-pr" data-publication-task={publication().result?.requestId}>
+            <div class="chat-pr__identity">
+              <strong>{publication().confirmation?.branch}</strong>
+            </div>
+            <div class="chat-pr__meta">
+              <GitHubPublicationAction publication={publication()} presented={input.presented} />
+            </div>
+            <GitHubPublicationDetails publication={publication()} />
+          </article>
+        )}
+      </For>
       <Show when={input.props.sessionSuggestions?.length}>
         <ChatLazyBoundary>
           <ChatSessionSuggestions

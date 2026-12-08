@@ -5,7 +5,7 @@ import type { ResolvedConversationCapabilityProfile } from "./conversation-capab
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { hasRestrictiveAllowPolicy, replaceWithEffectiveToolAllowlist } from "./tool-policy.js";
-import { githubPublishToolDefinition } from "./tools/github-publish-tool.js";
+import { githubPublishToolDefinition } from "./tools/github-publish-parameters.js";
 
 /** Record parent restrictions for future children without adding callable parent tools. */
 export function captureChildToolAllowlist(params: {

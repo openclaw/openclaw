@@ -206,6 +206,36 @@ it("replays only the original personal selection and content without new reposit
   }));
 });
 
+it("keeps an agent-prepared repository PR pending until its person confirms", async () => {
+  const { f, person, coordinator, publish } = await sourceFixture("personal");
+  person!.action.requireConfirmation = true;
+  const prepared = await publish("prepared-for-button");
+  expect(prepared.status).toBe("needs_confirmation");
+  expect(f.runtime.effects).toEqual([]);
+  await coordinator.resumeSessionRequests();
+  expect(f.runtime.effects).toEqual([]);
+  const source = await coordinator.preparePersonalStatus(prepared.requestId);
+  using _ = { [Symbol.dispose]: () => source?.release() };
+  const pending = await coordinator.personalStatusAsync(
+    person!.action,
+    person!.action,
+    prepared.requestId,
+    source,
+  );
+  const result = await coordinator.confirmPersonalV2(
+    {
+      sessionKey: SESSION_KEY,
+      requestId: prepared.requestId,
+      requestDigest: pending.confirmation!.requestDigest,
+      generation: person!.generation,
+      account: personalPublicationAccount,
+    },
+    person!.action,
+  );
+  expect(result.status).toBe("published");
+  expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+});
+
 it.each(["shared", "personal"] as const)(
   "records unavailable %s publication without losing its accepted recovery checkpoint",
   async (source) => {

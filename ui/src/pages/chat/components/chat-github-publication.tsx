@@ -333,7 +333,10 @@ function PublicationButton(props: {
     if (result?.status === "needs_confirmation") {
       return {
         click: publication.onConfirm,
-        label: t("githubPublication.confirm"),
+        label:
+          !result.effect && result.publisher?.source === "personal"
+            ? t("githubPublication.publishAs", { account: result.publisher.login })
+            : t("githubPublication.confirm"),
         disabled: busy || !publication.personalReady,
       };
     }

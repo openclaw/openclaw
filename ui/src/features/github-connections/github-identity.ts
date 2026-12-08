@@ -452,6 +452,30 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     }
   }
 
+  /** Save this person's publishing choice through the existing connection mutation owner. */
+  async function setConversationalPublishing(enabled: boolean) {
+    if (target?.kind !== "personal" || !authorizable || busy() || deviceAuthorization.active()) {
+      return;
+    }
+    const owner = captureRequest();
+    if (!owner) {
+      return;
+    }
+    await runMutation(owner, async () => {
+      const result = await owner.client.request<PersonalGitHubStatus>(
+        "users.github.publishingPreference",
+        {
+          allowConversationalPublishing: enabled,
+        },
+      );
+      if (!isCurrent(owner)) {
+        return false;
+      }
+      personal = result;
+      return true;
+    });
+  }
+
   async function disconnect() {
     if (target?.kind !== "personal" || !authorizable || busy() || deviceAuthorization.active()) {
       return;
@@ -671,6 +695,7 @@ export function createGitHubIdentity(deps: GitHubIdentityDependencies = {}) {
     configure,
     inherit,
     disconnect,
+    setConversationalPublishing,
   };
 }
 

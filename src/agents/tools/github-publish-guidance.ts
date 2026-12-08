@@ -20,7 +20,7 @@ export function describeGitHubPublishTool(options: {
   ];
   if (options.publicationAvailable) {
     lines.push(
-      `- publish (default): PR from accepted work; draft: true for draft. Missing title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}.`,
+      `- publish (default): PR from accepted work. Write meaningful title/body; draft: true for draft. Choose publisher when requested${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}.`,
       "- edit: omit title/body to read; send its headCommit as expectedHeadCommit with a change.",
       "- ready, request_review: mark a draft ready; post the fixed re-review request when asked.",
     );
@@ -70,7 +70,7 @@ export const githubActionGuidance = {
   close:
     "Closing keeps saved work and does not merge. Inspect again after an uncertain response before retrying.",
   publish:
-    'requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR.',
+    'needs_confirmation means the PR is prepared but not published: ask the person to use Publish as me; do not resubmit or switch publisher. requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR.',
 } as const;
 
 export function guidedPrReadResult(

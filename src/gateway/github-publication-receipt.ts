@@ -159,8 +159,9 @@ export function projectGitHubPublicationResult(
     return {
       ...common,
       status: "needs_confirmation",
-      message:
-        "Confirm the original My GitHub account, target, and workspace to continue this interrupted publication. Already-dispatched GitHub effects may have completed; confirmation checks them before retrying.",
+      message: effect.effect
+        ? "Confirm the original My GitHub account, target, and workspace to continue this interrupted publication. Already-dispatched GitHub effects may have completed; confirmation checks them before retrying."
+        : "Your PR is prepared. Use Publish as me to publish the saved title, description, and workspace with your GitHub account.",
     };
   }
   return {

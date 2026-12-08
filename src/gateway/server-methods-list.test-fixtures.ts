@@ -86,7 +86,7 @@ sessions.assignOwner progressCard.get progressCard.put tools.github.status
 tools.github.configure tools.github.authorize.start tools.github.authorize.poll
 tools.github.authorize.cancel sessions.github.publish diagnostics.lanes
 session.members.listEvidence plugins.inspect users.github.status users.github.authorize.start
-users.github.authorize.poll users.github.authorize.cancel users.github.disconnect
+users.github.authorize.poll users.github.authorize.cancel users.github.disconnect users.github.publishingPreference
 sessions.github.options sessions.github.status sessions.github.confirm sessions.title.prepare
 users.mentionable mentions.list mentions.dismiss transcripts.list transcripts.get models.authOrderSet
 canvas.document.view

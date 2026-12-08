@@ -347,7 +347,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         sessionMutationAuthorization?.participationCeiling ??
         readParticipantPublicationAuthority("sessions.github.publish", params)
           ?.participationCeiling;
-      if (participant && params.selection !== undefined) {
+      if (participant && params.selection && params.selection.source !== "shared") {
         throw new Error(
           "Participant publication uses the shared publisher; account selection is unavailable.",
         );

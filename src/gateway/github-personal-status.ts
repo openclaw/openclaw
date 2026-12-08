@@ -57,6 +57,7 @@ function projectPersonalGitHubStatus(
   const connected = selection?.kind === "connected" ? selection : undefined;
   return {
     state: connected ? "connected" : "disconnected",
+    allowConversationalPublishing: record?.allowConversationalPublishing === true,
     generation: record?.generation ?? null,
     account: connected ? { accountId: connected.accountId, login: connected.login } : null,
     accessExpiresAtMs: connected?.accessExpiresAtMs ?? null,

@@ -124,8 +124,9 @@ function isTurnYieldCall(tool: AnyAgentTool, args: unknown): boolean {
     (tool.name === "github_publish" &&
       (input?.action === "prepare_pr" ||
         ((input?.action ?? "publish") === "publish" &&
-          // A participant's publication always hands off, even without a workspace path.
+          // Personal and participant publications hand off even without a workspace path.
           (typeof input?.workspacePath === "string" ||
+            input?.publisher === "personal" ||
             getGatewayToolCallerIdentity()?.operatorAuthority?.participationCeiling !==
               undefined))))
   );
