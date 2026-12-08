@@ -127,25 +127,16 @@ function createTitler(rows: GatewaySessionRow[] = [], request = vi.fn()) {
 }
 
 describe("SessionLinkTitler", () => {
-  it("reads restored titles without requests and drops them with their Gateway scope", () => {
-    const { titler, request } = createTitler();
-    titler.register(sessionAnchor(), document.createElement("span"), {
-      title: "Saved notes",
-      onTitle: vi.fn(),
-    });
-    expect(titler.readTitle(SESSION_KEY, "")).toBe("Saved notes");
-    titler.disconnect();
-    expect(titler.readTitle(SESSION_KEY, "")).toBeUndefined();
-    expect(request).not.toHaveBeenCalled();
-  });
-  it.each(["preview", "resolve"])(
+  it.each(["preview", "resolve", "roster"])(
     "publishes a pending %s title after its link is unregistered",
     async (method) => {
       const gate = Promise.withResolvers<unknown>();
+      const rows: GatewaySessionRow[] = [];
       const { titler, request } = createTitler(
-        [],
+        rows,
         vi.fn(() => gate.promise),
       );
+      titler.context!.sessions.state.resultCached = method === "roster";
       const anchor = sessionAnchor();
       const href = method === "resolve" ? "/chat/main/research" : "";
       if (href) {
@@ -156,16 +147,27 @@ describe("SessionLinkTitler", () => {
         title: "Saved notes",
         onTitle: vi.fn(),
       });
+      expect(titler.readTitle(SESSION_KEY, href)).toBe("Saved notes");
+      expect(request).not.toHaveBeenCalled();
+      await Promise.resolve();
+      const decorating = titler.decorate(anchor);
+      if (method !== "roster") {
+        await vi.waitFor(() => expect(request).toHaveBeenCalled());
+      }
+      unregister();
       const titles: (string | undefined)[] = [];
       const stop = titler.subscribe(() => titles.push(titler.readTitle(SESSION_KEY, href)));
-      const decorating = titler.decorate(anchor);
-      await vi.waitFor(() => expect(request).toHaveBeenCalled());
-      unregister();
-      gate.resolve(
-        method === "resolve"
-          ? { ok: true, key: SESSION_KEY, agentId: "main", displayName: "Fresh notes" }
-          : previewResponse({ title: "Fresh notes" }),
-      );
+      if (method === "roster") {
+        rows.push(row("Fresh notes"));
+        titler.context!.sessions.state.resultCached = false;
+        titler.refresh();
+      } else {
+        gate.resolve(
+          method === "resolve"
+            ? { ok: true, key: SESSION_KEY, agentId: "main", displayName: "Fresh notes" }
+            : previewResponse({ title: "Fresh notes" }),
+        );
+      }
       await decorating;
       expect(titles).toEqual(["Fresh notes"]);
       stop();

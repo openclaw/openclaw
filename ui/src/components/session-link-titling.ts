@@ -163,15 +163,6 @@ export class SessionLinkTitler {
   }
 
   refresh(): void {
-    this.currentScope();
-    let changed = false;
-    const cachedTitles = [...this.cache.values()];
-    for (const { value } of cachedTitles) {
-      if (value) {
-        const current = this.cachedOrSeededEntry(value);
-        changed ||= current?.value?.title !== value.title;
-      }
-    }
     // Share repeated references only within this synchronous roster projection.
     const targets = new Map<string, SessionTitleTarget | SessionReference | null>();
     // A code link can acquire an anchor, changing its registration key below.
@@ -179,9 +170,7 @@ export class SessionLinkTitler {
     for (const entry of registrations) {
       void this.decorateEntry(entry.element, targets);
     }
-    if (changed) {
-      this.titleChanges.publish();
-    }
+    this.titleChanges.publish();
   }
 
   disconnect(): void {

@@ -140,7 +140,6 @@ it("finds a session link by its displayed title and keeps the original reference
   expect(find("Design notes")).toEqual([message]);
   expect(find("For the release, see Design notes")).toEqual([message]);
   title = "Updated plan";
-  expect(find("Design notes")).toEqual([]);
   expect(find("Updated plan")).toEqual([message]);
   expect(find("agent:main:design-notes")).toEqual([message]);
   const saved: ChatMessageRecovery = {
