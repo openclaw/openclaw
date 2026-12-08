@@ -117,6 +117,7 @@ type InteractionFixtureOptions = {
     | "live-lineage";
   workboardResources?: boolean;
   heavyContent?: boolean;
+  compactHistory?: boolean;
   runningSessions?: boolean;
   longSessionLabels?: boolean;
   longUserMessages?: boolean;
@@ -539,6 +540,9 @@ export function createInteractionFixture(
         .map((key) => [
           key,
           {
+            ...(options.compactHistory
+              ? { hasMore: true, olderCursor: `older-${key}-376`, totalMessages: 400 }
+              : {}),
             messages: Array.from({ length: options.heavyContent ? 0 : 400 }, (_, index) => ({
               role: index % 2 === 0 ? "user" : "assistant",
               content: `Transcript ${sessionKeys.indexOf(key)} message ${index}.\n${"Synthetic transcript detail.\n".repeat(
@@ -549,7 +553,7 @@ export function createInteractionFixture(
                 id: `interaction-${sessionKeys.indexOf(key)}-${index}`,
                 seq: index + 1,
               },
-            })),
+            })).slice(options.compactHistory ? -24 : 0),
           },
         ]),
     ),
@@ -3121,13 +3125,22 @@ export const interactionScenarios: readonly InteractionScenario[] = [
     route: controlUiSessionPath(sessionKeys[0]),
     expected:
       "Both retained transcripts stay current after native Show more expands the managed sidebar to 5,000 rows while the primary window stays at 200.",
-    fixture: { expandedSidebarPins: true, expandedSidebarSubagents: "live-lineage" },
+    fixture: {
+      expandedSidebarPins: true,
+      expandedSidebarSubagents: "live-lineage",
+      compactHistory: true,
+    },
     sessionOwners: liveLineageOwners,
     rowSelector: "[data-virtual-row-key], .sidebar-recent-session",
     prepare: prepareLiveLineageSwitch,
-    run: async (page: Page) => {
+    run: async (page: Page, gateway: MockGatewayControls) => {
+      const before = (await gateway.getRequests("chat.history")).length;
       await switchSession(page, 1);
       await switchSession(page, 0);
+      const reads = (await gateway.getRequests("chat.history")).slice(before);
+      if (reads.some((read) => isRecord(read.params) && typeof read.params.cursor === "string")) {
+        throw new Error("Switching compact retained transcripts must not page older history");
+      }
     },
   },
   {
