@@ -192,19 +192,41 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
     /// What the Gateway says the selected run is doing before its first output.
-    var runStartup: ChatRunStartup?
+    @ObservationIgnored var runStartup: ChatRunStartup? {
+        didSet {
+            let presentation: RunStartupPresentation? = self.runStartup.flatMap { startup in
+                switch startup.state {
+                case let .status(text, _): .status(runID: startup.runID, text: text)
+                case .activity: .activity(runID: startup.runID)
+                case .answering: nil
+                }
+            }
+            if self.runStartupPresentation != presentation {
+                self.runStartupPresentation = presentation
+            }
+        }
+    }
+
+    private enum RunStartupPresentation: Equatable {
+        case status(runID: String, text: String)
+        case activity(runID: String)
+    }
+
+    private var runStartupPresentation: RunStartupPresentation?
+
     var runStartupStatus: String? {
-        self.runStartup?.runID == self.liveUsageRunID ? self.runStartup?.status : nil
+        guard case let .status(runID, text) = self.runStartupPresentation,
+              runID == self.liveUsageRunID else { return nil }
+        return text
     }
 
     /// The working line's words before a tool names the step. Nothing until the Gateway reports a phase,
     /// so the line never says “Thinking” ahead of “Preparing workspace”, and nothing under answer text.
     var runWorkingLabel: String? {
-        guard let startup = self.runStartup, startup.runID == self.liveUsageRunID else { return nil }
-        return switch startup.state {
-        case let .status(text, _): text
-        case .activity: String(localized: "Thinking")
-        case .answering: nil
+        switch self.runStartupPresentation {
+        case let .status(runID, text) where runID == self.liveUsageRunID: text
+        case let .activity(runID) where runID == self.liveUsageRunID: String(localized: "Thinking")
+        default: nil
         }
     }
 
