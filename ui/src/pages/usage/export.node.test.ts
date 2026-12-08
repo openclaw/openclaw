@@ -135,7 +135,7 @@ it("refuses incomplete exports and allows a complete retry", async () => {
   expect(download).not.toHaveBeenCalled();
   expect(toast).toHaveBeenCalledOnce();
   expect(toast.mock.calls[0]?.[0].message).toBe(
-    "Export: OpenClaw didn’t export the report because the usage data is incomplete. Select Refresh, then export again.",
+    "Export: OpenClaw didn’t export the report because the usage data is incomplete. Select Refresh, narrow the date range, or select a single session. Then export again.",
   );
   expect(exporter.pending).toBe(false);
 
