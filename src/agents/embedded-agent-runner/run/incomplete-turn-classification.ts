@@ -5,6 +5,7 @@ import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../../auto-reply/reply/reply-directives.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
+import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import {
@@ -65,7 +66,7 @@ function readAssistantSnapshotText(message: AgentMessage): string {
     : "";
 }
 
-/** Keeps pre-tool commentary distinct from a composed answer at both recovery gates. */
+/** Keeps pre-tool text and explicitly phased commentary distinct from a composed answer. */
 export function hasComposedVisibleAnswerAfterSettledTools(params: {
   assistantTexts: readonly string[];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
@@ -94,20 +95,32 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
   if (lastToolResultIndex < 0) {
     return params.assistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
   }
-  if (
-    currentMessages
-      .slice(lastToolResultIndex + 1)
-      .some((message) => readAssistantSnapshotText(message).length > 0)
-  ) {
-    return true;
-  }
-  // A repeated fragment is ambiguous; only whole commentary messages explain text.
-  const preToolTexts = new Set(
+  // Only whole commentary messages explain otherwise ambiguous subscription text.
+  const commentaryTexts = new Set(
     currentMessages.slice(0, lastToolResultIndex).map(readAssistantSnapshotText),
   );
+  for (const message of currentMessages.slice(lastToolResultIndex + 1)) {
+    if (message.role !== "assistant") {
+      continue;
+    }
+    const commentary: ReadonlySet<unknown> = new Set(
+      readAssistantTextBlocksForPhase(message, "commentary"),
+    );
+    const answer =
+      commentary.size === 0
+        ? message
+        : { ...message, content: message.content.filter((block) => !commentary.has(block)) };
+    // Keep unphased and final-answer text as evidence even in a mixed response.
+    if (readAssistantSnapshotText(answer)) {
+      return true;
+    }
+    if (commentary.size > 0) {
+      commentaryTexts.add(readAssistantSnapshotText(message));
+    }
+  }
   return params.assistantTexts.some((text) => {
     const trimmed = parseReplyDirectives(text).text.trim();
-    return trimmed.length > 0 && !preToolTexts.has(trimmed);
+    return trimmed.length > 0 && !commentaryTexts.has(trimmed);
   });
 }
 
