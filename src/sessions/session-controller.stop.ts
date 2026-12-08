@@ -9,6 +9,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
   type ReplyOperation,
   type CapturedSessionControllerEffect,
@@ -517,6 +518,17 @@ function resolveStopOutcome(
 /** Applies the source policy to one captured, caller-authorized stop request. */
 export function stopSession(request: SessionStopRequest): SessionStopExecution {
   const sourcePolicy = SESSION_STOP_POLICY[request.source];
+  // Capture the admitted host once. Embedded execution has no scheduler.
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const explicitStop = ["channel-user", "client-session", "client-run", "talk"].includes(
+    request.source,
+  );
+  const gateway = explicitStop
+    ? scope?.resolveGatewayContext
+      ? scope.resolveGatewayContext()
+      : scope?.context
+    : undefined;
+  const retryOwner = gateway?.localEmbedded ? undefined : gateway?.cron;
   const policy =
     request.source === "mutation"
       ? {
@@ -601,6 +613,29 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
         const hookContext = request.hookContext;
         if (!hookContext) {
           throw new Error(`Stop source ${request.source} requires command hook context`);
+        }
+        // Idle Stop has no run record. Remove only this chat's still-pending recovery timer.
+        if (retryOwner && gateway) {
+          const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
+          const { resolveCronJobConfigRevision } = await import("../cron/config-revision.js");
+          const { isChatRetryJob } = await import("../cron/service/one-shot-schedule.js");
+          const agentId = resolveSessionAgentId({
+            config: gateway.getRuntimeConfig(),
+            sessionKey: hookContext.sessionKey,
+          });
+          for (const job of await retryOwner.list({ includeDisabled: true })) {
+            if (
+              isChatRetryJob(job) &&
+              job.agentId === agentId &&
+              job.sessionTarget === `session:${hookContext.sessionKey}` &&
+              job.state.runningAtMs === undefined &&
+              !job.state.oneShotEnded
+            ) {
+              await retryOwner.remove(job.id, {
+                expectedConfigRevision: resolveCronJobConfigRevision(job),
+              });
+            }
+          }
         }
         request.assertCurrent?.();
         await triggerInternalHook(

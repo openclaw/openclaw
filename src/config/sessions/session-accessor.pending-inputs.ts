@@ -6,7 +6,6 @@ import {
   normalizeMessageClientSources,
   readMessageClientSources,
 } from "../../chat/message-client-source.js";
-import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import * as origin from "../../gateway/operator-run-recovery-source.codec.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import {
@@ -15,10 +14,7 @@ import {
 } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
-import {
-  cancelSelfSnoozeForUserInput,
-  isOriginalVisibleUserInput,
-} from "../../sessions/session-self-snooze.js";
+import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
@@ -271,18 +267,6 @@ export function stageSessionPendingInput(
     ...scope,
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
   };
-  const cancelRetries = captureChatRetryCancellation();
-  let acceptedTarget: { agentId?: string; sessionKey: string } | undefined;
-  const onAccepted = (
-    message: PersistedUserTurnMessage,
-    target: { agentId?: string; sessionKey: string },
-  ) => {
-    if (isOriginalVisibleUserInput(message)) {
-      acceptedTarget = { agentId: target.agentId, sessionKey: target.sessionKey };
-    }
-  };
-  const finish = (staging: Promise<SessionPendingInputReceipt | undefined>) =>
-    staging.finally(() => (acceptedTarget ? cancelRetries([acceptedTarget]) : undefined));
   const preparedRequest = preparePendingInputRequest(options);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   if (
@@ -291,7 +275,7 @@ export function stageSessionPendingInput(
       authorize: options.assertCurrent,
     })
   ) {
-    const staging = preparePendingInputStore(
+    return preparePendingInputStore(
       captured,
       options.authority?.assertLifetimeCurrent ?? options.assertCurrent,
     ).then((store) => {
@@ -306,13 +290,11 @@ export function stageSessionPendingInput(
           preparedRequest,
           lifecycleGeneration,
           store,
-          onAccepted,
         ),
       );
     });
-    return finish(staging);
   }
-  const staging = getSessionInputActor(captured).then((inputActor) => {
+  return getSessionInputActor(captured).then((inputActor) => {
     const admission = inputActor ? undefined : resolveSqliteWriteAdmissionScope(captured);
     const stage = async () => {
       const store = await preparePendingInputStore(
@@ -321,14 +303,7 @@ export function stageSessionPendingInput(
         options.lifecycleAdmission,
       );
       const accept = () =>
-        stagePreparedPendingInput(
-          captured,
-          options,
-          preparedRequest,
-          lifecycleGeneration,
-          store,
-          onAccepted,
-        );
+        stagePreparedPendingInput(captured, options, preparedRequest, lifecycleGeneration, store);
       // Actor commands own the physical FIFO and check the admitted input's identity.
       // Holding the legacy reservation here would make native acceptance queue behind itself.
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
@@ -337,7 +312,6 @@ export function stageSessionPendingInput(
       ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
       : stage();
   });
-  return finish(staging);
 }
 
 async function stagePreparedPendingInput(
@@ -346,10 +320,6 @@ async function stagePreparedPendingInput(
   preparedRequest: ReturnType<typeof preparePendingInputRequest>,
   lifecycleGeneration: string,
   store: Awaited<ReturnType<typeof preparePendingInputStore>>,
-  onAccepted: (
-    message: PersistedUserTurnMessage,
-    target: { agentId?: string; sessionKey: string },
-  ) => void,
 ): Promise<SessionPendingInputReceipt | undefined> {
   using phase = observeDiagnosticsTimelinePhases("persist.stage.read");
   let retained = false;
@@ -725,7 +695,6 @@ async function stagePreparedPendingInput(
             retained = true;
             if (fresh && !options.inputAlreadyAccepted) {
               cancelSelfSnoozeForUserInput(prepared, ownerScope);
-              onAccepted(prepared, ownerScope);
             }
             options.onCommitted?.(Object.assign(ownerReceipt(owner), completionMethods));
             assertPrepared(

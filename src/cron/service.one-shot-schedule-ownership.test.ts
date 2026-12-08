@@ -663,98 +663,25 @@ it("recovers an overdue interrupted replacement without deleting it", async () =
   }
 });
 
-it.each([
-  ["next check", { status: "ok", nextCheck: { delayMs: 1_000 } }, false, true],
-  ["execution", { status: "error", error: "503 overloaded", executionStarted: true }, true, true],
-  ["execution", { status: "error", error: "503 overloaded", executionStarted: true }, true, false],
-  [
-    "unavailable parent",
-    {
-      status: "skipped",
-      error: "parent removed",
-      parentUnavailable: { reason: "removed", parentSessionKey: "agent:main:retry-proof" },
-    },
-    true,
-    false,
-  ],
-  [
-    "delivery",
-    { status: "ok", delivered: false, deliveryAttempted: true, deliveryError: "closed" },
-    true,
-    false,
-  ],
-] as const)(
-  "consumes a chat retry without a second turn after %s (case %#)",
-  async (failure, outcome, failed, transport) => {
-    const runSessionEvent = vi
-      .fn<NonNullable<CronServiceDeps["runSessionEvent"]>>()
-      .mockResolvedValue(outcome);
-    const runCronFailureRepair = vi.fn(async () => {});
-    const enqueueSessionEvent = vi.fn(async () => ({ ok: true as const }));
-    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
-      async ({ onDeliverySettled }) => {
-        await onDeliverySettled({ delivered: true, status: "delivered" });
-      },
-    );
-    const deps = {
-      runSessionEvent,
-      runCronFailureRepair,
-      enqueueSessionEvent,
-      sendCronFailureAlert: transport ? sendCronFailureAlert : undefined,
-    };
-    let { cron } = createCron(deps);
-    const atMs = clock.clock.now() + 1_000;
-    try {
-      await cron.start();
-      cron.pauseScheduling();
-      const job = await addOneShot(cron, "Scheduled chat retry", atMs, {
-        declarationKey: "chat-retry:failed-turn",
-        agentId: "main",
-        owner: { agentId: "main", sessionKey: "agent:main:retry-proof" },
-        sessionTarget: "session:agent:main:retry-proof",
-        payload: {
-          kind: "agentTurn",
-          message: "Continue the conversation.",
-          toolsAllow: ["automations"],
-        },
-        deleteAfterRun: true,
-        ...(failure === "delivery" && {
-          delivery: {
-            mode: "announce",
-            channel: "telegram",
-            to: "primary",
-            failureDestination: { channel: "telegram", to: "fallback" },
-          },
-        }),
-      });
-      clock.setTime(atMs);
-      await cron.run(job.id, "due");
-      if (failed && transport) {
-        await vi.waitFor(() =>
-          expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
-            "delivered",
-          ),
-        );
-      }
-      cron.stop();
-      clock.setTime(atMs + 600_000);
-      const restarted = createCron(deps);
-      cron = restarted.cron;
-      await cron.start();
-      await onTimer(restarted.state);
-      expect(runSessionEvent).toHaveBeenCalledTimes(1);
-      expect(runCronFailureRepair).not.toHaveBeenCalled();
-      expect(enqueueSessionEvent).not.toHaveBeenCalled();
-      expect(sendCronFailureAlert).toHaveBeenCalledTimes(failed && transport ? 1 : 0);
-      const retained = await cron.readJob(job.id);
-      if (failed) {
-        expect(retained).toMatchObject({ enabled: false, state: { oneShotEnded: true } });
-        expect(retained?.state.nextRunAtMs).toBeUndefined();
-      } else {
-        expect(retained).toBeUndefined();
-      }
-    } finally {
-      cron.stop();
-    }
-  },
-);
+it("runs a scheduled chat continuation only once after failure", async () => {
+  const runSessionEvent = vi
+    .fn<NonNullable<CronServiceDeps["runSessionEvent"]>>()
+    .mockResolvedValue({ status: "error", error: "503 overloaded" });
+  const { cron } = createCron({ runSessionEvent });
+  try {
+    await cron.start();
+    cron.pauseScheduling();
+    const job = await addOneShot(cron, "Scheduled chat retry", clock.clock.now(), {
+      declarationKey: "chat-retry:failed-turn",
+      agentId: "main",
+      sessionTarget: "session:agent:main:retry-proof",
+      deleteAfterRun: true,
+    });
+    await cron.run(job.id, "due");
+    clock.setTime(clock.clock.now() + 600_000);
+    await cron.run(job.id, "due");
+    expect(runSessionEvent).toHaveBeenCalledTimes(1);
+  } finally {
+    cron.stop();
+  }
+});

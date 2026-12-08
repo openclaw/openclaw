@@ -13,6 +13,7 @@ vi.mock("../../globals.js", () => ({
 
 vi.mock("./abort-operation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./abort-operation.js")>()),
+  captureChannelSessionStop: vi.fn((params: { key?: string; sessionId?: string }) => params),
   abortSessionRunTargetWithOutcome: abortSessionRunTargetWithOutcomeMock,
   stopSubagentsForRequester: vi.fn(async () => ({ stopped: 0, failed: 0 })),
 }));

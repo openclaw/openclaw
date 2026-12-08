@@ -2,7 +2,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
-import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { assertAgentInitializationComplete } from "../../config/sessions/agent-initialization.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -12,7 +11,6 @@ import { resolveSessionKey } from "../../config/sessions/session-key.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-binding-metadata.js";
 import { isAcpSessionKey, normalizeMainKey } from "../../routing/session-key.js";
@@ -77,8 +75,8 @@ export async function loadReplySessionInitializationForAttempt(
   return snapshot;
 }
 
-export async function acknowledgeCommittedReplyInitialization(
-  params: Pick<InitSessionStateParams, "replyOperation" | "inputOwnedByRecorder" | "ctx">,
+export function acknowledgeCommittedReplyInitialization(
+  params: Pick<InitSessionStateParams, "replyOperation" | "inputOwnedByRecorder">,
   target: Pick<InitSessionStateAttemptContext, "agentId" | "storePath" | "sessionKey">,
   transition: SessionAdmissionTransition,
   isUserInput: boolean,
@@ -87,9 +85,6 @@ export async function acknowledgeCommittedReplyInitialization(
   // Plain channel inputs without a recorder are accepted by this initialization.
   if (isUserInput && !params.inputOwnedByRecorder) {
     cancelSelfSnooze(target);
-    await captureChatRetryCancellation(readChannelContextGatewayContextResolver(params.ctx)?.())([
-      target,
-    ]);
   }
   return acknowledgeReplySessionTransition(
     params.replyOperation,

@@ -65,7 +65,7 @@ import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
 } from "../service/execution-errors.js";
-import { isCronNextCheckEnabled } from "../service/one-shot-schedule.js";
+import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
 import type { CronAgentExecutionPhaseUpdate } from "../types.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import {
@@ -432,7 +432,9 @@ async function runCronIsolatedAgentTurnInTrace(
                     [
                       params.job.id,
                       {
-                        nextCheckEnabled: isCronNextCheckEnabled(params.job),
+                        nextCheckEnabled:
+                          params.job.pacing !== undefined ||
+                          isCronOneShotContinuationJob(params.job),
                         assertCurrent: assertInvocationCurrent,
                       },
                     ],

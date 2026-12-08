@@ -4,7 +4,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
-import * as chatRetry from "../../cron/chat-retry.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
@@ -749,9 +748,6 @@ it.each(["cancelled", "interrupted"] as const)(
 );
 
 it("preserves a failed cancellation write after Stop rejects stage publication", async () => {
-  const cancelRetries = vi.fn(async () => {});
-  using cancellation = vi.spyOn(chatRetry, "captureChatRetryCancellation");
-  cancellation.mockReturnValue(cancelRetries);
   const source = new AbortController();
   const stop = createAgentRunDirectAbortError("user-stop");
   let committed: SessionPendingInputReceipt | undefined;
@@ -766,7 +762,6 @@ it("preserves a failed cancellation write after Stop rejects stage publication",
     }),
   ).rejects.toBe(stop);
   assert(committed);
-  expect(cancelRetries).toHaveBeenCalledExactlyOnceWith([{ agentId: "main", sessionKey }]);
   await expect(committed.settled?.()).rejects.toBe(stop);
 
   custodyFault.enable(2);

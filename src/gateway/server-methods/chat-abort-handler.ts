@@ -8,7 +8,6 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
-import { captureChatRetryCancellation } from "../../cron/chat-retry.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -460,13 +459,6 @@ export async function handleChatAbortRequestWithLifecycle(
     if (!abortSession.ok) {
       throw abortSession.error;
     }
-    await captureChatRetryCancellation(context)([
-      {
-        agentId: activeIdentity?.agentId ?? workerTarget?.agentId ?? abortAgentId,
-        sessionKey:
-          activeIdentity?.sessionKey ?? workerTarget?.sessionKey ?? canonicalAbortSessionKey,
-      },
-    ]);
     respond(true, { ok: true, aborted: runIds.size > 0, runIds: [...runIds] });
   };
   const respondRunStop = async (
@@ -634,7 +626,7 @@ export async function handleChatAbortRequestWithLifecycle(
         throw abortSession.error;
       }
       await stopWithoutCapturedRun();
-      await respondWithWorkerRuns([]);
+      respond(true, { ok: true, aborted: false, runIds: [] });
       return;
     }
     if (!requester.isAdmin) {

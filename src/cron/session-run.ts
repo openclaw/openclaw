@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveCronStyleNow } from "../agents/current-time.js";
 import type { ScheduledSessionAutomation } from "../auto-reply/reply/session-event-contract.js";
 import {
@@ -6,6 +7,8 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { findTranscriptEvent } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 /** Scheduled shared-session turns use the ordinary reply admission and delivery owners. */
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
@@ -28,6 +31,7 @@ import { resolveCronAgentErrorClassification } from "./run-error-reason.js";
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
 import { isCronScratchEffectivelyEmpty } from "./scratch-contract.js";
 import { readCronScratchSnapshot } from "./scratch-read.js";
+import { isChatRetryJob } from "./service/one-shot-schedule.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { resolveCronDeliverySessionKey } from "./session-target.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "./store.js";
@@ -130,6 +134,38 @@ export async function runCronSessionTurn(
       assertCurrent,
     });
     assertCurrent();
+    if (isChatRetryJob(job)) {
+      const target = {
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        sessionId: expectedTarget.sessionId,
+        storePath: expectedTarget.storePath,
+      };
+      const entry = await readSessionEntryReadOnlyInWorker(target, assertCurrent);
+      // Inspect one newest persisted record, including internal and display-only events.
+      // Pending input not yet transcribed, or activity after this check, keeps normal queue semantics.
+      const latest = asOptionalRecord(
+        (await findTranscriptEvent(target, { kind: "latest" }, params.abortSignal))?.event,
+      );
+      assertCurrent();
+      const failedRunId = job.declarationKey!.slice("chat-retry:".length);
+      if (
+        entry?.abortedLastRun ||
+        (job.sourceConversation &&
+          (job.sourceConversation.sessionId !== expectedTarget.sessionId ||
+            job.sourceConversation.lifecycleRevision !== expectedTarget.lifecycleRevision)) ||
+        latest?.type !== "custom_message" ||
+        latest.customType !== "run-failed-before-reply" ||
+        asOptionalRecord(latest.details)?.runId !== failedRunId
+      ) {
+        return {
+          status: "skipped",
+          error: "Scheduled continuation superseded by chat activity or Stop.",
+          errorClassification: { kind: "aborted" },
+          executionStarted: false,
+        };
+      }
+    }
     const admission = job.operatorSource ? await restoreOperator(params.abortSignal) : undefined;
     const requestedChat = delivery?.deliveryRequested && delivery.deliveryPlan.mode !== "webhook";
     const deliverySessionKey = resolveCronDeliverySessionKey(job);

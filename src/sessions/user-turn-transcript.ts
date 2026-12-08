@@ -23,7 +23,6 @@ import {
   type SessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
-import { captureChatRetryCancellation } from "../cron/chat-retry.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
@@ -111,7 +110,6 @@ export function createUserTurnTranscriptRecorder(
   params: CreateUserTurnTranscriptRecorderParams,
 ): UserTurnTranscriptRecorder {
   const logicalTurnId = randomUUID();
-  const cancelRetries = captureChatRetryCancellation();
   let requesterOrigin = captureRequesterOrigin({ requesterOrigin: params.input?.requesterOrigin });
   let message = resolvePersistedUserTurnMessage(params);
   let blocked = false;
@@ -287,7 +285,6 @@ export function createUserTurnTranscriptRecorder(
     receipt: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
     persistedMessage: PersistedUserTurnMessage,
     detached = false,
-    fresh = false,
   ): Promise<void> => {
     if (admissionReceipt) {
       return admissionWrite ?? Promise.resolve();
@@ -296,19 +293,7 @@ export function createUserTurnTranscriptRecorder(
       "logicalTurnId" in receipt ? receipt : { ...receipt, logicalTurnId, role: "user" };
     admissionReceipt = admission;
     admittedMessage = persistedMessage;
-    const run = async () => {
-      if (
-        fresh &&
-        !inputAlreadyAccepted &&
-        !acceptedPendingInputId &&
-        !params.pendingInputSources?.length &&
-        !blocked &&
-        isOriginalVisibleUserInput(persistedMessage)
-      ) {
-        await cancelRetries([{ agentId: admission.agentId, sessionKey: admission.sessionKey }]);
-      }
-      await audioKeyFailures.afterAdmission(admissionHandler?.(admission));
-    };
+    const run = async () => audioKeyFailures.afterAdmission(admissionHandler?.(admission));
     // Runtime writes must queue behind the transcript writer instead of reentering it.
     admissionWrite = detached ? runInDetachedAsyncContext(run) : run();
     // The turn owner awaits this write; an early rejection must not be unobserved.
@@ -428,7 +413,7 @@ export function createUserTurnTranscriptRecorder(
         });
         if (result) {
           persistedResult = result;
-          await recordAdmission(result.admission, result.message, false, result.appended);
+          await recordAdmission(result.admission, result.message);
           if (result.appended) {
             notifyOriginalInputCommitted({ message: result.message, anchor: result.admission });
           }
@@ -508,9 +493,7 @@ export function createUserTurnTranscriptRecorder(
               );
               if (result) {
                 persistedResult = result;
-                acceptCompletion(() =>
-                  recordAdmission(result.admission, result.message, false, result.appended),
-                );
+                acceptCompletion(() => recordAdmission(result.admission, result.message));
               }
               notifyMessagePersisted(committed.message);
             },
@@ -539,12 +522,7 @@ export function createUserTurnTranscriptRecorder(
           const admittedResult = await persistMessage(message, updateMode);
           if (admittedResult) {
             persistedResult = admittedResult;
-            await recordAdmission(
-              admittedResult.admission,
-              admittedResult.message,
-              false,
-              admittedResult.appended,
-            );
+            await recordAdmission(admittedResult.admission, admittedResult.message);
             notifyMessagePersisted(admittedResult.message);
           }
         }
@@ -564,7 +542,7 @@ export function createUserTurnTranscriptRecorder(
         if (result.sessionEntry && !blocked) {
           activeDeferredAdmission?.onPersisted?.(result.sessionEntry);
         }
-        await recordAdmission(result.admission, result.message, false, result.appended);
+        await recordAdmission(result.admission, result.message);
         notifyMessagePersisted(result.message);
       }
       return result;
@@ -732,12 +710,7 @@ export function createUserTurnTranscriptRecorder(
           notifyOriginalInputCommitted({ message: persistedMessage, anchor: receipt });
         }
         // Settled by waitForRuntimePersistence.
-        const admission = recordAdmission(
-          receipt,
-          persistedMessage,
-          true,
-          persistence?.appended === true,
-        );
+        const admission = recordAdmission(receipt, persistedMessage, true);
         const runId = confirmedSteerTargetRunId;
         if (runId) {
           // The stamp joins the admission write that the turn owner already awaits; it is a

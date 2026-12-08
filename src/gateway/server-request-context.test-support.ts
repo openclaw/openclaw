@@ -19,7 +19,7 @@ export type RequestRuntime = GatewayRequestContextParams["runtime"];
 
 export function makeCronState(overrides: Partial<TestCronState> = {}): TestCronState {
   return {
-    cron: { start: vi.fn(), stop: vi.fn(), list: vi.fn(async () => []) } as never,
+    cron: { start: vi.fn(), stop: vi.fn() } as never,
     storePath: "/tmp/cron",
     cronEnabled: true,
     reconcileExitWatchers: vi.fn(async () => {}),

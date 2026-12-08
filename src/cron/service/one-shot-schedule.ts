@@ -29,13 +29,6 @@ export function isCronOneShotContinuationJob(
   );
 }
 
-/** Both scheduled runtime paths share the same next-check eligibility. */
-export function isCronNextCheckEnabled(
-  job: Pick<CronJob, "declarationKey" | "schedule" | "payload" | "sessionTarget" | "pacing">,
-): boolean {
-  return !isChatRetryJob(job) && (job.pacing !== undefined || isCronOneShotContinuationJob(job));
-}
-
 /** A finished one-shot can leave a separate retry or an explicit next check pending. */
 export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
   if (isChatRetryJob(job)) {
