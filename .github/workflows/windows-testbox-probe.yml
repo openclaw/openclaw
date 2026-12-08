@@ -192,6 +192,78 @@ jobs:
             $evidence | ConvertTo-Json | Set-Content -LiteralPath $proofPath
           }
 
+      - name: Qualify Doctor root-refresh runner isolation
+        env:
+          NATIVE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          EXPECTED_HEAD: ${{ inputs.target_ref }}
+          NATIVE_ISOLATION_PROOF_NAME: windows-doctor-isolation.json
+        run: *windows_native_isolation
+
+      - name: Prove Doctor root refresh on the pinned product head
+        env:
+          TARGET_REF: ${{ inputs.target_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          KEEPALIVE_MINUTES: ${{ inputs.keepalive_minutes }}
+          SKIP_DEFENDER_EXCLUSIONS: ${{ inputs.skip_defender_exclusions }}
+          MIXED_PROOF: ${{ inputs.run_windows_ci || inputs.run_private_node_provisioning || inputs.installed_startup_package != '' || inputs.installed_startup_cpu_diagnostic || inputs.installed_repair_worker || inputs.require_wsl2 || inputs.import_ubuntu_wsl2 || inputs.enable_wsl2_features || inputs.windows_ci_replay != '' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $evidence = Join-Path $env:RUNNER_TEMP "windows-doctor-root-refresh"
+          $root = Join-Path $env:USERPROFILE "doctor-root-refresh-proof"
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          if ($env:KEEPALIVE_MINUTES -ne "0" -or $env:MIXED_PROOF -eq "true" -or $env:SKIP_DEFENDER_EXCLUSIONS -ne "true") {
+            throw "Doctor proof requires keepalive 0, unchanged Defender policy, and no other proof modes."
+          }
+          $controller = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $controller -cne $env:TARGET_REF -or $controller -cne $env:WORKFLOW_SHA) {
+            throw "Controller checkout and workflow must match the exact target_ref."
+          }
+          $harness = Join-Path $evidence "repro.ps1"
+          $text = [IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE "scripts/diagnostics/doctor-root-refresh-proof.ps1")).Replace("`r`n", "`n")
+          [IO.File]::WriteAllText($harness, $text, [Text.UTF8Encoding]::new($false))
+          $harnessHash = (Get-FileHash -LiteralPath $harness -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($harnessHash -cne "4d4293497f0c60a3b4eef3846663d943cb17d226c59d2a2ced2109f114e08bf2") {
+            throw "The native harness differs from the retained proof."
+          }
+          @{ controller = $controller; workflow = $env:WORKFLOW_SHA; product = "b0656f89e059aab76c542c8b7bb8edc1a777d4ed"; harnessSha256 = $harnessHash } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence "binding.json")
+          $nativeEnvironment = @("SystemRoot", "SystemDrive", "WINDIR", "ComSpec", "PATH", "PATHEXT", "PSModulePath", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN", "APPDATA", "LOCALAPPDATA", "ALLUSERSPROFILE", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "TMP", "TEMP")
+          foreach ($entry in @(Get-ChildItem Env:)) {
+            if ($entry.Name -notin $nativeEnvironment) { Remove-Item -LiteralPath "Env:$($entry.Name)" }
+          }
+          $env:GIT_CONFIG_COUNT = "1"
+          $env:GIT_CONFIG_KEY_0 = "core.autocrlf"
+          $env:GIT_CONFIG_VALUE_0 = "false"
+          try {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness 2>&1 | Tee-Object -FilePath (Join-Path $evidence "stdout-stderr.txt")
+            $code = $LASTEXITCODE
+            $code | Set-Content -LiteralPath (Join-Path $evidence "process-exit.txt")
+            if ($code -ne 0) { throw "Native harness exited $code; inspect retained evidence." }
+            $result = Get-Content -LiteralPath (Join-Path $root "guest-result.json") -Raw | ConvertFrom-Json
+            $assertions = @($result.assertions.PSObject.Properties)
+            if ($result.exit -ne 0 -or $result.head -cne "b0656f89e059aab76c542c8b7bb8edc1a777d4ed" -or $result.tree -cne "09d57a4bc5212053370abde0170c70c906a29799" -or $assertions.Count -ne 8 -or @($assertions | Where-Object { $_.Value.passed -ne $true }).Count -ne 0) {
+              throw "Native result did not establish all eight outcomes on the pinned product."
+            }
+            if ($result.cleanup.taskPresent -or $result.cleanup.processCount -ne 0 -or $result.cleanup.listenerCount -ne 0 -or $result.cleanup.profilePresent -or -not $result.cleanup.pathRestored -or -not $result.cleanup.tempUnchanged) {
+              throw "Product outcomes passed, but native cleanup is incomplete."
+            }
+          } finally {
+            if (Test-Path -LiteralPath $root) {
+              Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Extension -in @(".txt", ".json", ".xml", ".cmd", ".zip") } | Copy-Item -Destination $evidence
+            }
+          }
+
+      - name: Upload Doctor root-refresh evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-doctor-root-refresh-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-doctor-isolation.json
+            ${{ runner.temp }}/windows-doctor-root-refresh/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Validate exact Windows replay
         id: replay_input
         if: ${{ inputs.windows_ci_replay != '' }}
