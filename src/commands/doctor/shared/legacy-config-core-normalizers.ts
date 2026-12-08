@@ -206,17 +206,20 @@ function retainConflictingLegacyCliProviders(
         if (!migrated?.cli || retained.has(migrated.legacyProvider)) {
           continue;
         }
+        const migratedCanonicalRef = canonicalModelRef(migrated.ref);
         const canonicalRuntime = normalizeOptionalLowercaseString(
           resolveModelRuntimePolicy({
             config: cfg,
             provider: migrated.provider,
-            modelId: migrated.model,
+            modelId: splitTrailingAuthProfile(migrated.model).model,
             agentId,
           }).policy?.id,
         );
         if (
           canonicalRuntime === migrated.runtime ||
-          !refs.some((other) => !migrate(other) && canonicalModelRef(other) === migrated.ref)
+          !refs.some(
+            (other) => !migrate(other) && canonicalModelRef(other) === migratedCanonicalRef,
+          )
         ) {
           continue;
         }
@@ -239,13 +242,16 @@ function stringRefs(values: unknown[]): string[] {
   return values.filter((ref): ref is string => typeof ref === "string");
 }
 
-function selectionRefs(owner: unknown): string[] {
-  const model = isRecord(owner) ? owner.model : undefined;
+function modelFieldRefs(model: unknown): string[] {
   return stringRefs(
     isRecord(model)
       ? [model.primary, ...(Array.isArray(model.fallbacks) ? model.fallbacks : [])]
       : [model],
   );
+}
+
+function selectionRefs(owner: unknown): string[] {
+  return modelFieldRefs(isRecord(owner) ? owner.model : undefined);
 }
 
 const SELECTION_OWNERS = ["", "heartbeat", "subagents"] as const;
@@ -300,8 +306,10 @@ function* routeGroups(
 ): Generator<{ path: string; agentId?: string; groups: string[][] }> {
   const agents = cfg.agents;
   const defaults = isRecord(agents) && isRecord(agents.defaults) ? agents.defaults : undefined;
-  const selections = (agent: Record<string, unknown> | undefined) =>
-    SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent));
+  const selections = (agent: Record<string, unknown> | undefined) => [
+    ...SELECTION_OWNERS.map((key) => selectionRefs(key ? agent?.[key] : agent)),
+    modelFieldRefs(agent?.utilityModel),
+  ];
   const inherited = selections(defaults);
   const external = externalTurnModelRefs(cfg);
   const externalLegacy = external.filter((ref) => migrate(ref));

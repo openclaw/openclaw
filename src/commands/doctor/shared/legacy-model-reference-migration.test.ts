@@ -438,6 +438,32 @@ describe("canonical model-reference migration", () => {
         hooks: { gmail: { model: cli } },
       },
     ],
+    [
+      "a channel CLI override beside a default API utilityModel on the same model",
+      {
+        agents: { defaults: { model: "openai/gpt-5.5", utilityModel: api } },
+        channels: { modelByChannel: { discord: { general: cli } } },
+      },
+    ],
+    [
+      "a hook CLI override beside a per-agent API utilityModel fallback on the same model",
+      {
+        agents: {
+          defaults: { model: "openai/gpt-5.5" },
+          list: [
+            { id: "work", utilityModel: { primary: "openai/gpt-5.5-mini", fallbacks: [api] } },
+          ],
+        },
+        hooks: { mappings: [{ match: { path: "triage" }, model: cli }] },
+      },
+    ],
+    [
+      "a profile-qualified hook CLI override beside an API primary on the same canonical model",
+      {
+        agents: { defaults: { model: api } },
+        hooks: { mappings: [{ match: { path: "triage" }, model: `${cli}@work` }] },
+      },
+    ],
   ])("keeps legacy CLI refs beside %s", (_case, config) => {
     const changes: string[] = [];
     const warnings: string[] = [];
@@ -446,5 +472,62 @@ describe("canonical model-reference migration", () => {
       [],
       [expect.stringMatching(/^Kept legacy claude-cli\/\* model refs: /)],
     ]);
+  });
+
+  it("preserves existing authored models metadata and unrelated API routes through full Doctor upgrade", async () => {
+    const raw: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: { primary: "openai/gpt-5.5" },
+          utilityModel: "anthropic/claude-haiku-4-5",
+          models: {
+            "anthropic/claude-sonnet-4-6": {
+              alias: "Sonnet",
+              params: { temperature: 0.4 },
+            },
+            "openai/gpt-5.5": {
+              alias: "Primary",
+              agentRuntime: { id: "codex" },
+            },
+          },
+        },
+      },
+      channels: {
+        modelByChannel: {
+          discord: { general: "claude-cli/claude-opus-4-7" },
+        },
+      },
+      hooks: {
+        mappings: [{ match: { path: "triage" }, model: "claude-cli/claude-sonnet-4-6" }],
+      },
+    };
+    const seeded = applyLegacyDoctorMigrations(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
+    const result = await normalizeCompatibilityConfigValues(seeded.next ?? raw);
+
+    expect(result.config.channels?.modelByChannel).toEqual({
+      discord: { general: "anthropic/claude-opus-4-7" },
+    });
+    expect(result.config.hooks?.mappings?.[0]?.model).toBe("anthropic/claude-sonnet-4-6");
+    expect(result.config.agents?.defaults?.models).toMatchObject({
+      "anthropic/claude-sonnet-4-6": {
+        alias: "Sonnet",
+        params: { temperature: 0.4 },
+        agentRuntime: { id: "claude-cli" },
+      },
+      "anthropic/claude-opus-4-7": {
+        agentRuntime: { id: "claude-cli" },
+      },
+      "openai/gpt-5.5": {
+        alias: "Primary",
+        agentRuntime: { id: "codex" },
+      },
+    });
+    expect(runtime(result.config, "anthropic", "claude-haiku-4-5")?.id).not.toBe("claude-cli");
+    expect(runtime(result.config, "anthropic", "claude-sonnet-4-6")?.id).toBe("claude-cli");
+    expect(runtime(result.config, "anthropic", "claude-opus-4-7")?.id).toBe("claude-cli");
+    expect((await normalizeCompatibilityConfigValues(result.config)).changes).toEqual([]);
   });
 });
