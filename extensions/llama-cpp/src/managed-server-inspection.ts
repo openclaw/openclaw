@@ -3,7 +3,7 @@ import {
   readProviderTextResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
-import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
+import { fetchWithConfiguredLocalProviderHttpGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 async function fetchEndpoint(
@@ -12,7 +12,7 @@ async function fetchEndpoint(
 ): Promise<{ ok: boolean; value?: unknown }> {
   try {
     const configuredLocalOriginBaseUrl = new URL(url).origin;
-    const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
+    const { response, release } = await fetchWithConfiguredLocalProviderHttpGuard({
       url,
       configuredLocalOriginBaseUrl,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(configuredLocalOriginBaseUrl),
