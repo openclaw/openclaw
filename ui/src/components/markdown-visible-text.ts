@@ -28,28 +28,27 @@ type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   assistant?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
 };
-const visibleTexts = new WeakMap<
-  object,
-  {
-    markdown: string;
-    document: boolean;
-    assistant: boolean;
-    userSkillCommands: VisibleTextOptions["userSkillCommands"];
-    texts: readonly string[];
-    mathPending: boolean;
-  }
->();
+type VisibleTextCacheEntry = {
+  markdown: string;
+  document?: boolean;
+  assistant?: boolean;
+  userSkillCommands?: VisibleTextOptions["userSkillCommands"];
+  texts: string[];
+  mathPending?: true;
+};
+const visibleTexts = new WeakMap<object, VisibleTextCacheEntry>();
 
 function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
-  math: [number, Token][],
-): void {
+  collectedMath?: [number, Token][],
+): [number, Token][] | undefined {
+  let math = collectedMath;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees, math);
+        math = collectVisibleText(token.children ?? [], parts, trees, math);
         break;
       case "text":
       case "skill_reference":
@@ -60,8 +59,8 @@ function collectVisibleText(
         break;
       case "math_inline":
       case "math_block":
-        if (math.length < MAX_MATH_EXPRESSIONS) {
-          math.push([parts.length, token]);
+        if ((math?.length ?? 0) < MAX_MATH_EXPRESSIONS) {
+          (math ??= []).push([parts.length, token]);
         }
         parts.push(token.content + (token.block ? "\n" : ""));
         break;
@@ -100,6 +99,7 @@ function collectVisibleText(
         }
     }
   }
+  return math;
 }
 
 /** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
@@ -120,21 +120,26 @@ export function markdownVisibleTexts(
   if (
     cached &&
     cached.markdown === markdown &&
-    cached.document === document &&
-    cached.assistant === assistant &&
-    !(cached.mathPending && getLoadedMarkdownMath()) &&
-    cached.userSkillCommands === options.userSkillCommands
+    (cached.document === undefined ||
+      (cached.document === document &&
+        cached.assistant === assistant &&
+        !(cached.mathPending && getLoadedMarkdownMath()) &&
+        cached.userSkillCommands === options.userSkillCommands))
   ) {
     return cached.texts;
   }
+  const formatted = document || markdown.length <= MARKDOWN_PARSE_LIMIT;
+  if (formatted && PLAIN_PROSE.test(markdown)) {
+    const texts = [markdown.normalize("NFC")];
+    if (cacheOwner) {
+      visibleTexts.set(cacheOwner, { markdown, texts });
+    }
+    return texts;
+  }
   let raw = markdown;
   let tree: string | undefined;
-  const rendered: string[] = [];
+  let rendered: string[] | undefined;
   let mathPending = false;
-  // Selected mention offsets belong to the same immutable message as this cache.
-  // Recovered document-mode messages use the renderer's full parse path.
-  const formatted =
-    (document || markdown.length <= MARKDOWN_PARSE_LIMIT) && !PLAIN_PROSE.test(markdown);
   const json = formatted ? parseMarkdownJson(markdown) : null;
   if (json?.root && assistant) {
     tree = renderMarkdownJsonTree(json, "text");
@@ -161,19 +166,18 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      const math: [number, Token][] = [];
-      collectVisibleText(parser.parse(source, environment), parts, trees, math);
+      const math = collectVisibleText(parser.parse(source, environment), parts, trees);
       raw = parts.join("");
-      const mathRuntime = math.length ? getLoadedMarkdownMath() : undefined;
+      const mathRuntime = math && getLoadedMarkdownMath();
       const mathParts = mathRuntime ? [...parts] : undefined;
-      if (mathParts && mathRuntime) {
+      if (math && mathParts && mathRuntime) {
         for (const [index, token] of math) {
           mathParts[index] =
             mathRuntime.getMarkdownMathText(token.content, token.markup !== "\\)") +
             (token.block ? "\n" : "");
         }
-        rendered.push(mathParts.join(""));
-      } else if (math.length && typeof window !== "undefined") {
+        rendered = [mathParts.join("")];
+      } else if (math && typeof window !== "undefined") {
         mathPending = true;
         void loadMarkdownMath();
       }
@@ -186,7 +190,7 @@ export function markdownVisibleTexts(
         }
         tree = parts.join("");
         if (mathParts) {
-          rendered.push(mathParts.join(""));
+          rendered?.push(mathParts.join(""));
         }
       }
     } catch {
@@ -197,21 +201,26 @@ export function markdownVisibleTexts(
   if (tree !== undefined && tree !== raw) {
     texts.push(tree.normalize("NFC"));
   }
-  for (const text of rendered) {
-    const normalized = text.normalize("NFC");
-    if (!texts.includes(normalized)) {
-      texts.push(normalized);
+  if (rendered) {
+    for (const text of rendered) {
+      const normalized = text.normalize("NFC");
+      if (!texts.includes(normalized)) {
+        texts.push(normalized);
+      }
     }
   }
   if (cacheOwner) {
-    visibleTexts.set(cacheOwner, {
+    const entry: VisibleTextCacheEntry = {
       markdown,
       document,
       assistant,
       userSkillCommands: options.userSkillCommands,
       texts,
-      mathPending,
-    });
+    };
+    if (mathPending) {
+      entry.mathPending = true;
+    }
+    visibleTexts.set(cacheOwner, entry);
   }
   return texts;
 }

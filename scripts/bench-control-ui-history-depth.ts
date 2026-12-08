@@ -2,7 +2,6 @@
 // Usage and interpretation: scripts/bench-control-ui-history-depth.md.
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { SourceMap } from "node:module";
 import { availableParallelism, loadavg } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -49,29 +48,19 @@ const { values } = parseArgs({
     "gateway-start-timeout-ms": { type: "string", default: "180000" },
     "gateway-stop-timeout-ms": { type: "string", default: "60000" },
     output: { type: "string" },
-    find: { type: "boolean", default: false },
-    equations: { type: "string", default: "20" },
-    "find-visit": { type: "boolean", default: false },
-    "find-counts": { type: "boolean", default: false },
-    "find-profile": { type: "boolean", default: false },
     help: { type: "boolean", default: false },
   },
   strict: true,
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--find --equations 20 --find-visit --find-counts --find-profile] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
   );
   process.exit(0);
 }
 const integer = (flag: keyof typeof values, min: number, max: number) =>
   parseBenchmarkInteger(String(values[flag]), `--${flag}`, min, max);
 const options = {
-  find: values.find,
-  equations: integer("equations", 0, 200),
-  findVisit: values["find-visit"],
-  findCounts: values["find-counts"],
-  findProfile: values["find-profile"],
   pairs: integer("pairs", 1, 100),
   messages: integer("messages", 10, 1_000_000),
   pages: integer("pages", 0, 10_000),
@@ -91,9 +80,6 @@ const options = {
   gatewayStartTimeoutMs: integer("gateway-start-timeout-ms", 1_000, 3_600_000),
   gatewayStopTimeoutMs: integer("gateway-stop-timeout-ms", 1_000, 3_600_000),
 };
-if (options.findCounts && options.findProfile) {
-  throw new Error("Collect Find function counts separately from CPU profiles and timing");
-}
 const bundles = [
   {
     label: values["compare-bundle-dir"] ? "base" : "bundle",
@@ -155,35 +141,6 @@ type HistoryRpc = {
 // Deterministic, realistic transcript content: markdown, links, tables, fenced code,
 // and tool call -> tool result (20-220 lines) -> reply turns.
 function seedTranscript(count: number, label: string, baseTime: number) {
-  if (options.find) {
-    const equations = new Map(
-      Array.from({ length: options.equations }, (_, index) => [
-        index === options.equations - 1
-          ? count - 1
-          : Math.floor((index * (count - 2)) / options.equations),
-        index === options.equations - 1
-          ? String.raw`\(25\text{ ms}\)`
-          : String.raw`\(\text{Sample ${index}: }25\text{ ms}\)`,
-      ]),
-    );
-    return Array.from({ length: count }, (_, index) => ({
-      message: {
-        role: "assistant",
-        runId: `find-reply-${index}`,
-        timestamp: baseTime + index * 1_000,
-        content: [
-          {
-            type: "text",
-            text:
-              equations.get(index) ??
-              (index === count - 2
-                ? "25 ms"
-                : "The deployment completed and the service remained healthy."),
-          },
-        ],
-      },
-    }));
-  }
   const topics = ["session routing", "history paging", "model catalog", "plugin loader"];
   const files = ["gateway/server", "ui/chat-thread", "agents/runtime", "plugins/registry"];
   const messages: Array<{ message: Record<string, unknown> }> = [];
@@ -463,169 +420,6 @@ async function startProfiler(page: Page) {
   };
 }
 
-async function findCoverage(cdp: CDPSession, bundleDir: string) {
-  const { result } = await cdp.send("Profiler.takePreciseCoverage");
-  const counts: Array<{ source: string; line: number; name: string; count: number }> = [];
-  const verifiedAssets: string[] = [];
-  for (const script of result) {
-    const pathname = URL.parse(script.url)?.pathname;
-    if (!pathname?.startsWith("/assets/") || !pathname.endsWith(".js")) {
-      continue;
-    }
-    const asset = path.join(bundleDir, pathname.slice(1));
-    const mapSource = await readFile(`${asset}.map`, "utf8").catch(() => undefined);
-    if (!mapSource) {
-      continue;
-    }
-    const map = new SourceMap(JSON.parse(mapSource));
-    const source = await readFile(asset, "utf8");
-    if (/(?:markdown-math|chat-search|lru-cache)/u.test(pathname)) {
-      const executed = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId });
-      if (executed.scriptSource !== source) {
-        throw new Error(`Executed Find asset differs from the selected build: ${pathname}`);
-      }
-      verifiedAssets.push(pathname);
-    }
-    for (const fn of script.functions) {
-      const range = fn.ranges[0]!;
-      const before = source.slice(0, range.startOffset);
-      const origin = map.findEntry(
-        before.split("\n").length - 1,
-        range.startOffset - before.lastIndexOf("\n") - 1,
-      );
-      if (
-        "originalSource" in origin &&
-        typeof origin.originalSource === "string" &&
-        (origin.originalSource.includes("markdown-math") ||
-          /katex.*(?:katex|buildTree|buildHTML|buildMathML)\.ts$/u.test(origin.originalSource))
-      ) {
-        counts.push({
-          source: origin.originalSource,
-          line: origin.originalLine + 1,
-          name: fn.functionName,
-          count: range.count,
-        });
-      }
-    }
-  }
-  return { counts, verifiedAssets };
-}
-
-async function runFind(page: Page, sampleDir: string, bundleDir: string, cdp?: CDPSession) {
-  const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-  if (options.findVisit) {
-    const height = await thread.evaluate((element) => element.clientHeight);
-    for (let top = 0; ; top += height / 2) {
-      const end = await thread.evaluate((element, offset) => {
-        element.scrollTop = offset;
-        return offset >= element.scrollHeight - element.clientHeight;
-      }, top);
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          ),
-      );
-      if (end) {
-        break;
-      }
-    }
-  }
-  await thread.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
-  if (options.equations > 0) {
-    await thread.locator("openclaw-markdown-math .katex").first().waitFor();
-  }
-  await page.screenshot({ path: path.join(sampleDir, "find-unfiltered.png") });
-  const before = await thread.evaluate((element) => ({
-    mounted: element.querySelectorAll(".chat-bubble").length,
-    equations: element.querySelectorAll("openclaw-markdown-math .katex").length,
-  }));
-  await page
-    .locator(".chat-pane-cache__pane--active")
-    .getByRole("textbox", { name: "Chat composer", exact: true })
-    .click();
-  await page.keyboard.press("ControlOrMeta+f");
-  const input = page.locator(".agent-chat__search-bar input");
-  await input.waitFor();
-  if (cdp) {
-    await writeFile(
-      path.join(sampleDir, "find-preparation-counts.txt"),
-      JSON.stringify(await findCoverage(cdp, bundleDir), null, 2),
-    );
-  }
-  const samples = [];
-  for (const [index, query] of [
-    "25 ms",
-    "25",
-    "25 ms",
-    String.raw`\text{ ms}`,
-    "25 ms",
-  ].entries()) {
-    const measurement = await startEngineMeasurement(page, "chromium", { trace: false });
-    const stopProfiler = options.findProfile && index === 0 ? await startProfiler(page) : undefined;
-    const started = performance.now();
-    await input.fill(query);
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-        ),
-    );
-    const wallMs = performance.now() - started;
-    const { metrics } = await measurement.stop();
-    const profile = await stopProfiler?.();
-    if (profile) {
-      const mapped = await mapColdLoadCpuProfile(profile, {
-        assetBaseUrl: new URL("/assets/", page.url()).href,
-        assetDirectory: path.join(bundleDir, "assets"),
-      });
-      const summary = summarizeCpuProfile(mapped.profile, { includeTables: true });
-      await writeFile(
-        path.join(sampleDir, "find-cpu.txt"),
-        formatCpuTables("Find first query CPU (profiled)", summary.tables!),
-      );
-    }
-    const counts = cdp ? await findCoverage(cdp, bundleDir) : undefined;
-    const observed = await thread.evaluate((element) => ({
-      equations: element.querySelectorAll("openclaw-markdown-math .katex").length,
-      replies: [...element.querySelectorAll(".chat-bubble")].map((bubble) =>
-        bubble.getAttribute("data-message-text"),
-      ),
-      highlights: [...(CSS.highlights?.get("openclaw-chat-search") ?? [])].map((range) =>
-        range.toString(),
-      ),
-    }));
-    samples.push({ query, cold: index === 0, wallMs, ...metrics, counts, observed });
-    if (index === 0) {
-      await thread.evaluate((element) => {
-        element.scrollTop = element.scrollHeight;
-      });
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          ),
-      );
-      await page.screenshot({ path: path.join(sampleDir, "find-phrase.png") });
-    }
-  }
-  const mathResources = await page.evaluate(() =>
-    performance
-      .getEntriesByType("resource")
-      .map((entry) => new URL(entry.name).pathname)
-      .filter((name) => /math|katex/iu.test(name)),
-  );
-  return { before, samples, mathResources };
-}
-
 type PageRecord = ProbeResult & {
   page: number;
   profiled: boolean;
@@ -664,15 +458,6 @@ async function runSample(params: {
   // tsx keeps function names with a helper that page.evaluate callbacks do not carry.
   await browser.context.addInitScript("globalThis.__name = (fn) => fn");
   const page = await browser.context.newPage();
-  const coverage = options.findCounts ? await browser.context.newCDPSession(page) : undefined;
-  if (coverage) {
-    await coverage.send("Debugger.enable");
-    await coverage.send("Profiler.enable");
-    await coverage.send("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
-  }
-  const preparation = options.find
-    ? await startEngineMeasurement(page, "chromium", { trace: false })
-    : undefined;
   try {
     await page.addInitScript(() =>
       window.localStorage.setItem(
@@ -807,12 +592,6 @@ async function runSample(params: {
         break;
       }
     }
-    const preparationMetrics = await preparation?.stop();
-    const find = options.find ? await runFind(page, sampleDir, bundle.dir, coverage) : undefined;
-    if (coverage) {
-      await coverage.send("Profiler.stopPreciseCoverage");
-      await coverage.detach();
-    }
     await throttle.send("Emulation.setCPUThrottlingRate", { rate: 1 });
     // Each loaded row must appear once, in transcript order.
     const verification = await pane.evaluate((element) => {
@@ -835,8 +614,6 @@ async function runSample(params: {
     });
     await page.screenshot({ path: path.join(sampleDir, "final.png") });
     return {
-      find,
-      preparationMetrics: preparationMetrics?.metrics,
       handoffAttempts: handoff.attempts,
       bootMs,
       initialMessages,
@@ -1250,11 +1027,4 @@ try {
   }
   await save();
   console.log(`[history-depth] Results: ${resultsPath}`);
-}
-
-if (
-  options.find &&
-  samples.some((sample) => sample.error || !Reflect.get(sample.verification ?? {}, "complete"))
-) {
-  process.exitCode = 1;
 }

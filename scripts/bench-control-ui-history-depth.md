@@ -74,20 +74,3 @@ base bundle as both `--bundle-dir` and `--compare-bundle-dir` for an A/A control
 
 Results are written before Gateway teardown. A teardown that exceeds its budget
 is recorded in `gateway.cleanup` and does not discard the measurement.
-
-## Chat Find
-
-Add `--find --messages 1000 --equations 20 --pairs 7` to measure Find after the
-loaded-history pass. This uses synthetic independent assistant replies, with 20
-unique equations spread through the transcript and a plain-text `25 ms` control.
-It is not production conversation data. Set `--equations 0` for the prose-only
-control, or `--find-visit` to visit the loaded rows before the first query. Neither
-preparation performs a search. The result records mounted rows before Find,
-initial transcript preparation CPU, first and repeated phrase queries, raw TeX
-and `25` controls, rendered replies, highlights, and a PNG of the phrase result.
-
-Use `--find-counts` for source-mapped math function calls, or `--find-profile` for
-first-query CPU attribution. Collect these separately from uninstrumented timing.
-Find wall time covers native input delivery through two animation frames, not INP.
-Compare cold and warm script/task CPU separately; a baseline that misses equations
-performs less display work and its incorrect result must remain visible in reports.
