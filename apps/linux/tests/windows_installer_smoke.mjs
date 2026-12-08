@@ -12,7 +12,6 @@ export function verifyInstalledPayload(installDir, expectedManifestSha256) {
   const manifest = fs.readFileSync(path.join(root, "manifest.json"));
   assert.equal(sha256(manifest), expectedManifestSha256.toLowerCase(), "expected build manifest");
   const desktop = fs.readFileSync(path.join(installDir, "openclaw-desktop.exe"));
-  // The desktop admission code embeds this exact manifest via include_str!.
   assert.ok(desktop.includes(manifest), "desktop must embed the installed runtime manifest");
   const { files, platform, arch, authenticodeSigned, testOnly, commit, revision } = JSON.parse(manifest);
   assert.equal(platform, "windows");
@@ -22,12 +21,9 @@ export function verifyInstalledPayload(installDir, expectedManifestSha256) {
   assert.match(commit, /^[0-9a-f]{40}$/);
   assert.ok(revision);
 
-  // Release builds may contain just Bun. PR builds also stage a full package.
-  // Walk the installed tree, not manifest paths, and require exactly the staged file set.
   const bunKey = "bin/bun.exe";
   const expected = new Map(Object.entries(files));
   assert.ok(expected.has(bunKey));
-  // Dirent types come from lstat, so symlinks fail isFile() instead of being followed.
   const pending = [root];
   while (pending.length) {
     const directory = pending.pop();
