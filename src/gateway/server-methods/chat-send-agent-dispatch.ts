@@ -10,6 +10,7 @@ import type {
 import {
   getReplyPayloadMetadata,
   isReplyPayloadStatusNotice,
+  type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import type { DispatchFromConfigResult } from "../../auto-reply/reply/dispatch-from-config.types.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
@@ -651,6 +652,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             session,
           };
           let finalizedSourceReply = false;
+          let sideReply: ReplyPayload | undefined;
           // A dispatched runtime owns its persisted turn; this owner projects
           // only settled, post-hook replies. Native runtimes project their own stream.
           if (
@@ -659,7 +661,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             !hasReturnedAgentError &&
             !context.chatRunState.hasAbortMarker(clientRunId)
           ) {
-            await finalizeChatSendDispatchedReplies({
+            sideReply = await finalizeChatSendDispatchedReplies({
               ...replyFinalization,
               commandText: isInternalTextSlashCommandTurn ? p.message : undefined,
               requesterConnId: client?.connId,
@@ -745,6 +747,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     : {
                         runId: clientRunId,
                         status: progressRefresh && !queuedFollowup.isSteered() ? "completed" : "ok",
+                        ...(sideReply ? { result: { payloads: [sideReply] } } : {}),
                         ...(replyDispatchResult?.terminalOutcome?.stopReason
                           ? { stopReason: replyDispatchResult.terminalOutcome.stopReason }
                           : {}),

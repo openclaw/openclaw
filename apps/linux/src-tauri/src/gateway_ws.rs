@@ -155,6 +155,8 @@ struct ChatSendAck {
     run_id: String,
     status: String,
     #[serde(default, skip_serializing)]
+    result: Option<Value>,
+    #[serde(default, skip_serializing)]
     summary: Option<String>,
     #[serde(default, skip_serializing)]
     error: Option<Value>,
@@ -209,6 +211,34 @@ impl ChatSendResult {
 
     pub(crate) fn completed_run(&self) -> bool {
         matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
+    }
+
+    pub(crate) fn side_reply(&self) -> Option<Value> {
+        let QuickChatAck::Run(run) = &self.ack else {
+            return None;
+        };
+        if run.status != "ok" {
+            return None;
+        }
+        let payload = run
+            .result
+            .as_ref()?
+            .get("payloads")?
+            .as_array()?
+            .iter()
+            .find(|payload| {
+                payload["btw"]["question"]
+                    .as_str()
+                    .is_some_and(|question| !question.trim().is_empty())
+            })?;
+        let text = payload["text"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())?;
+        Some(if payload["isError"].as_bool() == Some(true) {
+            json!({"role": "assistant", "content": [], "openclawRunError": {"summary": text}})
+        } else {
+            json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
+        })
     }
 }
 
@@ -3960,6 +3990,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
                 summary: None,
                 error: None,
                 message: None,
@@ -3970,6 +4001,7 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
                 summary: None,
                 error: Some(json!({ "message": "not accepted" })),
                 message: None,
@@ -4408,6 +4440,7 @@ esac
             ack: QuickChatAck::Run(ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: "started".to_string(),
+                result: None,
                 summary: None,
                 error: None,
                 message: None,
