@@ -31,7 +31,9 @@ function probeCurrentSqlite() {
 
 export function detectCurrentSqliteCapabilities() {
   // Defer the probe until the shared Promise is published; the database closes before it resolves.
-  globalThis[capabilityCacheKey] ??= Promise.resolve().then(probeCurrentSqlite);
+  if (globalThis[capabilityCacheKey] == null) {
+    globalThis[capabilityCacheKey] = Promise.resolve().then(probeCurrentSqlite);
+  }
   return Promise.resolve(globalThis[capabilityCacheKey]);
 }
 

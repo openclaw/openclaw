@@ -22,10 +22,9 @@ export const SUPPORTED_NODE_VERSION_RANGE = NODE_RELEASE_FLOORS.map(
   ({ major, minor, patch }, index) =>
     `>=${major}.${minor}.${patch}${index < NODE_RELEASE_FLOORS.length - 1 ? ` <${major + 1}` : ""}`,
 ).join(" || ");
-export const SUPPORTED_NODE_VERSIONS = `${SUPPORTED_NODE_VERSION_RANGE.replaceAll(
-  " || ",
-  ", ",
-).replace(/, ([^,]+)$/, ", or $1")} (Node 26 recommended)`;
+export const SUPPORTED_NODE_VERSIONS = `${SUPPORTED_NODE_VERSION_RANGE.split(" || ")
+  .join(", ")
+  .replace(/, ([^,]+)$/, ", or $1")} (Node 26 recommended)`;
 
 export function formatUnsupportedNodeVersionMessage(version) {
   return [

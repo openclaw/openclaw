@@ -525,13 +525,17 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   const listeners = new Map();
   for (const signal of signals) {
     const listener = () => {
-      stoppingSignal ??= signal;
+      if (stoppingSignal == null) {
+        stoppingSignal = signal;
+      }
       try {
         child?.kill(signal);
       } catch {
         // A child can finish between signal delivery and forwarding.
       }
-      shutdownTimer ??= setTimeout(() => child?.kill("SIGKILL"), 30_000);
+      if (shutdownTimer == null) {
+        shutdownTimer = setTimeout(() => child?.kill("SIGKILL"), 30_000);
+      }
       shutdownTimer.unref();
     };
     process.on(signal, listener);

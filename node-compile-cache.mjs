@@ -19,6 +19,13 @@ const MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_FILES = 4096;
 const MAX_VISITS = 16384;
 const MAINTENANCE_BUDGET_MS = 30_000;
+const COMPILE_CACHE_OWNER_KEY = Symbol.for("openclaw.nodeCompileCacheBase");
+function compileCacheOwner() {
+  if (globalThis[COMPILE_CACHE_OWNER_KEY] == null) {
+    globalThis[COMPILE_CACHE_OWNER_KEY] = {};
+  }
+  return globalThis[COMPILE_CACHE_OWNER_KEY];
+}
 const BUILD_MARKER_RE = /^(?:[a-f0-9]{16}|\d+-\d+|no-package-json|build-[A-Za-z0-9._-]+)$/;
 const sanitize = (value) => {
   const segment = value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
@@ -79,11 +86,13 @@ export function enableOpenClawCompileCache({
   if (!directory || env.NODE_DISABLE_COMPILE_CACHE !== undefined) {
     return;
   }
-  const owner = (globalThis[Symbol.for("openclaw.nodeCompileCacheBase")] ??= {});
+  const owner = compileCacheOwner();
   if (foregroundGateway && isMainThread) {
     // Main-thread synchronous cache flushes stall the event loop; workers keep
     // this cache base and flush on their own threads at their existing boundaries.
-    owner.baseDirectory ??= path.resolve(directory);
+    if (owner.baseDirectory == null) {
+      owner.baseDirectory = path.resolve(directory);
+    }
     void maintainOpenClawCompileCache(directory);
     return;
   }
@@ -94,7 +103,9 @@ export function enableOpenClawCompileCache({
       (result.status === module.constants.compileCacheStatus.ALREADY_ENABLED &&
         isCurrentCompileCache(directory, env))
     ) {
-      owner.baseDirectory ??= path.resolve(directory);
+      if (owner.baseDirectory == null) {
+        owner.baseDirectory = path.resolve(directory);
+      }
       void maintainOpenClawCompileCache(directory);
       return;
     }
@@ -116,7 +127,7 @@ export function scheduleOpenClawCompileCacheFlush() {
   if (!module.getCompileCacheDir?.()) {
     return;
   }
-  const owner = (globalThis[Symbol.for("openclaw.nodeCompileCacheBase")] ??= {});
+  const owner = compileCacheOwner();
   if (owner.flush) {
     return;
   }
@@ -195,8 +206,11 @@ async function maintainOpenClawCompileCache(directory) {
   if (process.permission) {
     return;
   }
-  const owner = (globalThis[Symbol.for("openclaw.nodeCompileCacheBase")] ??= {});
-  const scheduled = (owner.maintenance ??= new Set());
+  const owner = compileCacheOwner();
+  if (owner.maintenance == null) {
+    owner.maintenance = new Set();
+  }
+  const scheduled = owner.maintenance;
   if (scheduled.has(directory)) {
     return;
   }

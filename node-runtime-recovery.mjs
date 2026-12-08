@@ -132,7 +132,9 @@ export const runRespawnedChild = ({ command, args, env }) => {
     signalForceKillTimer.unref?.();
   };
   const scheduleParentExit = (signal) => {
-    firstForwardedSignal ??= signal;
+    if (firstForwardedSignal == null) {
+      firstForwardedSignal = signal;
+    }
     if (signalExitTimer) {
       return;
     }

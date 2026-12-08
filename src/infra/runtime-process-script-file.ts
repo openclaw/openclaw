@@ -17,13 +17,17 @@ export async function materializeRuntimeProcessScriptFileAsync(
   );
   const filename = path.join(directory, entry.fileName);
   let disposal: Promise<void> | undefined;
-  const dispose = () =>
-    (disposal ??= fsp.rm(directory, { recursive: true, force: true }).catch((error: unknown) => {
-      disposal = undefined;
-      process.emitWarning(
-        `Runtime script cleanup failed at ${directory}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }));
+  const dispose = () => {
+    if (disposal === undefined) {
+      disposal = fsp.rm(directory, { recursive: true, force: true }).catch((error: unknown) => {
+        disposal = undefined;
+        process.emitWarning(
+          `Runtime script cleanup failed at ${directory}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }
+    return disposal;
+  };
   try {
     await fsp.writeFile(filename, entry.source, { mode: 0o600, flag: "wx" });
     return { url: pathToFileURL(filename), dispose };

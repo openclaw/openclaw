@@ -7,13 +7,20 @@ import { hasNodeStartupHooks } from "./node-runtime-env.mjs";
 
 // The raw CLI loads this before dotenv; bundled copies must reuse that capture.
 const windowsNativeRedirectStartupKey = Symbol.for("openclaw.windowsNativeRedirectStartup");
+const windowsNativeRedirectStartupCapture = () => {
+  if (globalThis[windowsNativeRedirectStartupKey] == null) {
+    globalThis[windowsNativeRedirectStartupKey] = Object.freeze({
+      execArgv: Object.freeze([...process.execArgv]),
+      appRoot: process.env.OPENCLAW_NATIVE_APP_ROOT,
+      stagedRoot: process.env.OPENCLAW_NATIVE_STAGED_ROOT,
+    });
+  }
+  return globalThis[windowsNativeRedirectStartupKey];
+};
+
 const windowsNativeRedirectStartup =
   process.platform === "win32" && !process.versions.bun
-    ? (globalThis[windowsNativeRedirectStartupKey] ??= Object.freeze({
-        execArgv: Object.freeze([...process.execArgv]),
-        appRoot: process.env.OPENCLAW_NATIVE_APP_ROOT,
-        stagedRoot: process.env.OPENCLAW_NATIVE_STAGED_ROOT,
-      }))
+    ? windowsNativeRedirectStartupCapture()
     : undefined;
 
 export function getWindowsNativeRedirectStartup() {
