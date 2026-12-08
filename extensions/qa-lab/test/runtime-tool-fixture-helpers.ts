@@ -330,7 +330,10 @@ export function writeToolSearchDiscoveryEvidence(
   toolName: string,
   phase: "happy" | "failure",
   targetCallId = `call-${toolName}-${phase}`,
-  options?: { callStatus?: string | null },
+  options?: {
+    callStatus?: string | null;
+    catalog?: { toolIds?: string[]; runId?: string; seq?: number };
+  },
 ) {
   const sessionKey = `agent:qa:runtime-tool:${toolName}:${phase}`;
   const sessionId = sessionKey.replace(/[^a-z0-9]+/giu, "-");
@@ -339,6 +342,41 @@ export function writeToolSearchDiscoveryEvidence(
     OPENCLAW_STATE_DIR: path.join(env.gateway.tempRoot, "state"),
   };
   const storePath = resolveStorePath(undefined, { agentId: "qa", env: sessionEnv });
+  if (options?.catalog) {
+    const common = {
+      traceSchema: "openclaw-trajectory" as const,
+      schemaVersion: 1 as const,
+      traceId: sessionId,
+      source: "runtime" as const,
+      ts: new Date().toISOString(),
+      sessionId,
+      sessionKey,
+      runId: `run-${phase}`,
+    };
+    const events = [
+      {
+        ...common,
+        type: "tool.search.result",
+        seq: options.catalog.seq ?? 1,
+        runId: options.catalog.runId ?? common.runId,
+        data: {
+          parentToolCallId: `search-${phase}`,
+          toolIds: options.catalog.toolIds ?? [`openclaw:core:${toolName}`],
+        },
+      },
+      {
+        ...common,
+        type: "tool.call",
+        seq: 2,
+        data: { toolCallId: targetCallId, name: toolName },
+      },
+    ].toSorted((left, right) => left.seq - right.seq);
+    appendSqliteTrajectoryRuntimeEvents(
+      { agentId: "qa", env: sessionEnv, sessionId, storePath },
+      events,
+    );
+    return;
+  }
   appendSqliteTrajectoryRuntimeEvents({ agentId: "qa", env: sessionEnv, sessionId, storePath }, [
     {
       traceSchema: "openclaw-trajectory",

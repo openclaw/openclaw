@@ -35,6 +35,36 @@ const config = fx.runtimeToolFixtureConfig(tool, {
 const run = (env: QaSuiteRuntimeEnv) =>
   fx.runLiveRuntimeToolFixture(env, { toolName: tool, config });
 
+it.each([
+  { phase: "happy", catalog: {}, passes: true },
+  { phase: "happy", catalog: { toolIds: [] }, passes: false },
+  { phase: "failure", catalog: { toolIds: [] }, passes: false },
+  { phase: "happy", catalog: { toolIds: ["openclaw:core:read"] }, passes: false },
+  { phase: "happy", catalog: { runId: "earlier-run" }, passes: false },
+  { phase: "happy", catalog: { seq: 3 }, passes: false },
+])(
+  "requires delivered catalog discovery before the same target call: $phase/$catalog",
+  async ({ phase: checkedPhase, catalog, passes }) => {
+    const env = await makeFixture({ runtimeId: "openclaw", runtimeSelection: "forced" });
+    for (const phase of ["happy", "failure"] as const) {
+      fx.writeToolSearchDiscoveryEvidence(env, tool, phase, undefined, {
+        catalog: phase === checkedPhase ? catalog : {},
+      });
+    }
+    const result = fx.runLiveRuntimeToolFixture(env, {
+      toolName: tool,
+      config: { ...config, requireCodeModeSearchDiscovery: true },
+    });
+    if (passes) {
+      await result;
+    } else {
+      await expect(result).rejects.toThrow(
+        "catalog.search discovery for web_search before target call",
+      );
+    }
+  },
+);
+
 it.each(["happy", "failure"] as const)(
   "rejects a discovery receipt for a different %s target call",
   async (mismatchedPhase) => {
