@@ -488,10 +488,13 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
   override importFile(...args: Parameters<TestRunner["importFile"]>) {
     // Vitest does not await onCollectStart's queue notification. Track resources
     // before setup or collection can evaluate their source modules.
+    // The Control UI unit project observes per-test leaks even under CI's --isolate.
+    if (!this.config.isolate || this.config.name === "unit") {
+      installDomResourceTracking();
+    }
     if (!this.config.isolate) {
       trackNativeSdkTestGraph(this.config.root);
       installCustomElementTracking();
-      installDomResourceTracking();
     }
     return super.importFile(...args);
   }
