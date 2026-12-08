@@ -141,7 +141,12 @@ describe("TTS runtime native voice-note routing", () => {
           if (providerConfig.modelId !== "fallback") {
             throw new Error("Speech model unavailable");
           }
-          return { audioBuffer, fileExtension: ".mp3", outputFormat: "mp3", voiceCompatible: false };
+          return {
+            audioBuffer,
+            fileExtension: ".mp3",
+            outputFormat: "mp3",
+            voiceCompatible: false,
+          };
         },
       }),
     ]);
