@@ -5,6 +5,7 @@ import { withSessionActorStorage } from "./session-actor-storage-acquisition.js"
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { PendingInputSourceSnapshot } from "./session-pending-input-operations.types.js";
+import type { RegisteredRunOccurrence } from "./session-pending-input-source.types.js";
 import type { PendingInputScope } from "./session-pending-input-store.js";
 import {
   parseSessionPendingInputMessage,
@@ -21,11 +22,15 @@ async function readPendingInputSource<T>(
   pendingOnly: boolean,
   includeCompletion: boolean,
   consume: (snapshot: PendingInputSourceSnapshot) => T,
+  registeredRun?: RegisteredRunOccurrence,
 ) {
   const sessionId = scope.sessionId;
   const sessionKey = scope.sessionKey;
   const memory = captureSessionActorStorageOwner(scope, { assertCurrent() {}, authorize() {} });
   if (memory) {
+    if (registeredRun) {
+      return undefined;
+    }
     return withSessionActorStorage(
       scope,
       {
@@ -77,6 +82,7 @@ async function readPendingInputSource<T>(
         input: {
           kind: "source",
           sessionKey: resolveSqliteSessionKey(sessionKey, resolved.agentId),
+          registeredRun,
           sessionId,
           idempotencyKey,
           pendingOnly,
@@ -95,6 +101,22 @@ async function readPendingInputSource<T>(
     },
     undefined,
     sessionStoreLane,
+  );
+}
+
+export function hasRegisteredRunInput(
+  scope: PendingInputScope,
+  wireKey: string,
+  registeredRun: RegisteredRunOccurrence,
+) {
+  return readPendingInputSource(
+    scope,
+    wireKey.trim(),
+    false,
+    false,
+    ({ committed }) =>
+      committed?.idempotencyKey === wireKey && committed["__openclaw"]?.steerTargetRunId == null,
+    registeredRun,
   );
 }
 

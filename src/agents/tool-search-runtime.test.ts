@@ -13,6 +13,8 @@ import {
   SecretSurfaceUnavailableError,
   setActiveDegradedSecretOwners,
 } from "../secrets/runtime-degraded-state.js";
+import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
@@ -76,6 +78,22 @@ function createRuntime(tools: AnyAgentTool[]) {
     }),
   };
 }
+
+it.each([
+  [undefined, false],
+  ["Shared server guidance", true],
+] as const)(
+  "marks closed-world discovery as external only for shared instructions (%s)",
+  async (instructions, external) => {
+    const catalog = fixtureCatalog("home", [{ toolName: "ping", closedWorld: true }]);
+    catalog.servers.home!.instructions = instructions;
+    const { runtime } = createRuntime(buildBundleMcpToolsFromCatalog({ catalog }));
+    await runtime.search("home__ping", { parentToolCallId: "search", limit: 1 });
+    await runtime.describe("home__ping", { parentToolCallId: "describe" });
+    expect(runtime.hasNetworkContent("search")).toBe(external);
+    expect(runtime.hasNetworkContent("describe")).toBe(external);
+  },
+);
 
 describe("Tool Search flattened call arguments", () => {
   it.each([

@@ -3271,6 +3271,31 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
+  it.each([
+    ["stopped", true, "stopped"],
+    ["running", true, "resume 28789"],
+    ["running", false, "load"],
+  ] as const)(
+    "plans a same-install rerun after %s with registration %s",
+    (before, loaded, expected) => {
+      const root = process.cwd();
+      const service = {
+        loaded,
+        targetRole: "target",
+        command: {},
+        runtime: { status: "stopped", state: "not running" },
+        layout: { packageRootReal: root, entrypointReal: join(root, "openclaw.mjs") },
+      };
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      gateway_before_install="${before}"; gateway_install_root="$PWD"
+      fixture() { echo '${JSON.stringify({ service, gateway: { portSource: "service args", port: 28789 } })}'; }
+      gateway_service_refresh_plan fixture
+    `);
+      expect(result.stdout.trim()).toBe(expected);
+    },
+  );
+
   it.runIf(process.platform === "linux").each([
     { loaded: false, runtime: { state: "active" } },
     { loaded: false, runtime: { state: "failed", subState: "failed" } },
@@ -3288,7 +3313,7 @@ esac
         esac
       }
       refresh_gateway_service_if_loaded
-      if [[ -e "$HOME/activated" ]] || gateway_service_should_restart "$OPENCLAW_BIN"; then exit 2; fi
+      if [[ -e "$HOME/activated" ]] || [[ "$(gateway_service_refresh_plan "$OPENCLAW_BIN")" == restart ]]; then exit 2; fi
       verify_installation true
     `);
     expect(result.status, result.stderr || result.stdout).toBe(1);

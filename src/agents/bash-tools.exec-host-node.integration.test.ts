@@ -57,6 +57,7 @@ vi.mock("./tools/gateway.js", () => ({
 }));
 
 let state: OpenClawTestState;
+let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
@@ -79,6 +80,7 @@ beforeEach(async ({ onTestFinished }) => {
     "default",
   );
   state = await createOpenClawTestState({ label: "node-exec-policy" });
+  printfRealPath = await fs.realpath("/usr/bin/printf");
   await state.writeConfig({});
   await captureRuntimeConfigAsyncReader()();
   saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
@@ -947,7 +949,7 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
 it("uses prepared node policy without administrator access", async () => {
   rawPolicyReadable = false;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf", argPattern: "^node-policy-proof$" }], {
+  saveRules([{ pattern: printfRealPath, argPattern: "^node-policy-proof$" }], {
     security: "allowlist",
     ask: "on-miss",
     askFallback: "deny",
@@ -969,7 +971,7 @@ it.each(["empty", "always", "deny"] as const)(
   async (mode) => {
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    saveRules(mode === "empty" ? [] : [{ pattern: "/usr/bin/printf" }], {
+    saveRules(mode === "empty" ? [] : [{ pattern: printfRealPath }], {
       security: mode === "deny" ? "deny" : "allowlist",
       ask: mode === "always" ? "always" : "on-miss",
     });
@@ -987,7 +989,7 @@ it.each(["hit", "argv-miss", "cwd-miss"] as const)(
     resolveDecision({ decision: "deny" });
     saveRules([
       {
-        pattern: "/usr/bin/printf",
+        pattern: printfRealPath,
         source: "allow-always",
         argPattern: buildCwdBoundHashedArgPattern(
           ["/usr/bin/printf", "node-policy-proof"],
@@ -1032,7 +1034,7 @@ it.each(["exact-command", "patterns"] as const)(
               commandText,
               patterns: [
                 {
-                  pattern: "/usr/bin/printf",
+                  pattern: printfRealPath,
                   argPattern: buildCwdBoundHashedArgPattern(
                     ["/usr/bin/printf", "node-policy-proof"],
                     request.workdir,
@@ -1059,7 +1061,7 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
   legacyPrepare = true;
   rawPolicyReadable = readable;
   resolveDecision({ decision: "deny" });
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   const execution = execute({ security: "allowlist", ask: "on-miss" });
   if (readable) {
     expect((await execution).details.status).toBe("completed");
@@ -1073,7 +1075,7 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {
   rawPolicyReadable = false;
-  saveRules([{ pattern: "/usr/bin/printf" }]);
+  saveRules([{ pattern: printfRealPath }]);
   afterPrepare = async () => {
     savePolicy({ security: "deny", ask: "off" });
   };

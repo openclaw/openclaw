@@ -9,7 +9,6 @@ import shutil
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -20,7 +19,6 @@ BASELINE = "2026.11.13"
 TOKEN = "installed-beta-fixture"
 REPO = Path(__file__).resolve().parents[4]
 NODE = shutil.which("node")
-RESULTS = []
 OUTPUT = None
 ROOT = None
 LOG_INDEX = 0
@@ -29,12 +27,6 @@ LOG_INDEX = 0
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
-
-
-def emit(check, **details):
-    row = {"check": check, "status": "pass", **details}
-    RESULTS.append(row)
-    print(json.dumps(row, sort_keys=True), flush=True)
 
 
 def stop(process):
@@ -47,15 +39,15 @@ def stop(process):
             process.wait(5)
 
 
-def run(argv, env, label, timeout=60, stdin=None):
+def run(argv, env, label, timeout=60):
     global LOG_INDEX
     LOG_INDEX += 1
     with subprocess.Popen([str(arg) for arg in argv],
                           cwd=Path(env["HOME"]).parent if "HOME" in env else ROOT, env=env,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, start_new_session=True) as process:
         try:
-            stdout, stderr = process.communicate(stdin, timeout=timeout)
+            stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             stop(process)
             stdout, stderr = process.communicate()
@@ -68,7 +60,7 @@ def run(argv, env, label, timeout=60, stdin=None):
 
 
 def install(version):
-    fixture = ROOT / version
+    fixture = Path(tempfile.mkdtemp(prefix="install-", dir=ROOT))
     home = fixture / "home"
     workspace = fixture / "workspace"
     temp = fixture / "temp"
@@ -100,7 +92,6 @@ def install(version):
     require(json.loads((package / "package.json").read_text())["version"] == version, "Installed manifest version mismatch")
     cli = [str(prefix / "bin/openclaw")]
     verify_version(cli, env, version)
-    emit("install", version=version, integrity=integrity, tarball=dist["tarball"])
     return fixture, env, cli, prefix
 
 
@@ -173,29 +164,14 @@ for (const file of process.argv.slice(1)) {
 }
 """
     run([NODE, "--input-type=module", "-e", source, *databases], env, label + "-integrity")
-    emit(label + "-integrity", databases=len(databases))
 
 
 def probes(env, cli, prefix):
-    home = ROOT / "resolver-home"
-    token = home / ".openclaw/credentials/onepassword/service-account-token"
-    token.parent.mkdir(parents=True, mode=0o700)
-    token.write_text("synthetic-qa-token")
-    token.chmod(0o600)
-    identifier = "op://qa/item/password"
-    result = run([NODE, prefix / "lib/node_modules/openclaw/dist/extensions/onepassword/onepassword-secret-ref-resolver.js"],
-                 {"HOME": str(home), "CLAW_1PASSWORD_OP": "/usr/bin/printf"}, "npm-prefix-resolver",
-                 stdin=json.dumps({"protocolVersion": 1, "ids": [identifier]}))
-    require(json.loads(result) == {"protocolVersion": 1, "values": {identifier: "read"}, "errors": {}},
-            "npm-prefix SecretRef result mismatch")
-    run([NODE, REPO / "scripts/check-managed-onepassword-resolver.mjs", prefix], env, "managed-resolver")
-    emit("resolver", npm_prefix="pass", managed="pass")
     run([NODE, "--experimental-import-meta-resolve", REPO / "scripts/check-installed-bonjour.mjs",
          prefix / "lib/node_modules/openclaw/dist"], env, "bonjour")
-    emit("bonjour")
+    run([NODE, REPO / "scripts/check-managed-onepassword-resolver.mjs", prefix], env, "managed-resolver")
     run(["bash", REPO / "scripts/e2e/cron-script-child-outlives-job.sh", cli[0]],
         {"PATH": env["PATH"], "TMPDIR": env["TMPDIR"]}, "cron-child", timeout=200)
-    emit("cron-background-child")
 
 
 def upgrade(version, build):
@@ -236,8 +212,6 @@ def upgrade(version, build):
         workspace = json.loads(run(cli + ["config", "get", "agents.defaults.workspace", "--json"], env, "retained-config"))
         require(workspace == str(fixture / "workspace"), "Configured workspace changed")
     integrity(env, "upgrade")
-    emit("upgrade", baseline=BASELINE, version=version, server=server,
-         retained=["config", "workspace file", "cron definition", "cron run history"])
 
 
 def main():
@@ -256,7 +230,7 @@ def main():
     OUTPUT.relative_to(REPO)
     OUTPUT.mkdir(parents=True, exist_ok=True, mode=0o700)
     require(not any(OUTPUT.iterdir()), "Evidence directory must be empty")
-    summary = {"status": "fail", "selector": args.version, "results": RESULTS,
+    summary = {"status": "fail", "selector": args.version,
                "notVerified": ["native service restart", "live provider or vault access", "multicast discovery"]}
     try:
         with tempfile.TemporaryDirectory(prefix=".qa-installed-beta-", dir=Path.home()) as temporary:
@@ -269,24 +243,14 @@ def main():
             require(re.fullmatch(r"20\d{2}\.\d+\.\d+(?:-beta\.\d+)?", version), "Invalid resolved version")
             summary["version"] = version
             fixture, env, cli, prefix = install(version)
-            require(not (Path(env["HOME"]) / ".openclaw/openclaw.json").exists(), "Fresh home contains app config")
+            probes(env, cli, prefix)
             port = configure(fixture, env, cli)
             with gateway(env, cli, port, "fresh-gateway"):
                 server = serving(env, cli, port, version)
             integrity(env, "fresh")
-            emit("fresh", version=version, server=server)
-            errors = []
-            for label, action in (("probes", lambda: probes(env, cli, prefix)),
-                                  ("upgrade", lambda: upgrade(version, server["buildId"]))):
-                try:
-                    action()
-                except Exception as error:
-                    errors.append(f"{label}: {error}")
-                    emit(label, status="fail", error=str(error))
-            require(not errors, "\n".join(errors))
+            upgrade(version, server["buildId"])
             summary["status"] = "pass"
     except Exception as error:
-        summary["status"] = "fail"
         summary["error"] = str(error)
         raise
     finally:

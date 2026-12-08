@@ -203,6 +203,8 @@ async function runLabelAttempts(
         outputTextPolicy: "strict-visible",
         thinkLevel: "off",
         answerTokenBudget: 4_096,
+        // Match the other utility tasks; servers otherwise sample titles at their own default.
+        streamParams: { temperature: 0.2 },
       });
       assertCurrent();
       const partitioner = createReasoningTagTextPartitioner();

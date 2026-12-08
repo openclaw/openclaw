@@ -74,6 +74,7 @@ const CLI_DURABLE_CONTEXT_OMISSION = "[Session notes truncated; earlier notes ma
 // Newest exchanges win; older ones stay readable through the session's own history.
 const MAX_CLI_SESSION_UNSEEN_TURNS = 8;
 const MAX_CLI_FORK_IMAGES = 8;
+const IMAGE_ATTACHMENT_MARKER = "[Image attachment]";
 
 type CliSessionHistoryParams = {
   abortSignal?: AbortSignal;
@@ -540,7 +541,7 @@ function renderCliPreservedTurns(
         : [];
     });
     const content = annotateInterSessionPromptText(
-      coerceHistoryText(message.content) || (images?.length ? "[Image attachment]" : ""),
+      coerceHistoryText(message.content) || (images?.length ? IMAGE_ATTACHMENT_MARKER : ""),
       provenance,
     );
     return content ? { entry, images, message: { role: message.role, content } } : undefined;
@@ -727,13 +728,21 @@ export async function loadCliSessionPromptContext(
           entry.id !== currentUserEntryId &&
           (entry.message.role === "user" || entry.message.role === "assistant"),
       );
+  const anchoredOpening = Boolean(
+    params.sessionManager &&
+    params.forkRequesterUserEntryId &&
+    params.forkImageInput &&
+    !params.nativeSessionId &&
+    !contentBlocked,
+  );
+  const forkOpening = copiedOpening || anchoredOpening;
   const handoff =
-    nativeHandoff || copiedOpening
-      ? renderCliPreservedTurns(entries, replies, params, copiedOpening)
+    nativeHandoff || forkOpening
+      ? renderCliPreservedTurns(entries, replies, params, forkOpening)
       : undefined;
   const media = handoff?.images ?? [];
   const loaded =
-    params.forkImageInput && (handoff?.forkReplay || copiedOpening) && media.length
+    params.forkImageInput && (handoff?.forkReplay || forkOpening) && media.length
       ? await detectAndLoadPromptImages({
           ...params.forkImageInput,
           prompt: "",
@@ -742,12 +751,19 @@ export async function loadCliSessionPromptContext(
           media: media.slice(0, MAX_CLI_FORK_IMAGES),
         })
       : undefined;
+  const imageContext = anchoredOpening
+    ? loaded?.images.length
+      ? "The attached images belong to the selected user message in the conversation history."
+      : undefined
+    : handoff?.context;
   const resume = {
     freshForkImageContext: loaded?.images.length ? handoff?.freshForkImageContext : undefined,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
-        ? handoff?.context + "\n[Some requester images could not be included.]"
-        : handoff?.context,
+        ? [imageContext, "[Some requester images could not be included.]"]
+            .filter(Boolean)
+            .join("\n")
+        : imageContext,
     forkImages: loaded?.images,
     forkImageSources: loaded
       ? new Map(
@@ -839,7 +855,15 @@ export async function loadCliSessionPromptContext(
     }
     const message = projectSessionContextMessage(selected);
     if (message) {
-      historyMessages.push(message);
+      historyMessages.push(
+        anchoredOpening &&
+          entry.type === "message" &&
+          handoff?.entries.has(entry) &&
+          message.role === "user" &&
+          !coerceHistoryText(message.content)
+          ? { ...message, content: IMAGE_ATTACHMENT_MARKER }
+          : message,
+      );
     }
   }
   // Reference notes remain bounded recovery context, independent of the resume cursor.
