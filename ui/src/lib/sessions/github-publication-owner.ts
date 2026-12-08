@@ -145,8 +145,7 @@ export class GitHubPublicationOwner {
   invalidate(): void {
     if (
       this.attempt?.selection.source === "personal" ||
-      this.result?.publisher?.source === "personal" ||
-      (!this.locked && this.selection?.source === "personal")
+      this.result?.publisher?.source === "personal"
     ) {
       return;
     }
