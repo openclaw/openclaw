@@ -7,6 +7,7 @@ $profile = 'windows-root-refresh-proof'
 $root = Join-Path $env:USERPROFILE 'doctor-root-refresh-proof'
 $source = Join-Path $root 'source'
 $state = Join-Path $env:USERPROFILE ".openclaw-$profile"
+$buildState = Join-Path $env:USERPROFILE ".openclaw-$profile-build"
 $taskName = "OpenClaw Gateway ($profile)"
 $port = 19437
 $originalPath = $env:PATH
@@ -104,6 +105,9 @@ function PackageIdentity([string]$label,[string]$pkg) {
     return $build
 }
 function Capture([string]$phase) {
+    foreach ($log in @(Get-ChildItem -LiteralPath (Join-Path $state 'tmp\openclaw') -Filter '*.log' -File -ErrorAction SilentlyContinue)) {
+        Save "$phase.$($log.Name).txt" ([IO.File]::ReadAllText($log.FullName))
+    }
     Sample $phase
     $task = NativeTask
     if ($task) {
@@ -129,16 +133,16 @@ try {
         if ((Get-Command $helper).CommandType -ne 'Function') { throw "Harness helper is shadowed: $helper" }
     }
     foreach ($key in @('HOME','OPENCLAW_HOME','OPENCLAW_STATE_DIR','OPENCLAW_CONFIG_PATH','OPENCLAW_WINDOWS_TASK_NAME')) { Remove-Item "Env:$key" -ErrorAction SilentlyContinue }
-    $env:OPENCLAW_PROFILE = $profile
+    $env:OPENCLAW_PROFILE = "$profile-build"
     $env:CI = '1'
     $env:NO_COLOR = '1'
     $os = Get-CimInstance Win32_OperatingSystem
     $cs = Get-CimInstance Win32_ComputerSystem
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    Step "ENVIRONMENT elevated=$admin os=$($os.Caption) build=$($os.BuildNumber) cpus=$($cs.NumberOfLogicalProcessors) ram=$($cs.TotalPhysicalMemory) powershell=$($PSVersionTable.PSVersion) profile=$profile home=$env:USERPROFILE TMP=$env:TMP TEMP=$env:TEMP"
+    Step "ENVIRONMENT elevated=$admin os=$($os.Caption) build=$($os.BuildNumber) cpus=$($cs.NumberOfLogicalProcessors) ram=$($cs.TotalPhysicalMemory) powershell=$($PSVersionTable.PSVersion) buildProfile=$env:OPENCLAW_PROFILE proofProfile=$profile home=$env:USERPROFILE TMP=$env:TMP TEMP=$env:TEMP"
     if (-not $admin -or $os.BuildNumber -ne '26100') { throw 'Expected elevated native Windows Server 2025' }
-    if ((NativeTask) -or (Test-Path $state) -or (Listeners).Count) { throw 'Isolated task/profile/port already occupied' }
+    if ((NativeTask) -or (Test-Path $state) -or (Test-Path $buildState) -or (Listeners).Count) { throw 'Isolated task/profile/port already occupied' }
     Require 'git-init' (Run 'git-init' 'git.exe' @('-c','core.autocrlf=false','init',(Quote $source)))
     Require 'git-origin' (Run 'git-origin' 'git.exe' @('-C',(Quote $source),'remote','add','origin','https://github.com/openclaw/openclaw.git'))
     Require 'git-fetch' (Run 'git-fetch' 'git.exe' @('-C',(Quote $source),'fetch','--depth','1','origin',$head) 300)
@@ -179,6 +183,9 @@ try {
     $newBuild = PackageIdentity 'new' $newPackage
     if ($oldBuild.buildId -ne $expectedBuild -or $newBuild.buildId -ne $expectedBuild -or (Hash (Join-Path $oldPackage 'dist\entry.js')) -ne (Hash (Join-Path $newPackage 'dist\entry.js'))) { throw 'Independent package roots differ' }
     SourceIdentity 'after-package'
+    if (Test-Path $state) { throw 'Build preparation contaminated the proof profile' }
+    Step "PROOF-PROFILE-FRESH proofPresent=False buildProfilePresent=$(Test-Path $buildState)"
+    $env:OPENCLAW_PROFILE = $profile
     New-Item -ItemType Directory -Force $state | Out-Null
     Save 'profile-config.json' (@{gateway=@{mode='local';port=$port;bind='loopback';auth=@{mode='token';token='doctor-root-refresh-isolated-proof-token'}}} | ConvertTo-Json -Depth 6)
     Copy-Item (Join-Path $root 'profile-config.json') (Join-Path $state 'openclaw.json')
@@ -233,17 +240,20 @@ try {
     Step "HARNESS-ERROR $($_ | Out-String)"
     Step "HARNESS-STACK $($_.ScriptStackTrace)"
 } finally {
+    try { Capture 'terminal' } catch { Step "TERMINAL-CAPTURE-ERROR $_" }
     try {
         $task = NativeTask
         if ($task) { $task.Stop(0); $s = New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetFolder('\').DeleteTask($taskName,0) }
         foreach ($proc in @(Processes)) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Seconds 3
-        if (Test-Path $state) { Remove-Item -Recurse -Force $state -ErrorAction Stop }
+        foreach ($ownedState in @($state,$buildState)) {
+            if (Test-Path $ownedState) { Remove-Item -Recurse -Force $ownedState -ErrorAction Stop }
+        }
     } catch { Step "CLEANUP-ERROR $_" }
     [Environment]::SetEnvironmentVariable('PATH',$userPath,'User')
     [Environment]::SetEnvironmentVariable('PATH',$machinePath,'Machine')
     $env:PATH = $originalPath
-    $clean = @{taskPresent=($null -ne (NativeTask));processCount=@(Processes).Count;listenerCount=@(Listeners).Count;profilePresent=(Test-Path $state);pathRestored=([Environment]::GetEnvironmentVariable('PATH','User') -eq $userPath -and [Environment]::GetEnvironmentVariable('PATH','Machine') -eq $machinePath);tempUnchanged=($env:TMP -eq $originalTmp -and $env:TEMP -eq $originalTemp)}
+    $clean = @{taskPresent=($null -ne (NativeTask));processCount=@(Processes).Count;listenerCount=@(Listeners).Count;profilePresent=(Test-Path $state);buildProfilePresent=(Test-Path $buildState);pathRestored=([Environment]::GetEnvironmentVariable('PATH','User') -eq $userPath -and [Environment]::GetEnvironmentVariable('PATH','Machine') -eq $machinePath);tempUnchanged=($env:TMP -eq $originalTmp -and $env:TEMP -eq $originalTemp)}
     Save 'cleanup.json' ($clean | ConvertTo-Json)
     Step ("CLEANUP " + ($clean | ConvertTo-Json -Compress))
     Save 'guest-result.json' (@{exit=$exitCode;head=$head;tree=$tree;assertions=$assertions;cleanup=$clean} | ConvertTo-Json -Depth 7)
