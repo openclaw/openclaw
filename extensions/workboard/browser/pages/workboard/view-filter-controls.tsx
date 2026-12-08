@@ -5,7 +5,10 @@ import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
-import { workboardColumnPresentation } from "../../lib/workboard/board-presentation.ts";
+import {
+  workboardColumnPresentation,
+  workboardStatusFilterChoices,
+} from "../../lib/workboard/board-presentation.ts";
 import type {
   WorkboardCard,
   WorkboardStatus,
@@ -141,9 +144,12 @@ export function StatusTabs(props: StatusFilterProps) {
     return props.state;
   };
   const presentation = createMemo(() => workboardColumnPresentation(state()));
+  const choices = createMemo(() =>
+    workboardStatusFilterChoices(presentation(), state().statusFilter),
+  );
   return (
     <div class="workboard-status-tabs" role="group" aria-label={t("workboard.fieldStatus")}>
-      <For each={[undefined, ...presentation().statuses]} keyed={(status) => status}>
+      <For each={[undefined, ...choices()]} keyed={(status) => status}>
         {(status) => (
           <button
             type="button"
@@ -187,9 +193,10 @@ export function MobileStatusPicker(
     return result;
   });
   const presentation = createMemo(() => workboardColumnPresentation(state()));
-  const selected = createMemo(() =>
-    presentation().statuses.filter((status) => state().statusFilter.has(status)),
+  const choices = createMemo(() =>
+    workboardStatusFilterChoices(presentation(), state().statusFilter),
   );
+  const selected = createMemo(() => choices().filter((status) => state().statusFilter.has(status)));
   const label = () =>
     selected().length ? selected().map(presentation().label).join(", ") : t("workboard.allWork");
   const popoverId = "workboard-status-popover";
@@ -221,7 +228,7 @@ export function MobileStatusPicker(
         aria-label={t("workboard.fieldStatus")}
         ref={workboardPopoverRef("start")}
       >
-        <For each={[undefined, ...presentation().statuses]} keyed={(status) => status}>
+        <For each={[undefined, ...choices()]} keyed={(status) => status}>
           {(status) => (
             <button
               class="workboard-status-option"

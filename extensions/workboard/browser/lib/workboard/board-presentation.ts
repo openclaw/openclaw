@@ -49,6 +49,18 @@ export function workboardColumnPresentation(
   };
 }
 
+/**
+ * Status filter choices: the board's columns, then any active filter on a status the board
+ * leaves out, so a filter carried over from another board stays visible and can be cleared.
+ */
+export function workboardStatusFilterChoices(
+  presentation: Pick<WorkboardColumnPresentation, "statuses" | "otherStatuses">,
+  statusFilter: ReadonlySet<WorkboardStatus>,
+): readonly WorkboardStatus[] {
+  const kept = presentation.otherStatuses.filter((status) => statusFilter.has(status));
+  return kept.length ? [...presentation.statuses, ...kept] : presentation.statuses;
+}
+
 /** Status for a new card: Todo when the board shows it, else the board's first column. */
 export function workboardDefaultDraftStatus(
   presentation: Pick<WorkboardColumnPresentation, "statuses">,

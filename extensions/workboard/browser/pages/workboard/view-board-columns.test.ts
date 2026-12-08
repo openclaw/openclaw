@@ -92,6 +92,25 @@ describe("Cards board columns", () => {
     }
   });
 
+  it("keeps an active filter on a left-out status listed so it can be cleared", () => {
+    const { state, container, renderView } = createWorkboardView({
+      onRequestUpdate: () => undefined,
+    });
+    state.boards = [board({ columns: { visible: ["todo", "done"] } })];
+    state.boardFilter = "overview";
+    state.cards = [card("plan", "todo"), card("check", "review")];
+    // A Review filter picked on another board, or before the editor left Review out.
+    state.statusFilter = new Set(["review"]);
+    renderView();
+    expect(statusTabs(container)).toEqual(["All", "Todo", "Done", "Review"]);
+    expect(buttonByLabel(container, "Review")?.getAttribute("aria-pressed")).toBe("true");
+    expect(buttonByLabel(container, "All")?.getAttribute("aria-pressed")).toBe("false");
+    buttonByLabel(container, "Review")?.click();
+    renderView();
+    expect(state.statusFilter.size).toBe(0);
+    expect(statusTabs(container)).toEqual(["All", "Todo", "Done"]);
+  });
+
   it("applies the board's empty-column default until the viewer picks one", () => {
     const { state, container, renderView } = createWorkboardView({
       onRequestUpdate: () => undefined,
