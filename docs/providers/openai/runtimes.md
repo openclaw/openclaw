@@ -79,13 +79,6 @@ selection, including `openai/gpt-5.5`, unless you explicitly use
 only when you want API-key auth for an agent model.
 </Note>
 
-<a id="agents-api-mvp" />
-
-## Agents API
-
-Agents API setup, hosted execution, and file transfer are covered in the
-[Agents API plugin guide](/plugins/agentsapi).
-
 ## Native Codex app-server auth
 
 The native Codex app-server harness uses `openai/*` model refs when an eligible

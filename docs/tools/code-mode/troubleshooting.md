@@ -141,11 +141,9 @@ Missing or ambiguous edit anchors are input errors. Correct the patch or edit
 after inspecting the current file. Code Mode never automatically retries failed
 guest code or nested tool calls; earlier actions in the cell may have completed.
 The [tool repeat guard](/tools/loop-detection#how-it-works) compares consecutive
-tool names and arguments, not results. The third identical call runs with a
-note telling the model to change its approach; the twentieth is blocked and
-ends the turn. Changed results or telemetry do not reset the count. A different
-call or new user input does. The guard is on by default and can be disabled
-with `tools.loopDetection.enabled: false`.
+tool names and arguments, not results. It blocks capped calls without blocking
+unrelated calls in the same batch, and ends the turn only if the whole batch is
+blocked. See the linked guide for thresholds, reset rules, and configuration.
 
 Node worker heap exhaustion reports `runtime_unavailable` with the configured
 heap allowance and guidance to paginate results or retain less guest data.
