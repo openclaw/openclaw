@@ -66,7 +66,6 @@ function readAssistantSnapshotText(message: AgentMessage): string {
     : "";
 }
 
-/** Keeps pre-tool text and explicitly phased commentary distinct from a composed answer. */
 export function hasComposedVisibleAnswerAfterSettledTools(params: {
   assistantTexts: readonly string[];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
@@ -95,7 +94,6 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
   if (lastToolResultIndex < 0) {
     return params.assistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
   }
-  // Only whole commentary messages explain otherwise ambiguous subscription text.
   const commentaryTexts = new Set(
     currentMessages.slice(0, lastToolResultIndex).map(readAssistantSnapshotText),
   );
@@ -110,7 +108,6 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
       commentary.size === 0
         ? message
         : { ...message, content: message.content.filter((block) => !commentary.has(block)) };
-    // Keep unphased and final-answer text as evidence even in a mixed response.
     if (readAssistantSnapshotText(answer)) {
       return true;
     }
