@@ -1681,18 +1681,38 @@ struct ChatStreamingAssistantTextBody: View {
     /// Prefixes belong to the mounted live bubble, not to the transcript cache.
     @MainActor
     final class MarkdownPreparation {
-        private var parsers: [ChatMarkdownBlockSegmenter.Streaming] = []
+        private struct Entry {
+            var parser = ChatMarkdownBlockSegmenter.Streaming()
+            var renderedPrefix: [ChatMarkdownRenderedBlock] = []
+            var kind: AssistantTextSegment.Kind?
+        }
+
+        private var entries: [Entry] = []
 
         func resize(to count: Int) {
-            if count < self.parsers.count {
-                self.parsers.removeLast(self.parsers.count - count)
+            if count < self.entries.count {
+                self.entries.removeLast(self.entries.count - count)
             } else {
-                self.parsers.append(contentsOf: repeatElement(.init(), count: count - self.parsers.count))
+                self.entries.append(contentsOf: repeatElement(.init(), count: count - self.entries.count))
             }
         }
 
-        func segments(markdown: String, index: Int) -> [ChatMarkdownBlock] {
-            self.parsers[index].segments(markdown: markdown, isComplete: false)
+        func snapshot(for segment: AssistantTextSegment, index: Int) -> ChatMarkdownRenderSnapshot {
+            if self.entries[index].kind != segment.kind {
+                self.entries[index] = Entry(kind: segment.kind)
+            }
+            let snapshot = ChatMarkdownRenderSnapshot(
+                text: segment.text,
+                isComplete: false,
+                preparesReveal: true,
+                streamingSegments: { markdown in
+                    let blocks = self.entries[index].parser.segments(markdown: markdown, isComplete: false)
+                    let count = self.entries[index].parser.reusedPrefixCount
+                    return (blocks, Array(self.entries[index].renderedPrefix.prefix(count)))
+                })
+            self.entries[index].renderedPrefix = Array(snapshot.blocks.prefix(
+                snapshot.lastProseIndex ?? snapshot.blocks.count))
+            return snapshot
         }
     }
 
@@ -1718,16 +1738,10 @@ struct ChatStreamingAssistantTextBody: View {
             var segments: [Segment] = []
             segments.reserveCapacity(text.segments.count)
             for (index, segment) in text.segments.enumerated() {
-                let parse: (@MainActor (String) -> [ChatMarkdownBlock])? = if let preparation {
-                    { markdown in preparation.segments(markdown: markdown, index: index) }
-                } else {
-                    nil
-                }
-                let markdown = ChatMarkdownRenderSnapshot(
+                let markdown = preparation?.snapshot(for: segment, index: index) ?? ChatMarkdownRenderSnapshot(
                     text: segment.text,
                     isComplete: false,
-                    preparesReveal: true,
-                    streamingSegments: parse)
+                    preparesReveal: true)
                 segments.append(Segment(kind: segment.kind, markdown: markdown))
             }
             self.segments = segments

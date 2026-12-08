@@ -209,8 +209,10 @@ enum ChatMarkdownBlockSegmenter {
     /// Retains only the prefix through a parser-confirmed top-level ATX heading.
     struct Streaming {
         private var checkpoint: (source: Substring, blocks: [ChatMarkdownBlock])?
+        private(set) var reusedPrefixCount = 0
 
         mutating func segments(markdown: String, isComplete: Bool) -> [ChatMarkdownBlock] {
+            self.reusedPrefixCount = 0
             if isComplete {
                 self.checkpoint = nil
                 return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true)
@@ -236,6 +238,7 @@ enum ChatMarkdownBlockSegmenter {
                 return ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: false)
             }
 
+            self.reusedPrefixCount = prefix.count
             var boundary: CheckpointBoundary?
             let blocks = ChatMarkdownBlockSegmenter.segments(
                 markdown: prefix.isEmpty ? markdown : String(tail),

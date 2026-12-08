@@ -544,11 +544,13 @@ struct ChatMarkdownRenderSnapshot {
         isComplete: Bool,
         preparesReveal: Bool = false,
         defaultDisclosureSummary: String = String(localized: "Details"),
-        streamingSegments: (@MainActor (String) -> [ChatMarkdownBlock])? = nil)
+        streamingSegments: (@MainActor (String) -> (
+            blocks: [ChatMarkdownBlock], renderedPrefix: [ChatMarkdownRenderedBlock]))? = nil)
     {
         self.isComplete = isComplete
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
-        let segments = streamingSegments?(processed.cleaned) ?? ChatMarkdownBlockSegmenter.segments(
+        let streaming = streamingSegments?(processed.cleaned)
+        let segments = streaming?.blocks ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
             isComplete: isComplete)
         let lastProseIndex: Int? = if preparesReveal, !isComplete {
@@ -562,7 +564,10 @@ struct ChatMarkdownRenderSnapshot {
             nil
         }
         self.blocks = segments.enumerated().map { index, block in
-            Self.renderedBlock(
+            if let prefix = streaming?.renderedPrefix, index < prefix.count, index != lastProseIndex {
+                return prefix[index]
+            }
+            return Self.renderedBlock(
                 block,
                 isComplete: isComplete,
                 preparesReveal: preparesReveal && (isComplete || index == lastProseIndex),
