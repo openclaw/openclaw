@@ -86,6 +86,11 @@ export type GatewayPortalIngressConfig = NonNullable<
   NonNullable<GatewayConfigInput["portals"]>["ingress"]
 >;
 
+/** Gateway-host portals the Gateway opens at startup, keyed by stable name. */
+export type GatewayPortalPermanentConfig = NonNullable<
+  NonNullable<GatewayConfigInput["portals"]>["permanent"]
+>;
+
 export type GatewayRemoteConfig = NonNullable<GatewayConfigInput["remote"]>;
 
 /** Gateway config reload strategy for managed installs. */
@@ -123,7 +128,7 @@ export type GatewayOperatorRoleDefinition = NonNullable<
   GatewayConfigInput["roles"]
 >["definitions"][string];
 
-/** Role definitions; setting a default enables named-role enforcement for identified people. */
+/** Role definitions for identified people, with an optional fallback role. */
 export type GatewayOperatorRolesConfig = NonNullable<GatewayConfigInput["roles"]>;
 
 export type GatewayConfig = Omit<

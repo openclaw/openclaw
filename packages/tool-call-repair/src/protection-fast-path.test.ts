@@ -33,7 +33,7 @@ describe("protection fast path", () => {
   });
 
   it("keeps successive lookups linear instead of rescanning from the start each time", () => {
-    // A fresh scan for each candidate made lookup quadratic (#122513).
+    // A fresh scan for each candidate made lookup quadratic.
     const lineCount = 512;
     const body = Array.from({ length: lineCount }, (_, index) => `[read.${index}]`).join("\n");
     const incoming = `\`\`\`toml\n${body}\n\`\`\`\n`;
@@ -61,7 +61,7 @@ describe("protection fast path", () => {
   });
 
   it("advances a long newline-free stream in token-sized deltas without rescanning it", () => {
-    // Rescanning partialLine for each small delta made newline-free streams quadratic (#122513).
+    // Rescanning partialLine for each small delta made newline-free streams quadratic.
     const state = createProtectionScanState();
     const chunk = "abcdefghij";
     const chunkCount = 512;

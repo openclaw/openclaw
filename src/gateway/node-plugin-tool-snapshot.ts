@@ -118,6 +118,11 @@ function normalizeNodePluginToolDescriptors(params: {
       log.warn(`node ${params.nodeId} published non-MCP descriptor under reserved node-mcp id`);
       continue;
     }
+    // Built-in catalog ownership cannot be claimed by a node descriptor.
+    if (pluginId === "core") {
+      log.warn(`node ${params.nodeId} published descriptor under reserved core id`);
+      continue;
+    }
     const registeredDescriptor = params.registeredDescriptors.get(
       `${pluginId}\0${name}\0${command}`,
     );

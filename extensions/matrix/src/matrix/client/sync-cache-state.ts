@@ -2,17 +2,14 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ISyncData, IRooms, IStoredClientOpts } from "matrix-js-sdk/lib/matrix.js";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { sha256Hex as digestText } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { asSafeIntegerInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  chunkMatrixStateJson,
-  readMatrixStateChunks,
-  writeMatrixStateChunks,
-} from "../chunked-state.js";
+import { chunkMatrixStateJson, readMatrixStateChunks } from "../chunked-state.js";
 import { resolveMatrixSqliteStateEnv } from "../sqlite-state.js";
 
 export const MATRIX_SYNC_CACHE_VERSION = 1;
@@ -178,43 +175,6 @@ function isSyncCacheMeta(value: unknown): value is MatrixSyncCacheMeta {
   );
 }
 
-function buildSyncCacheRows(payload: PersistedMatrixSyncStore): {
-  meta: { key: string; value: MatrixSyncCacheMeta };
-  chunks: { key: string; value: MatrixSyncCacheChunk }[];
-} {
-  const generation = randomUUID().replaceAll("-", "");
-  const syncJson = payload.savedSync ? JSON.stringify(payload.savedSync) : "";
-  const chunkValues = chunkMatrixStateJson(
-    syncJson,
-    SYNC_CACHE_CHUNK_BYTES,
-    SYNC_CACHE_MAX_CHUNKS,
-    "Matrix sync cache exceeds SQLite chunk limit",
-  );
-  const chunks = chunkValues.map((data, index) => ({
-    key: chunkKey(generation, index),
-    value: {
-      kind: "sync-chunk" as const,
-      index,
-      data,
-    },
-  }));
-  return {
-    chunks,
-    meta: {
-      key: SYNC_CACHE_META_KEY,
-      value: {
-        kind: "meta",
-        version: MATRIX_SYNC_CACHE_VERSION,
-        generation,
-        chunkCount: chunks.length,
-        ...(syncJson ? { syncDigest: digestText(syncJson) } : {}),
-        ...(payload.clientOptions ? { clientOptions: payload.clientOptions } : {}),
-        cleanShutdown: payload.cleanShutdown === true,
-      },
-    },
-  };
-}
-
 export async function readLegacyMatrixSyncCacheState(
   storageRootDir: string,
 ): Promise<PersistedMatrixSyncStore | null> {
@@ -251,10 +211,69 @@ export async function writeMatrixSyncCacheStateToStore(params: {
   store: MatrixSyncCacheAsyncStore;
 }): Promise<void> {
   const { storageRootDir, store, payload } = params;
-  const rows = buildSyncCacheRows(payload);
-  return syncCacheOperations.enqueue(path.resolve(storageRootDir), () =>
-    writeMatrixStateChunks(store, rows, SYNC_CACHE_CHUNK_PREFIX),
-  );
+  const syncJson = payload.savedSync ? JSON.stringify(payload.savedSync) : "";
+  const syncDigest = syncJson ? digestText(syncJson) : undefined;
+  const cleanShutdown = payload.cleanShutdown === true;
+  const clientOptions = payload.clientOptions;
+  const metadata: Omit<MatrixSyncCacheMeta, "generation" | "chunkCount"> = {
+    kind: "meta",
+    version: MATRIX_SYNC_CACHE_VERSION,
+    ...(syncDigest ? { syncDigest } : {}),
+    cleanShutdown,
+    ...(clientOptions ? { clientOptions } : {}),
+  };
+  return syncCacheOperations.enqueue(path.resolve(storageRootDir), async () => {
+    // Compare and prune against the same committed rows under the storage-root queue.
+    const entries = await store.entries();
+    const current = entries.find(({ key }) => key === SYNC_CACHE_META_KEY)?.value;
+    let retainedKeys: Set<string> | undefined;
+    if (isSyncCacheMeta(current) && current.syncDigest === syncDigest) {
+      const keys = Array.from({ length: current.chunkCount }, (_, index) =>
+        chunkKey(current.generation, index),
+      );
+      const rows = new Map(entries.map(({ key, value }) => [key, value]));
+      const chunks = await readMatrixStateChunks(
+        { lookup: async (key) => rows.get(key) },
+        keys,
+        "sync-chunk",
+      );
+      if (chunks?.join("") === syncJson) {
+        retainedKeys = new Set(keys);
+        if (
+          (current.cleanShutdown === true) !== cleanShutdown ||
+          !isDeepStrictEqual(current.clientOptions, clientOptions)
+        ) {
+          await store.register(SYNC_CACHE_META_KEY, {
+            ...metadata,
+            generation: current.generation,
+            chunkCount: current.chunkCount,
+          });
+        }
+      }
+    }
+    if (!retainedKeys) {
+      const generation = randomUUID().replaceAll("-", "");
+      const chunks = chunkMatrixStateJson(
+        syncJson,
+        SYNC_CACHE_CHUNK_BYTES,
+        SYNC_CACHE_MAX_CHUNKS,
+        "Matrix sync cache exceeds SQLite chunk limit",
+      );
+      for (const [index, data] of chunks.entries()) {
+        await store.register(chunkKey(generation, index), { kind: "sync-chunk", index, data });
+      }
+      await store.register(SYNC_CACHE_META_KEY, {
+        ...metadata,
+        generation,
+        chunkCount: chunks.length,
+      });
+    }
+    for (const { key } of entries) {
+      if (key.startsWith(SYNC_CACHE_CHUNK_PREFIX) && !retainedKeys?.has(key)) {
+        await store.delete(key);
+      }
+    }
+  });
 }
 
 export function openMatrixSyncCacheStoreOptions(storageRootDir: string) {

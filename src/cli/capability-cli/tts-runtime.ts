@@ -28,7 +28,7 @@ import {
 import { getTtsCommandSecretTargetIds } from "../command-secret-targets.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { writeOutputAsset } from "../media-output.js";
-import type { CapabilityEnvelope, CapabilityTransport } from "./metadata.js";
+import type { CapabilityEnvelope, CapabilityTransport } from "./result-types.js";
 import {
   pinRuntimeConfigSnapshot,
   providerHasGenericConfig,
@@ -110,19 +110,18 @@ export async function runTtsConvert(params: {
     result = localResult;
     attempts = localResult.attempts ?? [];
   }
-  let outputPath = result.audioPath;
+  let output: { path?: string; mimeType?: string; size?: number } = { path: result.audioPath };
   if (params.output && result.audioPath) {
     const buffer = await fs.readFile(result.audioPath);
     signal?.throwIfAborted();
     // Match image/video outputs: the extension follows the audio actually returned.
-    const written = await writeOutputAsset({
+    output = await writeOutputAsset({
       buffer,
       outputPath: params.output,
       outputIndex: 0,
       outputCount: 1,
       subdir: "tts",
     });
-    outputPath = written.path;
   }
   return {
     ok: true,
@@ -132,7 +131,7 @@ export async function runTtsConvert(params: {
     attempts,
     outputs: [
       {
-        path: outputPath,
+        ...output,
         format: result.outputFormat,
         voiceCompatible: result.voiceCompatible,
       },
@@ -308,10 +307,14 @@ export async function runTtsVoices(providerRaw?: string) {
   const prefsPath = await resolveTtsPrefsPathAsync(config);
   const provider =
     normalizeOptionalString(providerRaw) || (await getTtsProviderAsync(config, prefsPath));
+  const effectiveCfg = await injectTtsAuthProfileApiKey({ cfg, provider });
+  if (effectiveCfg !== cfg) {
+    pinRuntimeConfigSnapshot(effectiveCfg);
+  }
   return await listSpeechVoices({
     provider,
-    cfg,
-    config,
+    cfg: effectiveCfg,
+    config: resolveTtsConfig(effectiveCfg),
   });
 }
 

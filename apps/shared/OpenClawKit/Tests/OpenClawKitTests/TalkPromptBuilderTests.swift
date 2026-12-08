@@ -2,28 +2,29 @@ import XCTest
 @testable import OpenClawKit
 
 final class TalkPromptBuilderTests: XCTestCase {
-    func testBuildIncludesTranscript() {
-        let prompt = TalkPromptBuilder.build(transcript: "Hello", interruptedAtSeconds: nil)
-        XCTAssertTrue(prompt.contains("Talk Mode active."))
-        XCTAssertTrue(prompt.hasSuffix("\n\nHello"))
-    }
-
-    func testBuildIncludesInterruptionLineWhenProvided() {
-        let prompt = TalkPromptBuilder.build(transcript: "Hi", interruptedAtSeconds: 1.234)
-        XCTAssertTrue(prompt.contains("Assistant speech interrupted at 1.2s."))
-    }
-
-    func testBuildIncludesVoiceDirectiveHintByDefault() {
-        let prompt = TalkPromptBuilder.build(transcript: "Hello", interruptedAtSeconds: nil)
-        XCTAssertTrue(prompt.contains("ElevenLabs voice"))
-    }
-
-    func testBuildExcludesVoiceDirectiveHintWhenDisabled() {
-        let prompt = TalkPromptBuilder.build(
-            transcript: "Hello",
+    func testBuildPreservesTranscriptWithAndWithoutVoiceDirective() {
+        let transcript = "First line\n\nSecond line"
+        let directive = #"{"voice":"<id>","once":true}"#
+        let prompt = TalkPromptBuilder.build(transcript: transcript, interruptedAtSeconds: nil)
+        let withoutHint = TalkPromptBuilder.build(
+            transcript: transcript,
             interruptedAtSeconds: nil,
             includeVoiceDirectiveHint: false)
-        XCTAssertFalse(prompt.contains("ElevenLabs voice"))
-        XCTAssertTrue(prompt.contains("Talk Mode active."))
+
+        XCTAssertTrue(prompt.contains(directive))
+        XCTAssertFalse(withoutHint.contains(directive))
+        XCTAssertTrue(prompt.hasSuffix("\n\n\(transcript)"))
+        XCTAssertTrue(withoutHint.hasSuffix("\n\n\(transcript)"))
+        XCTAssertFalse(withoutHint.hasPrefix("\n\n"))
+    }
+
+    func testBuildIncludesRoundedInterruptionOnlyWhenProvided() {
+        let time = #"(?<![\d.])1\.2(?![\d.])"#
+        let prompt = TalkPromptBuilder.build(transcript: "Hi", interruptedAtSeconds: 1.234)
+        let uninterrupted = TalkPromptBuilder.build(transcript: "Hi", interruptedAtSeconds: nil)
+
+        XCTAssertNotNil(prompt.range(of: time, options: .regularExpression))
+        XCTAssertNil(uninterrupted.range(of: time, options: .regularExpression))
+        XCTAssertTrue(prompt.hasSuffix("\n\nHi"))
     }
 }

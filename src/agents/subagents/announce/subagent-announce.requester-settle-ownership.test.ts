@@ -29,7 +29,13 @@ const { registryRuntimeMock, deliverSpy } = vi.hoisted(() => ({
   registryRuntimeMock: {
     listSubagentRunsForRequester: vi.fn<() => SubagentRunRecord[]>(() => []),
     getLatestSubagentRunByChildSessionKey: vi.fn(() => undefined),
-    getLatestLiveSubagentRunByChildSessionKey: vi.fn(() => undefined),
+    getLatestLiveSubagentRunByChildSessionKey: vi.fn<
+      (
+        sessionKey: string,
+        predicate?: (entry: SubagentRunRecord) => boolean,
+        childAgentId?: string,
+      ) => SubagentRunRecord | undefined
+    >(() => undefined),
   },
   deliverSpy: vi.fn<(params: Record<string, unknown>) => Promise<SubagentAnnounceDeliveryResult>>(),
 }));
@@ -86,7 +92,7 @@ function holdDelivery() {
     await execute.promise;
     const allowed = params.isSourceSessionEffectsAllowed;
     if (typeof allowed === "function" && !allowed()) {
-      return { delivered: false, path: "none", disposition: "intentional_non_delivery" };
+      return { delivered: false, path: "none", reason: "source_owner_changed" };
     }
     startedTurns.push(REQUESTER);
     return { delivered: true, path: "direct" };
@@ -153,6 +159,9 @@ beforeEach(() => {
     ),
   );
   registryRuntimeMock.listSubagentRunsForRequester.mockReset().mockReturnValue([]);
+  registryRuntimeMock.getLatestLiveSubagentRunByChildSessionKey
+    .mockReset()
+    .mockReturnValue(undefined);
   deliverSpy.mockReset().mockResolvedValue({ delivered: true, path: "direct" });
 });
 afterEach(() => {
@@ -259,120 +268,105 @@ it.each([
   },
 );
 
-it.each(["same", "before admission", "during admission", "rearm"] as const)(
-  "fences queued requester wakes across %s",
-  async (replacement) => {
-    const rearm = replacement === "rearm";
-    const child = makeSettledChild(
-      rearm
-        ? {}
-        : {
-            requesterStorePath: "original-store",
-            completion: { required: true, resultText: "retained child result" },
-            delivery: { status: "suspended", suspendedReason: "permanent_failure" },
-          },
-      { requesterYieldBatch: true },
+it("fences a queued requester wake when its runtime owner rearms it", async () => {
+  const child = makeSettledChild({}, { requesterYieldBatch: true });
+  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
+  const { admitted, execute, startedTurns } = holdDelivery();
+  const pending = maybeWakeRequesterAfterAllChildrenSettled(wakeParams());
+  try {
+    await awaitGateBeforeSettlement(
+      admitted.promise,
+      pending,
+      "Requester delivery settled before reaching admission",
     );
-    let current = child;
-    registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
-    if (!rearm) {
-      publishSystemEventStoreResolver(() =>
-        replacement === "before admission" ? "replacement-store" : "original-store",
-      );
-    }
-    const { admitted, execute, startedTurns } = holdDelivery();
-    const complete = vi.fn((batch: readonly SubagentRunRecord[], generation?: number) =>
-      completeBatch(batch, generation),
-    );
-    const pending = maybeWakeRequesterAfterAllChildrenSettled({
-      ...wakeParams(),
-      completeBatch: complete,
+    const current = copySubagentRunRuntimeOwner<SubagentRunRecord>(child, {
+      ...child,
+      requesterSettleWake: {
+        ...child.requesterSettleWake!,
+        requesterYieldBatch: true,
+        rearmGeneration: 2,
+      },
     });
-    try {
-      if (replacement !== "before admission") {
-        await awaitGateBeforeSettlement(
-          admitted.promise,
-          pending,
-          "Requester delivery settled before reaching admission",
-        );
-        if (rearm) {
-          if (!child.requesterSettleWake) {
-            throw new Error("The admitted requester wake must remain owned until it settles.");
-          }
-          current = copySubagentRunRuntimeOwner<SubagentRunRecord>(child, {
-            ...child,
-            requesterSettleWake: {
-              ...child.requesterSettleWake,
-              requesterYieldBatch: true,
-              rearmGeneration: 2,
-            },
-          });
-          registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([current]);
-        } else {
-          publishSystemEventStoreResolver(() =>
-            replacement === "same" ? "original-store" : "replacement-store",
-          );
-        }
-      }
-      execute.resolve();
-      expect(await pending).toBe(replacement === "same");
-      expect(startedTurns).toEqual(replacement === "same" ? [REQUESTER] : []);
-      if (rearm) {
-        expect(current.requesterSettleWake).toMatchObject({ rearmGeneration: 2 });
-        expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(true);
-        expect(current.requesterSettleWake).toBeUndefined();
-      } else {
-        expect(child).toMatchObject({
-          requesterSettleWake: undefined,
-          completion: { resultText: "retained child result" },
-        });
-      }
-      if (!rearm && replacement !== "same") {
-        expect(complete).toHaveBeenCalledWith(
-          [child],
-          1,
-          expect.objectContaining({
-            error: "store replaced",
-            disposition: "intentional_non_delivery",
-          }),
-          expect.any(Function),
-        );
-      }
-    } finally {
-      execute.resolve();
-      await pending;
-    }
-  },
-);
+    registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([current]);
+    execute.resolve();
+    expect(await pending).toBe(false);
+    expect(startedTurns).toEqual([]);
+    expect(current.requesterSettleWake).toMatchObject({ rearmGeneration: 2 });
+    expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(true);
+    expect(current.requesterSettleWake).toBeUndefined();
+  } finally {
+    execute.resolve();
+    await pending;
+  }
+});
 
-it("excludes a suppressed member while its completed sibling still delivers once", async () => {
-  const batchRunIds = ["run-a", "run-b"];
-  const wake: RequesterSettleWakeState = {
-    status: "pending",
-    attemptCount: 0,
-    batchRunIds,
-    requesterYieldBatch: true,
-    rearmGeneration: 7,
-  };
-  const cancelled = makeSettledChild(
-    {
-      runId: "run-a",
-      killReconciliation: { killedAt: 3_000, suppressTaskDelivery: true },
-    },
-    wake,
-  );
-  const completed = makeSettledChild(
-    {
-      completion: { required: true, resultText: "completed sibling result" },
-    },
-    wake,
-  );
-  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([cancelled, completed]);
-  // A suppressed member must not cancel its sibling's continuation.
-  expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(true);
-  expect(deliverSpy).toHaveBeenCalledOnce();
-  expect(completed).toMatchObject({
+it("keeps source admission current when an admitted settle continuation replaces the latest paused requester run above an older paused run", async () => {
+  const child = makeSettledChild({ requesterAgentId: "main" }, { requesterYieldBatch: true });
+  const olderPaused: SubagentRunRecord = {
+    ...child,
+    runId: "requester-paused-older",
+    taskRunId: "requester-paused-older",
+    childSessionKey: REQUESTER,
+    childAgentId: "main",
+    requesterSessionKey: "agent:main:root",
+    requesterAgentId: "main",
+    generation: 4,
+    pauseReason: "sessions_yield",
     requesterSettleWake: undefined,
-    completion: { resultText: "completed sibling result" },
+  };
+  const newerPaused: SubagentRunRecord = {
+    ...olderPaused,
+    runId: "requester-paused-newer",
+    taskRunId: "requester-task",
+    generation: 5,
+    pauseReason: "sessions_yield",
+  };
+  let requesterRuns: SubagentRunRecord[] = [olderPaused, newerPaused];
+  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
+  registryRuntimeMock.getLatestLiveSubagentRunByChildSessionKey.mockImplementation(
+    (sessionKey, predicate) => {
+      const candidates = sessionKey === REQUESTER ? requesterRuns : [child];
+      const matching = candidates.filter(
+        (entry) => entry.childSessionKey === sessionKey && (!predicate || predicate(entry)),
+      );
+      return matching.toSorted((a, b) => (b.generation ?? 0) - (a.generation ?? 0))[0];
+    },
+  );
+  let allowedAfterAdoption: boolean | undefined;
+  let allowedAfterSupersedingPause: boolean | undefined;
+  deliverSpy.mockImplementationOnce(async (params) => {
+    const directIdempotencyKey = params.directIdempotencyKey as string;
+    const admittedContinuation: SubagentRunRecord = {
+      ...newerPaused,
+      runId: directIdempotencyKey,
+      taskRunId: "requester-task",
+      generation: 6,
+      pauseReason: undefined,
+      execution: { status: "running", startedAt: Date.now() },
+    };
+    requesterRuns = [olderPaused, admittedContinuation];
+    const allowed = params.isSourceSessionEffectsAllowed as () => boolean;
+    allowedAfterAdoption = allowed();
+    requesterRuns = [
+      olderPaused,
+      admittedContinuation,
+      {
+        ...olderPaused,
+        runId: "requester-paused-superseding",
+        taskRunId: "requester-paused-superseding",
+        generation: 7,
+        pauseReason: "sessions_yield",
+      },
+    ];
+    allowedAfterSupersedingPause = allowed();
+    requesterRuns = [olderPaused, admittedContinuation];
+    return allowedAfterAdoption
+      ? { delivered: true, path: "direct" }
+      : { delivered: false, path: "none", reason: "source_owner_changed" };
   });
+
+  const woken = await maybeWakeRequesterAfterAllChildrenSettled(wakeParams());
+  expect(allowedAfterAdoption).toBe(true);
+  expect(allowedAfterSupersedingPause).toBe(false);
+  expect(woken).toBe(true);
 });

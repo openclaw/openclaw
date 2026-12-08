@@ -21,9 +21,9 @@ vi.mock("../gateway/probe.js", async (importOriginal) => ({
 vi.mock("../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: mocks.readServiceCommand }),
 }));
-
+import { GatewayCredentialsRequiredError } from "../gateway/call.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { checkCliGatewayStateDir, compareCliGatewayStateDirs } from "./state-dir-gateway-check.js";
-
 describe("state-dir-gateway-check", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   let root: string;
@@ -31,7 +31,6 @@ describe("state-dir-gateway-check", () => {
     checkCliGatewayStateDir({ command: "openclaw configure", config });
   const serviceEnv = (environment: NodeJS.ProcessEnv) =>
     mocks.readServiceCommand.mockResolvedValue({ environment });
-
   beforeEach(async () => {
     root = tempDirs.make("openclaw-state-dir-check-");
     vi.stubEnv("OPENCLAW_STATE_DIR", root);
@@ -40,7 +39,6 @@ describe("state-dir-gateway-check", () => {
     mocks.probeGateway.mockReset().mockResolvedValue({ ok: false });
     mocks.readServiceCommand.mockReset().mockResolvedValue(null);
   });
-
   afterEach(() => vi.unstubAllEnvs());
 
   it("uses canonical path identity for a missing config below a symlink", async () => {
@@ -58,21 +56,70 @@ describe("state-dir-gateway-check", () => {
     ).toEqual({ kind: "allow" });
   });
 
-  it.skipIf(process.platform !== "win32")(
-    "treats state and config paths that differ only by case as the same directory",
-    () => {
-      const lowerStateDir = path.join(root, ".openclaw");
-      const upperStateDir = path.join(root, ".OPENCLAW");
+  it
+    .skipIf(process.platform !== "win32")
+    .each(
+      [1, 2, 3, 4].flatMap((depth) =>
+        (["upper", "lower", "alternating", "inverse"] as const).flatMap((casing) =>
+          (["live Gateway", "installed Gateway service"] as const).flatMap((source) =>
+            (["warn", "refuse"] as const).map((mode) => ({ depth, casing, source, mode })),
+          ),
+        ),
+      ),
+    )(
+    "preserves Windows identity at depth $depth with $casing case for $source/$mode",
+    async ({ depth, casing, source, mode }) => {
+      const renderCase = (value: string) => {
+        if (casing === "upper") {
+          return value.toUpperCase();
+        }
+        if (casing === "lower") {
+          return value.toLowerCase();
+        }
+        return Array.from(value, (char, index) =>
+          (index % 2 === 0) === (casing === "alternating")
+            ? char.toUpperCase()
+            : char.toLowerCase(),
+        ).join("");
+      };
+      const suffix = Array.from({ length: depth }, (_, index) => `State${index}Leaf`);
+      const cliStateDir = path.join(root, ...suffix);
+      const gatewayStateDir = path.join(root, ...suffix.map(renderCase));
+      const cliConfigPath = path.join(cliStateDir, "OpenClaw.json");
+      const gatewayConfigPath = path.join(gatewayStateDir, renderCase("OpenClaw.json"));
+      // Missing suffixes retain input spelling after the existing ancestor is resolved.
+      await expect(fs.lstat(cliStateDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.lstat(gatewayStateDir)).rejects.toMatchObject({ code: "ENOENT" });
+      const params = {
+        cliStateDir,
+        cliConfigPath,
+        gatewayStateDir,
+        gatewayConfigPath,
+        source,
+        mode,
+      };
+
       expect(
         compareCliGatewayStateDirs({
-          cliStateDir: lowerStateDir,
-          cliConfigPath: path.join(lowerStateDir, "openclaw.json"),
-          gatewayStateDir: upperStateDir,
-          gatewayConfigPath: path.join(upperStateDir, "openclaw.json"),
-          source: "installed Gateway service",
-          mode: "refuse",
+          ...params,
+          gatewayStateDir: path.join(root, "OtherState"),
+          gatewayConfigPath: cliConfigPath,
         }),
-      ).toEqual({ kind: "allow" });
+      ).toMatchObject({
+        kind: mode,
+        message: expect.stringContaining("different state directories"),
+      });
+      expect(
+        compareCliGatewayStateDirs({
+          ...params,
+          gatewayStateDir: cliStateDir,
+          gatewayConfigPath: path.join(cliStateDir, "OtherConfig.json"),
+        }),
+      ).toMatchObject({
+        kind: mode,
+        message: expect.stringContaining("different config paths"),
+      });
+      expect(compareCliGatewayStateDirs(params)).toEqual({ kind: "allow" });
     },
   );
 
@@ -140,6 +187,22 @@ describe("state-dir-gateway-check", () => {
     } else {
       expect(message).not.toContain("This shell selects");
     }
+  });
+
+  it.each(["status", "probe"])("rejects an interrupted %s read", async (stage) => {
+    const work = new AsyncWorkScope();
+    mocks.callGateway.mockRejectedValue(
+      new GatewayCredentialsRequiredError({ method: "status", configPath: "openclaw.json" }),
+    );
+    const read = stage === "status" ? mocks.callGateway : mocks.probeGateway;
+    read.mockImplementation(async (options: { signal?: AbortSignal }) => {
+      expect(options.signal).toBe(work.signal);
+      work.beginClose();
+      return { ok: false, error: "aborted" };
+    });
+    await expect(work.run(() => check())).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.readServiceCommand).toHaveBeenCalledTimes(stage === "probe" ? 1 : 0);
+    expect(mocks.probeGateway).toHaveBeenCalledTimes(stage === "probe" ? 1 : 0);
   });
 
   it("allows an offline command and does not probe an ordinary transport failure", async () => {

@@ -377,6 +377,29 @@ describe("memory reindex state", () => {
     ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
   });
 
+  it("keeps the default scope and invalidates it only for opted-in exclusions", () => {
+    const base = {
+      workspaceDir: "/tmp/workspace",
+      extraPaths: [] as string[],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 20 * 1024 * 1024 },
+    };
+    const original = resolveConfiguredScopeHash(base);
+    expect(resolveConfiguredScopeHash({ ...base, excludePaths: [] })).toBe(original);
+    const excluded = resolveConfiguredScopeHash({
+      ...base,
+      excludePaths: ["memory/dreaming/**"],
+    });
+    expect(excluded).not.toBe(original);
+    expect(
+      resolveMemoryIndexIdentityState(
+        createIdentityParams({
+          meta: createMeta({ scopeHash: original }),
+          configuredScopeHash: excluded,
+        }),
+      ),
+    ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
+  });
+
   it("includes extra path patterns in stable scope identity", () => {
     const paths = [
       { path: "notes", pattern: "runbooks/**/*.md" },
@@ -395,6 +418,26 @@ describe("memory reindex state", () => {
         configuredScopeHash: changedScopeHash,
       }).status !== "valid",
     ).toBe(true);
+  });
+
+  it("keeps extra path scope hashes in persisted code-unit order", () => {
+    const paths = [
+      { path: "notes/备", pattern: "reference/**/*.md" },
+      { path: "notes/阿", pattern: "reference/**/*.md" },
+    ];
+
+    const persistedScopeHash = "64b0edd0082f34c4531b871e3fb2bc509ae1d6a7b37fa053afb5ec92a5906ee2";
+
+    expect(scope(paths)).toBe(persistedScopeHash);
+    expect(scope(paths.toReversed())).toBe(persistedScopeHash);
+  });
+
+  it("orders distinct Unicode path spellings independently of input order", () => {
+    const composed = { path: "notes/é", pattern: "reference/**/*.md" };
+    const decomposed = { path: "notes/e\u0301", pattern: "reference/**/*.md" };
+
+    expect(scope([composed, decomposed])).toBe(scope([decomposed, composed]));
+    expect(scope([composed, decomposed])).not.toBe(scope([composed]));
   });
 
   it("keeps scope identity stable when only extra-path recency policy changes", () => {

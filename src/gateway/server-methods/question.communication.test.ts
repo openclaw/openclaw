@@ -1,4 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { assert, expect, it, vi } from "vitest";
+import { gatewayOperatorAccessError } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
@@ -11,11 +13,19 @@ import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
 import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  linkCanonicalUserProfileEmail,
+} from "../../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
+import { bindGatewayConnectOperatorAccess } from "../server/ws-connection/connect-operator-access.js";
+import type { GatewayWsClient } from "../server/ws-types.js";
 import { requestSessionCommunicationApproval } from "../session-communication-approval.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import {
@@ -114,6 +124,74 @@ it("publishes to the real recipient under sender ALS and refuses model/admin sel
   });
 });
 
+it("approves through a started answer whose access policy fails only its live assertion", async () => {
+  await fixture(async ({ cfg, creator, ask }) => {
+    const pending = ask();
+    const question = manager.list()[0]!;
+    // Admitted at request start; the policy now fails its assertion without aborting its signal.
+    // That loss applies on the connection's next request, not to this started answer.
+    const client: GatewayClient = {
+      ...creator,
+      internal: {
+        ...creator.internal,
+        operatorAccessAuthority: {
+          signal: new AbortController().signal,
+          assertCurrent: () => {
+            throw new GatewayOperatorAccessDeniedError("grant-revoked");
+          },
+        },
+      },
+    };
+    const resolve = { id: question.id, answers: { answers: { communication: ["Allow once"] } } };
+    expect((await callQuestionRpc("question.resolve", resolve, { cfg, client }))[0]).toBe(true);
+    await expect(pending).resolves.toBeUndefined();
+  });
+});
+
+it("refuses an approval from a connection the profile writer closed with 4001", async () => {
+  await fixture(async ({ endpoint, cfg, ask }) => {
+    const email = "communication-recipient@example.test";
+    const profile = await ensureCanonicalUserProfileForEmail(email);
+    endpoint.entry!.createdActor = { type: "human", source: "profile", id: profile.id };
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: endpoint.sessionKey, storePath: endpoint.storePath },
+      endpoint.entry!,
+    );
+    const client = {
+      ...createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] }),
+      socket: new EventEmitter(),
+      usesSharedGatewayAuth: false,
+    } as unknown as GatewayWsClient;
+    const authority = resolveGatewayOperatorAccessAuthority(profile.id, cfg, {
+      requireLivePolicySet: true,
+    });
+    assert(authority);
+    client.internal = { operatorAccessAuthority: authority };
+    const close = vi.fn();
+    const handler = { close, setCloseCause: vi.fn() };
+    expect(bindGatewayConnectOperatorAccess({ handler } as never, client)).toBe(true);
+    const pending = ask();
+    const denied = expect(pending).rejects.toThrow("not authorized");
+    const question = manager.list()[0]!;
+    const resolve = { id: question.id, answers: { answers: { communication: ["Allow once"] } } };
+
+    const other = await ensureCanonicalUserProfileForEmail("other-recipient@example.test");
+    await linkCanonicalUserProfileEmail(email, other.id);
+
+    const denial = gatewayOperatorAccessError("profile-invalidated");
+    expect(client.invalidated).toBe(true);
+    expect(close).toHaveBeenCalledExactlyOnceWith(4001, denial.message);
+    expect(await callQuestionRpc("question.resolve", resolve, { cfg, client })).toMatchObject([
+      false,
+      undefined,
+      { details: { reason: "QUESTION_NOT_FOUND" } },
+    ]);
+    expect(manager.get(question.id)?.status).toBe("pending");
+    manager.cancel(question.id);
+    await denied;
+  });
+});
+
 it("retains creator/admin rights without treating assigned responsibility as authority", async () => {
   await fixture(async ({ endpoint, cfg, creator, admin, peer, ask }) => {
     endpoint.entry!.owner = { actor: { type: "human", id: "sender" } };
@@ -126,8 +204,6 @@ it("retains creator/admin rights without treating assigned responsibility as aut
     expect(await canRead(peer)).toBe(false);
     const solo = { ...admin, internal: { operatorRoleActor: { kind: "system" as const } } };
     expect(await canRead(solo)).toBe(true);
-    creator.invalidated = true;
-    await expect(canRead(creator)).rejects.toThrow("requester authority changed");
     await callQuestionRpc(
       "question.resolve",
       { id: question.id, answers: { answers: { communication: ["Deny"] } } },
@@ -279,7 +355,11 @@ it.each(["Allow once", "Deny"] as const)(
             gatewayContextResolver: () => context,
             operationalRunInstance,
             approvalAuthority: authority,
-            receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+            receiptAuthority: () => {
+              if (!validateAgentRunDelegatedAuthority(authority)) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
           },
           () =>
             prepareSessionsSendCommunication({

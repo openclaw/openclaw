@@ -58,7 +58,23 @@ vi.mock("../subagents/registry/subagent-registry-publication.js", async (importO
   };
 });
 
+const agentsWaitWarn = vi.hoisted(() => vi.fn());
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...original,
+    createSubsystemLogger: (name: string) => ({
+      ...original.createSubsystemLogger(name),
+      ...(name === "agents/agents-wait" ? { warn: agentsWaitWarn } : {}),
+    }),
+  };
+});
+
+import { createWorkerGatewayToolProxies } from "../../worker/worker-gateway-tools.js";
+import { getAgentToolExecutionLocation } from "../agent-tool-metadata.js";
+import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { createToolSurfacePresentationForTest } from "../tool-surface-plan.test-support.js";
 import { createAgentsWaitTool, waitForCollectorCompletion } from "./agents-wait-tool.js";
 import {
   collectorRun,
@@ -386,6 +402,25 @@ describe("agents_wait", () => {
       timestamp: 2,
     });
     records.clear();
+    // Settled facts survive the display-limit omission, including a child that failed.
+    const facts = { runId: "finished-child", sessionKey: "agent:worker:subagent:w", label: "W" };
+    const completed = [
+      { ...facts, status: "done", result: "x".repeat(40_000) },
+      { ...facts, runId: "not-finished", status: "failed" },
+    ];
+    const large = createNestedToolActivity({
+      ...activity.details,
+      result: { content: [{ type: "text", text: JSON.stringify({ completed }) }] },
+    });
+    expect(large.details.result.content).toEqual([
+      { type: "text", text: "[Nested tool output omitted: exceeds display limit]" },
+    ]);
+    const serialized = JSON.stringify(large);
+    const reread = readNestedToolActivity(JSON.parse(serialized));
+    expect(reread?.details.subagentCompletions).toEqual([
+      facts,
+      { ...facts, runId: "not-finished", outcome: "failed" },
+    ]);
     const persisted = JSON.stringify(activity);
     const history = projectAgentHistoryActivity([
       { messageId: "persisted-wait", message: JSON.parse(persisted) },
@@ -451,6 +486,44 @@ describe("agents_wait", () => {
       ],
     });
     expect(isToolResultError(mixed)).toBe(false);
+  });
+
+  it("logs a failed final-answer read and returns the preview with the unavailable notice", async () => {
+    const announceOutput = await import("../subagents/announce/subagent-announce-output.js");
+    vi.spyOn(announceOutput, "readSubagentRunFinalAnswerEvidence").mockRejectedValueOnce(
+      new Error("Session stores for agent worker are unavailable"),
+    );
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    agentsWaitWarn.mockClear();
+    const preview = `${"finding\n".repeat(10)}…`;
+    addRun(
+      "read-failed",
+      { status: "done" },
+      {
+        execution: { status: "terminal", outcome: { status: "ok" } },
+        completion: {
+          required: false,
+          terminalReply: { disposition: "visible", text: preview },
+        },
+      },
+    );
+
+    const result = await executeWait(["read-failed"]);
+
+    expect(result.details).toMatchObject({
+      completed: [
+        {
+          runId: "read-failed",
+          resultTruncated: true,
+          result: `${preview}\n\n[truncated: the complete child answer is unavailable; this is its 4,096-character preview]`,
+        },
+      ],
+    });
+    expect(agentsWaitWarn).toHaveBeenCalledExactlyOnceWith(
+      "collector final answer read failed (run read-failed, child agent:worker:subagent:read-failed): Error: Session stores for agent worker are unavailable",
+    );
   });
 
   it("is idempotent and returns per-id ownership and unknown errors", async () => {
@@ -924,8 +997,8 @@ describe("agents_wait", () => {
     await rejected;
     expect(registryEvents.listeners.size).toBe(0);
     await expect(
-      tool.execute("ambiguous-wait", { ids: [entry.runId], awaitResults: true, timeoutSeconds: 1 }),
-    ).rejects.toThrow("cannot also specify");
+      tool.execute("bounded-join", { ids: [entry.runId], awaitResults: true, timeoutSeconds: 0 }),
+    ).resolves.toMatchObject({ details: { completed: [], pending: [entry.runId] } });
   });
 
   it.each([
@@ -976,7 +1049,7 @@ describe("agents_wait", () => {
     },
   );
 
-  it.each(["execution deadline", "revoked authority", "stalled reread"] as const)(
+  it.each(["execution deadline", "stalled reread"] as const)(
     "does not protect a collector after %s",
     async (cause) => {
       const parent = await startParentWait({ records, read: registryEvents.read });
@@ -990,8 +1063,6 @@ describe("agents_wait", () => {
       try {
         if (cause === "execution deadline") {
           parent.attempt.setExecutionDeadline(Date.now());
-        } else if (cause === "revoked authority") {
-          parent.admission.close();
         } else {
           registryEvents.read.mockImplementation(() => reread.promise);
           publishChanges();
@@ -1011,4 +1082,45 @@ describe("agents_wait", () => {
       expect(registryEvents.listeners.size).toBe(0);
     },
   );
+
+  it("gives a worker's Gateway call enough time to outlive every wait it accepts", async () => {
+    const tool = createAgentsWaitTool({});
+    const location = getAgentToolExecutionLocation(tool);
+    type GatewayClient = Parameters<typeof createWorkerGatewayToolProxies>[1];
+    const invokeGatewayTool = vi.fn<GatewayClient["invokeGatewayTool"]>(async () => ({
+      type: "res",
+      id: "response-1",
+      ok: true,
+      payload: { content: [] },
+    }));
+    const [proxy] = createWorkerGatewayToolProxies(
+      {
+        generation: "generation-1",
+        presentation: createToolSurfacePresentationForTest(),
+        policy: prepareCoreToolPolicy({}),
+        tools: [
+          {
+            id: "tool-1",
+            execution: "gateway",
+            ...(location.kind === "gateway" && location.timeout
+              ? { timeout: location.timeout }
+              : {}),
+            definition: {
+              name: tool.name,
+              label: tool.label,
+              description: tool.description,
+              parameters: {},
+            },
+          },
+        ],
+      },
+      { invokeGatewayTool, cancelGatewayTool: vi.fn<GatewayClient["cancelGatewayTool"]>() },
+    );
+    for (const timeoutSeconds of [undefined, 600]) {
+      await proxy!.execute("wait", { ids: ["run-1"], timeoutSeconds });
+    }
+    const [byDefault, atMaximum] = invokeGatewayTool.mock.calls.map((call) => call[1]?.timeoutMs);
+    expect(byDefault).toBeGreaterThan(30_000);
+    expect(atMaximum).toBeGreaterThan(600_000);
+  });
 });

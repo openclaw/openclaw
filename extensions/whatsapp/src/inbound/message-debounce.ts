@@ -38,7 +38,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     return `${admission.accountId}:${admission.conversation.id}`;
   };
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    options.shouldDebounce?.(msg) ?? true;
+    !msg.event.isEdit && (options.shouldDebounce?.(msg) ?? true);
 
   const debouncer = createInboundDebouncer<WhatsAppQueuedInboundMessage & { debounceMs: number }>({
     debounceMs: options.resolveDebounceMs(),
@@ -84,11 +84,23 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 mentioned.size > 0
                   ? { ...last.group?.mentions, jids: Array.from(mentioned) }
                   : last.group?.mentions;
+              // Earlier contact placeholders need their cards. The last message owns other metadata.
+              const earlierContacts = orderedEntries
+                .slice(0, -1)
+                .flatMap(
+                  ({ payload }) =>
+                    payload.channelStructuredContext?.filter(
+                      (context) => context.type === "contact" || context.type === "contacts",
+                    ) ?? [],
+                );
               message = {
                 ...last,
                 turnAdoptionLifecycle: admissionLifecycle,
                 payload: {
                   ...last.payload,
+                  channelStructuredContext: earlierContacts.length
+                    ? [...earlierContacts, ...(last.payload.channelStructuredContext ?? [])]
+                    : last.payload.channelStructuredContext,
                   body: orderedEntries
                     .map((entry) => entry.payload.body)
                     .filter(Boolean)
@@ -99,9 +111,17 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                     .join("\n"),
                 },
                 group:
-                  last.group || combinedMentions
-                    ? { ...last.group, mentions: combinedMentions }
-                    : undefined,
+                  last.admission.conversation.kind === "group"
+                    ? {
+                        ...last.group,
+                        mentions: combinedMentions,
+                        batchedMessages: orderedEntries.map(({ event, payload }) => ({
+                          id: event.id,
+                          timestamp: event.timestamp,
+                          body: payload.body,
+                        })),
+                      }
+                    : last.group,
                 event: { ...last.event, isBatched: true },
               };
             }

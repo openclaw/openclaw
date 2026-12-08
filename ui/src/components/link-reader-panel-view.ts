@@ -4,16 +4,15 @@ import type {
 } from "../../../src/shared/control-ui-link-reader.js";
 import { t } from "../i18n/index.ts";
 import { createDockPanelLayout } from "./dock-panel-layout.ts";
-import { iconData, type IconName } from "./icon-data.ts";
+import { nativeDockPanelCss } from "./dock-panel-styles.ts";
+import { isIconName } from "./icon-data.ts";
 import type { LinkReaderImages } from "./link-reader-images.ts";
 import type { LinkReaderPanelProps } from "./link-reader-panel-lifecycle.ts";
 import type { LinkReaderMetadataUpdate } from "./link-reader-response.ts";
 import type { LinkReaderTarget } from "./link-reader-target.ts";
 import { createIconElement } from "./markdown-icon.ts";
 import type { PanelHostedTab } from "./panel-hosted-tabs.ts";
-import { panelTabStripCss } from "./panel-tab-strip-styles.ts";
-import sessionPanelRailStyles from "../styles/session-panel-rail.css?inline";
-import dockPanelStyles from "./dock-panel.css?inline";
+import { nativePanelTabStripCss } from "./panel-tab-strip-styles.ts";
 import linkReaderContentStyles from "./link-reader-content.css?inline";
 import linkReaderPanelStyles from "./link-reader-panel.css?inline";
 
@@ -27,20 +26,24 @@ export const linkReaderPanelLayout = createDockPanelLayout({
   defaultWidth: 560,
 });
 
-export const linkReaderViewStyles = [
-  panelTabStripCss,
-  dockPanelStyles,
-  sessionPanelRailStyles,
-  linkReaderPanelStyles,
-  linkReaderContentStyles,
-];
+// WebKit 26 can stop matching @scope rules inside native disclosure content.
+// Use the same host-selector nesting as the other docked panels.
+export const linkReaderViewStyles = `
+${nativePanelTabStripCss}
+${nativeDockPanelCss}
+:where(openclaw-link-reader-panel) {
+${linkReaderPanelStyles}
+${linkReaderContentStyles}
+}
+@keyframes lr-loading-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+`;
 
 export function readerIcon(name: string | undefined, ownerDocument: Document) {
-  const icon =
-    name && Object.hasOwn(iconData, name)
-      ? (name as IconName) // SAFETY: The own-key guard admits only names in the built-in catalog.
-      : "link";
-  return createIconElement(icon, ownerDocument);
+  return createIconElement(isIconName(name) ? name : "link", ownerDocument);
 }
 
 export type ReaderSection = ControlUiLinkReaderDeferredSection;
@@ -89,13 +92,13 @@ type PanelView =
   | ReaderReadyView;
 export type ReaderTab = {
   id: string;
-  history: LinkReaderTarget[];
-  index: number;
+  /** One item per tab; another item opens another tab. */
+  target: LinkReaderTarget | null;
   view: PanelView;
   reloadPending: boolean;
 };
 export function tabTarget(tab: ReaderTab | undefined): LinkReaderTarget | null {
-  return tab?.history[tab.index] ?? null;
+  return tab?.target ?? null;
 }
 
 export function* readerTabMetadata(
@@ -145,12 +148,17 @@ export type LinkReaderPanelState = {
 };
 
 export function readerHostedTabs(tabs: ReaderTab[], ownerDocument: Document): PanelHostedTab[] {
-  return tabs.map((tab) => ({
-    id: tab.id,
-    label: tabLabel(tab),
-    url: tabTarget(tab)?.href,
-    title: tabTarget(tab)?.href,
-    icon: readerIcon(tabTarget(tab)?.reader.icon, ownerDocument),
-    className: tab.view.status === "loading" ? "is-connecting" : "",
-  }));
+  return tabs.map((tab) => {
+    const target = tabTarget(tab);
+    const name = target?.reader.icon;
+    const icon = isIconName(name) ? name : undefined;
+    return {
+      id: tab.id,
+      label: tabLabel(tab),
+      url: target?.href,
+      favicon: icon ? null : undefined,
+      icon: createIconElement(icon ?? "link", ownerDocument),
+      className: tab.view.status === "loading" ? "is-connecting" : "",
+    };
+  });
 }

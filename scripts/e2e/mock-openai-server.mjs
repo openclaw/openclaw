@@ -1,6 +1,6 @@
 // Mock OpenAI-compatible server for broader E2E scenarios.
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { escapeRegExp } from "../lib/regexp.mjs";
@@ -26,8 +26,6 @@ const port =
 const bindHost = process.env.MOCK_BIND_HOST ?? "127.0.0.1";
 const successMarker = process.env.SUCCESS_MARKER ?? "OPENCLAW_E2E_OK";
 const requestLog = process.env.MOCK_REQUEST_LOG;
-// Benchmark timing only: arrival and close times, never request content.
-const timingLog = process.env.MOCK_TIMING_LOG;
 // Absolute record ordinal, stamped at the producer: consumers expose a bounded
 // tail of the log, so entries must carry their own position. The server starts
 // once per run, so the counter spans the whole session.
@@ -789,6 +787,24 @@ function mcpAppConformanceEvents(body, bodyText) {
     : responseEvents("MCP_APP_CONFORMANCE_FAIL");
 }
 
+// Session stdio MCP servers start on their first call, so the cleanup lane must call the probe.
+function cronMcpCleanupProbeEvents(body, bodyText) {
+  const allText = collectText(body).join("\n");
+  if (!/cron mcp cleanup probe check/i.test(allText)) {
+    return null;
+  }
+  const toolOutput = collectFunctionCallOutputText(body);
+  if (!toolOutput) {
+    if (!hasDeclaredTool(bodyText, "cronCleanupProbe__cleanup_probe")) {
+      return null;
+    }
+    return toolCallEvents("cronCleanupProbe__cleanup_probe", {});
+  }
+  return /cron-mcp-cleanup-ok/.test(toolOutput)
+    ? responseEvents("CRON_MCP_CLEANUP_PROBE_OK")
+    : responseEvents("CRON_MCP_CLEANUP_PROBE_FAIL");
+}
+
 function agentPluginBundleEvents(body, inferenceFacts) {
   if (inferenceFacts?.purpose === "activity-recap") {
     return null;
@@ -846,15 +862,6 @@ const server = http.createServer((req, res) => {
               : "other";
     requests.ingress[route] += 1;
     const scriptedRoute = route === "responses" || route === "chatCompletions";
-    if (timingLog && scriptedRoute) {
-      const receivedAtMs = Date.now();
-      res.once("close", () => {
-        appendFileSync(
-          timingLog,
-          `${JSON.stringify({ route, receivedAtMs, closedAtMs: Date.now() })}\n`,
-        );
-      });
-    }
     // Reserve before body reads or hold waits so concurrent turns consume the script
     // in arrival order. The explicit version survives hold-only control rewrites.
     const controlSelection = responseControl && scriptedRoute ? selectCurrentResponse() : undefined;
@@ -922,6 +929,7 @@ const server = http.createServer((req, res) => {
         const events =
           agentPluginBundleEvents(body, inferenceFacts) ??
           mcpAppConformanceEvents(body, bodyText) ??
+          cronMcpCleanupProbeEvents(body, bodyText) ??
           mcpCodeModeApiFileEvents(body, bodyText) ??
           progressDraftEvents(body, bodyText) ??
           telegramBindingEvents(body);

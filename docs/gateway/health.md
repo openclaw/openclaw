@@ -165,8 +165,8 @@ after they expire; a living PID does not justify indefinite grace. Use `/readyz`
 and normal admission for traffic; neither `/healthz` `200` nor `/startupz` `200`
 certifies readiness.
 
-The HTTP listener opens before the initial session projection is complete. During
-that build, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
+The HTTP listener opens before the initial session projection starts. While the
+Gateway prepares the roster, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
 pending. Other HTTP requests and WebSocket upgrades wait for the complete
 roster metadata before authentication and routing; they never see a partial roster.
 Discovery and remote-skill listeners run alongside projection preparation. The
@@ -183,6 +183,14 @@ is set. A UI base path such as `/health` does not turn its child routes into
 probes: they still wait for initialization and retain their normal authentication.
 
 `/startupz` returns `503` with `status: "starting"` while startup sidecars or agent database inspection/preparation are pending, `503` with `status: "draining"` during drain, and `200` with `status: "started"` otherwise. After sidecars settle, pending inspection for any agent, including an optional agent, reports `pendingReason: "agent-database-inspection"`. This lets `openclaw update` candidate verification wait within its startup budget before checking readiness. A settled inspection failure does not keep startup pending; readiness and per-agent admission report the failure.
+
+A direct loopback `GET /startupz` with the header `X-OpenClaw-Startup-Boot-Id: 1`
+can read `gatewayBootId` after startup settles. This is the Gateway boot ID in
+WebSocket hello and can correlate observations from one Gateway lifetime. Use the
+loopback listener and a loopback Host without credentials or an Origin header.
+Requests from an address already listed in `gateway.trustedProxies` omit the ID,
+including local probes from that address. A same-host reverse proxy should
+preserve forwarding evidence on relayed requests.
 
 Startup admits one resume input for each eligible session marked at graceful
 shutdown or retaining a persisted unfinished run from the immediately preceding
@@ -218,10 +226,20 @@ still alive. A confirmed missing executable or runtime loader failure marks
 `503` with `failing: ["child-runtime"]`. Worker requests explain which runtime
 failed and ask you to restart the Gateway. The diagnosis is logged once and
 further worker launches fail immediately; ordinary worker crashes do not mark
-the runtime unavailable. A health or readiness check that finds the executable
+the runtime unavailable. An explicit health check that finds the executable
 missing publishes the same diagnosis, even when resident workers still serve reads.
 Clients without `operator.admin` see `[redacted]` in `childRuntime.execPath` while
 the availability flag remains visible.
+
+HTTP readiness reads the runtime owner's recorded diagnosis; it does not launch a
+child, stat the executable, ping a database worker, or attempt a commit. A slow
+SQLite commit or filesystem operation alone does not make the Gateway unready
+while its admitted traffic can still be served. Startup and explicit health
+diagnostics retain executable verification, and actual child-launch failures
+publish the same diagnosis. Until one of those owners observes a broken runtime,
+readiness can remain green. Known failures still return `503` with their named
+`failing` owner; there is no elapsed-write-time threshold or new timeout verdict.
+`/healthz` remains HTTP liveness, and `/startupz` reads recorded startup state.
 
 For a service-managed Gateway, the lifecycle owner checks the effective service
 command's Node with a bounded `--version` probe. On macOS, the loaded launchd
@@ -233,9 +251,10 @@ a missing runtime and is never used for this recovery.
 The Gateway stays up in report-only mode if the service Node is also unusable,
 the command or recent restart history cannot be verified, or runtime recovery
 was the most recent shutdown within five minutes. Unmanaged foreground and
-embedded Gateways, external supervisors without a verifiable native service
-command, and `OPENCLAW_NO_RESPAWN=1` also remain report-only. Repair the service
-runtime, then use `openclaw gateway restart` (or your process owner's restart).
+embedded Gateways and external supervisors without a verifiable native service
+command also remain report-only. Outside the resident launcher,
+`OPENCLAW_NO_RESPAWN=1` also remains report-only. Repair the service runtime,
+then use `openclaw gateway restart` (or your process owner's restart).
 
 The existing `childRuntime.available: false` health field and `child-runtime`
 readiness reason remain visible. The runtime log records `restart-requested` or
@@ -295,9 +314,13 @@ recovery `deadlineAtMs` and actionable `reason`. These owner-reported facts bypa
 the channel readiness cache, so a failed replacement cannot appear as only a
 generic channel outage or stale healthy result.
 
-The health monitor does not spend channel restart attempts while replacement
-holds channel admission paused. After successful rollback, the previous plugin
-configuration restarts its channels and ordinary readiness checks resume. If
+After publishing the replacement registry, the Gateway starts the affected
+channels concurrently and waits for every start to settle. The health monitor
+and crash-loop recovery leave each affected account to the reload until its
+own start finishes. A disconnected account can recover while another account
+on the same channel is still starting.
+After successful rollback, the previous plugin configuration restarts its
+channels and ordinary readiness checks resume. If
 automatic recovery reaches its deadline, `phase: "failed"` retains the failure
 reason and next action. Admission pauses are released, allowing the monitor to
 restart callable channels; a plugin whose admitted work or cleanup still owns
@@ -347,12 +370,12 @@ The optional `cpuBreakdown` separates independent native counters:
   measured main and tracked worker CPU, clamped at zero. It includes untracked
   workers and native threads, not a measured worker category.
 
-Thread values use the same core-equivalent unit as `cpuCoreRatio`. Worker reads
-are asynchronous and must complete within 100 ms of each sampling boundary;
-these are not atomic cross-thread measurements. The residual can vary with
-measurement skew. A timed-out request never delays the event-loop sample, and
-at most one native request is outstanding per tracked worker, even across
-monitor resets. Startup, worker creation/exit, host CPU topology changes, counter
+Thread values use the same core-equivalent unit as `cpuCoreRatio`. Linux host
+reads and worker reads are asynchronous and must complete within 100 ms of each
+sampling boundary; these are not atomic measurements. The residual can vary
+with measurement skew. A timed-out request never delays the event-loop sample.
+At most one host filesystem sample per monitor and one native request per
+tracked worker remain outstanding, even across monitor resets. Startup, worker creation/exit, host CPU topology changes, counter
 resets, and collection failures require fresh baselines before publishing the
 affected rates. Missing fields mean unavailable, not zero.
 
@@ -382,6 +405,14 @@ runners and PTY helper have fixed task labels; these measure
 the synchronous launch, not the child's running time. During active event-loop
 sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
+The `http:provider:body` task tracks reads of managed model provider responses.
+It includes Undici byte stream enqueue continuations triggered by those reads.
+For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
+jobs that ran in that interval. If outbound HTTP body metrics are active,
+`outboundHttp` gives the families, bytes, and parser chunks observed in the
+same interval. Compare these counts with profile samples to distinguish a
+busy drain from a single long callback. The counts measure activity without
+assigning elapsed time to any of it.
 On Node 26, a bounded CPU flight
 recorder writes one additional bounded `main-thread stall profile` line with a
 stall interval's top inclusive frames, sample count, and truncation status.
@@ -391,8 +422,8 @@ stopping the sampler. At most two windows are retained; no profile files are
 written. Symbols and locations use the same redaction policy as on-demand
 diagnostic profiles. Inclusive counts overlap when a sampled stack contains
 several listed frames; they are not independent durations.
-The `deepest` stacks preserve the sampled leaf and nearest available OpenClaw
-caller, including across dependency frames. `[...]` marks omitted intermediate
+The `deepest` stacks preserve the sampled leaf and up to three OpenClaw frames,
+including across dependency frames. `[...]` marks omitted intermediate
 frames. If a continuation has no recorded OpenClaw frame, its captured task
 appears as `[async task:...]`, distinct from a sampled call frame. Unnamed work
 remains unattributed. Lower-ranked entries are dropped first to keep each report within 2 KiB;
@@ -512,6 +543,8 @@ A successful health RPC reports top-level `ok: true`. That value means the Gatew
 produced the snapshot; it does not mean every delivery queue is clear. Check
 `deliveryQueues.ingressPressure` for durable inbound lanes that may be blocking later
 events. The field is omitted when no pressured lanes are found.
+
+For outbound and session queues, `deliveryQueues.failed` keeps the total count and oldest failure time, including receipts. When a queue has retained failure receipts, `retainedCount` is their share of the total and `oldestUnresolvedAt` is the oldest remaining failure time, if known. Health and status report receipts as history, not as work queued for retry. A receipt prevents a duplicate send; it does not confirm that the original message arrived.
 
 Ingress pressure uses conservative built-in diagnostic thresholds, not authoritative
 retry or claim policy for any plugin. A durable lane appears only when an active pending

@@ -4,6 +4,10 @@ run-name: "plugin-clawhub-release.yml [${{ inputs.release_tag || inputs.ref }}] 
 on:
   workflow_dispatch:
     inputs:
+      fast_track_request:
+        description: Fast-track exception request JSON; approval uses the npm-release environment
+        required: false
+        type: string
       publish_scope:
         description: Publish the selected plugins or all ClawHub-publishable plugins from the workflow ref
         required: true
@@ -76,10 +80,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   NODE_VERSION: "24.22.1"
   CLAWHUB_REGISTRY: "https://clawhub.ai"
-  CLAWHUB_CLI_PACKAGE: "clawhub@0.23.3"
+  CLAWHUB_CLI_PACKAGE: "clawhub@0.27.0"
 
 jobs:
   preview_plugins_clawhub:
@@ -109,59 +114,31 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.ref }}
-          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
           filter: blob:none
 
       - name: Resolve checked-out ref
         id: ref
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || '' }}
+          TARGET_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
           exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
           import os
           import re
-          import subprocess
           import sys
 
-          from ci_git_owner import GitFailure, git_output, run_git
+          from ci_git_owner import fetch, git_output
 
           workspace = os.environ["GITHUB_WORKSPACE"]
           release_tag = os.environ["RELEASE_TAG"]
-          target_ref = os.environ["TARGET_REF"]
           if any("-alpha." in value or "tideclaw/alpha/" in value for value in (
-              release_tag, target_ref, os.environ.get("GITHUB_REF", ""),
+              release_tag, os.environ["TARGET_REF"], os.environ["GITHUB_REF"],
           )):
               print("Alpha releases are retired; use a beta prerelease.", file=sys.stderr)
               raise SystemExit(1)
-
-          def resolve(ref):
-              try:
-                  run_git(
-                      workspace,
-                      "rev-parse",
-                      "--verify",
-                      "--quiet",
-                      ref,
-                      stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL,
-                  )
-              except GitFailure:
-                  return None
-              return git_output(workspace, "rev-parse", ref).rstrip("\n")
-
-          run_git(
-              workspace,
-              "fetch",
-              "--no-tags",
-              "origin",
-              "+refs/heads/main:refs/remotes/origin/main",
-              "+refs/heads/release/*:refs/remotes/origin/release/*",
-              timeout=120,
-              reclaim_locks=True,
-          )
           if release_tag:
               if not re.fullmatch(
                   r"v[0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*((-beta\.[1-9][0-9]*)|(-[1-9][0-9]*))?",
@@ -169,23 +146,8 @@ jobs:
               ):
                   print(f"Invalid ClawHub release tag: {release_tag}", file=sys.stderr)
                   raise SystemExit(1)
-              run_git(
-                  workspace,
-                  "fetch",
-                  "--no-tags",
-                  "origin",
-                  f"+refs/tags/{release_tag}:refs/tags/{release_tag}",
-                  timeout=120,
-                  reclaim_locks=True,
-              )
-          if target_ref:
-              target_sha = resolve(f"{target_ref}^{{commit}}")
-              if target_sha is None:
-                  target_sha = resolve(f"origin/{target_ref}^{{commit}}")
-              if target_sha is None:
-                  print(f"Unable to resolve requested publish ref: {target_ref}", file=sys.stderr)
-                  raise SystemExit(1)
-              run_git(workspace, "checkout", "--detach", target_sha)
+              tag_ref = f"refs/tags/{release_tag}"
+              fetch(workspace, f"+{tag_ref}:{tag_ref}", blobless=True)
           head_sha = git_output(workspace, "rev-parse", "HEAD").rstrip("\n")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"sha={head_sha}\n")
@@ -229,7 +191,7 @@ jobs:
                   tag_sha = git_output(
                       os.environ["GITHUB_WORKSPACE"],
                       "rev-parse",
-                      f"{release_tag}^{{commit}}",
+                      f"refs/tags/{release_tag}^{{commit}}",
                   ).rstrip("\n")
               except GitFailure:
                   tag_sha = None
@@ -244,50 +206,6 @@ jobs:
           raise SystemExit(1)
           PYTHON
 
-      - name: Validate ref is on a trusted publish branch
-        env:
-          TRUSTED_PUBLISH_BRANCH: ${{ inputs.release_publish_branch || github.ref_name }}
-        run: |
-          set -euo pipefail
-          exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
-          import os
-          import re
-          import sys
-
-          from ci_git_owner import GitFailure, git_output, run_git
-
-          workspace = os.environ["GITHUB_WORKSPACE"]
-
-          def is_ancestor(ref):
-              try:
-                  run_git(workspace, "merge-base", "--is-ancestor", "HEAD", ref)
-                  return True
-              except GitFailure as error:
-                  if error.code == 1:
-                      return False
-                  raise
-
-          if "tideclaw/alpha/" in os.environ["TRUSTED_PUBLISH_BRANCH"]:
-              print("Alpha releases are retired; use a beta prerelease.", file=sys.stderr)
-              raise SystemExit(1)
-
-          if is_ancestor("origin/main"):
-              raise SystemExit(0)
-          release_refs = git_output(
-              workspace,
-              "for-each-ref",
-              "--format=%(refname)",
-              "refs/remotes/origin/release",
-          ).splitlines()
-          if any(is_ancestor(ref) for ref in release_refs):
-              raise SystemExit(0)
-          print(
-              "Plugin ClawHub publishes must target a commit reachable from main or release/*.",
-              file=sys.stderr,
-          )
-          raise SystemExit(1)
-          PYTHON
-
       - name: Checkout trusted planning tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -295,6 +213,31 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .release-tooling
           fetch-depth: 1
+
+      - name: Validate ref is on a trusted publish branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.ref.outputs.sha }}
+          TRUSTED_PUBLISH_BRANCH: ${{ inputs.release_publish_branch || github.ref_name }}
+        run: |
+          set -euo pipefail
+          exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
+          import os
+          import runpy
+          import sys
+
+          if "tideclaw/alpha/" in os.environ["TRUSTED_PUBLISH_BRANCH"]:
+              print("Alpha releases are retired; use a beta prerelease.", file=sys.stderr)
+              raise SystemExit(1)
+
+          branch_admission = runpy.run_path(".release-tooling/scripts/plugin-release-branch-admission.py")
+          if not branch_admission["is_on_release_branch"](os.environ["TARGET_SHA"]):
+              print(
+                  "Plugin ClawHub publishes must target a commit reachable from main or release/*.",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          PYTHON
 
       - name: Setup Node environment
         if: inputs.prepared_artifact == ''
@@ -919,7 +862,7 @@ jobs:
         approve_plugins_clawhub_release,
       ]
     if: always() && github.event_name == 'workflow_dispatch' && needs.preview_plugins_clawhub.outputs.has_publish_candidates == 'true' && needs.pack_plugins_clawhub_artifacts.result == 'success' && (inputs.dry_run == true || needs.approve_plugins_clawhub_release.result == 'success')
-    uses: openclaw/clawhub/.github/workflows/package-publish.yml@ef56b2cb287f0db5462b92dea8e4b63325d0341c # reviewed sealed receipt and final-effect proof contract
+    uses: openclaw/clawhub/.github/workflows/package-publish.yml@11f935929080ad9ff2fc539154b6521c1b85c123 # trusted publishing errors, sealed receipts, final-effect proof
     permissions:
       actions: read
       contents: read

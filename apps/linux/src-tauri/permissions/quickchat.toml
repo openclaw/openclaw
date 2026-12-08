@@ -4,9 +4,11 @@ description = "Enables Quick Chat agents, shortcut settings, send, hide, isolate
 commands.allow = [
   "quickchat_activate",
   "quickchat_agents",
+  "quickchat_confirm_silent_reply",
   "quickchat_hide",
   "quickchat_identity",
   "quickchat_ready",
+  "quickchat_recover_reply",
   "quickchat_select_agent",
   "quickchat_send",
   "quickchat_set_expanded",

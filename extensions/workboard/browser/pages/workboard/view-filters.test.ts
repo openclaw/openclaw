@@ -1,6 +1,8 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { loadWorkboard } from "../../lib/workboard/loading.ts";
+import { resetWorkboardConnectionState } from "../../lib/workboard/runtime.ts";
 import {
   createWorkboardCard,
   createWorkboardTestClient,
@@ -8,6 +10,7 @@ import {
 import { waitForFast } from "../../test/wait-for.ts";
 import {
   type AgentPicker,
+  openTestPopover,
   createWorkboardView,
   buttonByLabel,
   requireButton,
@@ -18,6 +21,52 @@ import {
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
+  it.each(["__all__", "default"])(
+    "keeps unread card results unknown in %s",
+    async (boardFilter) => {
+      const { state, host, container, renderView } = createWorkboardView();
+      state.loaded = false;
+      state.boardFilter = boardFilter;
+      const first = Promise.withResolvers<unknown>();
+      const client = createWorkboardTestClient(() => first.promise);
+      renderView({ client });
+      const loading = loadWorkboard({ host, client });
+      renderView({ client });
+      // Unknown and zero are different even when the user actually opens the menus.
+      openTestPopover(requireButton(container, "Filters"));
+      openTestPopover(requireButton(container, "Status: All work"));
+      const resultContent =
+        ".workboard-empty-state, .workboard-column, .workboard-filter-option__count, .workboard-mobile-status__count";
+      expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);
+      first.reject(new Error("Card inventory unavailable"));
+      await loading;
+      renderView({ client });
+      expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);
+      await waitForFast(() =>
+        expect(toast(container)?.textContent).toContain("Card inventory unavailable"),
+      );
+      expect(buttonByLabel(container, "Refresh")?.disabled).toBe(false);
+      const card = createWorkboardCard();
+      client.request.mockResolvedValue({ cards: [card] });
+      await loadWorkboard({ host, client, force: true });
+      renderView({ client });
+      const retained = container.querySelector(".workboard-card");
+      expect(retained?.textContent).toContain(card.title);
+      resetWorkboardConnectionState(host);
+      renderView({ client, connected: false });
+      expect(container.querySelector(".workboard-card")).toBe(retained);
+      client.request.mockResolvedValue({ cards: [], boards: [{ id: "default", total: 0 }] });
+      await loadWorkboard({ host, client, force: true });
+      state.query = "release";
+      renderView({ client });
+      expect(container.querySelector(".workboard-empty-state")?.textContent).toContain(
+        "No cards match this view",
+      );
+      expect(container.querySelector(".workboard-filter-option__count")?.textContent).toBe("0");
+      expect(container.querySelector(".workboard-mobile-status__count")?.textContent).toBe("0");
+    },
+  );
+
   it("keeps refresh context accessible while loading", async () => {
     const { state, container, renderView } = createWorkboardView();
     state.loading = true;
@@ -353,10 +402,59 @@ describe("WorkboardView", () => {
     );
   });
 
+  it.each([0, 9, 14, 23])("shows board totals at every page boundary (order seed %i)", (seed) => {
+    const { state, container, renderView } = createWorkboardView();
+    // The last board summary predates a local archive. Only a complete card list supersedes it.
+    state.boards = [
+      { id: "default", total: 2, active: 2, archived: 0, byStatus: { todo: 2 } },
+      { id: "empty", total: 0, active: 0, archived: 0, byStatus: {} },
+    ];
+    const remaining = [
+      { board: "default", archived: false },
+      { board: "default", archived: true },
+      { board: "new", archived: false },
+      { board: "new", archived: true },
+    ];
+    const seen: typeof remaining = [];
+    let order = seed;
+    // Every prefix of the generated order is a possible page boundary.
+    while (remaining.length) {
+      const index = order % remaining.length;
+      order = Math.floor(order / remaining.length);
+      const row = expectDefined(remaining.splice(index, 1)[0], "remaining card");
+      seen.push(row);
+      const card = createWorkboardCard({
+        id: `card-${seen.length}`,
+        position: seen.length,
+        metadata: {
+          automation: { boardId: row.board },
+          ...(row.archived ? { archivedAt: 2 } : {}),
+        },
+      });
+      state.cards = [...state.cards, card];
+      state.nextCursor = remaining.length
+        ? { id: card.id, position: card.position, createdAt: card.createdAt }
+        : null;
+      renderView();
+      const { options } = filterPicker(container, "Filter by board");
+      const description = (id: string) =>
+        options.find((option) => option.value === id)?.description;
+      const discovered = seen.filter((entry) => entry.board === "new");
+      expect(description("default")).toBe(
+        remaining.length ? "2 active · 2 total" : "1 active · 2 total",
+      );
+      expect(description("new")).toBe(
+        discovered.length
+          ? `${discovered.filter((entry) => !entry.archived).length} active · ${discovered.length} total`
+          : undefined,
+      );
+    }
+  });
+
   it.each(["board", "agent"] as const)("filters cards through the %s picker", (kind) => {
-    const onBoardFilterChange = vi.fn();
+    const onNavigate = vi.fn();
     const { state, container, renderView } = createWorkboardView({
-      ...(kind === "board" ? { onBoardFilterChange } : {}),
+      ...(kind === "board" ? { onNavigate } : {}),
       agentsList:
         kind === "agent"
           ? {
@@ -430,7 +528,7 @@ describe("WorkboardView", () => {
     expect(container.textContent).not.toContain(hiddenTitle);
     expect(container.textContent).toContain("Ops work");
     if (kind === "board") {
-      expect(onBoardFilterChange).toHaveBeenCalledWith("ops");
+      expect(onNavigate).toHaveBeenCalledWith("ops");
     } else {
       expect(state.agentFilter).toBe("ops");
       filterPicker(container, "Agent").onSelect("workboard-dispatcher");

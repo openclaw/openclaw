@@ -1,30 +1,22 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.types.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { buildContextEngineRuntimeSettings } from "../../../context-engine/runtime-settings.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
-import type { ToolResultMessage } from "../../../llm/types.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
-import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../../agent-compaction-constants.js";
+import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import {
-  makeAgentAssistantMessage,
-  makeAgentUserMessage,
-} from "../../test-helpers/agent-message-fixtures.js";
+import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeAttemptResult } from "../run.overflow-compaction.fixture.js";
-import {
-  persistToolResultProjections,
-  retainEmbeddedSessionPromptState,
-} from "../session-prompt-state.js";
-import {
-  pruneExpiredCacheTtlToolResults,
-  truncateOversizedToolResultsInMessages,
-} from "../tool-result-truncation.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
+import { readCompactionAccountingRecorder } from "./compaction-accounting-bridge.js";
 import { createEmbeddedRunCompactionRuntime } from "./compaction-runtime.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
-import { recoverEmbeddedRunOverflow } from "./overflow-context-recovery.js";
+import {
+  compactForEngineRequest,
+  recoverEmbeddedRunOverflow,
+} from "./overflow-context-recovery.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 
 type RecoveryParams = Parameters<typeof recoverEmbeddedRunOverflow>[0];
@@ -116,8 +108,6 @@ async function withRecovery(
       prepareCurrentTranscriptRetry: () => {},
       prepareCompactedTranscriptRetry: async () => {},
       markOwnedTranscriptRetry: () => {},
-      retryTransientCompactionFailure: async () => false,
-      armPostCompactionGuard: () => {},
       usageAccumulator: createUsageAccumulator(),
     };
     await check(input, sessionPromptState);
@@ -125,86 +115,6 @@ async function withRecovery(
     admission.close();
   }
 }
-
-it.each(["frozen", "cache-ttl"] as const)(
-  "restores %s tool bytes after attempt teardown before recovery",
-  async (mode) => {
-    const manager = SessionManager.inMemory("/tmp/workspace");
-    const sessionId = manager.getSessionId();
-    const original: ToolResultMessage = {
-      role: "toolResult",
-      toolName: "read",
-      toolCallId: "retained-tool",
-      timestamp: 2,
-      content: [{ type: "text", text: "original result ".repeat(8_000) }],
-      isError: false,
-    };
-    const messages = [
-      makeAgentUserMessage({ content: "read the file", timestamp: 1 }),
-      original,
-      ...[3, 4, 5].map((timestamp) =>
-        makeAgentAssistantMessage({ content: [{ type: "text", text: "continuing" }], timestamp }),
-      ),
-    ];
-    for (const message of messages) {
-      await manager.appendMessageAsync(message);
-    }
-    let expectedContent: ToolResultMessage["content"] | undefined;
-    {
-      using attemptState = retainEmbeddedSessionPromptState(sessionId);
-      const projectionState = attemptState.state.toolResults;
-      const projected =
-        mode === "frozen"
-          ? truncateOversizedToolResultsInMessages(
-              messages,
-              200_000,
-              8_000,
-              32_000,
-              projectionState,
-            ).messages
-          : pruneExpiredCacheTtlToolResults({
-              messages,
-              projectionState,
-              contextWindowTokens: 1_000,
-              settings: {
-                ttlMs: 10,
-                hardClear: false,
-                placeholder: "cleared",
-                isToolPrunable: () => true,
-              },
-              lastCacheTouchAt: 1,
-              now: 100,
-              dropThinkingBlocksForEstimate: false,
-              pruneNewRounds: true,
-            });
-      expectedContent = projected.find((message) => message.role === "toolResult")?.content;
-      expect(expectedContent).not.toEqual(original.content);
-      await persistToolResultProjections(projectionState, (customType, data) =>
-        manager.appendCustomEntryAsync(customType, data),
-      );
-    }
-    {
-      using idle = retainEmbeddedSessionPromptState(sessionId);
-      expect(idle.state.toolResults.frozen.size).toBe(0);
-    }
-    await withRecovery(manager, `run-${mode}`, async (input) => {
-      input.state.overflowCompactionAttempts = MAX_OVERFLOW_COMPACTION_ATTEMPTS;
-      const outcome = await recoverEmbeddedRunOverflow({
-        ...input,
-        attempt: makeAttemptResult({
-          promptError: input.promptError,
-          promptErrorSource: "prompt",
-          messagesSnapshot: messages,
-        }),
-      });
-      expect(outcome).toEqual({ action: "retry" });
-      expect(
-        manager.buildSessionContext().messages.find((message) => message.role === "toolResult")
-          ?.content,
-      ).toEqual(expectedContent);
-    });
-  },
-);
 
 it("rejects a changed active transcript without losing a known compaction", async () => {
   const adoptCompactionTranscript = vi.fn(async () => undefined);
@@ -257,4 +167,138 @@ it("rejects a changed active transcript without losing a known compaction", asyn
     },
     "agent:main:session-1",
   );
+});
+
+describe("earlier-history rejection", () => {
+  const rejection = (rejectedEarlierItem?: string) =>
+    buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage:
+        "400 messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true",
+      content: [],
+      ...(rejectedEarlierItem ? { rejectedEarlierItem } : {}),
+    });
+  const replaySafe = { replaySafe: true, hadPotentialSideEffects: false };
+
+  it("compacts once to the minimum tail, tells the person, and retries; a second rejection stays terminal", async () => {
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), "run-rejected", async (input) => {
+      const recorders: unknown[] = [];
+      const compact = vi.fn(async (params: Parameters<typeof input.contextEngine.compact>[0]) => {
+        recorders.push(readCompactionAccountingRecorder(params.runtimeContext));
+        return {
+          ok: true,
+          compacted: true,
+          result: { summary: "done", tokensBefore: 20_000, tokensAfter: 2_000 },
+        };
+      });
+      input.contextEngine.compact = compact;
+      const onCompactionHookMessages = vi.fn();
+      const prepareCompactedTranscriptRetry = vi.fn(async () => {});
+      const recovery = {
+        ...input,
+        promptError: null,
+        assistantOverflowCandidate: { message: rejection("messages.1"), classification: null },
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        onCompactionHookMessages,
+        prepareCompactedTranscriptRetry,
+      };
+
+      const first = await recoverEmbeddedRunOverflow(recovery);
+      const second = await recoverEmbeddedRunOverflow(recovery);
+
+      expect([first, second]).toEqual([{ action: "retry" }, { action: "none" }]);
+      expect(compact).toHaveBeenCalledOnce();
+      // The rejected row usually sits in the configured tail; this compaction summarizes it.
+      expect(recorders[0]).toMatchObject({ minimumTail: true });
+      expect(onCompactionHookMessages).toHaveBeenCalledExactlyOnceWith({
+        phase: "after",
+        messages: [expect.stringContaining("including the recent turns")],
+      });
+      expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("does not compact a rejection the transport did not attribute to earlier history", async () => {
+    await withRecovery(
+      SessionManager.inMemory("/tmp/workspace"),
+      "run-unattributed",
+      async (input) => {
+        const compact = vi.fn();
+        input.contextEngine.compact = compact;
+        await expect(
+          recoverEmbeddedRunOverflow({
+            ...input,
+            promptError: null,
+            assistantOverflowCandidate: { message: rejection(), classification: null },
+            attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+          }),
+        ).resolves.toEqual({ action: "none" });
+        expect(compact).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it("stays terminal when compaction cannot remove anything", async () => {
+    await withRecovery(
+      SessionManager.inMemory("/tmp/workspace"),
+      "run-unshrinkable",
+      async (input) => {
+        const compact = vi.fn(async () => ({
+          ok: true,
+          compacted: false,
+          reason: "Nothing to compact (session too small)",
+        }));
+        input.contextEngine.compact = compact;
+        const onCompactionHookMessages = vi.fn();
+        await expect(
+          recoverEmbeddedRunOverflow({
+            ...input,
+            promptError: null,
+            assistantOverflowCandidate: { message: rejection("messages.1"), classification: null },
+            attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+            onCompactionHookMessages,
+          }),
+        ).resolves.toEqual({ action: "none" });
+        expect(compact).toHaveBeenCalledOnce();
+        expect(onCompactionHookMessages).not.toHaveBeenCalled();
+      },
+    );
+  });
+});
+
+describe("engine-requested compaction", () => {
+  it("calls the engine's compact for budget; one that compacts nothing declines later requests", async () => {
+    const runId = "run-engine-request";
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), runId, async (input) => {
+      try {
+        const compact = vi
+          .fn<ContextEngine["compact"]>()
+          .mockResolvedValueOnce({
+            ok: true,
+            compacted: true,
+            result: { summary: "done", tokensBefore: 20_000, tokensAfter: 2_000 },
+          })
+          .mockResolvedValueOnce({ ok: true, compacted: false, reason: "nothing to compact" });
+        input.contextEngine.compact = compact;
+        const recovery = { ...input, attempt: makeAttemptResult({}) };
+
+        await compactForEngineRequest(recovery);
+        expect(compact).toHaveBeenCalledWith(
+          expect.objectContaining({
+            force: true,
+            reason: "budget",
+            runtimeContext: expect.objectContaining({ trigger: "budget" }),
+          }),
+        );
+        expect(input.state.autoCompactionCount).toBe(1);
+        expect(isEngineCompactionDeclined(runId)).toBe(false);
+
+        await compactForEngineRequest(recovery);
+        expect(compact).toHaveBeenCalledTimes(2);
+        expect(isEngineCompactionDeclined(runId)).toBe(true);
+      } finally {
+        clearBoundaryMaintenance(runId);
+      }
+    });
+  });
 });

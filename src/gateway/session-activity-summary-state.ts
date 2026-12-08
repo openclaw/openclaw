@@ -1,5 +1,4 @@
 import type { SessionActivitySummary } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   readSessionActivitySummary,
@@ -12,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
+import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 
 export type ActivitySummaryTarget = { key: string; agentId: string };
 
@@ -129,8 +129,7 @@ export function projectSessionActivitySummary(
       ? runtime
       : undefined;
   const enabled =
-    params.enabled ??
-    Boolean(resolveUtilityModelRefForAgent({ cfg: params.cfg, agentId: params.agentId }));
+    params.enabled ?? Boolean(prepareSessionUtilityRoute(params.cfg, params.agentId, entry).ref);
   const watermark = params.watermark;
   const fresh =
     summary &&

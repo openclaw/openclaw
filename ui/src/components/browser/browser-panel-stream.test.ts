@@ -66,6 +66,30 @@ describe("Browser panel streaming", () => {
   }
   type LiveStream = Awaited<ReturnType<typeof live>>;
 
+  it("consumes a remote click or Escape while a native passkey request blocks the tab", async () => {
+    const { controller, socket, calls } = await live();
+    await receive(
+      socket,
+      JSON.stringify({ type: "meta", url: PAGE_URL, title: "Page", passkeyPending: true }),
+    );
+    expect(controller.passkeyPending).toBe(true);
+    controller.input.handleStageClick(new MouseEvent("click"));
+    await flush();
+    controller.input.handleViewportKeydown(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(calls("/operator/input").map(([, request]) => request)).toEqual([
+      expect.objectContaining({
+        body: { targetId: "tab-a", inputs: [{ kind: "dismissPasskey" }] },
+      }),
+      expect.objectContaining({
+        body: { targetId: "tab-a", inputs: [{ kind: "dismissPasskey" }] },
+      }),
+    ]);
+    await receive(socket, JSON.stringify({ type: "meta", url: PAGE_URL, title: "Page" }));
+    expect(controller.passkeyPending).toBe(false);
+    expect(calls("/navigate")).toHaveLength(0);
+  });
+
   it.each(["frames", "disconnect"])("pins inspection through %s until exit", async (activity) => {
     const { controller, socket, calls } = await live();
     controller.setMode("inspect");
@@ -453,6 +477,34 @@ describe("Browser panel streaming", () => {
     void controller.retryEmptyError();
     await flush();
     expect(controller.errorText).toBeNull();
+  });
+
+  it("refreshes a switched tab's frame after viewport resize without an unsolicited repaint", async () => {
+    const { controller, calls, resizes } = setup();
+    controller.handleViewportResize(600, 900);
+    const first = controller.refreshAll();
+    await flush();
+    await receive(sockets[0]!, screencastFrame(PAGE_URL, 600, 900));
+    await first;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(resizes()).toHaveLength(0);
+
+    const switching = controller.selectTab("tab-b");
+    await flush();
+    await receive(sockets[1]!, screencastFrame(NEXT_URL, 1280, 720));
+    await switching;
+    await vi.advanceTimersByTimeAsync(800);
+
+    expect(resizes().at(-1)?.[1]).toMatchObject({
+      body: { targetId: "tab-b", width: 600, height: 900 },
+    });
+    expect(calls("/screencast")).toHaveLength(3);
+    await receive(sockets[2]!, screencastFrame(NEXT_URL, 600, 900));
+    expect(controller.view).toMatchObject({
+      targetId: "tab-b",
+      dataUrl: "blob:frame-2",
+      metrics: { cssWidth: 600, cssHeight: 900 },
+    });
   });
 
   it("does not let continuous mismatched frames postpone the debounced viewport sync", async () => {

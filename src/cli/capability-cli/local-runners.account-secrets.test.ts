@@ -1,16 +1,27 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { ok } from "@openclaw/normalization-core/result";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveRemoteEmbeddingBearerClient } from "../../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as image from "../../image-generation/runtime.js";
+import * as imageRuntime from "../../media-understanding/image-runtime.js";
+import * as mediaRunner from "../../media-understanding/runner.js";
 import * as media from "../../media-understanding/runtime.js";
 import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
+import { defaultRuntime } from "../../runtime.js";
 import { clearSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
 import { setupSecretsRuntimeSnapshotTestHooks } from "../../secrets/runtime.test-support.ts";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as video from "../../video-generation/runtime.js";
 import { registerCapabilityCli } from "../capability-cli.js";
+import * as commandSecretRequest from "../command-secret-gateway-request.js";
+import { runWithLocalStateOwner } from "../local-state-owner.js";
 
 setupSecretsRuntimeSnapshotTestHooks();
 
@@ -33,6 +44,7 @@ function withEgressAuth<T>(result: T) {
 }
 
 beforeEach(() => {
+  vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   const generated = { provider, model: "test-model", attempts: [], ignoredOverrides: [] };
   vi.spyOn(image, "generateImage").mockImplementation(withEgressAuth({ ...generated, images: [] }));
   vi.spyOn(video, "generateVideo").mockImplementation(withEgressAuth({ ...generated, videos: [] }));
@@ -57,14 +69,47 @@ vi.mock("../cli-utils.js", () => ({
   runCommandWithRuntime: vi.fn(async (_runtime: unknown, run: () => Promise<void>) => await run()),
 }));
 
-vi.mock("./output.js", () => ({
-  emitJsonOrText: vi.fn(),
-  formatEnvelopeForText: vi.fn(),
-  providerSummaryText: vi.fn(),
-}));
-
 const envKey = "OPENCLAW_TEST_CAPABILITY_ACCOUNT_KEY";
 const apiKey = "synthetic-capability-account-key"; // pragma: allowlist secret
+
+it("offline memory embeddings use the saved reference, not the ambient provider key", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, OPENAI_API_KEY: "other-fixture-key" } },
+    async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "openai:saved": {
+            type: "api_key",
+            provider: "openai",
+            keyRef: { source: "env", provider: "default", id: envKey },
+          },
+        },
+      });
+      await runWithLocalStateOwner({
+        method: "memory.cli",
+        params: {},
+        target: "memory stores",
+        runLocal: async () => {
+          const options = {
+            config: {},
+            agentDir: resolveAgentDir({}, "main"),
+            model: "text-embedding-3-small",
+          };
+          const client = () =>
+            resolveRemoteEmbeddingBearerClient({
+              provider: "openai",
+              capability: "embedding",
+              defaultBaseUrl: "https://api.openai.com/v1",
+              options,
+            });
+          expect((await client()).headers.Authorization).toBe(`Bearer ${apiKey}`);
+          delete process.env[envKey];
+          await expect(client()).rejects.toMatchObject({ code: "SECRET_SURFACE_UNAVAILABLE" });
+        },
+      });
+    },
+  ));
 
 async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> {
   const capability = new Command();
@@ -72,6 +117,110 @@ async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> 
   await registerCapabilityCli(capability, ["node", "openclaw", ...args]);
   await capability.parseAsync(args, { from: "user" });
 }
+
+it("authenticates the default image model without requiring an unused model's secret", async () =>
+  withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
+    vi.mocked(media.describeImageFile).mockRestore();
+    const describe = vi
+      .spyOn(imageRuntime, "describeImageWithModel")
+      .mockResolvedValue({ text: "image received", model: "vision" });
+    const model = (id: string, secretId: string) => ({
+      provider: "ollama",
+      model: id,
+      capabilities: ["image" as const],
+      baseUrl: "http://127.0.0.1:11434",
+      request: {
+        headers: { "X-Vision": { source: "env" as const, provider: "default", id: secretId } },
+        auth: {
+          mode: "authorization-bearer" as const,
+          token: { source: "env" as const, provider: "default", id: secretId },
+        },
+      },
+    });
+    const cfg: OpenClawConfig = {
+      agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+      tools: {
+        media: { models: [model("vision", envKey), model("unused", "UNSET_IMAGE_TEST_HEADER")] },
+      },
+    };
+    setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+    const file = path.join(state.workspaceDir, "input.png");
+    await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
+    await runLocalCapability(["image", "describe", "--file", file]);
+    expect(describe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "vision",
+        requestEndpoint: {
+          baseUrl: "http://127.0.0.1:11434",
+          headers: { Authorization: `Bearer ${apiKey}`, "X-Vision": apiKey },
+        },
+      }),
+    );
+  }));
+
+it("transcribes with the pinned audio model's bearer SecretRef without resolving unused models", async () =>
+  withOpenClawTestState(
+    { env: { [envKey]: apiKey, UNSET_AUDIO_TEST_TOKEN: undefined } },
+    async (state) => {
+      const audioModel = (name: string, id: string) => ({
+        provider: "openai",
+        model: name,
+        capabilities: ["audio" as const],
+        request: {
+          auth: {
+            mode: "authorization-bearer" as const,
+            token: { source: "env" as const, provider: "default", id },
+          },
+        },
+      });
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        tools: {
+          media: {
+            models: [
+              audioModel("unused", "UNSET_AUDIO_TEST_TOKEN"),
+              audioModel("whisper-1", envKey),
+            ],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
+        new Error("Offline fixture"),
+      );
+      vi.spyOn(mediaRunner, "buildProviderRegistry").mockReturnValue(
+        new Map([
+          [
+            "openai",
+            {
+              id: "openai",
+              transcribeAudioWithContext: async ({ model, request }) => {
+                expect(model).toBe("whisper-1");
+                expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
+                return ok({ text: "fixture transcript", model });
+              },
+            },
+          ],
+        ]),
+      );
+      const file = path.join(state.workspaceDir, "input.wav");
+      await writeFile(file, Buffer.alloc(4096));
+      await runLocalCapability([
+        "audio",
+        "transcribe",
+        "--file",
+        file,
+        "--model",
+        "openai/whisper-1",
+      ]);
+      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
+        expect.objectContaining({
+          ok: true,
+          outputs: [{ path: file, text: "fixture transcript", kind: "audio.transcription" }],
+        }),
+      );
+    },
+  ));
 
 it.each([
   ["image", "generate", "--prompt", "a red square"],

@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -6,8 +8,8 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SignalIngressLifecycle } from "../signal-ingress.js";
 import type { SignalInboundEntry } from "./event-handler.control-lane.js";
+import type { SignalIngressLifecycle } from "./event-handler.types.js";
 
 const { dispatchMock, recordMock, receiptMock, typingMock, fixture } = vi.hoisted(() => ({
   fixture: { realSession: false },
@@ -103,24 +105,31 @@ function createHandler(debounceMs: number, config?: OpenClawConfig) {
   const dmPolicy = "allowlist";
   const allowFrom = ["+15550001111"];
   return createSignalEventHandler(
-    createBaseSignalEventHandlerDeps({
-      cfg: config ?? {
-        messages: { inbound: { debounceMs } },
-        channels: { signal: { dmPolicy, allowFrom } },
+    createBaseSignalEventHandlerDeps(
+      {
+        cfg: config ?? {
+          messages: { inbound: { debounceMs } },
+          channels: { signal: { dmPolicy, allowFrom } },
+        },
+        dmPolicy,
+        allowFrom,
+        historyLimit: 0,
+        runTrackedTask: (task) => {
+          pendingTasks.push(task());
+        },
       },
-      dmPolicy,
-      allowFrom,
-      historyLimit: 0,
-      runTrackedTask: (task) => {
-        pendingTasks.push(task());
-      },
-    }),
+      // Command classification reads the real context builder's fields.
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    ),
   );
 }
 
 function controlEntry(overrides: Partial<SignalInboundEntry> = {}): SignalInboundEntry {
   return {
     cfg: {},
+    sender: { kind: "phone", raw: "+15550001111", e164: "+15550001111" },
     resolveChannelIngress: async () => {
       throw new Error("control-lane fixture must not resolve ingress");
     },
@@ -239,6 +248,15 @@ describe("Signal active-run control lane", () => {
     expect(dispatchMock).toHaveBeenCalledTimes(4);
   });
 
+  it("marks authorized approval text as a command for core active-run admission", async () => {
+    await createHandler(0)(signalText("/approve abc12345 allow-once", 1));
+    expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandTurn).toMatchObject({
+      kind: "text-slash",
+      source: "text",
+      authorized: true,
+    });
+  });
+
   it.each([
     { debounceMs: 5, text: "stop" },
     { debounceMs: 5, text: "/approve abc12345 allow-once" },
@@ -319,9 +337,17 @@ describe("Signal active-run control lane", () => {
     await handler(signalText("queued work", 1, group ? "+15550001111" : undefined));
     await handler(signalText("stop", 2, group ? "+15550002222" : undefined));
     expectDispatch(0, "stop");
+    // The Stop reply counts the message the channel dropped from its batch.
+    expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBe(1);
 
     await vi.advanceTimersByTimeAsync(75);
     expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports no dropped messages for a Stop with nothing batched", async () => {
+    await createHandler(50)(signalText("stop", 1));
+    expectDispatch(0, "stop");
+    expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBeUndefined();
   });
 
   it("cancels ordinary text released from debounce but still waiting on active work", async () => {

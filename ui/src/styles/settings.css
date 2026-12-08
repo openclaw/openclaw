@@ -1,3 +1,5 @@
+@import "./channels.css";
+
 /* One structural pattern for every settings surface:
  *   .settings-page > .settings-section > .settings-group > .settings-row
  *
@@ -62,23 +64,29 @@ openclaw-appearance-background {
   outline: none;
 }
 
-.settings-background-option__sample {
-  position: relative;
+.settings-background-option__sample,
+.settings-tab-icon__pick {
   display: grid;
   place-items: center;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
+  transition: box-shadow var(--duration-fast) ease;
+}
+
+.settings-background-option__sample {
+  position: relative;
   height: calc(56px * var(--control-ui-text-scale));
   overflow: hidden;
   border-radius: var(--radius-lg);
   color: var(--muted);
   background: var(--bg-content, var(--bg));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
-  transition: box-shadow var(--duration-fast) ease;
 }
 
+.settings-tab-icon__pick:hover,
 .settings-background-option:hover:not(:disabled) .settings-background-option__sample {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 40%, transparent);
 }
 
+.settings-tab-icon__pick[aria-pressed="true"],
 .settings-background-option[aria-pressed="true"] .settings-background-option__sample,
 .settings-background-option[aria-pressed="true"]:hover:not(:disabled)
   .settings-background-option__sample {
@@ -87,6 +95,7 @@ openclaw-appearance-background {
     0 0 0 4px var(--text-strong);
 }
 
+.settings-tab-icon__pick:focus-visible,
 .settings-background-option:focus-visible .settings-background-option__sample {
   box-shadow:
     0 0 0 2px var(--card),
@@ -369,6 +378,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
   max-height: none;
 }
 
+/* A wrapped subtitle link starts at the inset-free phone header's edge. */
+@media (max-width: 640px) {
+  main.content .content-header--settings:has(.page-subtitle .learn-more-link:focus-visible) {
+    overflow: visible;
+  }
+}
+
 .content-header--settings .page-header-actions {
   flex-wrap: wrap;
   max-width: 100%;
@@ -436,6 +452,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
   font-size: var(--control-ui-text-sm);
   line-height: 1.5;
   color: var(--muted);
+}
+
+/* Keep the language and font pickers on one column as their selections change. */
+@media not all and (max-width: 640px) {
+  #settings-appearance-typography .settings-row__control:has(> .settings-select) {
+    width: 220px;
+  }
 }
 
 .settings-typography-preview {
@@ -559,6 +582,22 @@ openclaw-appearance-background .settings-background-preview .session-background_
   flex: 0 0 auto;
 }
 
+/* Schema section help is a row action: keep its touch box inside the scrolling panel. */
+@media (pointer: coarse), (max-width: 640px) {
+  #config-section-panel
+    .settings-section__header:has(
+      > .settings-section__actions > .settings-section__docs:only-child
+    ) {
+    > .settings-section__copy {
+      align-self: center;
+    }
+
+    > .settings-section__copy + .settings-section__actions .settings-section__help-button {
+      margin-block: 0;
+    }
+  }
+}
+
 .settings-section__docs {
   display: inline-flex;
   align-items: center;
@@ -626,10 +665,10 @@ openclaw-appearance-background .settings-background-preview .session-background_
   overflow-wrap: anywhere;
 }
 
-/* A phone gives the help the screen's width, whatever the row's "?" offset. Like everywhere,
-   it opens above the row so the setting's own text and control stay in view. */
+/* Center schema help on phones regardless of where the section or field puts its trigger.
+   Open above it when possible so the settings it explains stay in view. */
 @media (max-width: 640px) {
-  .oc-overlay[data-placement].config-field-help__popover {
+  .oc-overlay[data-placement]:is(.config-section-help__popover, .config-field-help__popover) {
     --oc-overlay-max-width: calc(100dvw - 32px);
 
     width: var(--oc-overlay-max-width);
@@ -779,7 +818,7 @@ openclaw-appearance-background .settings-background-preview .session-background_
 /* The selection name and its note wrap to two lines on a phone: keep the room
    so picking a longer name never moves the sections below. */
 @media (max-width: 768px) {
-  .settings-tab-icon .settings-row__desc {
+  .settings-tab-icon > .settings-row .settings-row__desc {
     min-height: calc(2 * 1.45em);
   }
 }
@@ -791,82 +830,161 @@ openclaw-appearance-background .settings-background-preview .session-background_
 }
 
 .settings-tab-icon__pick {
-  display: grid;
-  place-items: center;
   width: 36px;
   height: 36px;
   padding: 0;
   border: none;
   border-radius: var(--radius-md);
   background: var(--bg);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
-  transition: box-shadow var(--duration-fast) ease;
-}
-
-.settings-tab-icon__pick:hover {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 40%, transparent);
-}
-
-.settings-tab-icon__pick[aria-pressed="true"] {
-  box-shadow:
-    0 0 0 2px var(--card),
-    0 0 0 4px var(--text-strong);
 }
 
 .settings-tab-icon__pick:focus-visible {
   outline: none;
-  box-shadow:
-    0 0 0 2px var(--card),
-    0 0 0 4px var(--ring);
 }
 
-.settings-tab-icon .settings-tab-icon__lobster {
-  display: block;
-  position: relative;
-  left: auto;
-  bottom: auto;
-  width: 24px;
-  height: 24px;
-  transform: none;
+.settings-tab-icon__lobster {
+  --lob-glint: var(--lob-glint-seed);
   pointer-events: none;
 }
 
 .settings-tab-icon__lobster,
 .settings-tab-icon__lobster * {
   animation: none !important;
-  transition: none !important;
 }
 
 .settings-tab-icon__preview,
 .settings-tab-icon__preview img,
-.settings-tab-icon__preview.identity-avatar--agent img,
+.settings-tab-icon__lobster,
+.settings-tab-icon__home-screen-info {
+  width: 24px;
+  height: 24px;
+}
+
 .settings-tab-icon__preview svg {
   width: 16px;
   height: 16px;
+}
+
+.settings-tab-icon__preview[data-avatar-shape="square"] img {
   object-fit: contain;
 }
 
-.settings-tab-icon__preview[data-avatar-shape] {
+.settings-tab-icon__preview[data-avatar-shape="square"] {
   border-radius: 0;
 }
 
-.settings-tab-icon__preview[data-avatar-shape="rounded"] {
-  clip-path: inset(0 round 25%);
+.settings-tab-icon__previews {
+  margin-block-start: var(--space-2);
+  border-block-start: 1px solid var(--border);
 }
 
-.settings-tab-icon__preview[data-avatar-shape="circle"] {
-  clip-path: circle(50%);
+@media not all and (max-width: 640px) {
+  .settings-tab-icon__previews .settings-row__control {
+    max-width: 80%;
+  }
 }
 
-.settings-tab-icon__preview:not([data-avatar-shape="square"]) img {
-  object-fit: cover;
+.settings-tab-icon__preview-list {
+  --icon-preview-size: clamp(32px, 20vw - 32px, 56px);
+
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-5);
+  margin: 0;
+  margin-inline-start: auto;
 }
 
-.settings-tab-icon__pick .settings-tab-icon__preview,
-.settings-tab-icon__pick .settings-tab-icon__preview img,
-.settings-tab-icon__pick > img {
-  width: 24px;
-  height: 24px;
+.settings-tab-icon__preview-item {
+  display: grid;
+  grid-template-rows: 1fr var(--icon-preview-size);
+  place-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  text-align: center;
+}
+
+.settings-tab-icon__preview-item dd {
+  margin: 0;
+}
+
+.settings-tab-icon__browser-tab,
+.settings-tab-icon__home-screen-title {
+  display: flex;
+  align-items: center;
+}
+
+.settings-tab-icon__browser-tab {
+  --preview-close-hit-size: 24px;
+
+  gap: var(--space-2);
+  width: clamp(145px, 41vw, 164px);
+  max-width: 100%;
+  padding: var(--space-1);
+  padding-inline-start: calc(var(--space-1) + (var(--preview-close-hit-size) - 8px) / 2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  font-size: var(--control-ui-text-xs);
+}
+
+.settings-tab-icon__browser-tab img,
+.settings-tab-icon__home-screen-masks img {
+  display: block;
+}
+
+.settings-tab-icon__browser-tab img {
+  width: 16px;
+  height: 16px;
+}
+
+.settings-tab-icon__browser-close.oc-icon-button {
+  --oc-icon-button-size: var(--preview-close-hit-size);
+  margin-inline-start: auto;
+}
+
+.settings-tab-icon__home-screen-masks img {
+  width: var(--icon-preview-size);
+  height: var(--icon-preview-size);
+}
+
+.settings-tab-icon__home-screen-title {
+  gap: var(--space-1);
+}
+
+.settings-tab-icon__home-screen {
+  border-radius: 24%;
+  corner-shape: squircle;
+}
+
+.settings-tab-icon__home-screen-masks {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.settings-tab-icon__android-round {
+  border-radius: 50%;
+}
+
+.settings-tab-icon__android-rounded {
+  border-radius: 10%;
+}
+
+@media (max-width: 640px) {
+  .settings-tab-icon__preview-list,
+  .settings-tab-icon__home-screen-masks {
+    gap: var(--space-1);
+  }
+
+  .settings-tab-icon__browser-tab {
+    --preview-close-hit-size: var(--settings-touch-control-height);
+
+    gap: 2px;
+  }
+
+  .settings-tab-icon__home-screen-title {
+    max-width: calc(3 * var(--icon-preview-size) + 2 * var(--space-1));
+  }
 }
 
 .cfg-object[open] > .cfg-object__summary .cfg-object__chevron {
@@ -914,6 +1032,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-select {
   width: auto;
   min-width: min(220px, 100%);
+}
+
+/* Keep the prediction model and its explanation in place when the selected label changes. */
+@media not all and (max-width: 640px) {
+  openclaw-labs-page .settings-row.settings-row--nested .settings-row__control > .settings-select {
+    inline-size: 18em;
+  }
 }
 
 /* Permission can replace System default with long hardware labels; keep the
@@ -1083,34 +1208,12 @@ openclaw-appearance-background .settings-background-preview .session-background_
 /* Saving and Saved keep the buttons' footprint, so the field changes width only when the edit
    starts and when it ends. */
 .cfg-secret-actions {
-  display: grid;
   flex: none;
-}
-
-.cfg-secret-actions > * {
-  grid-area: 1 / 1;
 }
 
 .cfg-secret-actions__buttons {
   display: flex;
   gap: var(--space-2);
-}
-
-.cfg-secret-actions[data-saved] > .cfg-secret-actions__buttons {
-  visibility: hidden;
-}
-
-.cfg-secret-actions .btn {
-  display: inline-grid;
-  place-items: center;
-}
-
-.cfg-secret-actions__label {
-  grid-area: 1 / 1;
-}
-
-.cfg-secret-actions__label:not([data-shown]) {
-  visibility: hidden;
 }
 
 .cfg-secret-actions__saved {
@@ -1223,94 +1326,6 @@ textarea.settings-input {
 
 .settings-permission-recovery {
   grid-column: 2;
-}
-
-.updates-status-control {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  min-width: 0;
-
-  .settings-status {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
-
-/* Narrow screens stack the Recovery row, so its actions get the full width.
-   Whole buttons wrap and grow to fill each line; the primary retry leads on
-   its own line. Wide screens keep the single right-aligned row. */
-@media (max-width: 640px) {
-  .updates-recovery-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-
-    > .btn {
-      flex: 1 1 auto;
-      min-height: 40px;
-    }
-
-    > .btn.primary {
-      flex-basis: 100%;
-      order: -1;
-    }
-  }
-}
-
-.updates-status-check-failed .settings-status {
-  color: var(--warn);
-}
-
-.updates-attempt-details {
-  width: 100%;
-}
-
-.updates-attempt-details summary {
-  cursor: var(--cursor-action);
-  font-weight: 600;
-}
-
-.updates-attempt-details pre {
-  margin: var(--space-2) 0 0;
-  padding: var(--space-3);
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.updates-commit-list {
-  width: 100%;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.updates-commit-list__row {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  color: var(--text);
-  font-size: var(--control-ui-text-xs);
-}
-
-.updates-commit-list__row + .updates-commit-list__row {
-  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-
-.updates-commit-list__row code {
-  color: var(--muted);
-  font-family: var(--mono);
-}
-
-.updates-commit-list__row span {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .settings-empty {
@@ -1963,9 +1978,59 @@ openclaw-approvals-page .data-table-pagination__info {
   color: var(--muted);
 }
 
+/* The translated pending label must not narrow the command or move the history below it. */
 .standing-grants__revoke {
+  display: inline-grid;
   grid-area: 1 / 2 / span 3;
   align-self: start;
+  place-items: center;
+}
+
+.standing-grants__revoke::before,
+.standing-grants__revoke > span {
+  grid-area: 1 / 1;
+}
+
+.standing-grants__revoke::before {
+  content: attr(data-alternate-label);
+  visibility: hidden;
+}
+
+.settings-row__control > .notification-agents__trigger {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--settings-control-height);
+  font-size: calc(13px * var(--control-ui-text-scale));
+  text-align: start;
+
+  > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  > svg {
+    flex: none;
+  }
+}
+
+.notification-agents__option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0;
+
+  .settings-row__title,
+  .settings-row__desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .settings-row__desc {
+    grid-column: 2;
+    text-align: left;
+  }
 }
 
 /* Quiet-hours details stay connected to their toggle without changing row controls. */
@@ -1974,25 +2039,6 @@ openclaw-approvals-page .data-table-pagination__info {
 }
 
 /* Full Settings navigation loads with the sidebar; fallback geometry stays in layout.css. */
-.settings-sidebar__esc {
-  margin-left: auto;
-  padding: 2px 6px;
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--card) 70%, transparent);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: calc(10px * var(--control-ui-text-scale));
-  font-weight: 550;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-/* Inside the drawer there is no Escape key to hint at. */
-.shell--mobile-nav .settings-sidebar__esc {
-  display: none;
-}
-
 .settings-sidebar__agent openclaw-agent-select {
   display: block;
   min-width: 0;
@@ -2023,6 +2069,32 @@ openclaw-approvals-page .data-table-pagination__info {
   .settings-sidebar__agent
   .agent-select__trigger[aria-expanded="true"] {
   background: var(--bg-hover);
+}
+
+/* In the header the picker is the agent's avatar alone; the trigger keeps the name
+   in its accessible label and the menu lists every agent by name. */
+.settings-sidebar__agent--header .agent-select__trigger {
+  justify-content: flex-end;
+  gap: 4px;
+  width: 54px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--radius-full);
+}
+
+.settings-sidebar__agent--header .agent-select__trigger .agent-select__avatar {
+  width: 24px;
+  height: 24px;
+}
+
+.settings-sidebar__agent--header .agent-select__trigger .agent-select__label {
+  display: none;
+}
+
+.settings-sidebar__agent--header .agent-select__trigger .agent-select__chevron {
+  margin-inline-start: 0;
+  color: var(--muted);
 }
 
 .settings-sidebar__search::after {
@@ -2363,10 +2435,30 @@ openclaw-settings-save-indicator:empty {
 }
 
 .settings-sidebar__footer .sidebar-footer-build {
+  /* Keep each ASCII advance at the bundled mono face’s 0.6em while its font loads. */
+  letter-spacing: calc(0.6em - 1ch);
   margin-left: auto;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+.sidebar-footer-build__symbol {
+  display: inline-block;
+  min-inline-size: 0.6em;
+  letter-spacing: normal;
+}
+
+/* A local-font copy reserves the width of punctuation, wide glyphs and joined emoji. */
+.sidebar-footer-build__symbol::after {
+  visibility: hidden;
+  content: attr(data-symbol);
+  font-family: ui-monospace, monospace;
+}
+
+.sidebar-footer-build__symbol > span {
+  display: inline-block;
+  inline-size: 0;
 }
 
 /* Schema forms share the workspace stylesheet on every route, including cold Channels
@@ -2518,7 +2610,8 @@ openclaw-settings-save-indicator:empty {
   background: var(--surface-hover);
 }
 
-.cfg-stepper__button:focus-visible {
+.cfg-stepper__button:focus-visible,
+.settings-tab-icon__home-screen-info:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
@@ -2556,4 +2649,40 @@ openclaw-settings-save-indicator:empty {
 /* A closed group on a curated page is one line; its help arrives with its settings. */
 .cfg-object--quiet:not([open]) > .cfg-object__summary .settings-row__desc {
   display: none;
+}
+
+/* Keep the distinctive end of the worktree name beside its actions. */
+.settings-row:has(.worktree-row__name) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+
+  > .settings-row__control {
+    width: auto;
+  }
+}
+
+.worktree-row__reason {
+  display: block;
+}
+
+.worktree-row__line {
+  display: flex;
+
+  > :last-child {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+
+.worktree-row__line > :first-child,
+.worktree-row__details summary,
+.worktree-row__line > a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktrees-details {
+  align-items: baseline;
+  gap: 0.35em;
 }
