@@ -9,13 +9,11 @@ import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-l
 import type { ReadToolContinuation, ReadToolDetails } from "./tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead } from "./truncate.js";
 
-/** Whole-file backends pin one bounded snapshot for one supplied file's continuation pages. */
 export type ExactTextFile = {
   maxBytes: number;
   snapshot?: { operations: object; path: string; bytes: Buffer };
 };
 
-/** The admitted read's tool-call id scopes exact file text to its automatic search. */
 export const exactTextRead = resolveGlobalSingleton(
   Symbol.for("openclaw.exactTextRead"),
   () =>

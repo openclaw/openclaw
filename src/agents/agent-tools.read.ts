@@ -224,7 +224,6 @@ async function executeReadWithAdaptivePaging(params: {
   maxBytes: number;
   modelBudget?: ToolResultBudget;
 }): Promise<AgentToolResult<ReadToolDetails>> {
-  // File search follows the native page's structured continuation itself.
   if (exactTextRead.getStore()?.toolCallId === params.toolCallId) {
     return params.base.execute(params.toolCallId, params.args, params.signal);
   }

@@ -8,7 +8,7 @@ import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
-import { keywordCandidates, type KeywordPage } from "./recall-keyword.js";
+import { keywordCandidates, keywordTokens, type KeywordPage } from "./recall-keyword.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
 import { splitsPair } from "./text-window.js";
@@ -587,6 +587,10 @@ export function leanToolResults(
       ) {
         return result;
       }
+      const terms = keywordTokens(input.query, true);
+      if (!terms.length) {
+        return result;
+      }
       const lines: KeywordPage[] = [];
       const complete: unknown = await read(
         (path: string, text: string) => {
@@ -602,8 +606,7 @@ export function leanToolResults(
       if (complete === false) {
         result.fileSearchIncomplete = true;
       }
-      const matches = keywordCandidates(input.query, lines, Math.min(input.limit ?? 3, 3), {
-        singleCharacterTerms: true,
+      const matches = keywordCandidates(terms, lines, Math.min(input.limit ?? 3, 3), {
         excerpts: 1,
         excerptChars: 300,
         pageChars: 300,

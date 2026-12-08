@@ -1,6 +1,12 @@
 import path from "node:path";
-import { expect, it } from "vitest";
-import { suppliedConversationFiles } from "./supplied-conversation-files.js";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it, vi } from "vitest";
+import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
+import { createReadTool } from "../../sessions/tools/read.js";
+import {
+  createSuppliedConversationFileReader,
+  suppliedConversationFiles,
+} from "./supplied-conversation-files.js";
 
 it("selects current text attachments and explicitly listed workspace transcripts", () => {
   const workspace = path.resolve("task");
@@ -26,4 +32,45 @@ it("selects current text attachments and explicitly listed workspace transcripts
     [path.join(workspace, "minutes.txt"), "minutes.txt"],
     [path.join(workspace, "notes/one.md"), "notes/one.md"],
   ]);
+});
+
+it("visits complete source lines only for the supplied file selection", async () => {
+  const workspace = path.resolve("workspace");
+  const bytes = Buffer.from("Gate 9\n" + "More meeting notes. ".repeat(15_000));
+  const readFile = vi.fn(async () => bytes);
+  const [definition] = toToolDefinitions([
+    createReadTool(workspace, {
+      operations: { access: async () => {}, readFile },
+    }),
+  ]);
+  if (!definition) {
+    throw new Error("Expected the core read definition");
+  }
+  let changeSelection = false;
+  const read = createSuppliedConversationFileReader({
+    workspace,
+    workspaceInstructions: [],
+    currentInput: () => ({ userContent: "Conversation files: notes.txt" }),
+    session: { getActiveToolNames: () => ["read"], getToolDefinition: () => definition },
+    context: { runtime: "openclaw", runId: "file-search" },
+    getExecutor: () => async (call) => {
+      const args = asNonArrayRecord(call.input);
+      const result = await definition.execute(
+        call.toolCallId,
+        changeSelection ? { ...args, path: "renamed.txt" } : args,
+        call.signal,
+        undefined,
+        {} as never,
+      );
+      return call.acceptResultBeforeProjection(result);
+    },
+  });
+  const visit = vi.fn();
+  expect(await read(visit, "original")).toBe(false);
+  expect(visit.mock.calls).toEqual([["notes.txt", "Gate 9\n"]]);
+  changeSelection = true;
+  visit.mockClear();
+  expect(await read(visit, "changed")).toBe(false);
+  expect(visit).not.toHaveBeenCalled();
+  expect(readFile).toHaveBeenCalledTimes(1);
 });

@@ -495,6 +495,7 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
     { path: "minutes.md", line: 2, text: "The survey boat leaves from gate 9." },
   ]);
   await s.tool("knowledge_grep", { query: "9", kind: "claim" });
+  await s.tool("knowledge_grep", { query: "the" });
   expect(fileReads).toBe(1);
   const fullGrep = await s.ui("grep", { query: "option" });
   expect(fullGrep.hits[0]).toMatchObject({

@@ -1,10 +1,13 @@
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Check } from "typebox/value";
 import type { MediaFact } from "../../../media/media-facts.js";
 import type { AgentToolResultMiddlewareContext } from "../../../plugins/agent-tool-result-middleware-types.js";
 import { classifyAgentToolSource } from "../../../plugins/tool-metadata.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
+import { peekAdjustedParamsForToolCall } from "../../agent-tools.before-tool-call.state.js";
+import { runWithToolExecutionValidation } from "../../agent-tools.execution-validation.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { createAgentToolResultMiddlewareRunner } from "../../harness/tool-result-middleware.js";
 import type { AgentSession } from "../../sessions/index.js";
@@ -25,7 +28,6 @@ export type ReadSuppliedFiles = (
   signal?: AbortSignal,
 ) => Promise<boolean | undefined> | undefined;
 
-/** Only explicit lists name workspace sources. Ordinary mentions, directories and globs do not. */
 type SourceFiles = {
   workspace: string;
   workspaceInstructions: readonly EmbeddedContextFile[];
@@ -134,47 +136,70 @@ export function createSuppliedConversationFileReader(
     ) => {
       const toolCallId = `${parentToolCallId}:read:${++sequence}`;
       const scope = { toolCallId, returnedFileText: false, file };
+      const { path: requestedPath, offset, cursor } = args;
+      let executedArgs: Record<string, unknown> | undefined;
+      const bindSelection = (finalInput: unknown) => {
+        const adjusted = asOptionalRecord(finalInput);
+        if (
+          !adjusted ||
+          adjusted.path !== requestedPath ||
+          (adjusted.offset ?? 1) !== offset ||
+          (adjusted.cursor ?? 0) !== cursor
+        ) {
+          throw new Error("The read no longer selects the supplied file and range.");
+        }
+        executedArgs = { ...adjusted };
+      };
       let page: Extract<ReadToolDetails, { kind: "text" | "truncated" }> | undefined;
       const result = await exactTextRead.run(scope, () =>
-        execute({
-          tool,
-          toolId: "openclaw:core:read",
-          toolName: "read",
-          source: "openclaw",
-          sourceName: "core",
-          toolCallId,
-          parentToolCallId,
-          signal,
-          input: args,
-          acceptResultBeforeProjection: async (raw) => {
-            const d = raw.details;
-            const source =
-              scope.returnedFileText &&
-              Check(readToolOutputSchema, d) &&
-              (d.kind === "text" || d.kind === "truncated")
-                ? { ...d }
-                : undefined;
-            const shown = await applyToolResultMiddleware({
-              toolCallId,
-              toolName: "read",
-              args,
-              result: raw,
-              isError: isToolResultError(raw),
-            });
-            if (
-              source &&
-              !isToolResultError(shown) &&
-              !("isError" in shown && shown.isError === true) &&
-              shown.content.some(
-                (block) => block.type === "text" && block.text.includes(source.content),
-              )
-            ) {
-              page = source;
-            }
-            // The nested activity records the read outcome. Only the parent publishes excerpts.
-            return { content: [], details: { status: page ? "ok" : "unavailable" } };
-          },
-        }),
+        runWithToolExecutionValidation(toolCallId, bindSelection, () =>
+          execute({
+            tool,
+            toolId: "openclaw:core:read",
+            toolName: "read",
+            source: "openclaw",
+            sourceName: "core",
+            toolCallId,
+            parentToolCallId,
+            signal,
+            input: args,
+            acceptResultBeforeProjection: async (raw) => {
+              const d = raw.details;
+              const source =
+                executedArgs &&
+                scope.returnedFileText &&
+                Check(readToolOutputSchema, d) &&
+                (d.kind === "text" || d.kind === "truncated")
+                  ? { ...d }
+                  : undefined;
+              const shown = await applyToolResultMiddleware({
+                toolCallId,
+                toolName: "read",
+                args:
+                  executedArgs ??
+                  asOptionalRecord(
+                    structuredClone(
+                      peekAdjustedParamsForToolCall(toolCallId, params.context.runId),
+                    ),
+                  ) ??
+                  {},
+                result: raw,
+                isError: isToolResultError(raw),
+              });
+              if (
+                source &&
+                !isToolResultError(shown) &&
+                !("isError" in shown && shown.isError === true) &&
+                shown.content.some(
+                  (block) => block.type === "text" && block.text.includes(source.content),
+                )
+              ) {
+                page = source;
+              }
+              return { content: [], details: { status: page ? "ok" : "unavailable" } };
+            },
+          }),
+        ),
       );
       return isToolResultError(result) ? undefined : page;
     };
@@ -184,9 +209,9 @@ export function createSuppliedConversationFileReader(
       if (!remaining) {
         return false;
       }
-      // UTF-8 needs at most three bytes per UTF-16 code unit, plus a possible BOM.
       const source: ExactTextFile = { maxBytes: 3 * remaining + 3 };
       let text = "";
+      let partialLine = false;
       let offset = 1;
       let cursor = 0;
       try {
@@ -201,6 +226,10 @@ export function createSuppliedConversationFileReader(
           const chunk = content.slice(0, remaining);
           text += chunk;
           remaining -= chunk.length;
+          partialLine =
+            chunk.length < content.length
+              ? !chunk.endsWith("\n") && content[chunk.length] !== "\n"
+              : page.kind === "truncated" && page.continuation.kind === "cursor";
           if (!remaining || page.kind === "text") {
             complete &&= chunk.length === content.length && page.kind === "text";
             break;
@@ -217,6 +246,9 @@ export function createSuppliedConversationFileReader(
       } catch {
         signal?.throwIfAborted();
         complete = false;
+      }
+      if (partialLine) {
+        text = text.slice(0, text.lastIndexOf("\n") + 1);
       }
       if (text) {
         visit(label, text);

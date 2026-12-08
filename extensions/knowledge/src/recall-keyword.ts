@@ -8,8 +8,6 @@ export type KeywordExcerptPolicy = {
   excerptChars: number;
   /** Characters per page across its passages. */
   pageChars: number;
-  /** Explicit file queries can name a single digit or letter. */
-  singleCharacterTerms?: true;
 };
 
 /** One page the keyword shortlist may offer: its gate entry plus the text it is matched on. */
@@ -24,7 +22,6 @@ const K1 = 1.2;
 const B = 0.75;
 const TITLE_BOOST = 4;
 
-/** Normalized word token with light stemming, or undefined for stopwords. */
 function keywordToken(word: string): string | undefined {
   const token = word.normalize("NFKC").toLowerCase();
   if (KEYWORD_STOPWORDS.has(token)) {
@@ -71,7 +68,7 @@ function stem(token: string): string {
 const WORD = /[\p{L}\p{M}\p{N}]+/gu;
 
 /** Lowercased, NFKC-normalized word tokens in any script, without stopwords. */
-function keywordTokens(text: string, singleCharacterTerms = false): string[] {
+export function keywordTokens(text: string, singleCharacterTerms = false): string[] {
   const tokens: string[] = [];
   for (const [word] of text.normalize("NFKC").matchAll(WORD)) {
     const token = keywordToken(word);
@@ -107,7 +104,6 @@ function matchWindow(
   for (const hit of hits) {
     const start = Math.max(0, Math.min(hit.at - Math.floor(size / 8), text.length - size));
     const seen = new Set<string>();
-    // Word positions and window starts are ordered. Inspect only hits inside this excerpt.
     while (hits[first]!.at < start) {
       first++;
     }
@@ -141,16 +137,16 @@ function passages(body: string): string[] {
  * passages as the excerpt. Ties keep page id order, so results are stable.
  */
 export function keywordCandidates(
-  message: string,
+  input: string | readonly string[],
   pages: readonly KeywordPage[],
   limit: number,
   policy: KeywordExcerptPolicy,
 ): (GateEntry & { text: string })[] {
-  const query = [...new Set(keywordTokens(message, policy.singleCharacterTerms))];
+  const query = [...new Set(typeof input === "string" ? keywordTokens(input) : input)];
   if (query.length === 0 || pages.length === 0 || limit < 1) {
     return [];
   }
-  const singles = policy.singleCharacterTerms && query.some((token) => /^.$/su.test(token));
+  const singles = Array.isArray(input) && query.some((token) => /^.$/su.test(token));
   const df = new Map<string, number>();
   let total = 0;
   const docs = pages.map((page) => {
@@ -218,7 +214,7 @@ function excerpt(
 ): string {
   const wanted = new Set(query);
   const scored = parts.map((text, index) => {
-    const tokens = new Set(keywordTokens(text, policy.singleCharacterTerms));
+    const tokens = new Set(keywordTokens(text, true));
     const score = query.reduce((sum, token) => sum + (tokens.has(token) ? idf(token) : 0), 0);
     return { text, index, score };
   });
