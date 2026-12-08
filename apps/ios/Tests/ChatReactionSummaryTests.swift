@@ -105,4 +105,17 @@ struct ChatReactionSummaryTests {
         ]))
         #expect(summary.faces == ["🎉", "🚀", "👀"])
     }
+
+    @Test func pillLabelIncludesAllReactionGroupsInTranscriptOrder() throws {
+        let reactions: [OpenClawChatReactionSummary] = [
+            .init(emoji: "👍", count: 2, identities: [.init(id: "casey", label: "Casey"), .init(id: "viewer")]),
+            .init(emoji: "🚀", count: 1, identities: [.init(id: "morgan", label: "Morgan")]),
+            .init(emoji: "🎉", count: 1, identities: [.init(id: "robin", label: "Robin")]),
+            .init(emoji: "👀", count: 1, identities: [.init(id: "viewer")]),
+        ]
+        let summary = try #require(ChatReactionSummary(reactions))
+        #expect(summary.faces == ["👍", "🚀", "🎉"])
+        #expect(ChatReactionNames.pillLabel(reactions, viewerID: "viewer") ==
+            "You, Casey reacted with 👍; Morgan reacted with 🚀; Robin reacted with 🎉; You reacted with 👀")
+    }
 }
