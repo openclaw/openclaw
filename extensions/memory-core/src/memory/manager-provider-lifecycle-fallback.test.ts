@@ -234,8 +234,12 @@ describe("memory index", () => {
     };
     const manager = await getFreshManager(createCfg(cfg));
     expectAlpha(await manager.search("alphasignal"));
-    expect(manager.status().provider).toBe("local");
-    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+    const status = manager.status();
+    expect(status).toMatchObject({
+      provider: "local",
+      custom: { indexIdentity: { status: "valid" } },
+    });
+    expect(status.lastSyncError).toBeUndefined();
     expect(providerFixture.embedBatchCalls).toBe(indexedBatches);
   });
 
