@@ -2,6 +2,17 @@
 
 Keep existing insertion anchors when extending these patches: pnpm 12 can apply a zero-context, zero-length insertion one line early. After regeneration and installation, verify installed files against the patch's target blob hashes before testing.
 
+`fake-indexeddb@6.2.8` uses the standard global object in both auto entry
+points instead of the legacy string-evaluation fallback. Remove the patch and
+registration once the published entry points no longer use that fallback and
+the Matrix IndexedDB session tests pass.
+
+`@lancedb/lancedb@0.41.0` loads the optional transformer through native dynamic
+import, retaining the missing-package diagnostic. `reflect-metadata@0.2.2`
+uses the standard global object. Remove each patch and its registration when
+the published dependency supplies the equivalent behavior and the LanceDB
+provider runtime tests and installed-plugin scan pass without it.
+
 `acorn@8.19.0` has an approved optional-member token-context patch. Keywords
 and contextual names (`of` and generator `yield`) after `?.` end a property
 access, just as after `.`, so a following slash remains division. Both published

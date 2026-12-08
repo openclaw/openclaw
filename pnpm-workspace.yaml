@@ -125,6 +125,9 @@ packageExtensions:
         optional: true
 
 patchedDependencies:
+  "@lancedb/lancedb@0.41.0": patches/@lancedb__lancedb@0.41.0.patch
+  fake-indexeddb@6.2.8: patches/fake-indexeddb@6.2.8.patch
+  reflect-metadata@0.2.2: patches/reflect-metadata@0.2.2.patch
   "@shinyoshiaki/binary-data@0.6.1": patches/@shinyoshiaki__binary-data@0.6.1.patch
   "@openclaw/crabline@0.2.0": patches/@openclaw__crabline@0.2.0.patch
   playwright-core@1.64.1: patches/playwright-core@1.64.1.patch

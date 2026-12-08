@@ -1,0 +1,42 @@
+diff --git a/auto/index.js b/auto/index.js
+--- a/auto/index.js
++++ b/auto/index.js
+@@ -13,14 +13,7 @@
+ const FDBVersionChangeEvent = require("../build/cjs/FDBVersionChangeEvent.js");
+-
++
+ // http://stackoverflow.com/a/33268326/786644 - works in browser, worker, and Node.js
+-var globalVar =
+-    typeof window !== "undefined"
+-        ? window
+-        : typeof WorkerGlobalScope !== "undefined"
+-          ? self
+-          : typeof global !== "undefined"
+-            ? global
+-            : Function("return this;")();
++var globalVar = globalThis;
+-
++
+ // Partly match the native behavior for `globalThis.indexedDB`, `globalThis.IDBCursor`, etc.
+ // Per the IDL, `indexedDB` is readonly but the others are readwrite. For us, though, we want it to still
+diff --git a/auto/index.mjs b/auto/index.mjs
+--- a/auto/index.mjs
++++ b/auto/index.mjs
+@@ -13,14 +13,7 @@
+ import FDBVersionChangeEvent from "../build/esm/FDBVersionChangeEvent.js";
+-
++
+ // http://stackoverflow.com/a/33268326/786644 - works in browser, worker, and Node.js
+-var globalVar =
+-    typeof window !== "undefined"
+-        ? window
+-        : typeof WorkerGlobalScope !== "undefined"
+-          ? self
+-          : typeof global !== "undefined"
+-            ? global
+-            : Function("return this;")();
++var globalVar = globalThis;
+-
++
+ // Partly match the native behavior for `globalThis.indexedDB`, `globalThis.IDBCursor`, etc.
+ // Per the IDL, `indexedDB` is readonly but the others are readwrite. For us, though, we want it to still

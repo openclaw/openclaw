@@ -1,0 +1,38 @@
+diff --git a/Reflect.js b/Reflect.js
+--- a/Reflect.js
++++ b/Reflect.js
+@@ -17,11 +17,7 @@
+     // Metadata Proposal
+     // https://rbuckton.github.io/reflect-metadata/
+     (function (factory) {
+-        var root = typeof globalThis === "object" ? globalThis :
+-            typeof global === "object" ? global :
+-                typeof self === "object" ? self :
+-                    typeof this === "object" ? this :
+-                        sloppyModeThis();
++        var root = globalThis;
+         var exporter = makeExporter(Reflect);
+         if (typeof root.Reflect !== "undefined") {
+             exporter = makeExporter(root.Reflect, exporter);
+@@ -37,21 +33,6 @@
+                     previous(key, value);
+             };
+         }
+-        function functionThis() {
+-            try {
+-                return Function("return this;")();
+-            }
+-            catch (_) { }
+-        }
+-        function indirectEvalThis() {
+-            try {
+-                return (void 0, eval)("(function() { return this; })()");
+-            }
+-            catch (_) { }
+-        }
+-        function sloppyModeThis() {
+-            return functionThis() || indirectEvalThis();
+-        }
+     })(function (exporter, root) {
+         var hasOwn = Object.prototype.hasOwnProperty;
+         // feature test for Symbol support

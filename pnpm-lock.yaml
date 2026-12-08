@@ -214,6 +214,7 @@ packageExtensionsChecksum: sha256-0IIHieOIUT+o/+0r+0aLcYtVWCtpCxToLdTNWrJI0ZM=
 patchedDependencies:
   '@clawdbot/lobster@2026.10.1': 36da4e799df27fa8f53d56b362bd818ffb6faccfd8d83832390bd87588cae2c0
   '@homebridge/ciao@1.3.12': 1aa69b0c9796f4c7f3255bcc8cdae0c2409c3ad040ecac5e915160f0e58e49ae
+  '@lancedb/lancedb@0.41.0': 50f5e7c9bfd0864568d111d88bcfe560c5c8fd68a57ae0a8f017aa53fc49a489
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
   '@openclaw/crabline@0.2.0': 87093d75728e71110a39bd4729df86642a7974ebbbd2155fec2e074ce9a90f3d
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
@@ -222,11 +223,13 @@ patchedDependencies:
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
   baileys@7.0.0-rc14: c3c4601486630c689ffd1a0e7a34f4b8cf8e7231e41c312ad33afdf4487d8ded
   chrome-devtools-mcp@1.12.0: 1512760e206b35bf417387b18d4c1a5d0f68e2ffeef994cb733c9e02ba4eba92
+  fake-indexeddb@6.2.8: 6dc10eaed7c9a2467b4bcdc7047ccba6fb56bf4f5b7c39969d04fceed75fff55
   ghostty-web@0.4.0: d4c6598b6840564dac4a469f3aa9b8df24fe6eab48a6744302707017e095a524
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
   minizlib@3.1.0: 9669b7a5b10b7831ff19c6066787f9dbed0dca18685d6ea8a17bad8282c3f39c
   playwright-core@1.64.1: eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
+  reflect-metadata@0.2.2: ab1de4acc267762a0e692b5c4f7f3992b5ef1a485c0142936b396e6cbd12861e
   tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
   vitest@5.0.5: 1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609
 
@@ -1703,7 +1706,7 @@ importers:
         version: 0.28.2
       fake-indexeddb:
         specifier: 6.2.8
-        version: 6.2.8
+        version: 6.2.8(patch_hash=6dc10eaed7c9a2467b4bcdc7047ccba6fb56bf4f5b7c39969d04fceed75fff55)
       markdown-it:
         specifier: 15.0.3
         version: 15.0.3
@@ -1803,7 +1806,7 @@ importers:
     devDependencies:
       '@lancedb/lancedb':
         specifier: 0.41.0
-        version: 0.41.0(@types/node@26.6.11)(apache-arrow@21.2.0)
+        version: 0.41.0(patch_hash=50f5e7c9bfd0864568d111d88bcfe560c5c8fd68a57ae0a8f017aa53fc49a489)(@types/node@26.6.11)(apache-arrow@21.2.0)
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
@@ -3337,7 +3340,7 @@ importers:
         version: 5.0.5(playwright@1.64.1)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
       fake-indexeddb:
         specifier: 6.2.8
-        version: 6.2.8
+        version: 6.2.8(patch_hash=6dc10eaed7c9a2467b4bcdc7047ccba6fb56bf4f5b7c39969d04fceed75fff55)
       jsdom:
         specifier: 30.1.3
         version: 30.1.3(@noble/hashes@2.4.0)
@@ -12941,11 +12944,11 @@ snapshots:
   '@lancedb/lancedb-win32-x64-msvc@0.41.0':
     optional: true
 
-  '@lancedb/lancedb@0.41.0(@types/node@26.6.11)(apache-arrow@21.2.0)':
+  '@lancedb/lancedb@0.41.0(patch_hash=50f5e7c9bfd0864568d111d88bcfe560c5c8fd68a57ae0a8f017aa53fc49a489)(@types/node@26.6.11)(apache-arrow@21.2.0)':
     dependencies:
       '@opentelemetry/api': 1.9.1
       apache-arrow: 21.2.0
-      reflect-metadata: 0.2.2
+      reflect-metadata: 0.2.2(patch_hash=ab1de4acc267762a0e692b5c4f7f3992b5ef1a485c0142936b396e6cbd12861e)
     optionalDependencies:
       '@lancedb/lancedb-darwin-arm64': 0.41.0
       '@lancedb/lancedb-linux-arm64-gnu': 0.41.0
@@ -13170,7 +13173,7 @@ snapshots:
       express: 5.3.0(supports-color@10.2.2)
       jsonwebtoken: 9.0.3
       jwks-rsa: 4.1.0(supports-color@10.2.2)
-      reflect-metadata: 0.2.2
+      reflect-metadata: 0.2.2(patch_hash=ab1de4acc267762a0e692b5c4f7f3992b5ef1a485c0142936b396e6cbd12861e)
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -14125,7 +14128,7 @@ snapshots:
       '@peculiar/asn1-schema': 2.11.0
       '@peculiar/asn1-x509': 2.11.0
       pvtsutils: 1.3.6
-      reflect-metadata: 0.2.2
+      reflect-metadata: 0.2.2(patch_hash=ab1de4acc267762a0e692b5c4f7f3992b5ef1a485c0142936b396e6cbd12861e)
       tslib: 2.8.1
       tsyringe: 4.10.0
 
@@ -16256,7 +16259,7 @@ snapshots:
 
   extend@3.0.2: {}
 
-  fake-indexeddb@6.2.8: {}
+  fake-indexeddb@6.2.8(patch_hash=6dc10eaed7c9a2467b4bcdc7047ccba6fb56bf4f5b7c39969d04fceed75fff55): {}
 
   fast-deep-equal@3.1.3: {}
 
@@ -18485,7 +18488,7 @@ snapshots:
       unified: 11.0.5
       vfile: 6.0.3
 
-  reflect-metadata@0.2.2: {}
+  reflect-metadata@0.2.2(patch_hash=ab1de4acc267762a0e692b5c4f7f3992b5ef1a485c0142936b396e6cbd12861e): {}
 
   regex-recursion@6.0.2:
     dependencies:

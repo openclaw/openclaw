@@ -10,6 +10,9 @@ import { pnpmLockfileDocuments } from "./lib/pnpm-lockfile-documents.mjs";
 import { runAsScript } from "./lib/ts-guard-utils.mts";
 
 const ALLOWED_PATCHED_DEPENDENCIES = new Map([
+  ["@lancedb/lancedb@0.41.0", "patches/@lancedb__lancedb@0.41.0.patch"],
+  ["fake-indexeddb@6.2.8", "patches/fake-indexeddb@6.2.8.patch"],
+  ["reflect-metadata@0.2.2", "patches/reflect-metadata@0.2.2.patch"],
   ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
   ["@homebridge/ciao@1.3.12", "patches/@homebridge__ciao@1.3.12.patch"],
   ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],

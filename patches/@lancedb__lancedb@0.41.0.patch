@@ -1,0 +1,18 @@
+diff --git a/dist/embedding/transformers.js b/dist/embedding/transformers.js
+--- a/dist/embedding/transformers.js
++++ b/dist/embedding/transformers.js
+@@ -31,13 +31,7 @@
+     async init() {
+         let transformers;
+         try {
+-            // SAFETY:
+-            // since typescript transpiles `import` to `require`, we need to do this in an unsafe way
+-            // We can't use `require` because `@huggingface/transformers` is an ESM module
+-            // and we can't use `import` directly because typescript will transpile it to `require`.
+-            // and we want to remain compatible with both ESM and CJS modules
+-            // so we use `eval` to bypass typescript for this specific import.
+-            transformers = await eval('import("@huggingface/transformers")');
++            transformers = await import("@huggingface/transformers");
+         }
+         catch (e) {
+             throw new Error(`error loading @huggingface/transformers\nReason: ${e}`);
