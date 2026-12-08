@@ -25,7 +25,10 @@ import { bindInProcessSessionRun } from "./in-process-session-run.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
-import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
+import {
+  captureGatewayOperatorContinuation,
+  restoreGatewayQueuedOperatorRecovery,
+} from "./operator-run-recovery.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createCronJob } from "./server-methods/cron.validation.test-support.js";
@@ -143,6 +146,14 @@ it("requires a write start grant for a participant's new work wake", async () =>
       );
       expect(inRun.authority.scopes).toEqual(["operator.sessions.read"]);
       inRun.release();
+      const queuedParticipant = await restoreGatewayQueuedOperatorRecovery({
+        source: { kind: "gateway", snapshot: snapshotFor(f.entry) },
+        agentId: f.child.agentId,
+        context: f.context,
+        assertCurrent() {},
+      });
+      expect(queuedParticipant.authority.scopes).toEqual(["operator.sessions.read"]);
+      queuedParticipant.release();
       await expect(
         captureGatewayOperatorContinuation(input, { queuedStart: true }),
       ).rejects.toThrow("I did not run your queued request");
