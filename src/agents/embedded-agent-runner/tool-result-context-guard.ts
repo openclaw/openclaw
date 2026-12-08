@@ -314,10 +314,8 @@ export function installContextEngineLoopHook(params: {
       : providerMessages.length;
     const restored = retryKey && retryStart < Math.min(initialCount ?? 0, providerMessages.length);
     const firstRestoredView = restored && lastSeenLength === null;
-    if (
-      transcriptMessages.length <= prePromptMessageCount &&
-      !(projectsActiveTurn && firstRestoredView)
-    ) {
+    const hasNewMessages = transcriptMessages.length > prePromptMessageCount;
+    if (!hasNewMessages && !(projectsActiveTurn && firstRestoredView)) {
       lastSeenLength = prePromptMessageCount;
       lastSourceMessages = transcriptMessages;
       lastSentView = lastAssembledView ?? providerMessages;
@@ -444,7 +442,7 @@ export function installContextEngineLoopHook(params: {
         }
       }
       const modelMessages = active.length ? history.concat(active) : history;
-      params.onCompactionRequest?.(assembled.requestCompaction === true);
+      params.onCompactionRequest?.(hasNewMessages && assembled.requestCompaction === true);
       lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
       lastSentView = lastAssembledView;
       return lastAssembledView;

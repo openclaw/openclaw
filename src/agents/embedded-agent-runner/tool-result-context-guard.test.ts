@@ -341,6 +341,7 @@ describe("installContextEngineLoopHook", () => {
     const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
     const scope = createTurnBoundary("/tmp/store", "turn").admission;
     const restored = [history, user, call, output];
+    const onCompactionRequest = vi.fn();
     const retry = () =>
       hook(
         { ...engine, info: { ...engine.info, id: "legacy", activeTurnProjection: "tool-results" } },
@@ -349,6 +350,7 @@ describe("installContextEngineLoopHook", () => {
           getPrePromptMessageCount: () => restored.length,
           getCurrentUserIdempotencyKey: () => "run:user",
           retryAdmission: { ...scope, idempotencyKey: "run:user" },
+          onCompactionRequest,
         },
       );
     const { run } = retry();
@@ -366,8 +368,10 @@ describe("installContextEngineLoopHook", () => {
           ),
       ],
       estimatedTokens: 0,
+      requestCompaction: true,
     }));
     const view = await run(restored);
+    expect(onCompactionRequest).toHaveBeenLastCalledWith(false);
     expect(view).toEqual([history, user, call, folded]);
     expect(view[2]).toBe(call);
     const offered = engine.assemble.mock.lastCall![0].messages;
@@ -382,6 +386,7 @@ describe("installContextEngineLoopHook", () => {
     const added = makeUser("Continue");
     expect(await retry().run([...restored, added])).toEqual([...view, added]);
     expect(await run([...restored, added])).toEqual([...view, added]);
+    expect(onCompactionRequest).toHaveBeenLastCalledWith(true);
     // Rewriting the admitted prompt, by replacement or in place, is refused; the
     // request goes out unassembled with the prompt the host admitted.
     const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
