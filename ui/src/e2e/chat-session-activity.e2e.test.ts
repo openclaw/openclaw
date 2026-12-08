@@ -521,7 +521,7 @@ suite.define(() => {
               };
             }),
           ).toEqual({
-            rule: "1px",
+            rule: "0px",
             sideBorder: "0px",
             spaceAbove: "12px",
             spaceBelow: "12px",
