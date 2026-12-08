@@ -283,7 +283,7 @@ export async function confirmChatGoalReplacement(
     sessionKey: string;
     agentId: string | undefined;
   },
-): Promise<boolean> {
+): Promise<boolean | { id: string; updatedAt: number }> {
   const { goal, expectedRunId, scopeIsCurrent, sessionKey, agentId } = capture;
   const { id: goalId, objective: previousObjective, status, updatedAt } = goal;
   const { showConfirmDialog } = await import("../../components/confirm-dialog.ts");
@@ -327,7 +327,13 @@ export async function confirmChatGoalReplacement(
   }
   const confirmed = await showConfirmDialog({
     title: t("chat.goals.replaceTitle"),
-    message: t(expectedRunId ? "chat.goals.replaceRunningMessage" : "chat.goals.replaceMessage"),
+    message: t(
+      status === "complete"
+        ? "chat.goals.replaceCompletedMessage"
+        : expectedRunId
+          ? "chat.goals.replaceRunningMessage"
+          : "chat.goals.replaceMessage",
+    ),
     details: objective,
     confirmLabel: t("chat.goals.replace"),
   });
@@ -337,6 +343,9 @@ export async function confirmChatGoalReplacement(
   const error = unavailable();
   if (error) {
     return rejectGoalOperation(host, error);
+  }
+  if (status === "complete") {
+    return { id: goalId, updatedAt };
   }
   return await mutateChatGoal(
     host,

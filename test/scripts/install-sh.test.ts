@@ -3272,26 +3272,38 @@ esac
   });
 
   it.each([
-    ["stopped", true, "stopped"],
-    ["running", true, "resume 28789"],
-    ["running", false, "load"],
+    ["stopped", true, "enabled", "stopped"],
+    ["running", true, "enabled", "resume 28789"],
+    ["running", false, "enabled", "load"],
+    ["running", false, "disabled", "disabled"],
+    ["running", false, "unreadable", "policy-unknown"],
   ] as const)(
-    "plans a same-install rerun after %s with registration %s",
-    (before, loaded, expected) => {
+    "plans a same-install rerun after %s with registration %s and launchd policy %s",
+    (before, loaded, policy, expected) => {
       const root = process.cwd();
       const service = {
         loaded,
         targetRole: "target",
-        command: {},
+        command: { sourcePath: "/Library/LaunchAgents/ai.openclaw.work.plist" },
         runtime: { status: "stopped", state: "not running" },
         layout: { packageRootReal: root, entrypointReal: join(root, "openclaw.mjs") },
       };
       const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       gateway_before_install="${before}"; gateway_install_root="$PWD"
+      cat > "$HOME/launchctl" <<'SH'
+#!/bin/sh
+${policy === "unreadable" ? "exit 1" : `echo '"ai.openclaw.work" => ${policy}'`}
+SH
+      chmod +x "$HOME/launchctl"; export PATH="$HOME:$PATH"
       fixture() { echo '${JSON.stringify({ service, gateway: { portSource: "service args", port: 28789 } })}'; }
-      gateway_service_refresh_plan fixture
+      mode="$(gateway_service_refresh_plan fixture)"
+      echo "$mode"
+      if [[ "$mode" == disabled ]]; then
+        VERIFY_INSTALL=1 OPENCLAW_BIN=fixture NPM_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
+      fi
     `);
+      expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(expected);
     },
   );

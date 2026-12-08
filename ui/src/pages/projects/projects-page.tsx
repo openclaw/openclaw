@@ -2,6 +2,7 @@ import { createMemo, createSignal, Errored, For, latest, Loading, onSettled, Sho
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import "../../components/modal-dialog.tsx";
+import { titleForRoute } from "../../app-navigation.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
@@ -171,7 +172,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
       lazy
       label={t("projectsPage.register")}
       placement="bottom-end"
-      triggerClass="btn"
+      triggerClass="btn primary"
       trigger={
         <>
           {t("projectsPage.register")}
@@ -199,6 +200,12 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
     <>
       <HubPageHeader<SessionHubTab>
         active="projects"
+        title={
+          <>
+            {t("tabs.sessions")}
+            <span class="sr-only"> – {titleForRoute("projects")}</span>
+          </>
+        }
         tabs={sessionHubTabs("projects", (tab) => model.context.navigate(tab))}
         docsUrl={PROJECTS_DOCS_URL}
         class="sessions-hub-header"

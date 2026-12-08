@@ -9981,7 +9981,7 @@ private fun parseSessionEditorAttachments(value: JsonElement?): List<SessionEdit
       attachment["mimeType"]
         .asStringOrNull()
         ?.trim()
-        ?.takeIf { it.startsWith("image/", ignoreCase = true) }
+        ?.takeIf { it.matches(Regex("[\\w.+-]+/[\\w.+-]+(?:;[^,\\r\\n]*)?")) }
         ?: return@mapNotNull null
     val data =
       attachment["data"]
@@ -9995,7 +9995,7 @@ private fun parseSessionEditorAttachments(value: JsonElement?): List<SessionEdit
         return@mapNotNull null
       }
     if (decoded.isEmpty() || decoded.size.toLong() > OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES) return@mapNotNull null
-    SessionEditorAttachment(mimeType = mimeType, data = data)
+    SessionEditorAttachment(mimeType = mimeType, data = data, fileName = attachment.nonBlankString("fileName"))
   } ?: emptyList()
 
 private fun JsonElement?.asJsonNumberOrNull(): Double? =

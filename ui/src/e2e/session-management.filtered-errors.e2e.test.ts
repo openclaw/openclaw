@@ -49,19 +49,11 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}sessions`);
         const roster = page.locator("openclaw-sessions-page");
-        const filters = roster.getByRole("button", { name: "Filters", exact: true });
-        const popover = roster.locator(".sessions-filter-popover");
-        const openFilters = async () => {
-          if ((await popover.getAttribute("data-phase")) === "closing") {
-            await expect.poll(() => popover.getAttribute("data-phase")).toBe("hidden");
-          }
-          if ((await popover.getAttribute("data-phase")) === "hidden") {
-            await filters.click();
-          }
-          await expect.poll(() => popover.getAttribute("data-phase")).toBe("open");
-        };
-        await openFilters();
-        const search = popover.getByRole("searchbox");
+        const search = roster.getByRole("searchbox", { name: "Search sessions…" });
+        const stateFilter = (label: "Archived" | "All") =>
+          roster
+            .getByRole("group", { name: "Session state" })
+            .getByRole("button", { name: label, exact: true });
         const flushSearch = async () => {
           await page.clock.runFor(201);
           await page.clock.resume();
@@ -73,12 +65,10 @@ suite.define(() => {
         // Slow runners must not dispatch an intermediate prefix between keystrokes.
         // Cross the search debounce and deliver its nested mock response timer.
         await flushSearch();
-        await roster.getByRole("button", { name: "Load more sessions", exact: true }).click();
+        await roster.getByRole("button", { name: "Load more", exact: true }).click();
         await gateway.waitForRequest("sessions.list", {
           match: { search: "observatory", offset: 50, limit: 50 },
         });
-        await roster.getByRole("button", { name: "Next", exact: true }).click();
-        await roster.getByRole("button", { name: "Next", exact: true }).click();
         await roster.getByText("Match 50", { exact: true }).waitFor();
         const searches = (await gateway.getRequests("sessions.list")).filter(
           (request) => typeof requireRecord(request.params).search === "string",
@@ -88,7 +78,6 @@ suite.define(() => {
           { search: "observatory", offset: 50 },
         ]);
         await gateway.deferNext("sessions.list", { search: "older" });
-        await openFilters();
         await pauseVirtualClock(page);
         await search.fill("older");
         expect(await search.inputValue()).toBe("older");
@@ -100,8 +89,8 @@ suite.define(() => {
         await search.pressSequentially("superseded", { delay: 40 });
         await search.fill("");
         await search.pressSequentially("latest", { delay: 40 });
-        await roster.locator('.sessions-view-segment input[value="archived"]').click();
-        await roster.locator('.sessions-view-segment input[value="all"]').click();
+        await stateFilter("Archived").click();
+        await stateFilter("All").click();
         expect(await search.inputValue()).toBe("latest");
         expect(await gateway.getRequests("sessions.list")).toEqual(beforeTyping);
         await gateway.resolveDeferred(
@@ -114,7 +103,6 @@ suite.define(() => {
           { search: "latest", archived: "all" },
         ]);
         expect(await roster.getByText("Retired result", { exact: true }).count()).toBe(0);
-        await openFilters();
         await pauseVirtualClock(page);
         await search.fill("failed");
         await flushSearch();

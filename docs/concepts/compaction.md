@@ -11,6 +11,8 @@ As a conversation nears the model's context window, OpenClaw **compacts** it: ol
 
 The full conversation stays saved in the session. Compaction only changes what the model sees on later requests.
 
+<a id="auto-compaction" />
+
 ## When compaction runs
 
 Compaction runs in four situations:
@@ -29,6 +31,8 @@ Set `agents.defaults.compaction.enabled: false` to turn off compaction before re
 <Info>
 Before compacting, OpenClaw can remind the agent to save important notes to [memory](/concepts/memory) files. See [Memory flush](#memory-flush).
 </Info>
+
+<a id="how-it-works" />
 
 ## What the checkpoint holds
 
