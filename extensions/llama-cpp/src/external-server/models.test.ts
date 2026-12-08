@@ -124,6 +124,17 @@ it("offers only the reasoning efforts the chat template accepts", () => {
   expect(mapped?.config.compat?.supportedReasoningEfforts).toEqual(["low", "high", "xhigh"]);
   expect(mapped?.config.compat?.thinkingLevels).toEqual(["off", "low", "high", "xhigh"]);
 
+  // A template's own "none" is OpenClaw's "off", and a rejected effort never reaches the ladder.
+  const withNone = mapLlamaServerModel(row("model"), {
+    chat_template_caps: {
+      supports_reasoning_effort: true,
+      reasoning_effort_levels: ["none", "low", "medium", "high"],
+      reasoning_effort_rejected: ["Medium"],
+    },
+  });
+  expect(withNone?.config.compat?.supportedReasoningEfforts).toEqual(["none", "low", "high"]);
+  expect(withNone?.config.compat?.thinkingLevels).toEqual(["off", "low", "high"]);
+
   const unlisted = mapLlamaServerModel(row("model"), {
     chat_template_caps: { supports_reasoning_effort: true },
   });

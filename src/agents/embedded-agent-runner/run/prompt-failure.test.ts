@@ -309,6 +309,27 @@ describe("handleEmbeddedPromptFailure", () => {
     },
   );
 
+  it("retries a llama-server effort rejection with a level the server listed", async () => {
+    const params = makeParams({
+      provider: "llama-cpp",
+      modelId: "local",
+      promptError: new Error(
+        '400 reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh; recent stderr: srv load: spawning server instance',
+      ),
+      failover: {
+        advanceAuthProfile: vi.fn(async () => false),
+        resolveAuthProfileFailureReason: vi.fn(() => null),
+      },
+      thinkLevel: "medium",
+      attemptedThinking: new Set(["medium"]),
+    });
+
+    await expect(handleEmbeddedPromptFailure(params)).resolves.toMatchObject({
+      action: "retry",
+      thinkLevel: "low",
+    });
+  });
+
   it.each([false, true])(
     "keeps account-restricted model errors on the model-failure path with fallback=%s",
     async (fallbackConfigured) => {
