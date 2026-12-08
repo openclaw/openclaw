@@ -217,6 +217,11 @@ on:
         required: false
         default: node
         type: string
+      shared_package_acceptance:
+        description: Whether the caller also qualifies this exact tarball through Package Acceptance
+        required: false
+        default: false
+        type: boolean
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -1275,6 +1280,7 @@ jobs:
           LIVE_MODEL_PROVIDERS: ${{ inputs.live_model_providers }}
           LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}
           LIVE_MODELS_ONLY: ${{ inputs.live_models_only }}
+          SHARED_PACKAGE_ACCEPTANCE: ${{ inputs.shared_package_acceptance }}
           RELEASE_TEST_PROFILE: ${{ inputs.release_test_profile }}
           PREPARE_ONLY: ${{ inputs.prepare_only }}
           PUBLISHED_UPGRADE_SURVIVOR_BASELINES: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}

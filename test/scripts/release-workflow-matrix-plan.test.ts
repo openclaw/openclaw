@@ -6,7 +6,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
-import { allReleasePathLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
+import {
+  allReleasePathLanes,
+  releasePathChunkLanes,
+} from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
 import {
   createReleaseCheckSelection,
@@ -89,7 +92,7 @@ function parseOutputs(text: string) {
 // Direct dispatches build from the selected ref. Only trusted workflow callers
 // may provide the complete immutable package artifact tuple.
 const WORKFLOW_CALL_ONLY_INPUTS = new Set(
-  `runner_group package_sha256
+  `runner_group package_sha256 shared_package_acceptance
 prepublish_plugin_registry_manifest_sha256 shared_image_archive_sha256
 published_upgrade_survivor_baseline_scope prepare_only emit_candidate_evidence release_soak
 package_published package_artifact_name prepared_npm_bundle_json package_artifact_id
@@ -566,6 +569,49 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
         .map((entry: MatrixEntry) => entry.suite_id),
     );
   });
+
+  it.each(["beta", "stable", "full"])(
+    "%s runs shared-package E2E lanes once without dropping focused or override coverage",
+    (releaseProfile) => {
+      const options = {
+        releaseProfile,
+        includeReleasePathSuites: true,
+        upgradeSurvivorBaselines: "2026.12.1 2026.10.34",
+      };
+      const lanes = (rerunGroup: string, acceptanceOverride = false) => {
+        const selection = createReleaseCheckSelection({
+          phase: "candidate",
+          rerunGroup,
+          runReleaseSoak: true,
+          acceptanceOverride,
+        });
+        return createReleaseSourceSelection({
+          ...options,
+          sharedPackageAcceptance: selection.shared_package_acceptance,
+        }).docker.flatMap(
+          (entry) =>
+            entry.lanes ??
+            releasePathChunkLanes(
+              expectDefined("chunk" in entry ? entry.chunk : undefined, "release path chunk"),
+              { releaseProfile },
+            ).map(({ name }) => name),
+        );
+      };
+      const focused = lanes("live-e2e");
+      const combined = lanes("all");
+      expect(lanes("all", true)).toEqual(focused);
+      expect(focused.filter((lane) => !combined.includes(lane)).toSorted()).toEqual([
+        "doctor-switch",
+        ...(releaseProfile === "beta" ? [] : ["plugin-binding-command-escape"]),
+        "release-typed-onboarding",
+        "root-managed-vps-upgrade",
+        "skill-install",
+        "update-channel-switch",
+        "update-restart-auth",
+      ]);
+      expect(combined.filter((lane) => lane === "published-upgrade-survivor")).toHaveLength(2);
+    },
+  );
 
   it("isolates migration baselines without duplicating or dropping upgrade coverage", () => {
     const options = {

@@ -171,6 +171,7 @@ jobs:
       qa_live_scheduled: ${{ steps.inputs.outputs.qa_live_scheduled }}
       release_check_groups_json: ${{ steps.inputs.outputs.release_check_groups_json }}
       package_acceptance_lanes: ${{ steps.inputs.outputs.package_acceptance_lanes }}
+      shared_package_acceptance: ${{ steps.inputs.outputs.shared_package_acceptance }}
       package_required: ${{ steps.inputs.outputs.package_required }}
       docker_required: ${{ steps.inputs.outputs.docker_required }}
       install_smoke_scheduled: ${{ steps.inputs.outputs.install_smoke_scheduled }}
@@ -627,6 +628,7 @@ jobs:
             rerunGroup: process.env.RELEASE_RERUN_GROUP_INPUT,
             runReleaseSoak: process.env.RUN_RELEASE_SOAK,
             qaFilterSeen: process.env.QA_FILTER_SEEN,
+            acceptanceOverride: process.env.RELEASE_PACKAGE_ACCEPTANCE_PACKAGE_SPEC_INPUT.trim() !== "",
             repoLiveSuiteFilter: process.env.REPO_LIVE_SUITE_FILTER,
           });
           for (const [key, value] of Object.entries(selection)) {
@@ -1810,6 +1812,7 @@ jobs:
       ref: ${{ needs.resolve_target.outputs.revision }}
       include_repo_e2e: false
       include_release_path_suites: true
+      shared_package_acceptance: ${{ needs.resolve_target.outputs.shared_package_acceptance == 'true' }}
       include_openwebui: ${{ needs.resolve_target.outputs.release_profile != 'beta' }}
       include_live_suites: false
       release_test_profile: ${{ needs.resolve_target.outputs.release_profile }}
