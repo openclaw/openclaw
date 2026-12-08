@@ -84,10 +84,12 @@ run_update() {
     update_args+=("$arg")
   done < <(update_channel_args)
   cp "$(package_root)/package.json" "$output-source-package.json"
-  printf '%q ' env "PATH=$PATH" "npm_config_prefix=$npm_config_prefix" openclaw \
+  printf '%q ' env "PATH=$PATH" "npm_config_prefix=$npm_config_prefix" \
+    "OPENCLAW_UPDATE_PACKAGE_SPEC=$target" openclaw \
     update "${update_args[@]}" "--tag=$target" --json >"$output-command.txt"
   printf '\n' >>"$output-command.txt"
-  openclaw update "${update_args[@]}" "--tag=$target" --json \
+  OPENCLAW_UPDATE_PACKAGE_SPEC="$target" \
+    openclaw update "${update_args[@]}" "--tag=$target" --json \
     >"$output.stdout" 2>"$output.stderr" || update_status="$?"
   printf '%s\n' "$update_status" >"$output.exit"
   node - "$output.stdout" <<'TIMINGS'
