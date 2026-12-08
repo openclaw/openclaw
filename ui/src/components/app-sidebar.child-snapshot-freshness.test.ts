@@ -298,6 +298,35 @@ it("keeps loaded children visible while a child event revalidates them", async (
   expect(rowElement(sidebar, sibling.key)).toBeNull();
 });
 
+it("keeps a warm child read out of the initial-loading projection", async () => {
+  const { harness, sidebar, data, expand } = await mountParent();
+  harness.list.mockResolvedValueOnce(result([child]));
+  expand();
+  await waitForFast(() =>
+    expect(rowElement(sidebar, childKey)?.textContent).toContain(child.label),
+  );
+  await data.loadChildSessions(parentKey);
+  await settleLitElement(sidebar);
+  const project = vi.spyOn(sidebarAgentSessionRows, "projectSidebarAgentSessionRows");
+  project.mockClear();
+  const response = deferred<SessionsListResult>();
+  harness.list.mockReturnValueOnce(response.promise);
+  const refresh = harness.sessions.refreshList({ ...childQuery, force: true });
+  try {
+    await settleLitElement(sidebar);
+    expect(data.loadingChildSessionKeys.has(parentKey)).toBe(true);
+    expect(rowElement(sidebar, childKey)?.textContent).toContain(child.label);
+    expect(sidebar.querySelector(".sidebar-session-tree__loading")).toBeNull();
+    expect(project).not.toHaveBeenCalled();
+  } finally {
+    response.resolve(result([{ ...child, label: "Fresh child", updatedAt: 20 }]));
+    await refresh;
+  }
+  await waitForFast(() =>
+    expect(rowElement(sidebar, childKey)?.textContent).toContain("Fresh child"),
+  );
+});
+
 it.each(["shared rejection", "incomplete window"] as const)(
   "keeps a failed child query dormant until explicit retry (%s)",
   async (failure) => {
