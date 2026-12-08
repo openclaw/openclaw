@@ -213,9 +213,7 @@ struct CommandSessionsScreen: View {
             personalPins: self.appModel.displayedSidebarPins,
             homeKeys: [mainSessionKey, self.appModel.mainSessionKey])
         ScrollView {
-            // A plain stack, like the card it replaces: rows move between groups live, and a lazy stack
-            // drew group headers over the wrong rows when groups came and went.
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 self.notices
                 if self.loadFailed {
                     self.loadFailure
@@ -225,12 +223,20 @@ struct CommandSessionsScreen: View {
                 } else if sections.isEmpty {
                     self.emptyState
                 } else {
-                    ForEach(sections) { section in
-                        self.sectionView(
-                            section,
-                            topPadding: section.id == sections.first?.id ? 8 : Self.interGroupSpacing,
-                            needsApproval: { approvals[$0] != nil },
-                            row: { row in
+                    let items = SessionListItem.items(
+                        in: sections,
+                        isCollapsed: self.isSectionCollapsed,
+                        collapsedParents: self.collapsedParents,
+                        shownChildren: self.shownChildren,
+                        keepsVisible: { approvals[$0.session] != nil || SessionListGrouping.isUnseenFailure($0.session)
+                        })
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 0) {
+                            switch item {
+                            case let .header(id):
+                                self.sectionHeader(id)
+                                    .padding(.top, id == sections.first?.id ? 8 : Self.interGroupSpacing)
+                            case let .row(row):
                                 self.familyRow(row) { node in
                                     self.sessionRow(
                                         node.session,
@@ -238,13 +244,24 @@ struct CommandSessionsScreen: View {
                                         categories: categories,
                                         approval: approvals[node.session])
                                 }
-                            })
+                            }
+                        }
                     }
                 }
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
             .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityRotor(.headings) {
+            ForEach(sections) { section in
+                let title = switch section.id {
+                case let .group(group): group.title
+                case let .category(name): name
+                }
+                AccessibilityRotorEntry(title, id: SessionListItem.ID.header(section.id))
+            }
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         // Rows change group live, but never under a finger: the scroll view's own touch state decides,
@@ -431,42 +448,28 @@ struct CommandSessionsScreen: View {
             .padding(.vertical, 6)
     }
 
+    private func isSectionCollapsed(_ id: SessionListSection.ID) -> Bool {
+        switch id {
+        case let .group(group): self.collapsedBinding(group).wrappedValue
+        case let .category(name): self.appModel.sessionGroups.collapsed.contains(name)
+        }
+    }
+
     @ViewBuilder
-    private func sectionView(
-        _ section: SessionListSection,
-        topPadding: CGFloat,
-        needsApproval: (OpenClawChatSessionEntry) -> Bool,
-        row: @escaping (SessionFamilyRow) -> some View) -> some View
-    {
-        let rows = self.familyRows(section, needsApproval: needsApproval)
-        switch section.id {
+    private func sectionHeader(_ id: SessionListSection.ID) -> some View {
+        switch id {
         case let .group(group):
-            let collapsed = self.collapsedBinding(group)
-            Section {
-                if !collapsed.wrappedValue {
-                    ForEach(rows, content: row)
-                }
-            } header: {
-                SessionSectionHeader(
-                    title: group.title,
-                    isCollapsed: collapsed,
-                    id: "Sessions.Group.\(group.rawValue)")
-                    .padding(.top, topPadding)
-            }
+            SessionSectionHeader(
+                title: group.title,
+                isCollapsed: self.collapsedBinding(group),
+                id: "Sessions.Group.\(group.rawValue)")
         case let .category(name):
-            Section {
-                if !self.appModel.sessionGroups.collapsed.contains(name) {
-                    ForEach(rows, content: row)
-                }
-            } header: {
-                CommandSessionGroupHeader(
-                    name: name,
-                    sessions: self.sourceSessions,
-                    refresh: self.refreshSessions,
-                    openSession: { self.openSessionKey($0) },
-                    accessory: { EmptyView() })
-                    .padding(.top, topPadding)
-            }
+            CommandSessionGroupHeader(
+                name: name,
+                sessions: self.sourceSessions,
+                refresh: self.refreshSessions,
+                openSession: { self.openSessionKey($0) },
+                accessory: { EmptyView() })
         }
     }
 
@@ -617,19 +620,6 @@ struct CommandSessionsScreen: View {
 
     /// Child rows line up under the parent's title, so each level moves in by the icon and its gap.
     static let familyIndent: CGFloat = 32
-
-    private func familyRows(
-        _ section: SessionListSection,
-        needsApproval: (OpenClawChatSessionEntry) -> Bool) -> [SessionFamilyRow]
-    {
-        SessionFamilyRows.rows(
-            section.nodes,
-            collapsed: self.collapsedParents,
-            shownChildren: self.shownChildren)
-        { node in
-            needsApproval(node.session) || SessionListGrouping.isUnseenFailure(node.session)
-        }
-    }
 
     @ViewBuilder
     private func familyRow(
