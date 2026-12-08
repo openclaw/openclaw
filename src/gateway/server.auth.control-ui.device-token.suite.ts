@@ -1,4 +1,7 @@
+import { Value } from "typebox/value";
 import { expect, test } from "vitest";
+import { readConnectErrorDetailCode } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import { HelloOkSchema } from "../../packages/gateway-protocol/src/schema/frames.js";
 import {
   createOperatorIdentityFixture,
   startControlUiServerWithClient,
@@ -57,11 +60,10 @@ export function registerControlUiDeviceTokenSuite(): void {
         });
         const paired = await connect({ bootstrapToken: bootstrap.token });
         expect(paired.ok).toBe(true);
-        const deviceToken = (paired.payload as { auth?: { deviceToken?: string } }).auth
-          ?.deviceToken;
-        if (!deviceToken) {
+        if (!Value.Check(HelloOkSchema, paired.payload) || !paired.payload.auth.deviceToken) {
           throw new Error("expected paired browser device token");
         }
+        const deviceToken = paired.payload.auth.deviceToken;
         expect((await connect({ deviceToken })).ok).toBe(true);
         await server.close();
         testState.gatewayAuth = { mode, [mode]: "rotated-secret" };
@@ -106,7 +108,7 @@ export function registerControlUiDeviceTokenSuite(): void {
         for (let attempt = 0; attempt < 11; attempt++) {
           const response = await connect({ deviceToken: "garbage-device-token" });
           expect(response.ok).toBe(false);
-          garbage.push((response.error?.details as { code?: string })?.code);
+          garbage.push(readConnectErrorDetailCode(response.error?.details));
         }
         expect(garbage).toEqual([
           ...Array.from({ length: 10 }, () => "AUTH_DEVICE_TOKEN_MISMATCH"),
