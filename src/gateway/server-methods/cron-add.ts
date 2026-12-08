@@ -24,6 +24,7 @@ import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { operatorRefusalText } from "../operator-refusal.js";
+import { hasDelegatedAutomationVerifier } from "../trusted-proxy-delegation.js";
 import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
@@ -215,6 +216,11 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   }
+  const delegation = creatorOptions.operatorSource?.snapshot.authPolicy?.delegation;
+  if (delegation && !hasDelegatedAutomationVerifier(delegation.automationRequester)) {
+    jobCreate.enabled = false;
+    enabledExplicit = true;
+  }
   const namingAgentId = tryResolveCronJobEffectiveAgentId(
     jobCreate,
     context.cron.getDefaultAgentId(),
@@ -393,12 +399,17 @@ export const cronAddHandler: GatewayRequestHandler = async ({
             ? await resolveCronDeliveryPreview({ ...previewContext, job })
             : deliveryPreview,
       }),
-      ...(creatorOptions?.operatorSourceUnavailable && !job.operatorSource
+      ...(delegation && !hasDelegatedAutomationVerifier(delegation.automationRequester)
         ? {
             warning:
-              "This automation cannot retain the initiating operator grant. Protected operator actions require an interactive turn; its ingress owner must support principal recovery to run them unattended.",
+              "Automation saved paused. OpenClaw Enterprise must be able to verify the original requester's Agent access before this automation can run.",
           }
-        : {}),
+        : creatorOptions?.operatorSourceUnavailable && !job.operatorSource
+          ? {
+              warning:
+                "This automation cannot retain the initiating operator grant. Protected operator actions require an interactive turn; its ingress owner must support principal recovery to run them unattended.",
+            }
+          : {}),
     },
     undefined,
   );

@@ -177,8 +177,24 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         const admin = await connect("b", "operator.admin");
         expect(admin.connected.ok).toBe(true);
         expect(admin.auth?.deviceToken).toBeUndefined();
-        const adminAdd = await rpcReq<{ id: string }>(admin.ws, "cron.add", job);
+        const adminAdd = await rpcReq<{ id: string; enabled: boolean; warning: string }>(
+          admin.ws,
+          "cron.add",
+          { ...job, enabled: true },
+        );
         expect(adminAdd.ok, JSON.stringify(adminAdd.error)).toBe(true);
+        expect(adminAdd.payload).toMatchObject({
+          enabled: false,
+          warning: expect.stringContaining("Automation saved paused"),
+        });
+        const enableWithoutVerifier = await rpcReq(admin.ws, "cron.update", {
+          id: adminAdd.payload!.id,
+          patch: { enabled: true },
+        });
+        expect(enableWithoutVerifier.ok).toBe(false);
+        expect(enableWithoutVerifier.error?.message).toContain(
+          "cannot verify the original requester's Agent access",
+        );
         const adminSelf = await rpcReq<UsersSelfResult>(admin.ws, "users.self", {});
         expect(adminSelf.ok).toBe(true);
         expect(adminSelf.payload!.profile.id).not.toBe(profileId);

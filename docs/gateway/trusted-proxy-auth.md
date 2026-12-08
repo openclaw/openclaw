@@ -230,13 +230,14 @@ Credential-file replacement or removal invalidates admitted grants when the
 one-second credential-file poll observes the change. Reconnect with a current grant;
 restoring a previous key does not revive old connections.
 
-An administrator can save a prompt automation with its delegated identity and
-scope. The Gateway does not save the browser credential. Starting that saved
-automation requires OpenClaw Enterprise to verify that the original requester
-still has access to the exact Agent outside their browser connection. Until a
-deployment supports that check, the saved automation cannot run, including after
-a Gateway restart. The Agent revision credential alone does not verify a person's
-current access. Open chat's session-only scope cannot create shared automations.
+An administrator can save a prompt automation with its original delegated identity,
+scope ceiling, and OCC requester reference. The Gateway saves no browser session
+credential. Before each detached start, the Gateway asks OCC to verify that the
+original requester still has access to the same Agent. The browser may be closed,
+and the job can run after a Gateway restart. Revocation or an unavailable verifier
+prevents the next start. Without a verifier and requester reference, the Gateway
+saves the job paused and reports why. Open chat's session-only scope cannot create
+shared automations.
 
 ## Organization co-author defaults
 

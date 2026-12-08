@@ -225,7 +225,11 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
     authPolicy: {
       ...handshakePolicy,
       ...(delegation && {
-        delegation: { identity: delegation.identity, scopes: delegation.scopes },
+        delegation: {
+          identity: delegation.identity,
+          scopes: delegation.scopes,
+          automationRequester: delegation.automationRequester,
+        },
       }),
       generation: "",
       fallbackCredentialGeneration: authPolicy.fallbackCredentialGeneration,

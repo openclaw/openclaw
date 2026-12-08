@@ -53,6 +53,10 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
             subject: boundedString.refine(isDelegatedUserSubject),
           }),
           scopes: z.tuple([z.enum(["operator.admin", "operator.sessions.write"])]),
+          automationRequester: z
+            .string()
+            .regex(/^[A-Za-z0-9_-]{43,2048}$/u)
+            .optional(),
         })
         .optional(),
       fallbackCredentialGeneration: boundedString.optional(),
@@ -67,7 +71,9 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
     })
     .refine(({ authMethod, verifiedIdentity, delegation }) =>
       delegation
-        ? authMethod === "trusted-proxy" && verifiedIdentity === delegation.identity.subject
+        ? authMethod === "trusted-proxy" &&
+          verifiedIdentity === delegation.identity.subject &&
+          (!delegation.automationRequester || delegation.scopes[0] === "operator.admin")
         : verifiedIdentity === undefined || !isDelegatedUserSubject(verifiedIdentity),
     ),
   sharedGeneration: boundedString.optional(),

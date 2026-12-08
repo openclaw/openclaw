@@ -1,5 +1,7 @@
+import { createHmac } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
+import { request } from "node:https";
 import { isAbsolute } from "node:path";
 import type { GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -10,6 +12,9 @@ import {
   type DelegatedUserIdentity,
 } from "../state/user-profile-delegation.js";
 import { getHeader } from "./http-header-value.js";
+
+const AUTOMATION_REQUESTER_HEADER = "x-occ-automation-requester";
+const automationRequesterPattern = /^[A-Za-z0-9_-]{43,2048}$/u;
 
 export const GATEWAY_DELEGATION_DENIED = "trusted_proxy_delegation_denied";
 
@@ -65,6 +70,7 @@ export type GatewayDelegation = Readonly<{
   identity: DelegatedUserIdentity;
   scopes: readonly string[];
   credentialFile: string;
+  automationRequester?: string;
   isCurrent: () => boolean;
 }>;
 
@@ -73,6 +79,7 @@ export function hasGatewayDelegationClaim(req?: IncomingMessage, userHeader?: st
   return Boolean(
     req &&
     (getHeader(req, "x-occ-browser-key") !== undefined ||
+      getHeader(req, AUTOMATION_REQUESTER_HEADER) !== undefined ||
       ["x-occ-identity", userHeader].some(
         (header) =>
           header && getHeader(req, header)?.trim().startsWith(`${delegatedProfileAuthority}:`),
@@ -88,13 +95,16 @@ export function authorizeGatewayDelegation(
   const delegation = config.delegation;
   const scope = getHeader(req, "x-openclaw-scopes");
   const key = getHeader(req, "x-occ-browser-key");
+  const automationRequester = getHeader(req, AUTOMATION_REQUESTER_HEADER);
   if (
     !delegation ||
     !isAbsolute(delegation.credentialFile) ||
     !isDelegatedUserSubject(user) ||
     (scope !== "operator.admin" && scope !== "operator.sessions.write") ||
     !key ||
-    !/^[0-9a-f]{64}$/u.test(key)
+    !/^[0-9a-f]{64}$/u.test(key) ||
+    (automationRequester !== undefined &&
+      (scope !== "operator.admin" || !automationRequesterPattern.test(automationRequester)))
   ) {
     return undefined;
   }
@@ -108,6 +118,7 @@ export function authorizeGatewayDelegation(
     identity,
     scopes: Object.freeze([scope]),
     credentialFile: delegation.credentialFile,
+    ...(automationRequester ? { automationRequester } : {}),
     isCurrent: () => owner.generation === generation && owner.value !== undefined,
   });
 }
@@ -123,4 +134,90 @@ export function isGatewayDelegationCurrent(
     auth?.mode === "trusted-proxy" &&
     delegation?.credentialFile === grant.credentialFile
   );
+}
+
+function configuredAutomationVerifier() {
+  const raw = process.env.OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_URL;
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash) {
+      return url;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function hasDelegatedAutomationVerifier(requester: string | undefined): boolean {
+  return Boolean(requester && configuredAutomationVerifier());
+}
+
+/** A successful response proves current OCC Agent access, independently of the browser. */
+export async function verifyDelegatedAutomationRequester(
+  delegation: Pick<GatewayDelegation, "identity" | "scopes" | "automationRequester">,
+  config: OpenClawConfig,
+): Promise<"allowed" | "denied" | "unavailable"> {
+  const url = configuredAutomationVerifier();
+  const auth = config.gateway?.auth;
+  const file = auth?.trustedProxy?.delegation?.credentialFile;
+  if (
+    !url ||
+    auth?.mode !== "trusted-proxy" ||
+    !file ||
+    !isAbsolute(file) ||
+    !delegation.automationRequester ||
+    !delegation.scopes.includes("operator.admin")
+  ) {
+    return "denied";
+  }
+  const owner = credentialOwner(file);
+  const generation = owner.generation;
+  if (!owner.value) {
+    return "denied";
+  }
+  const token = createHmac("sha256", Buffer.from(owner.value, "hex"))
+    .update("openclaw:delegated-automation-verifier:v1")
+    .digest("base64url");
+  const data = JSON.stringify({
+    requester: delegation.automationRequester,
+    subject: delegation.identity.subject,
+  });
+  try {
+    const caFile = process.env.OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_CA_FILE;
+    const ca = caFile ? readFileSync(caFile) : undefined;
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request(
+        url,
+        {
+          method: "POST",
+          signal: AbortSignal.timeout(5_000),
+          ca,
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(data),
+          },
+        },
+        (response) => {
+          response.destroy();
+          resolve(response.statusCode);
+        },
+      );
+      req.once("error", reject);
+      req.end(data);
+    });
+    if (status === 204 && owner.generation === generation) {
+      return "allowed";
+    }
+    if (status === 401 || status === 403 || status === 404) {
+      return "denied";
+    }
+  } catch {
+    return "unavailable";
+  }
+  return "unavailable";
 }

@@ -40,6 +40,7 @@ import {
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
 import { operatorRefusalText } from "../operator-refusal.js";
+import { hasDelegatedAutomationVerifier } from "../trusted-proxy-delegation.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -186,6 +187,19 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
     if (!canHumanManageCronJob(client, currentJob, acceptingOwner)) {
       respondCronJobNotFound(respond, jobId);
+      return;
+    }
+    const savedDelegation = currentJob.operatorSource?.source.snapshot.authPolicy?.delegation;
+    if (
+      patch.enabled === true &&
+      savedDelegation &&
+      !hasDelegatedAutomationVerifier(savedDelegation.automationRequester)
+    ) {
+      respondInvalidCronParams(
+        respond,
+        "cron.update",
+        operatorRefusalText("delegated-recovery-unavailable", "enable this automation"),
+      );
       return;
     }
     // Released clients choose a reminder's account with a model-only agent-turn patch. A system

@@ -83,6 +83,7 @@ import type { ScheduledRequesterCeiling } from "./scheduled-requester-ceiling.ty
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
 import { resolveParticipantRunTarget } from "./session-principal-run-authority.js";
+import { verifyDelegatedAutomationRequester } from "./trusted-proxy-delegation.js";
 
 export type OperatorAdmissionContext = Pick<
   GatewayRequestContext,
@@ -164,6 +165,7 @@ type PreparedOperatorAdmission = {
   context: OperatorAdmissionContext;
   identity: PreparedUserProfileIdentity | undefined;
   paired: PairedDevice | null | undefined;
+  delegatedAutomationAllowed?: true;
   ingress:
     | { assertCurrent: () => void; release: () => void; scopes: readonly string[] }
     | undefined;
@@ -264,6 +266,24 @@ export async function prepareOperatorAdmission(
       );
     }
     const config = readConfig();
+    const delegation = gateway?.authPolicy?.delegation;
+    let delegatedAutomationAllowed: true | undefined;
+    if (delegation?.automationRequester && facts.originStartGrant === "operator.cron") {
+      const result = await verifyDelegatedAutomationRequester(delegation, config);
+      if (result === "unavailable") {
+        throw new GatewayOperatorAccessUnavailableError();
+      }
+      if (result === "denied") {
+        throw new OperatorRefusalError("delegated-recovery-unavailable", {
+          action: "run this automation",
+        });
+      }
+      // Recheck captured configuration after the network request and before granting authority.
+      if (readConfig() !== config) {
+        throw new GatewayOperatorAccessUnavailableError();
+      }
+      delegatedAutomationAllowed = true;
+    }
     const resolver = context.resolveGatewayContext
       ? getCanonicalGatewayContextResolver(context.resolveGatewayContext)
       : undefined;
@@ -276,6 +296,7 @@ export async function prepareOperatorAdmission(
       identity,
       ingress,
       paired,
+      delegatedAutomationAllowed,
       channel,
       ingressAuth,
     };
@@ -504,13 +525,15 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     if (gateway?.authPolicy) {
       const { delegation, ...handshakePolicy } = gateway.authPolicy;
       if (delegation) {
-        // OCC's revision key authenticates the proxy, not this person's current
-        // access to the exact Agent. Only OCC can verify that on a detached start.
-        throw new OperatorRefusalError("delegated-recovery-unavailable", {
-          action: "start this saved work",
-        });
+        if (!prepared.delegatedAutomationAllowed) {
+          throw new OperatorRefusalError("delegated-recovery-unavailable", {
+            action: "start this saved work",
+          });
+        }
+        scopes = intersectOperatorScopes(scopes, delegation.scopes);
+      } else {
+        source = handshakePolicy;
       }
-      source = handshakePolicy;
     }
     // Browser origin is checked at connect; saved work follows its person's access,
     // not the submitting browser (owner decision, 2026-11-20).
