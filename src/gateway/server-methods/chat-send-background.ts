@@ -14,7 +14,7 @@ import { emitSessionTitleChanged } from "./session-change-event.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type DashboardSessionTitleRequest = {
-  admittedSessionId: string;
+  sessionId: string;
   agentId: string;
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
@@ -58,7 +58,7 @@ export function scheduleCreatedDashboardSessionTitle(
     return;
   }
   scheduleChatDashboardSessionTitle({
-    admittedSessionId: created.entry.sessionId,
+    sessionId: created.entry.sessionId,
     agentId: created.agentId,
     cfg,
     context,
@@ -87,7 +87,7 @@ export function scheduleChatDashboardSessionTitle(
     await maybeGenerateDashboardSessionTitle({
       cfg: params.cfg,
       agentId: params.agentId,
-      sessionId: params.admittedSessionId,
+      sessionId: params.sessionId,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
       currentUserMessage: params.request.rawMessage,
@@ -100,7 +100,7 @@ export function scheduleChatDashboardSessionTitle(
       onTitleStateChanged: () =>
         emitSessionTitleChanged(params.context, {
           sessionKey: params.sessionKey,
-          sessionId: params.admittedSessionId,
+          sessionId: params.sessionId,
           agentId: params.agentId,
         }),
     });

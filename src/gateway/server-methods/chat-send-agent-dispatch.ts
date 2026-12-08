@@ -100,7 +100,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const {
     activeRunAbort,
-    admittedSessionId,
     chatSendTraceAttributes,
     gatewayWorkAdmission,
     messageInjectionTarget,
@@ -313,11 +312,24 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  // Naming needs only the accepted message, not a ready workspace or reply progress.
-  scheduleChatDashboardSessionTitle(
-    { admittedSessionId, agentId, cfg, context, request, sessionKey, storePath },
-    titleTurn.promise,
-  );
+  const scheduleTitle = (
+    sessionId: string,
+    titleStorePath: string,
+    input: Pick<typeof request, "rawMessage" | "normalizedAttachments">,
+  ) =>
+    scheduleChatDashboardSessionTitle(
+      { sessionId, agentId, cfg, context, request: input, sessionKey, storePath: titleStorePath },
+      titleTurn.promise,
+    );
+  if (userTurn.titleInput) {
+    void userTurn.titleInput.then(({ anchor, request: input }) => {
+      if (anchor.sessionKey === sessionKey) {
+        scheduleTitle(anchor.sessionId, anchor.storePath, input);
+      }
+    });
+  } else {
+    scheduleTitle(admission.admittedSessionId, storePath, request);
+  }
   const dispatch = replyDispatch
     .runAgentMediaTranscript<DispatchFromConfigResult>(dispatchAdmission, () =>
       measureDiagnosticsTimelineSpan(

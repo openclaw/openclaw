@@ -83,7 +83,6 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       scheduleChatDashboardSessionTitle(
         {
           ...scope,
-          admittedSessionId: scope.sessionId,
           cfg,
           context,
           request: { rawMessage, normalizedAttachments: [] },
