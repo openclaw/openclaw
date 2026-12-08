@@ -288,10 +288,13 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
     (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
   ) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
+    const previousCode = [...allInputText.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
+      (match) => match[1] !== code,
+    )?.[1];
     const handoff = /tool continuity check/i.test(prompt)
       ? "Protocol note: model switch handoff confirmed. "
       : "";
-    return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${code ?? ""}`.trim();
+    return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");

@@ -195,6 +195,18 @@ describe("agent run session target", () => {
     }
   });
 
+  it("rejects a legacy marker when the supplied key owns another transcript", async () => {
+    await seed("legacy-session", "agent:main:original");
+    const sessionKey = "agent:main:current";
+    await seed("current-session", sessionKey);
+
+    await expectRejected({
+      sessionId: "legacy-session",
+      sessionFile: marker(),
+      sessionKey,
+    }).toThrow("Legacy SQLite transcript marker conflicts with the supplied session key");
+  });
+
   it.each([
     { sessionId: "legacy-session", sessionKey: "agent:worker:legacy-session" },
     { agentId: "worker", sessionId: "legacy-session" },

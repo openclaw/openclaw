@@ -6,6 +6,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import { filterVisibleSessionRows } from "../lib/sessions/navigation.ts";
 import {
   projectSidebarHomeSession,
   type SidebarHomeSession,
@@ -255,6 +256,7 @@ export function projectSidebarNavigation(
   compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number,
   rowProjection: SidebarSessionRowProjection,
   resolveAgentStatusNote: (row: GatewaySessionRow) => string | undefined,
+  filteredRows: SidebarProjectionMemo<GatewaySessionRow[]>,
 ) {
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const routeSessionKey = host.getRouteSessionKey();
@@ -274,6 +276,20 @@ export function projectSidebarNavigation(
     showSystem: host.sessionsShowSystem,
     statusFilter: host.sessionsStatusFilter,
     compareSessions,
+    projectRows: (rows, options) =>
+      filteredRows.read(
+        () => [
+          rows,
+          options.currentSessionKey,
+          options.agentId,
+          options.defaultAgentId,
+          options.filterByAgent,
+          options.showCron,
+          options.showSystem,
+          options.archivedFilter,
+        ],
+        () => filterVisibleSessionRows(rows, options),
+      ),
     highlightCurrentSession: isSessionRouteId(host.activeRouteId) && !creating,
     rowProjection,
     loadingChildSessionKeys: sidebarInitialChildLoading(host.sessionData),

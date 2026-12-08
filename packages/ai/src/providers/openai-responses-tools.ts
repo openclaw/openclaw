@@ -2,10 +2,11 @@ import type { FunctionTool } from "openai/resources/responses/responses.js";
 import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { Model, Tool } from "../types.js";
 import { sortPromptCacheToolsByName } from "../utils/prompt-cache-stability.js";
+import { extractToolSchemaModelCompat } from "./agent-tools-parameter-schema.js";
 import { prepareOpenAIFunctionTool } from "./openai-function-tool.js";
 import { prepareOpenAITools } from "./openai-tool-projection.js";
 import {
-  normalizeOpenAIToolParameters,
+  prepareOpenAIToolParameterNormalizer,
   resolveOpenAIStrictToolSetting,
 } from "./openai-tool-schema.js";
 import { withPreparedToolSchemaNormalization } from "./tool-schema-normalization-cache.js";
@@ -52,16 +53,16 @@ function convertPreparedResponsesTools(
   mutableParameters?: boolean,
 ): FunctionTool[] {
   const { projection, schemas } = prepared;
+  const normalizeParameters = prepareOpenAIToolParameterNormalizer(
+    extractToolSchemaModelCompat({ compat: model?.compat }),
+  );
   return withPreparedToolSchemaNormalization(schemas, () =>
     // Sort tools before request construction so prompt-cache bytes stay deterministic.
     sortPromptCacheToolsByName(projection.tools).map((tool) => {
       const result = prepareOpenAIFunctionTool(
         tool.name,
         tool.description,
-        normalizeOpenAIToolParameters(
-          tool.parameters,
-          model?.compat as Parameters<typeof normalizeOpenAIToolParameters>[1],
-        ),
+        normalizeParameters(tool.parameters),
         strict,
         mutableParameters,
       ).responses;

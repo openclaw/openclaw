@@ -58,6 +58,7 @@ type SessionProgressHovercardProps = {
 };
 
 type SessionProgressHovercardMethods = {
+  readSessionLinkTitle: SessionLinkTitler["readTitle"];
   registerSessionTitleTarget: (
     target: HTMLElement,
     label: HTMLElement,
@@ -613,6 +614,8 @@ export const SessionProgressHovercard = defineSolidBridge<
       lookupSidebarRow: { default: null, attribute: false },
     },
     methods: {
+      readSessionLinkTitle: (host, sessionKey, href) =>
+        sessionLinkTitlers.get(host)?.readTitle(sessionKey, href),
       registerSessionTitleTarget: (host, target, label, display) =>
         sessionLinkTitlers.get(host)?.register(target, label, display) ?? (() => {}),
     },

@@ -150,6 +150,14 @@ transfer. Installer-managed downloads can take longer while data continues
 arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
+On macOS, rerunning the installer for the same npm installation or Git checkout
+keeps a manually stopped Gateway idle. If the Gateway was running when the
+rerun began and remains enabled, the installer resumes it on its saved port
+and checks that it responds before reporting success. If you run
+`openclaw gateway stop --disable` while npm prepares the replacement package,
+the installer leaves the Gateway disabled in launchd. An older version's Doctor
+can still start a stopped Gateway.
+
 <Steps>
   <Step title="Detect OS">
     Supports macOS and Linux (including WSL).
@@ -586,7 +594,8 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded Gateway service, then waits for readiness with `openclaw gateway start`, keeping the `--port` recorded in the Scheduled Task
+    - If you disable the Gateway task in Task Scheduler, the installer leaves it disabled, even if the Gateway is still running.
+    - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

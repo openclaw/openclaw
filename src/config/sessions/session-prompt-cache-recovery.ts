@@ -1,6 +1,6 @@
-import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import { captureMemoryExactSessionReader } from "./session-accessor.memory-exact-read.js";
+import { readSessionEntryPages } from "./session-entry-read-pages.js";
 import { captureSessionEntryReadScope } from "./session-entry-read-request.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import type { SessionStoreWorkerReadScope } from "./session-entry-read-runtime.types.js";
@@ -19,19 +19,18 @@ export async function readPromptCacheRecoveryKeysInWorker(
   const { scope } = captureSessionEntryReadScope({ ...input, sessionKey: "" });
   return withSessionStoreReaderInWorker(
     { ...input, env: scope.env, storePath: scope.storePath ?? input.storePath },
-    async ({ reader, database, continuation, assertCurrent }) => {
-      assertCurrent();
-      const result = await reader.readEntries(
-        {
-          agentId: database.agentId,
-          storePath: database.path,
-          env: database.env,
-          promptCacheSince: since,
-        },
-        continuation,
-      );
-      assertCurrent();
-      return expectDefined(result.promptCacheKeys, "prompt-cache recovery keys");
+    async (source) => {
+      const { database } = source;
+      const keys: string[] = [];
+      for await (const page of readSessionEntryPages(source, {
+        agentId: database.agentId,
+        storePath: database.path,
+        env: database.env,
+        promptCacheSince: since,
+      })) {
+        keys.push(...(page.promptCacheKeys ?? []));
+      }
+      return keys;
     },
     { backing: true, dataOnly: true },
   );

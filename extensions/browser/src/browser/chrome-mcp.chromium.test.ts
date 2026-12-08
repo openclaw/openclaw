@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { callTargetTool, resolveChromeMcpSnapshotRef } from "./chrome-mcp-routing.js";
 import * as fixture from "./chrome-mcp.chromium.test-support.js";
@@ -43,14 +42,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
   "pinned Chrome MCP in Chromium",
   () => {
     it("uploads supplied bytes through direct inputs and frame-owned choosers without changing path uploads", async () => {
-      const directory = await fs.mkdtemp(
-        path.join(resolvePreferredOpenClawTmpDir(), "openclaw-mcp-upload-"),
-      );
+      await fs.mkdir(DEFAULT_UPLOAD_DIR, { recursive: true });
+      const directory = await fs.mkdtemp(path.join(DEFAULT_UPLOAD_DIR, "stream-proof-"));
       onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
       const logPath = path.join(directory, "mcp.log");
-      await fs.mkdir(DEFAULT_UPLOAD_DIR, { recursive: true });
-      const sourceDirectory = await fs.mkdtemp(path.join(DEFAULT_UPLOAD_DIR, "stream-proof-"));
-      onTestFinished(() => fs.rm(sourceDirectory, { recursive: true, force: true }));
       const files = [
         {
           name: "notes-π.txt",
@@ -70,16 +65,14 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           mcpCommand: baseProfile.mcpCommand,
           mcpArgs: ["--browserUrl", baseProfile.cdpUrl, "--logFile", logPath],
         };
-        const writeFiles = (targetDirectory: string) =>
-          Promise.all(
-            files.map(async (file) => {
-              const filePath = path.join(targetDirectory, file.name);
-              await fs.writeFile(filePath, file.bytes);
-              await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
-              return filePath;
-            }),
-          );
-        const sourcePaths = await writeFiles(sourceDirectory);
+        const sourcePaths = await Promise.all(
+          files.map(async (file) => {
+            const filePath = path.join(directory, file.name);
+            await fs.writeFile(filePath, file.bytes);
+            await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
+            return filePath;
+          }),
+        );
         const expected = files.map(({ bytes, mimeType, ...metadata }) => ({
           ...metadata,
           type: mimeType,
@@ -157,15 +150,14 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         await expect(uploadFiles(single, sourcePaths)).rejects.toThrow(/Multiple file uploads/);
         expect(await readFiles(page.locator("#single"))).toEqual([expected[0]]);
         await expect(
-          uploadFiles(direct, [sourcePaths[0]!, path.join(sourceDirectory, "missing.bin")]),
+          uploadFiles(direct, [sourcePaths[0]!, path.join(directory, "missing.bin")]),
         ).rejects.toThrow();
         expect(await readFiles(page.locator("#direct"))).toEqual(expected);
         expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
 
-        const filePaths = await writeFiles(directory);
-        await upload(direct, { filePaths });
+        await upload(direct, { filePaths: sourcePaths });
         expect(await readFiles(page.locator("#direct"))).toEqual(expected);
-        await upload(chooser, { filePaths: filePaths.slice(0, 1) });
+        await upload(chooser, { filePaths: sourcePaths.slice(0, 1) });
         expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(
           expected.slice(0, 1),
         );

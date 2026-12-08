@@ -211,6 +211,7 @@ const publication: NonNullable<
 };
 const recipient = {
   ...read.state,
+  memberAccess: read.memberAccess,
   omitSharedPins: false,
   presentFastMode: prepareSessionFastModePresentation(undefined),
   publicationState: publication,

@@ -119,6 +119,19 @@ function interceptReads(hooks: {
   return { [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) };
 }
 
+it("includes every session from a store spanning multiple worker pages", async () => {
+  const keys = Array.from(
+    { length: 129 },
+    (_, index) => `agent:main:session-${String(index).padStart(3, "0")}`,
+  );
+  for (const [index, key] of keys.entries()) {
+    seed("main", key, `session-${index}`);
+  }
+
+  const { store } = await loadCombinedStoreAsync(fleet());
+  expect(Object.keys(store).toSorted()).toEqual(keys);
+});
+
 it("sends only the captured state root for physical path observations", async ({ state }) => {
   const env = {
     HOME: state.statePath("routing-home"),

@@ -36,31 +36,6 @@ existing syntax/module-access controls without the patch. Upstream commit
 Acorn's contribution policy excludes AI-written code; do not submit this patch
 upstream as a generated contribution.
 
-`@solidjs/web@2.0.0-rc.18` has an approved retention patch in its production,
-development, and observe browser builds. The lazy select-insertion callback is
-declared at module scope so it cannot retain the first value-bound select through
-V8's shared closure context. Selection, option insertion, change listeners, and
-the same-turn microtask retry are unchanged. Upstream is `solidjs/solid`, branch
-`next`, package `packages/web`; this release was published from
-`225014bf8757421a2ea0a9c6ddc148b965eed000`.
-
-Remove this patch and its exact-version guard entry when a published upstream
-version passes `scripts/control-ui-retention/dependency-retention.test.ts` without
-the patch. That probe uses a fresh browser document per runtime build and checks
-that the first select and its enclosing form are collectible after disposal.
-
-`@solidjs/signals@2.0.0-rc.18`, from the same upstream revision, has an approved
-idle-disposal patch in production, development, and observe builds. Disposing a
-computation schedules the existing pending-queue drain when the queue has
-entries, including readers queued by an idle rejection without a staged flag.
-Already-drained nodes do not schedule empty flushes. This preserves the existing
-transaction and stale-reader scheduling conditions without a synchronous flush
-or queue scan during disposal.
-
-Remove this patch and its exact-version guard entry when the dependency probe
-passes with an upstream release. The idle case requires collection without
-subsequent reactive work. An explicit `flush()` is a no-op when no work is scheduled.
-
 `chrome-devtools-mcp@1.12.0` has an approved exact-version snapshot-identity patch, backported from [ChromeDevTools/chrome-devtools-mcp#2788](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788) at `06c8d4bc44f68bde8bd3fcd97dcc47375df81fe9` and forward-ported onto tag commit `af2834411a564d366f9cab63efb046d9084f4dba`. Stable IDs include the frame's captured CDP session and document generation; ambiguous IDs stay capture-local, and stale lazy handles cannot resolve into a replacement renderer. Frame-local lookup and retained extra handles preserve actions and labeled screenshots. The 1.12.0 CSS-style lookup resolves the same guarded handle and stays within its captured renderer, failing closed when the embedded DevTools target cannot represent a cross-renderer frame. Version 1.12.0 already exports its bundled `CdpFrame`, so the snapshot repair changes only the snapshot owner and its DOM-result caller. Original license notices remain intact, with modifications recorded in `build/src/OPENCLAW_PATCH_NOTICE.md`.
 
 The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN17vUC4KWk/ImUYR9DE4s+7r4r0ySV4xr2OkTa7ZMA==`; the patch SHA-256 is `49aafe5aa9d40304d8ab534a5680091ce5cd19552d4b8d1b18c22d0839ae105d`.
@@ -72,8 +47,6 @@ The published integrity is `sha512-lAGpH0zXT1ZdaPefP1KK/MvxwihOlu7VGQ7p4wbhD9OhN
 | `build/src/TextSnapshot.js` | `a8d830eebe70a4a0dda162d24e1ef5c83d334b09b72b6491e8ddd380da76e9c4` | `21be06826da0dafaadf712b1dc689f6f07c63042a0b6ee30c4afca9a0d616963` |
 | `build/src/third_party/index.js` | `e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b` | `35630b597be9cc96fa9c35700e4a181ea844523bf4ecd400a3aac3c32928e747` |
 | `build/src/tools/input.js` | `7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567` | `e670219eb9982e320e6e47c40e16fcb00edb5df47899f5a11e5558e23f19a5ee` |
-
-The upload extension adds bounded-memory streaming while preserving native path uploads.
 
 The root package bundles this patched dependency so npm installations preserve the same bytes as pnpm source installs. Browser launches the packaged CLI directly with the runtime running OpenClaw, Node or Bun. Remove this patch, its registration, and the patch-specific package checks when a published upstream version passes `pnpm test:e2e:browser-mcp` and the installed-package stdio proof, including renderer replacement, cross-origin frames, cancellation, snapshot → wait → action, and exact file bytes/metadata through direct inputs and chooser triggers.
 

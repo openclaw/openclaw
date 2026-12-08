@@ -808,7 +808,7 @@ export async function installPluginFromClawHub(
       };
     }
     const clawhubRegistry = resolveClawHubBaseUrl(params.baseUrl);
-    const { retainedResult, installPolicyRequest } = await prepareClawHubInstalledRetention({
+    const retention = await prepareClawHubInstalledRetention({
       install: { ...params, expectedPluginId },
       officialClawHubPackage,
       clawhubAuthority: isDefaultClawHubBaseUrl(params.baseUrl) ? "openclaw" : "third-party",
@@ -829,10 +829,11 @@ export async function installPluginFromClawHub(
       integrity: archive.integrity,
     };
     const installResult =
-      retainedResult ??
+      retention.retainedResult ??
       (await installPluginFromArchive<ClawHubInstallFailure>(
         copyPluginInstallTransactionRequest(params, {
           archivePath: archive.archivePath,
+          repairDependencies: retention.repairDependencies,
           verification,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           trustedSourceLinkedOfficialInstall: officialClawHubPackage,
@@ -852,7 +853,7 @@ export async function installPluginFromClawHub(
           onBeforePluginArtifactCommit:
             params.onBeforePluginArtifactCommit &&
             ((artifact) => params.onBeforePluginArtifactCommit!({ ...artifact, sourceRecord })),
-          installPolicyRequest,
+          installPolicyRequest: retention.installPolicyRequest,
         }),
       ));
     if (!installResult.ok) {
@@ -877,7 +878,7 @@ export async function installPluginFromClawHub(
     const expectedTarballName = normalizeOptionalString(versionState.clawpack?.npmTarballName);
     return {
       ...installResult,
-      ...(retainedResult ? { unchanged: true as const } : {}),
+      ...(retention.retainedResult ? { unchanged: true as const } : {}),
       ...(trustResult?.warning ? { warning: trustResult.warning } : {}),
       packageName: canonicalPackageName,
       clawhub: {

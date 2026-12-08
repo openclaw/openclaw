@@ -10,6 +10,7 @@ import {
   Show,
 } from "solid-js";
 import type { AgentsAvatarGenerateResult } from "../../../../packages/gateway-protocol/src/index.js";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { LobsterSvg } from "../../components/lobster-pet-artwork.tsx";
 import { canonicalLobsterLook, lobsterLookStyle } from "../../components/lobster-pet-identity.ts";
 import { lobsterPaletteName } from "../../components/lobster-pet-lore.ts";
@@ -21,12 +22,12 @@ import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx"
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import "./avatar-picker.css";
 import {
   imageToAvatarDataUrl,
   svgToAvatarDataUrl,
   type AvatarDataUrlResult,
 } from "./avatar-image.ts";
-import "./avatar-picker.css";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -94,7 +95,9 @@ export function AvatarPicker(props: AvatarPickerProps) {
   });
   const prepare = async (request: Preparation): Promise<PreparedAvatar> => {
     if ("paletteId" in request) {
-      const { loadLobsterImage } = await import("../../components/lobster-image.ts");
+      const { loadLobsterImage } = await retryControlUiImport(
+        () => import("../../components/lobster-image.ts"),
+      );
       const image = await loadLobsterImage(request.paletteId);
       if (!image) {
         throw new Error(t("agents.identity.imageUnusable"));
