@@ -51,12 +51,13 @@ it("keeps a helper's system prompt on background wakes without owners", async ()
     return context.systemPrompt;
   };
 
-  const spawn = await turn({ extraSystemPrompt: standing, ownerNumbers: ["+15550001"] });
+  // Producers may trim the envelope; it still renders once.
+  const spawn = await turn({ extraSystemPrompt: standing.trimEnd(), ownerNumbers: ["+15550001"] });
   const wake = await turn({ trigger: "event" });
   const secondWake = await turn({ trigger: "event", ownerNumbers: [] });
 
   expect(wake).toBe(spawn);
   expect(secondWake).toBe(spawn);
-  expect(spawn).toContain("# Subagent Context");
+  expect(spawn.match(/^# Subagent Context$/gm)).toHaveLength(1);
   expect(spawn).not.toContain("## Authorized Senders");
 });
