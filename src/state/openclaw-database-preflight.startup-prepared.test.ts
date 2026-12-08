@@ -21,6 +21,7 @@ import {
   execSql,
 } from "./database-preflight-fixtures.test-support.js";
 import * as schemaInspection from "./openclaw-agent-schema-inspection-worker.js";
+import { AGENT_SEARCH_CASE_SCHEMA_VERSION, agentReaderFloor } from "./openclaw-schema-versions.js";
 import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -155,13 +156,16 @@ it("still refuses an unmigrated reserved store without a recovery hold", async (
   execSql(
     pathname,
     `BEGIN IMMEDIATE;
-    PRAGMA user_version=${supportedVersions.agent - 1};
-    UPDATE schema_meta SET schema_version=${supportedVersions.agent - 1} WHERE meta_key='primary';
+    DROP TABLE session_recipient_authority;
+    PRAGMA user_version=${AGENT_SEARCH_CASE_SCHEMA_VERSION};
+    UPDATE schema_meta SET schema_version=${AGENT_SEARCH_CASE_SCHEMA_VERSION},
+      min_reader=${agentReaderFloor(undefined, AGENT_SEARCH_CASE_SCHEMA_VERSION)}
+      WHERE meta_key='primary';
     COMMIT;`,
   );
   await withImmediateAdmission(async () => {
     await expect(fleet.ready(agentConfig(["main"], "main"))).rejects.toThrow(
-      `uses schema version ${supportedVersions.agent - 1}`,
+      `uses schema version ${AGENT_SEARCH_CASE_SCHEMA_VERSION}`,
     );
   });
 });
