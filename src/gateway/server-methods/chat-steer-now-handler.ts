@@ -44,8 +44,7 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
       const projection = getSessionRowProjection(context);
       const chat = projection?.sharingTarget({ agentId: target.agentId, key: target.sessionKey });
       const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext);
-      const retryQueued = params.action === "retry-queued";
-      let result: ChatSteerNowResult = retryQueued
+      let result: ChatSteerNowResult = params.retryQueued
         ? { status: "settled" }
         : { status: "settled", tools: [] };
       if (source) {
@@ -60,7 +59,7 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
               target,
             ),
           ) === source;
-        result = retryQueued
+        result = params.retryQueued
           ? inChat
             ? await sendSessionControllerSteer(source.input, assertCurrent)
             : { status: "queued", reason: "unavailable" }

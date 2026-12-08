@@ -13,6 +13,7 @@ import {
 import { closedObject } from "./closed-object.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
+import { SessionGoalSchema } from "./sessions-goal.js";
 import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
 // Gateway Protocol schema module defines protocol validation shapes.
 import { stringLiteralUnion } from "./string-literal-union.js";
@@ -304,7 +305,7 @@ export const ChatSteerNowParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionId: NonEmptyString,
   runId: Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
-  action: Type.Optional(Type.Literal("retry-queued")),
+  retryQueued: Type.Optional(Type.Literal(true)),
 });
 
 const ChatSteerResultSchema = Type.Union([
@@ -414,6 +415,9 @@ export const ChatSendIntentSchema = closedObject({
   kind: Type.Literal("session-goal-start"),
   version: Type.Literal(1),
   issuedAtMs: Type.Integer({ minimum: 0 }),
+  expectedCompletedGoal: Type.Optional(
+    Type.Pick(SessionGoalSchema, ["id", "updatedAt"], { maxProperties: 2 }),
+  ),
 });
 export type ChatSendIntent = Static<typeof ChatSendIntentSchema>;
 

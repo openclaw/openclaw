@@ -882,14 +882,14 @@ var External = [
     /(^id$|^name$|^input$)/u,
     /(^sessionKey$|^inputId$|^agentId$|^before$|^inputIds$)/u,
     /(^sessionKey$|^agentId$|^sessionId$|^inputIds$)/u,
-    /(^sessionKey$|^agentId$|^sessionId$|^runId$|^action$)/u,
+    /(^sessionKey$|^agentId$|^sessionId$|^runId$|^retryQueued$)/u,
     /(^sessionKey$|^runId$)/u,
     /(^sessionKey$|^agentId$|^sessionId$|^expectedSessionId$|^message$|^mentions$|^appContext$|^workContext$|^intent$|^useTalkSettings$|^thinking$|^fastMode$|^fastAutoOnSeconds$|^queueMode$|^deliver$|^originatingChannel$|^originatingTo$|^originatingAccountId$|^originatingThreadId$|^replyToId$|^attachments$|^toolBindings$|^timeoutMs$|^systemInputProvenance$|^systemProvenanceReceipt$|^suppressCommandInterpretation$|^widgetPrompt$|^expectedLeafEntryId$|^expectedSessionRoutingContract$|^expectedPermissionMode$|^expectedToolOverrides$|^idempotencyKey$)/u,
     /(^profileId$|^access$|^start$|^end$)/u,
     /(^title$|^uri$|^icon$|^description$)/u,
     /(^page$|^title$|^sessionKey$|^sessionId$|^agentId$|^workspace$|^file$|^selection$|^detail$)/u,
     /^[\s\S]*$/u,
-    /(^kind$|^version$|^issuedAtMs$)/u,
+    /(^kind$|^version$|^issuedAtMs$|^expectedCompletedGoal$)/u,
     /(^type$|^mimeType$|^fileName$|^origin$|^videoUploadId$|^content$|^sizeBytes$|^durationMs$|^width$|^height$)/u,
     /^.*$/u,
     /(^mcpServers$|^mcpToolsDeny$|^skills$|^webSearch$)/u,
@@ -6394,10 +6394,9 @@ var External = [
     (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     check_6(value.sessionId) &&
     check_40(value.runId) &&
-    (value.action === void 0 || !("action" in value) || check_865(value.action)),
-  check_865 = (value) => typeof value == "string" && value === "retry-queued",
-  check_866 = (value) => check_867(value),
-  check_867 = (value) =>
+    (value.retryQueued === void 0 || !("retryQueued" in value) || check_331(value.retryQueued)),
+  check_865 = (value) => check_866(value),
+  check_866 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -6408,8 +6407,8 @@ var External = [
     ) &&
     check_6(value.sessionKey) &&
     check_6(value.runId),
-  check_868 = (value) => check_869(value),
-  check_869 = (value) =>
+  check_867 = (value) => check_868(value),
+  check_868 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -6426,10 +6425,10 @@ var External = [
       !("expectedSessionId" in value) ||
       check_65(value.expectedSessionId)) &&
     check_13(value.message) &&
-    (value.mentions === void 0 || !("mentions" in value) || check_870(value.mentions)) &&
-    (value.appContext === void 0 || !("appContext" in value) || check_873(value.appContext)) &&
-    (value.workContext === void 0 || !("workContext" in value) || check_878(value.workContext)) &&
-    (value.intent === void 0 || !("intent" in value) || check_887(value.intent)) &&
+    (value.mentions === void 0 || !("mentions" in value) || check_869(value.mentions)) &&
+    (value.appContext === void 0 || !("appContext" in value) || check_872(value.appContext)) &&
+    (value.workContext === void 0 || !("workContext" in value) || check_877(value.workContext)) &&
+    (value.intent === void 0 || !("intent" in value) || check_886(value.intent)) &&
     (value.useTalkSettings === void 0 ||
       !("useTalkSettings" in value) ||
       check_331(value.useTalkSettings)) &&
@@ -6483,11 +6482,11 @@ var External = [
       !("expectedToolOverrides" in value) ||
       check_903(value.expectedToolOverrides)) &&
     check_6(value.idempotencyKey),
-  check_870 = (value) =>
+  check_869 = (value) =>
     Array.isArray(value) &&
-    value.every((unique_511, index) => check_871(unique_511)) &&
+    value.every((unique_511, index) => check_870(unique_511)) &&
     value.length <= 10,
-  check_871 = (value) =>
+  check_870 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -6498,16 +6497,16 @@ var External = [
       (unique_512, unique_513) => External[262].test(unique_512) || check_2(value[unique_512]),
     ) &&
     check_40(value.profileId) &&
-    (value.access === void 0 || !("access" in value) || check_872(value.access)) &&
+    (value.access === void 0 || !("access" in value) || check_871(value.access)) &&
     check_349(value.start) &&
     check_316(value.end),
-  check_872 = (value) => check_704(value) || check_696(value) || check_705(value),
-  check_873 = (value) =>
+  check_871 = (value) => check_704(value) || check_696(value) || check_705(value),
+  check_872 = (value) =>
     Array.isArray(value) &&
-    value.every((unique_514, index) => check_874(unique_514)) &&
+    value.every((unique_514, index) => check_873(unique_514)) &&
     value.length >= 1 &&
     value.length <= 16,
-  check_874 = (value) =>
+  check_873 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -6516,19 +6515,19 @@ var External = [
       (unique_515, unique_516) => External[263].test(unique_515) || check_2(value[unique_515]),
     ) &&
     check_855(value.title) &&
-    (value.uri === void 0 || !("uri" in value) || check_875(value.uri)) &&
-    (value.icon === void 0 || !("icon" in value) || check_876(value.icon)) &&
-    (value.description === void 0 || !("description" in value) || check_877(value.description)),
-  check_875 = (value) =>
+    (value.uri === void 0 || !("uri" in value) || check_874(value.uri)) &&
+    (value.icon === void 0 || !("icon" in value) || check_875(value.icon)) &&
+    (value.description === void 0 || !("description" in value) || check_876(value.description)),
+  check_874 = (value) =>
     typeof value == "string" &&
     (value.length <= 2048 || (value.length <= 4096 && CodePointCount(value) <= 2048)),
-  check_876 = (value) =>
+  check_875 = (value) =>
     typeof value == "string" &&
     (value.length <= 8192 || (value.length <= 16384 && CodePointCount(value) <= 8192)),
-  check_877 = (value) =>
+  check_876 = (value) =>
     typeof value == "string" &&
     (value.length <= 4096 || (value.length <= 8192 && CodePointCount(value) <= 4096)),
-  check_878 = (value) =>
+  check_877 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -6537,46 +6536,46 @@ var External = [
       (unique_517, unique_518) => External[264].test(unique_517) || check_2(value[unique_517]),
     ) &&
     check_854(value.page) &&
-    (value.title === void 0 || !("title" in value) || check_879(value.title)) &&
-    (value.sessionKey === void 0 || !("sessionKey" in value) || check_880(value.sessionKey)) &&
-    (value.sessionId === void 0 || !("sessionId" in value) || check_881(value.sessionId)) &&
-    (value.agentId === void 0 || !("agentId" in value) || check_881(value.agentId)) &&
-    (value.workspace === void 0 || !("workspace" in value) || check_882(value.workspace)) &&
-    (value.file === void 0 || !("file" in value) || check_882(value.file)) &&
-    (value.selection === void 0 || !("selection" in value) || check_883(value.selection)) &&
-    (value.detail === void 0 || !("detail" in value) || check_884(value.detail)),
-  check_879 = (value) =>
+    (value.title === void 0 || !("title" in value) || check_878(value.title)) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_879(value.sessionKey)) &&
+    (value.sessionId === void 0 || !("sessionId" in value) || check_880(value.sessionId)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_880(value.agentId)) &&
+    (value.workspace === void 0 || !("workspace" in value) || check_881(value.workspace)) &&
+    (value.file === void 0 || !("file" in value) || check_881(value.file)) &&
+    (value.selection === void 0 || !("selection" in value) || check_882(value.selection)) &&
+    (value.detail === void 0 || !("detail" in value) || check_883(value.detail)),
+  check_878 = (value) =>
     typeof value == "string" &&
     (value.length <= 96 || (value.length <= 192 && CodePointCount(value) <= 96)),
-  check_880 = (value) =>
+  check_879 = (value) =>
     typeof value == "string" &&
     (value.length <= 192 || (value.length <= 384 && CodePointCount(value) <= 192)),
-  check_881 = (value) =>
+  check_880 = (value) =>
     typeof value == "string" &&
     (value.length <= 64 || (value.length <= 128 && CodePointCount(value) <= 64)),
-  check_882 = (value) =>
+  check_881 = (value) =>
     typeof value == "string" &&
     (value.length <= 224 || (value.length <= 448 && CodePointCount(value) <= 224)),
-  check_883 = (value) =>
+  check_882 = (value) =>
     typeof value == "string" &&
     (value.length <= 640 || (value.length <= 1280 && CodePointCount(value) <= 640)),
-  check_884 = (value) =>
+  check_883 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
     Object.entries(value).every(
-      ([unique_519, unique_520], _) => !External[265].test(unique_519) || check_885(unique_520),
+      ([unique_519, unique_520], _) => !External[265].test(unique_519) || check_884(unique_520),
     ) &&
-    Object.getOwnPropertyNames(value).every((unique_521, unique_522) => check_886(unique_521)) &&
+    Object.getOwnPropertyNames(value).every((unique_521, unique_522) => check_885(unique_521)) &&
     Object.getOwnPropertyNames(value).length <= 4,
-  check_885 = (value) =>
+  check_884 = (value) =>
     typeof value == "string" &&
     (value.length <= 128 || (value.length <= 256 && CodePointCount(value) <= 128)),
-  check_886 = (value) =>
+  check_885 = (value) =>
     typeof value == "string" &&
     (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)) &&
     (value.length <= 32 || (value.length <= 64 && CodePointCount(value) <= 32)),
-  check_887 = (value) =>
+  check_886 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -6586,10 +6585,22 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_523, unique_524) => External[266].test(unique_523) || check_2(value[unique_523]),
     ) &&
-    check_888(value.kind) &&
+    check_887(value.kind) &&
     check_103(value.version) &&
-    check_8(value.issuedAtMs),
-  check_888 = (value) => typeof value == "string" && value === "session-goal-start",
+    check_8(value.issuedAtMs) &&
+    (value.expectedCompletedGoal === void 0 ||
+      !("expectedCompletedGoal" in value) ||
+      check_888(value.expectedCompletedGoal)),
+  check_887 = (value) => typeof value == "string" && value === "session-goal-start",
+  check_888 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "updatedAt" in value &&
+    check_6(value.id) &&
+    check_388(value.updatedAt) &&
+    Object.getOwnPropertyNames(value).length <= 2,
   check_889 = (value) => check_99(value) || check_890(value) || check_891(value),
   check_890 = (value) => typeof value == "string" && value === "auto",
   check_891 = (value) => typeof value == "string" && value === "ultrafast",
@@ -12653,7 +12664,7 @@ var External = [
   check_1896 = (value) => typeof value == "string" && value === "directory",
   check_1897 = (value) =>
     Array.isArray(value) &&
-    value.every((unique_1220, index) => check_885(unique_1220)) &&
+    value.every((unique_1220, index) => check_884(unique_1220)) &&
     value.length <= 32,
   check_1898 = (value) => typeof value == "string" && value === "lines",
   check_1899 = (value) =>
@@ -13204,7 +13215,7 @@ var External = [
     (value.exitCode === void 0 || !("exitCode" in value) || check_1972(value.exitCode)) &&
     (value.termination === void 0 || !("termination" in value) || check_1973(value.termination)) &&
     (value.signal === void 0 || !("signal" in value) || check_1974(value.signal)) &&
-    (value.stderrTail === void 0 || !("stderrTail" in value) || check_876(value.stderrTail)) &&
+    (value.stderrTail === void 0 || !("stderrTail" in value) || check_875(value.stderrTail)) &&
     (value.detail === void 0 || !("detail" in value) || check_1501(value.detail)) &&
     (value.failureFacts === void 0 ||
       !("failureFacts" in value) ||
@@ -13248,7 +13259,7 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_1287, unique_1288) => External[654].test(unique_1287) || check_2(value[unique_1287]),
     ) &&
-    check_885(value.check) &&
+    check_884(value.check) &&
     check_973(value.code) &&
     (value.message === void 0 || !("message" in value) || check_1169(value.message)) &&
     (value.npmErrorCode === void 0 ||
@@ -14115,7 +14126,7 @@ var External = [
       (unique_1377, unique_1378) => External[700].test(unique_1377) || check_2(value[unique_1377]),
     ) &&
     check_2102(value.run) &&
-    (value.debugReport === void 0 || !("debugReport" in value) || check_876(value.debugReport)),
+    (value.debugReport === void 0 || !("debugReport" in value) || check_875(value.debugReport)),
   check_2102 = (value) => check_2091(value) || check_14(value),
   check_2103 = (value) => check_2104(value),
   check_2104 = (value) =>
@@ -14814,7 +14825,7 @@ var External = [
     (value.source === void 0 || !("source" in value) || check_2221(value.source)) &&
     (value.ifRowsRevision === void 0 ||
       !("ifRowsRevision" in value) ||
-      check_881(value.ifRowsRevision)) &&
+      check_880(value.ifRowsRevision)) &&
     (value.rowMode === void 0 || !("rowMode" in value) || check_2222(value.rowMode)) &&
     (value.limit === void 0 || !("limit" in value) || check_491(value.limit)) &&
     (value.offset === void 0 || !("offset" in value) || check_431(value.offset)) &&
@@ -14940,7 +14951,7 @@ var External = [
     (value.source === void 0 || !("source" in value) || check_2221(value.source)) &&
     (value.ifRowsRevision === void 0 ||
       !("ifRowsRevision" in value) ||
-      check_881(value.ifRowsRevision)) &&
+      check_880(value.ifRowsRevision)) &&
     (value.rowMode === void 0 || !("rowMode" in value) || check_2222(value.rowMode)) &&
     (value.limit === void 0 || !("limit" in value) || check_491(value.limit)) &&
     (value.offset === void 0 || !("offset" in value) || check_431(value.offset)) &&
@@ -15683,7 +15694,7 @@ var External = [
     check_6(value.sessionKey) &&
     (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     check_6(value.identityId) &&
-    (value.access === void 0 || !("access" in value) || check_872(value.access)),
+    (value.access === void 0 || !("access" in value) || check_871(value.access)),
   check_2341 = (value) => check_2342(value),
   check_2342 = (value) =>
     typeof value == "object" &&
@@ -15786,7 +15797,7 @@ var External = [
     check_6(value.sessionKey) &&
     (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     check_6(value.messageId) &&
-    check_886(value.emoji) &&
+    check_885(value.emoji) &&
     (value.remove === void 0 || !("remove" in value) || check_64(value.remove)),
   check_2360 = (value) => check_611(value),
   check_2361 = (value) => check_2362(value),
@@ -15809,7 +15820,7 @@ var External = [
     check_6(value.agentId) &&
     check_6(value.sessionId) &&
     check_6(value.messageId) &&
-    check_886(value.emoji) &&
+    check_885(value.emoji) &&
     check_2363(value.action) &&
     check_2366(value.actor) &&
     check_2379(value.reactions),
@@ -15925,7 +15936,7 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_1569, unique_1570) => External[797].test(unique_1569) || check_2(value[unique_1569]),
     ) &&
-    check_886(value.emoji) &&
+    check_885(value.emoji) &&
     check_628(value.count) &&
     check_2381(value.identities),
   check_2381 = (value) =>
@@ -16002,7 +16013,7 @@ var External = [
     (value.widgetPrompt === void 0 ||
       !("widgetPrompt" in value) ||
       check_331(value.widgetPrompt)) &&
-    (value.mentions === void 0 || !("mentions" in value) || check_870(value.mentions)) &&
+    (value.mentions === void 0 || !("mentions" in value) || check_869(value.mentions)) &&
     (value.attachments === void 0 || !("attachments" in value) || check_893(value.attachments)) &&
     (value.projectId === void 0 || !("projectId" in value) || check_2398(value.projectId)) &&
     (value.projectGitUrl === void 0 ||
@@ -16159,7 +16170,7 @@ var External = [
     check_6(value.key) &&
     (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     check_13(value.message) &&
-    (value.mentions === void 0 || !("mentions" in value) || check_870(value.mentions)) &&
+    (value.mentions === void 0 || !("mentions" in value) || check_869(value.mentions)) &&
     (value.thinking === void 0 || !("thinking" in value) || check_276(value.thinking)) &&
     (value.attachments === void 0 || !("attachments" in value) || check_893(value.attachments)) &&
     (value.timeoutMs === void 0 || !("timeoutMs" in value) || check_431(value.timeoutMs)) &&
@@ -17738,8 +17749,8 @@ var External = [
     ) &&
     check_2656(value.kind) &&
     check_2659(value.status) &&
-    (value.headCommit === void 0 || !("headCommit" in value) || check_881(value.headCommit)) &&
-    (value.url === void 0 || !("url" in value) || check_875(value.url)),
+    (value.headCommit === void 0 || !("headCommit" in value) || check_880(value.headCommit)) &&
+    (value.url === void 0 || !("url" in value) || check_874(value.url)),
   check_2656 = (value) => check_2657(value) || check_2658(value),
   check_2657 = (value) => typeof value == "string" && value === "push",
   check_2658 = (value) => typeof value == "string" && value === "pull_request",
@@ -18449,7 +18460,7 @@ var External = [
     check_2753(value.action) &&
     (value.port === void 0 || !("port" in value) || check_1222(value.port)) &&
     (value.title === void 0 || !("title" in value) || check_104(value.title)) &&
-    (value.description === void 0 || !("description" in value) || check_876(value.description)) &&
+    (value.description === void 0 || !("description" in value) || check_875(value.description)) &&
     (value.path === void 0 || !("path" in value) || check_2755(value.path)) &&
     (value.id === void 0 || !("id" in value) || check_104(value.id)),
   check_2753 = (value) => check_2573(value) || check_2754(value) || check_2606(value),
@@ -22618,7 +22629,7 @@ var External = [
     (value.length <= 140 || (value.length <= 280 && CodePointCount(value) <= 140)),
   check_3379 = (value) => check_422(value) || check_316(value) || check_14(value),
   check_3380 = (value) => check_422(value) || check_14(value),
-  check_3381 = (value) => check_886(value) || check_14(value),
+  check_3381 = (value) => check_885(value) || check_14(value),
   check_3382 = (value) =>
     Number.isInteger(value) &&
     (!(Number.isFinite(value) || typeof value == "bigint") || (value >= 1 && value <= 30)),
@@ -24203,8 +24214,8 @@ var External = [
   isChatPendingInputsOwnParams = (value) => check_857(value),
   isChatPendingInputsDismissParams = (value) => check_860(value),
   isChatSteerNowParams = (value) => check_863(value),
-  isChatPredictParams = (value) => check_866(value),
-  isChatSendParams = (value) => check_868(value),
+  isChatPredictParams = (value) => check_865(value),
+  isChatSendParams = (value) => check_867(value),
   isChatAbortParams = (value) => check_907(value),
   isChatInjectParams = (value) => check_909(value),
   isTranscriptsListParams = (value) => check_912(value),

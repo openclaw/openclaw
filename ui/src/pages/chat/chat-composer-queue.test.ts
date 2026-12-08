@@ -198,7 +198,7 @@ describe("chat composer steering queue", () => {
       agentId: "main",
       sessionId,
       runId: input.runId,
-      action: "retry-queued",
+      retryQueued: true,
     });
     result.resolve({ status: "queued", reason: "incompatible" });
     await waitForSolid(() => expect(host.chatError).toContain("It will stay queued."));

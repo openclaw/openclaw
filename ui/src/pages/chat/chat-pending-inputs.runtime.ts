@@ -65,7 +65,7 @@ export async function executePendingInputAction(
         ...scope,
         sessionId,
         runId: input.runId,
-        action: "retry-queued",
+        retryQueued: true,
       });
       if (current() && result.status === "queued") {
         setChatError(state, t("chat.queue.steerRefused." + result.reason));
