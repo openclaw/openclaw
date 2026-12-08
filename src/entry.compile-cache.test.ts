@@ -5,7 +5,7 @@ import { constants } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { CLI_PARENT_BOUND_PRELOAD } from "../cli-parent-lifetime.mjs";
 import { awaitGateBeforeSettlement } from "../test/helpers/promise.js";
@@ -33,10 +33,11 @@ const { enableCompileCache, getCompileCacheDir, spawn, attachChildProcessBridge 
 // API boundary without enabling a real cache in the shared Vitest worker.
 vi.mock("node:module", async (importOriginal) => {
   const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
-  return mockNodeBuiltinModule(() => importOriginal<typeof import("node:module")>(), {
-    enableCompileCache,
-    getCompileCacheDir,
-  });
+  return mockNodeBuiltinModule(
+    () => importOriginal<typeof import("node:module")>(),
+    { enableCompileCache, getCompileCacheDir },
+    { mirrorToDefault: true },
+  );
 });
 vi.mock("node:child_process", async (importOriginal) => {
   const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
@@ -338,4 +339,23 @@ describe("entry compile cache", () => {
     await expect(diagnosticCompletion).resolves.toBe(true);
     expect(process.exitCode).toBe(1);
   });
+});
+
+it("loads packaged startup without the optional compile-cache export", async () => {
+  const legacy = { ...(await vi.importActual<typeof import("node:module")>("node:module")) };
+  Reflect.deleteProperty(legacy, "getCompileCacheDir");
+  Reflect.deleteProperty(legacy, "default");
+  vi.doMock("node:module", () => ({ ...legacy, default: legacy }));
+  vi.resetModules();
+  onTestFinished(() => {
+    vi.doUnmock("node:module");
+    vi.resetModules();
+  });
+  const entry = await import("./entry.compile-cache.js");
+  await expect(
+    entry.respawnWithoutOpenClawCompileCacheIfNeeded({
+      currentFile: "/fixture/dist/entry.js",
+      env: {},
+    }),
+  ).resolves.toBe(false);
 });
