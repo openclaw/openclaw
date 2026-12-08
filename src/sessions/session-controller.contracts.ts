@@ -587,7 +587,6 @@ export type SessionControllerInput = {
     settle(accepted: boolean): void;
     admitted?: boolean;
   };
-  /** Retained prepared input can be explicitly retried against a newly captured active turn. */
   steer?: {
     retry: (
       target: ReplyMessageInjectionTarget,

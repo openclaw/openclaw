@@ -155,7 +155,6 @@ export async function beginSessionControllerSteer(
         await finish(true);
         throw error;
       }
-      // Initial sends finalize in their caller; retained retries own that step here.
       try {
         if (params.retryQueuedSteer) {
           await finalizeReplyMessageInjectionAttempt({
@@ -190,7 +189,6 @@ export async function beginSessionControllerSteer(
   return { ...attempt, acceptance, outcome };
 }
 
-/** Retry the original queued source against one captured active turn, without interrupting it. */
 export async function sendSessionControllerSteer(
   input: SessionControllerInput,
   assertCurrent: () => void,
