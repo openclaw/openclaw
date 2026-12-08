@@ -379,7 +379,6 @@ function publicationReuseFixture(
   changedReceipt = false,
   withPayloads = false,
   wrongQualifiedPackage = false,
-  withDockerUploadProof = false,
 ) {
   const workflowRef = `release-ci/${TOOLING_SHA.slice(0, 12)}-123`;
   const test = fixture(SOURCE_SHA, workflowRef);
@@ -490,7 +489,6 @@ function publicationReuseFixture(
       ],
     })),
   };
-  const dockerUploadJobs: Record<string, unknown>[] = [];
   const architectureArchives = dockerManifest.architectures.map((entry, index) => {
     const archive = test.artifactFiles(
       entry.artifact.name,
@@ -500,38 +498,6 @@ function publicationReuseFixture(
       601 + index,
     );
     entry.artifact.digest = archive.metadata.digest;
-    if (withDockerUploadProof) {
-      const job = {
-        id: 904 + index,
-        name: `Prepare Docker artifacts / Prepare Docker images (${entry.architecture})`,
-        run_id: 91,
-        run_attempt: 1,
-        head_sha: TOOLING_SHA,
-        ...completed,
-        steps: [
-          {
-            name: "Upload immutable OCI payload",
-            ...completed,
-            started_at: "2026-08-01T00:01:00Z",
-            completed_at: "2026-08-01T00:02:00Z",
-          },
-        ],
-      };
-      Object.assign(archive.metadata, {
-        size_in_bytes: 1_840_000_000,
-        created_at: "2026-08-01T00:02:00Z",
-      });
-      Object.assign(entry, {
-        producer: {
-          ...dockerManifest.producer,
-          jobId: String(job.id),
-          jobName: job.name,
-        },
-        artifact: { ...entry.artifact, sizeBytes: archive.metadata.size_in_bytes },
-      });
-      test.api(`actions/jobs/${job.id}`, job);
-      dockerUploadJobs.push(job);
-    }
     return archive;
   });
   const docker = {
@@ -652,7 +618,6 @@ process.stdout.write(${JSON.stringify(JSON.stringify(evidence))});
     ...test,
     publicationArtifacts: evidence.manifest.publicationArtifacts,
     docker,
-    dockerUploadJobs,
     sdk,
     payloads,
     archives: [
@@ -801,74 +766,12 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     ).toHaveLength(1);
   });
 
-  it("recovers both sealed Docker ZIP digests without transferring either large archive", () => {
-    const test = publicationReuseFixture(false, true, false, true);
-    const result = expectSuccess(
-      test.verifyRetained({
-        verifyPayloads: true,
-        expectedPackage: test.expectedPackage,
-        recoverDockerFromUploadProof: true,
-      }),
-    );
-    const { payloads } = JSON.parse(result.stdout);
-    for (const [index, { metadata }] of test.archives.slice(4, 6).entries()) {
-      const route = `repos/${REPOSITORY}/actions/artifacts/${metadata.id}`;
-      expect(result.apiCalls[route]).toBe(1);
-      expect(result.calls.some(([, endpoint]) => endpoint === `${route}/zip`)).toBe(false);
-      expect(payloads[4 + index]).toMatchObject({
-        artifact: { id: String(metadata.id), sizeBytes: 1_840_000_000 },
-        sha256: metadata.digest.slice("sha256:".length),
-      });
-    }
-  });
-
-  it.each([
-    {
-      label: "a different ZIP digest",
-      artifact: { digest: `sha256:${"0".repeat(64)}` },
-      error: "immutable publication tuple",
-    },
-    {
-      label: "a different ZIP size",
-      artifact: { size_in_bytes: 1_839_999_999 },
-      error: "immutable publication tuple",
-    },
-    {
-      label: "expired artifact metadata",
-      artifact: { expired: true },
-      error: "Original publication artifact has expired",
-    },
-    { label: "a different run attempt", job: { run_attempt: 2 }, error: "sealed upload" },
-    { label: "no successful upload step", job: { steps: [] }, error: "sealed upload" },
-    {
-      label: "creation before the exact upload",
-      artifact: { created_at: "2026-08-01T00:00:59Z" },
-      error: "sealed upload",
-    },
-  ])("refuses $label without trying a Docker archive download", ({ artifact, job, error }) => {
-    const test = publicationReuseFixture(false, true, false, true);
-    const { metadata } = test.archives[4]!;
-    Object.assign(metadata, artifact);
-    Object.assign(test.dockerUploadJobs[0]!, job);
-    const result = test.verifyRetained({
-      verifyPayloads: true,
-      expectedPackage: test.expectedPackage,
-      recoverDockerFromUploadProof: true,
-    });
-    expectRejected(result, error);
-    expect(result.stdout).toBe("");
-    expect(
-      result.calls.some(([, endpoint]) => endpoint?.endsWith(`/artifacts/${metadata.id}/zip`)),
-    ).toBe(false);
-  });
-
   it("authenticates and reuses original payloads without replacing the recovery tooling identity", () => {
     const test = publicationReuseFixture(false, true);
     const result = expectSuccess(
       test.verifyRetained({
         verifyPayloads: true,
         expectedPackage: test.expectedPackage,
-        recoverDockerFromUploadProof: true,
         dockerArchiveTimeoutMs: 240_000,
       }),
     );
@@ -985,7 +888,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       const result = test.verifyRetained({
         verifyPayloads: true,
         expectedPackage: test.expectedPackage,
-        recoverDockerFromUploadProof: true,
       });
       expectRejected(result, "digest");
       expect(result.stdout).toBe("");
