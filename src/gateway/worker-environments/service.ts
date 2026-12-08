@@ -714,6 +714,15 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       ),
     reclaim: async (environmentId: string) =>
       environmentAccess.project(await providerLifecycle.reclaim(environmentId)),
+    recoverDisconnectedNode: (environmentId: string, ownerEpoch: number) =>
+      trackOperation(
+        providerLifecycle.recoverDisconnectedNode(environmentId, ownerEpoch).then((outcome) => {
+          if (outcome === "retired") {
+            schedulePreparedRefill();
+          }
+          return outcome;
+        }),
+      ),
     requestDestroy: async (environmentId: string) =>
       environmentAccess.project(
         await providerLifecycle.destroy(environmentId, { retryRequested: false }),
