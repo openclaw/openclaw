@@ -14,6 +14,32 @@ const modelRef = `omlx/${modelId}`;
 const sessionKey = "agent:main:omlx-prefill-recovery";
 const prior = "older context detail ".repeat(220).trimEnd();
 const summary = "SUMMARY_KEEP_OMLX_PREFILL";
+const checkpoint = `## Goal
+Continue the conversation.
+
+## Pending asks
+(none)
+
+## In progress
+(none)
+
+## Next
+(none)
+
+## Done
+- ${summary}
+
+## Decisions
+(none)
+
+## Constraints
+(none)
+
+## Exact identifiers
+(none)
+
+## Unverified
+(none)`;
 const recovered = "RECOVERED_OMLX_PREFILL";
 
 function writeChatCompletion(response: ServerResponse, text: string) {
@@ -55,9 +81,7 @@ function createConfig(baseUrl: string): OpenClawConfig {
         timeoutSeconds: 120,
         contextPruning: { mode: "off" },
         compaction: {
-          mode: "default",
           keepRecentTokens: 1,
-          recentTurnsPreserve: 0,
           memoryFlush: { enabled: false },
         },
       },
@@ -119,7 +143,7 @@ it("compacts and retries a real Gateway turn after an oMLX HTTP 400 prefill reje
             writeChatCompletion(response, "Earlier answer.");
           } else if (isCompactionSummaryRequest(body)) {
             summaryRequests += 1;
-            writeChatCompletion(response, summary);
+            writeChatCompletion(response, checkpoint);
           } else {
             agentRequests.push(body);
             if (agentRequests.length === 1) {

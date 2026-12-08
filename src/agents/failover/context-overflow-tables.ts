@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
+import { extractLeadingHttpStatus } from "../../shared/assistant-error-format.js";
 import { isProviderRequestSizeCeilingError, isRateLimitErrorMessage } from "./message-patterns.js";
 
 const PROVIDER_CONTEXT_OVERFLOW_SIGNAL_RE =
@@ -46,7 +47,7 @@ function isOmlxPrefillMemoryPressureError(errorMessage: string): boolean {
 }
 
 /** Detect explicit context-window overflow without confusing TPM rate limits. */
-export function isContextOverflowErrorFromTables(errorMessage?: string): boolean {
+export function isContextOverflowErrorFromTables(errorMessage?: string, status?: number): boolean {
   if (!errorMessage) {
     return false;
   }
@@ -59,11 +60,11 @@ export function isContextOverflowErrorFromTables(errorMessage?: string): boolean
     return false;
   }
 
-  // oMLX can reject prefill on process-memory pressure before the model's context
-  // window is full. Keep this provider and memory-guard wording specific; generic
-  // out-of-memory errors do not imply that reducing conversation context will help.
   if (isOmlxPrefillMemoryPressureError(errorMessage)) {
-    return true;
+    const httpStatus = status ?? extractLeadingHttpStatus(errorMessage.trim())?.code;
+    if (httpStatus === undefined || httpStatus === 200 || httpStatus === 400) {
+      return true;
+    }
   }
 
   return (

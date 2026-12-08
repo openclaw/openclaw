@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyFailoverReason,
+  classifyFailoverSignal,
   isLikelyContextOverflowError,
   isProviderRequestSizeCeilingError,
 } from "./classify.js";
@@ -70,6 +71,29 @@ describe("oMLX prefill memory pressure", () => {
       expect(classifyFailoverReason(message)).toBe("context_overflow");
     },
   );
+
+  it.each([200, 400])("recognizes oMLX prefill rejection at HTTP %s", (status) => {
+    expect(
+      classifyFailoverSignal(
+        { status, message: OMLX_PREFILL_MEMORY_MESSAGES[0] },
+        { providerPlugin: null },
+      ),
+    ).toEqual({ kind: "context_overflow" });
+  });
+
+  it("does not let a quoted prefill error override an HTTP 500", () => {
+    expect(isContextOverflowError(`500 ${OMLX_PREFILL_MEMORY_MESSAGES[0]}`)).toBe(false);
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 500,
+          message: "Internal server error",
+          details: [OMLX_PREFILL_MEMORY_MESSAGES[0]],
+        },
+        { providerPlugin: null },
+      ),
+    ).toEqual({ kind: "reason", reason: "server_error" });
+  });
 
   it("does not classify generic memory failures as context overflow", () => {
     expect(isContextOverflowError("process ran out of memory while loading model weights")).toBe(
