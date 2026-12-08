@@ -1,5 +1,6 @@
 import {
   normalizeWorkboardSessionsBoardSpec,
+  parseWorkboardCardsBoardColumns,
   type WorkboardCard,
   type WorkboardMetadata,
   type WorkboardExecution,
@@ -457,6 +458,21 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 }
 
+/**
+ * A Cards board's saved columns. Boards saved before columns existed store null here, and an
+ * unreadable value falls back to the default presentation so the board and its cards still load.
+ */
+function readCardsColumns(value: unknown): PersistedWorkboardBoard["board"]["columns"] {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  try {
+    return parseWorkboardCardsBoardColumns(parseJson(value));
+  } catch {
+    return undefined;
+  }
+}
+
 function readBoard(row: Row): PersistedWorkboardBoard {
   const kind = stringValue(row, "kind");
   if (kind !== undefined && kind !== "cards" && kind !== "sessions") {
@@ -471,8 +487,7 @@ function readBoard(row: Row): PersistedWorkboardBoard {
     | PersistedWorkboardBoard["board"]["orchestration"]
     | undefined;
   // sessions_spec holds the kind-specific column spec: Sessions columns, or Cards presentation.
-  // SAFETY: Cards board registration serializes the validated columns unchanged.
-  const columns = parseJson(row.sessions_spec) as PersistedWorkboardBoard["board"]["columns"];
+  const columns = kind === "sessions" ? undefined : readCardsColumns(row.sessions_spec);
   return {
     version: 1,
     board: definedFields({
@@ -481,7 +496,7 @@ function readBoard(row: Row): PersistedWorkboardBoard {
       ...(kind === "sessions"
         ? { sessions: normalizeWorkboardSessionsBoardSpec(parseJson(row.sessions_spec)) }
         : {}),
-      ...(kind !== "sessions" && columns ? { columns } : {}),
+      ...(columns ? { columns } : {}),
       name: stringValue(row, "name"),
       description: stringValue(row, "description"),
       icon: stringValue(row, "icon"),

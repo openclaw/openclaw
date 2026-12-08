@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { WorkboardStore } from "./store.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
@@ -36,6 +37,46 @@ describe("Cards board columns", () => {
       expect((await reopened.list({ boardId: "overview" })).map((card) => card.status)).toEqual([
         "review",
       ]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it("loads boards stored before columns existed, and unreadable columns, on the default presentation", async () => {
+    const { store, dbPath } = createWorkboardSqliteTestHarness({
+      createStores: createKernelStores,
+    });
+    await store.upsertBoard({ id: "legacy", name: "Legacy" });
+    await store.upsertBoard({ id: "damaged", name: "Damaged", columns });
+    await store.create({ title: "Legacy card", boardId: "legacy", status: "review" });
+    await store.close();
+    {
+      using db = new DatabaseSync(dbPath);
+      // Rows written by earlier versions: no kind and no column spec on a Cards board.
+      db.prepare("UPDATE workboard_boards SET kind = NULL, sessions_spec = NULL WHERE id = ?").run(
+        "legacy",
+      );
+      db.prepare("UPDATE workboard_boards SET sessions_spec = ? WHERE id = ?").run(
+        '{"visible":"todo"',
+        "damaged",
+      );
+    }
+
+    const stores = createKernelStores(dbPath);
+    const reopened = new WorkboardStore(stores.cards, stores);
+    try {
+      const boards = (await reopened.listBoards()).boards;
+      const legacy = boards.find((entry) => entry.id === "legacy");
+      expect(legacy).toMatchObject({ name: "Legacy", byStatus: { review: 1 } });
+      expect(legacy).not.toHaveProperty("columns");
+      expect(boards.find((entry) => entry.id === "damaged")).not.toHaveProperty("columns");
+      // Saving a legacy board without columns keeps it on the default presentation.
+      expect(await reopened.upsertBoard({ id: "legacy", name: "Renamed" })).not.toHaveProperty(
+        "columns",
+      );
+      expect(
+        await reopened.upsertBoard({ id: "damaged", columns: { visible: ["done"] } }),
+      ).toMatchObject({ columns: { visible: ["done"] } });
     } finally {
       await reopened.close();
     }
