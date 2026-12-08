@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { resolveMainSessionKeyFromConfig as resolveMainKey } from "../config/sessions.js";
+import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { HooksConfig, HookMappingConfig } from "../config/types.hooks.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import {
@@ -233,6 +234,9 @@ test("handles auth, wake, and agent flows", async ({ signal }) => {
 
     await post("wake", { text: "Ping", mode: "next-heartbeat" });
     expect(peekSystemEvents(resolveMainKey()).join("\n")).toContain("Ping");
+    expect(
+      loadSessionEntryReadOnly({ agentId: "main", sessionKey: resolveMainKey() })?.sessionId,
+    ).toBeTruthy();
     drainSystemEvents(resolveMainKey());
 
     for (const sessionKey of [null, 42, false, {}, [], "", "   "]) {

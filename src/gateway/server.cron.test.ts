@@ -360,6 +360,14 @@ describe("gateway server cron", () => {
     testState.sessionStorePath = path.join(caseDir, "sessions.json");
     const { request } = await startCronClient();
     await request("cron.add", makeCronJob("First reminder"));
+    expect(await request("wake", { mode: "next-heartbeat", text: "x".repeat(2001) })).toMatchObject(
+      {
+        error: { message: expect.stringContaining("prompt limit") },
+      },
+    );
+    expect(await request("sessions.resolve", { key: "main", allowMissing: true })).toMatchObject({
+      payload: { ok: false },
+    });
     expect(
       await request("wake", { mode: "next-heartbeat", text: "Deploy finished" }),
     ).toMatchObject({
