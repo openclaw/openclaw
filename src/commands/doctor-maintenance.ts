@@ -75,7 +75,8 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
   const env = { ...sourceEnv, ...(params.runId ? { [UPDATE_RUN_ID_ENV]: params.runId } : {}) };
   // Ordinary activation remains with the parent. Stale-instance recovery below
   // retains custody through offline repair and verified restoration.
-  const updateRepair = isDoctorUpdateRepairMode(resolveDoctorRepairMode(params.options, env));
+  const repairMode = resolveDoctorRepairMode(params.options, env);
+  const updateRepair = isDoctorUpdateRepairMode(repairMode);
   const waitForMaintenance = updateRepair || params.waitForMaintenance === true;
   const parentActivation = updateRepair ? resolveUpdateParentGatewayActivation(env) : undefined;
   // Repair discovery can execute plugins and open writable state. Establish
@@ -496,14 +497,26 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         // An offline service is not proof that no update owns it: the package updater
         // replaces the live tree after its stop, outside the service operation lock.
         if (inspection.serviceUpdateVerdict?.kind !== "absent") {
-          assertAuthority(() => {
-            const admitted = resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore);
-            // Storage guards can run inside a transaction; receipts belong to service admission.
-            assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
-            const checkAndRecord = () => assertAuthority(admitted.recordContinuation);
-            assertUpdateAdmissionCurrent = () =>
-              state.resources ? state.run(checkAndRecord) : checkAndRecord();
-          });
+          let admitted: ReturnType<typeof resolveDoctorUpdateAdmission>;
+          try {
+            const readAdmission = () =>
+              resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore);
+            if (repairMode.updateInProgress) {
+              const { readServiceStartupState } =
+                await import("../cli/daemon-cli/service-start-maintenance.js");
+              admitted = await readServiceStartupState(readAdmission, "repair");
+            } else {
+              admitted = readAdmission();
+            }
+          } catch (error) {
+            authorityRefused = true;
+            throw error;
+          }
+          // Storage guards can run inside a transaction; receipts belong to service admission.
+          assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
+          const checkAndRecord = () => assertAuthority(admitted.recordContinuation);
+          assertUpdateAdmissionCurrent = () =>
+            state.resources ? state.run(checkAndRecord) : checkAndRecord();
         }
         if (inspection.serviceUpdateVerdict?.kind === "owned" && inspection.serviceEnv) {
           assertDoctorServiceSelection(env, inspection.serviceEnv);
