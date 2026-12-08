@@ -1,16 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readRegularFile } from "@openclaw/fs-safe/advanced";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
-import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
-import { hasReleaseUpdateOwner, resolvePrefix } from "./store.js";
 
 const LAUNCHER_FORMAT = 4;
 // Both starts share the wall-clock ceiling; migration keeps the full allowance.
@@ -338,16 +334,20 @@ const publishedLauncherDigests = Object.values({
   "2026.12.6-beta.2": "154b78d4b8f5d279b2d18d6bbd57a0e40b34cec48e6d0332ec78433d708ed6b7",
 });
 
+function resolveLauncherPath(prefix: string): string {
+  return path.resolve(prefix, "openclaw-launcher.mjs");
+}
+
 export async function isManagedReleaseLauncher(
   entry: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  if (
-    entry !== path.resolve(resolvePrefix(env), GIT_RELEASE_LAUNCHER) ||
-    !(await hasReleaseUpdateOwner(env))
-  ) {
+  const { hasReleaseUpdateOwner, resolvePrefix } = await import("./store.js");
+  if (entry !== resolveLauncherPath(resolvePrefix(env)) || !(await hasReleaseUpdateOwner(env))) {
     return false;
   }
+  const { readRegularFile } = await import("@openclaw/fs-safe/advanced");
+  const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
   const file = await readRegularFile({
     filePath: entry,
     maxBytes: Math.max(Buffer.byteLength(LAUNCHER_SOURCE), 128 * 1024),
@@ -361,7 +361,7 @@ export async function isManagedReleaseLauncher(
 
 export async function writeLauncher(prefix: string): Promise<string> {
   await fs.mkdir(prefix, { recursive: true });
-  const launcher = path.resolve(prefix, GIT_RELEASE_LAUNCHER);
+  const launcher = resolveLauncherPath(prefix);
   const current = await fs.readFile(launcher, "utf8").catch((error: unknown) => {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
