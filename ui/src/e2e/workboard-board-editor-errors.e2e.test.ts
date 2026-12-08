@@ -7,7 +7,11 @@ import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-ar
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installEmptyBoard, makeWorkingDoneColumns } from "./workboard-page.test-support.ts";
+import {
+  installEmptyBoard,
+  installWorkboardPage,
+  makeWorkingDoneColumns,
+} from "./workboard-page.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Workboard board-editor error recovery",
   startServerBeforeBrowser: true,
