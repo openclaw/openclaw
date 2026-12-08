@@ -21,9 +21,14 @@ it("replays user and assistant text without unsupported roles, empty text, or no
   ]);
 });
 
-it.each([false, true])(
-  "replays every offset page unless an older message changes: %s",
-  async (changed) => {
+it.each([
+  [undefined, false],
+  [undefined, true],
+  ["earlier", false],
+  ["earlier", true],
+] as const)(
+  "replays every offset page (initial cursor %s, older message changed %s)",
+  async (initialCursor, changed) => {
     const page = (content: string, nextOffset?: number, olderCursor?: string) => ({
       messages: [{ role: "user", content }],
       hasMore: nextOffset !== undefined,
@@ -37,7 +42,7 @@ it.each([false, true])(
         return { ok: true, message: { role: "user", content: "Newest" } };
       }
       if (cursor) {
-        return { messages: [] };
+        return { ...page("Middle"), hasMore: true };
       }
       if (offset === 0) {
         const timestamp = ++readTime;
@@ -47,7 +52,12 @@ it.each([false, true])(
           __openclaw: { id: "newest", truncated: true },
           timestamp,
         };
-        return { messages: [reference, marker], hasMore: true, nextOffset: 1 };
+        return {
+          messages: [reference, marker],
+          hasMore: true,
+          nextOffset: 1,
+          olderCursor: initialCursor,
+        };
       }
       if (offset === 1) {
         return page("Middle", 2, "older");
