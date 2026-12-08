@@ -11,7 +11,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
 import { saveMediaBuffer } from "../../media/store.js";
-import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteContextV2 } from "../../plugins/cli-backend.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -184,7 +184,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   };
   context.params.claimCliSessionFork = async () => true;
   context.params.persistCliSessionForkSuccessor = vi.fn();
-  const execute = vi.fn(async function* (_request: CliBackendExecuteContext) {
+  const execute = vi.fn(async function* (_request: CliBackendExecuteContextV2) {
     yield SUCCESS_RESULT;
   });
   context.executionTarget = { kind: "plugin", execute };

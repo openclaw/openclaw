@@ -11,7 +11,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -37,7 +37,7 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 const nativeSessionId = "8f0e7a52-5b8e-4f4e-9d47-3c1f0b9a2d61";
-const sent: CliBackendExecuteContext[] = [];
+const sent: CliBackendExecuteContextV2[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 
@@ -56,7 +56,7 @@ beforeEach(() => {
         runtimeArtifact: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push(input);
             yield { type: "result", subtype: "success", result: "ok", session_id: nativeSessionId };
           },

@@ -3,7 +3,7 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendMessageInjection,
   CliBackendToolPermissionResult,
   CliBackendTurnStatus,
@@ -51,11 +51,11 @@ const denied = (): CliBackendToolPermissionResult => ({
   behavior: "deny",
   message: "Fixture denied.",
 });
-const allowInput: NonNullable<CliBackendExecuteContext["requestToolPermission"]> = async ({
+const allowInput: NonNullable<CliBackendExecuteContextV2["requestToolPermission"]> = async ({
   toolInput,
 }) => ({ behavior: "allow", updatedInput: toolInput });
 const permission = (
-  handler: CliBackendExecuteContext["requestToolPermission"] = async () => denied(),
+  handler: CliBackendExecuteContextV2["requestToolPermission"] = async () => denied(),
 ) => vi.fn(handler);
 async function createContext(
   scenario = "normal",
@@ -69,7 +69,7 @@ async function createContext(
       systemPrompt: SYSTEM,
       liveSession,
       requestToolPermission: permission(),
-      requestUserInput: vi.fn<CliBackendExecuteContext["requestUserInput"]>(async () => ({
+      requestUserInput: vi.fn<CliBackendExecuteContextV2["requestUserInput"]>(async () => ({
         status: "cancelled",
         message: "No question expected.",
       })),
@@ -80,20 +80,20 @@ async function createContext(
   return { ...context, liveSession };
 }
 const collect = (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => collectClaudeCli(overrides ? { ...context, ...overrides } : context);
 const runDetail = async (
-  context: CliBackendExecuteContext,
-  overrides?: Partial<CliBackendExecuteContext>,
+  context: CliBackendExecuteContextV2,
+  overrides?: Partial<CliBackendExecuteContextV2>,
 ) => resultDetail(await collect(context, overrides));
-const fixtureFile = (context: CliBackendExecuteContext, name: string) =>
+const fixtureFile = (context: CliBackendExecuteContextV2, name: string) =>
   path.join(context.cwd, name);
-const readFixture = (context: CliBackendExecuteContext, name: string) =>
+const readFixture = (context: CliBackendExecuteContextV2, name: string) =>
   readFile(fixtureFile(context, name), "utf8");
-const releaseFixture = (context: CliBackendExecuteContext, name: string) =>
+const releaseFixture = (context: CliBackendExecuteContextV2, name: string) =>
   writeFile(fixtureFile(context, `${name}.release`), "release");
-function expectRetired(context: CliBackendExecuteContext, pid: number) {
+function expectRetired(context: CliBackendExecuteContextV2, pid: number) {
   expect(context.liveSession?.current()).toBeUndefined();
   expect(() => process.kill(pid, 0)).toThrow();
 }
@@ -118,9 +118,9 @@ function expectFinalResults(records: Record<string, unknown>[], count?: number) 
 }
 
 async function expectWarmResume(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   detail: Record<string, unknown>,
-  overrides: Partial<CliBackendExecuteContext> = {},
+  overrides: Partial<CliBackendExecuteContextV2> = {},
 ) {
   const handle = context.liveSession?.current();
   expect(handle?.isIdle()).toBe(true);
@@ -131,7 +131,10 @@ async function expectWarmResume(
   return next;
 }
 
-async function startInjection(scenario: string, overrides: Partial<CliBackendExecuteContext> = {}) {
+async function startInjection(
+  scenario: string,
+  overrides: Partial<CliBackendExecuteContextV2> = {},
+) {
   let injection: CliBackendMessageInjection | undefined;
   const context = await createContext(scenario, {
     ...overrides,
@@ -150,7 +153,7 @@ async function startInjection(scenario: string, overrides: Partial<CliBackendExe
 }
 
 async function fixtureReadyBeforeSettlement(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   fileName: string,
   operation: PromiseLike<unknown>,
   signal: AbortSignal,

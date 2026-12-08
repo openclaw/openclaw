@@ -3,7 +3,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
-import type { CliBackendExecute } from "../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../plugins/cli-backend.types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
 import type { SessionsListResult } from "./session-utils.types.js";
@@ -68,7 +68,7 @@ it(
             ).sessions.find((entry) => entry.key === key);
           await gateway.client.request("sessions.subscribe", {});
           let turnOffset = 0;
-          const execute: CliBackendExecute = async function* () {
+          const execute: CliBackendExecuteV2 = async function* () {
             if (turnOffset === 0) {
               expect((await row())?.totalTokens).toBeUndefined();
             }
@@ -126,7 +126,7 @@ it(
                   output: "jsonl",
                   jsonlDialect: "claude-stream-json",
                 },
-                prepareExecution: () => ({ execute, toolAvailabilityEnforced: true }),
+                prepareExecution: () => ({ executeV2: execute, toolAvailabilityEnforced: true }),
                 toolAvailabilityEnforcement: "prepare-execution",
               },
             ],

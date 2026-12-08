@@ -1132,7 +1132,9 @@ async function prepareCliRunContextWithinReadFence(
       }
       throw error;
     }
-    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(preparedExecution?.execute);
+    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(
+      preparedExecution?.executeV2 ?? preparedExecution?.execute,
+    );
     const cleanupExecution = () => preparedExecution?.cleanup?.();
     const preparedBackendCleanup = sequenceCliCleanups(
       pluginExecutionConsumer
@@ -1253,7 +1255,7 @@ async function prepareCliRunContextWithinReadFence(
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
-      execute: preparedExecution?.execute,
+      execute: preparedExecution?.executeV2 ?? preparedExecution?.execute,
     });
     // These tools follow the turn's client (Control UI caps, gateway task delivery), so
     // subagent-completion and channel turns drop them. Their flips still change the system

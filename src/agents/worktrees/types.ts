@@ -120,6 +120,11 @@ export type WorktreeSourceStage = <T>(
   acquisition?: { waitMs?: number },
 ) => Promise<T>;
 
+/** The canonical owner-resolved target of a separately admitted creation. */
+export type ManagedWorktreeCreationTarget = Readonly<
+  Pick<ManagedWorktreeRecord, "repoRoot" | "path" | "name" | "branch" | "ownerKind" | "ownerId">
+>;
+
 export type CreateManagedWorktreeParams = {
   repoRoot: string;
   name?: string;
@@ -132,6 +137,8 @@ export type CreateManagedWorktreeParams = {
   checkoutCommit?: string;
   ownerKind?: ManagedWorktreeOwnerKind;
   ownerId?: string;
+  /** Host-owned operation admission; repository and plugin inputs cannot supply authority. */
+  admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
   // Repository Git hooks are always disabled; only the setup script runs repo-local code.
   runSetupScript?: boolean;
   /** Guest projections receive committed source, never host ignored-file provisioning. */

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { visitClaudeCliSessionMessages } from "../../gateway/cli-session-history.claude-snapshot.js";
 import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
@@ -43,7 +43,7 @@ it.each([
   };
   context.authBindingFingerprint = "fixture-owner";
   context.params.onSuccessfulAuthBinding = vi.fn();
-  const execute: CliBackendExecute = async function* (execution) {
+  const execute: CliBackendExecuteV2 = async function* (execution) {
     if (interruptible) {
       execution.registerTurnInterrupt?.({ interrupt });
     }
@@ -141,7 +141,7 @@ it.each([
     context.params.messageChannel = "webchat";
     context.params.terminalReplyExpectation = "result-required";
     const lateReply = "I sent the answer with the message tool.";
-    const execute: CliBackendExecute = async function* (execution) {
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       if (interruptible) {
         // The callback cannot remove frames the native backend already queued.
         execution.registerTurnInterrupt?.({
@@ -278,7 +278,7 @@ it.each([true, false])(
     context.mcpDeliveryCapture = true;
     context.params.messageChannel = "webchat";
     const narration = "I replied in the thread; the children will report back.";
-    const execute: CliBackendExecute = async function* (execution) {
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       execution.registerTurnInterrupt?.({
         interrupt: async (reason) => {
           order.push(reason);

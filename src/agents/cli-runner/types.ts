@@ -11,7 +11,7 @@ import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-po
 import type { ImageContent } from "../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendExecutionMode,
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
@@ -43,7 +43,7 @@ export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
 export type CliExecutionTarget =
   | { kind: "node"; placement: NodeClaudePlacement }
-  | { kind: "plugin"; execute: CliBackendExecute }
+  | { kind: "plugin"; execute: CliBackendExecuteV2 }
   | { kind: "process" };
 
 type CliSessionRetryParams = {
@@ -98,7 +98,7 @@ export type RunCliAgentParams = Pick<
    * background answers and must not reuse or mutate normal agent sessions.
    */
   executionMode?: CliBackendExecutionMode;
-  /** Host-generated turn input; see `CliBackendExecuteContext.promptOrigin`. Never authority. */
+  /** Host-generated turn input; see `CliBackendExecuteContextV2.promptOrigin`. Never authority. */
   promptOrigin?: "host";
   /** Internal one-shot inference path: suppress transcript, hook, context-engine, and delivery work. */
   isolatedCompletion?: true;

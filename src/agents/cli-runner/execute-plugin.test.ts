@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
@@ -39,7 +39,7 @@ const activeSessions = new Set<CliBackendLiveSessionHandle>();
 
 async function runTurn<T>(
   context: PreparedCliRunContext,
-  action: (execution: CliBackendExecuteContext) => T,
+  action: (execution: CliBackendExecuteContextV2) => T,
   options: Parameters<typeof runPlugin>[2] = {},
 ) {
   let value: Awaited<T> | undefined;
@@ -150,8 +150,8 @@ describe("plugin-owned CLI execution host boundary", () => {
       appendContext: "private red suffix",
     };
     const output: string[] = [];
-    let observedExecution: CliBackendExecuteContext | undefined;
-    const execute: CliBackendExecute = async function* (execution) {
+    let observedExecution: CliBackendExecuteContextV2 | undefined;
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       observedExecution = execution;
       yield { type: "system", subtype: "init", session_id: "sdk-session" };
       yield SUCCESS_RESULT;
@@ -181,8 +181,8 @@ describe("plugin-owned CLI execution host boundary", () => {
     async (provenance, origin) => {
       const { context } = await createExecution();
       context.params.inputProvenance = provenance;
-      let observedExecution: CliBackendExecuteContext | undefined;
-      const execute: CliBackendExecute = async function* (execution) {
+      let observedExecution: CliBackendExecuteContextV2 | undefined;
+      const execute: CliBackendExecuteV2 = async function* (execution) {
         observedExecution = execution;
         yield { type: "system", subtype: "init", session_id: "sdk-session" };
         yield SUCCESS_RESULT;
@@ -348,7 +348,7 @@ describe("plugin-owned CLI execution host boundary", () => {
   it("rejects missing or replaced required generations but permits a deliberate cold recovery", async () => {
     const { context } = await createExecution({ runId: "plugin-required-generation" });
     context.requiredClaudeLiveSessionGeneration = "original-generation";
-    const requireCurrentSession: CliBackendExecute = async function* (execution) {
+    const requireCurrentSession: CliBackendExecuteV2 = async function* (execution) {
       execution.liveSession?.current();
       yield SUCCESS_RESULT;
     };
@@ -415,7 +415,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       return { status: "cancelled" };
     });
     const streamError = new Error("SDK stream failed during operator input");
-    let pending: ReturnType<CliBackendExecuteContext["requestUserInput"]> | undefined;
+    let pending: ReturnType<CliBackendExecuteContextV2["requestUserInput"]> | undefined;
 
     const run = runPlugin(
       context,

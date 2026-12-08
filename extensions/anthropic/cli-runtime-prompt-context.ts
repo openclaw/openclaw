@@ -1,4 +1,4 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 
 // Claude Code caps each hook's additionalContext at 10,000 UTF-16 code units.
 const HOOK_CONTEXT_MAX_CHARS = 10_000;
@@ -16,7 +16,7 @@ export function promptContextHookSlot(callbackId: unknown): number {
 
 /** One callback's part of the turn's private context; empty when the context is shorter. */
 export function promptContextHookValue(
-  promptContext: CliBackendExecuteContext["promptContext"],
+  promptContext: CliBackendExecuteContextV2["promptContext"],
   slot: number,
 ): string {
   const context = [promptContext?.prependContext, promptContext?.appendContext]

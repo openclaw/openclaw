@@ -9,7 +9,7 @@ import {
 } from "../../plugin-sdk/windows-spawn.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendMessageInjection,
   CliBackendToolPermissionRequest,
   CliBackendToolPermissionResult,
@@ -47,6 +47,7 @@ import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
+import { prepareCliWorktreeCapability } from "./worktree-capability.js";
 
 function denyTool(message: string): CliBackendToolPermissionResult {
   return { behavior: "deny", message };
@@ -291,7 +292,7 @@ function createPluginUserInputHandler(params: {
 /** Runs a prepared plugin transport while keeping cancellation and approvals host-owned. */
 export async function executePluginOwnedProcess(params: {
   context: PreparedCliRunContext;
-  execute: CliBackendExecute;
+  execute: CliBackendExecuteV2;
   executionCommand: string;
   executionArgv0?: string;
   executionArgs: readonly string[];
@@ -418,6 +419,7 @@ export async function executePluginOwnedProcess(params: {
   );
 
   let iterator: AsyncIterator<Record<string, unknown>> | undefined;
+  let worktreeOwner: ReturnType<typeof prepareCliWorktreeCapability> | undefined;
   let liveSession: ReturnType<typeof createCliLiveSessionCapability> | undefined;
   let terminalResult: "none" | "success" | "error" = "none";
   try {
@@ -483,6 +485,11 @@ export async function executePluginOwnedProcess(params: {
     const { prepareCredentialUse } = params.context.preparedBackend;
     // Warm transports retain their first turn's async context. Bind every host
     // callback here so reused transports enter the current turn's source scope.
+    worktreeOwner = prepareCliWorktreeCapability({
+      context: params.context,
+      signal,
+      onPendingApproval: updatePendingApproval,
+    });
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
@@ -539,6 +546,7 @@ export async function executePluginOwnedProcess(params: {
             ),
           }
         : {}),
+      worktrees: worktreeOwner.capability,
       requestToolPermission: AsyncLocalStorage.bind(requestToolPermission),
       requestUserInput: AsyncLocalStorage.bind(
         createPluginUserInputHandler({
@@ -631,7 +639,11 @@ export async function executePluginOwnedProcess(params: {
     // Closing the turn fences those capabilities before any outer cleanup runs.
     controller.abort(new Error("CLI plugin runtime turn is no longer active."));
     detachReplyBackend?.();
-    await closePluginIterator(iterator);
+    try {
+      await closePluginIterator(iterator);
+    } finally {
+      await worktreeOwner?.settle();
+    }
   }
 
   return {

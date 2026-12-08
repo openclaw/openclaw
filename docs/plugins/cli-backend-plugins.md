@@ -284,7 +284,7 @@ and off remain unchanged. The field follows the session, agent, and model fast-m
 settings; backends may map it to their native arguments or ignore it. A spawned
 process keeps that decision for the invocation; it does not receive raw `"auto"`.
 
-`prepareExecution(ctx)` may also return an optional `execute` transport when a
+`prepareExecution(ctx)` may return an `executeV2` transport when a
 backend owns the installed CLI's protocol or SDK integration. The transport
 receives the exact prepared command, arguments, optional `argv0`, environment,
 prompt, session, and tool availability; it yields the backend's existing structured
@@ -302,7 +302,15 @@ recovery or subagent completion; mark it with the native runtime's non-user inpu
 marker, if it has one, so native history does not attribute it to the operator. Native tool actions must use the provided, run-bound
 `requestToolPermission` callback rather than creating independent approval
 authority. OpenClaw retains cancellation, watchdogs, session policy, and MCP
-grant ownership. Paired-node execution and
+grant ownership. `CliBackendExecuteContextV2.worktrees` supplies separately
+admitted host worktree creation and lossless removal. Pass the native request's
+repository and name to `worktrees.create`, use its returned path, and pass that
+path to `worktrees.remove`. The host binds the grant to the task, repository,
+owner-selected destination, and execution environment. Repository settings and
+plugin-local checks cannot authorize this host action. The legacy `execute`
+transport and `CliBackendExecuteContext` remain source-compatible but are
+deprecated. Migrate to `executeV2` and `CliBackendExecuteContextV2` to use the
+required host capability. No removal release has been assigned. Paired-node execution and
 manual compaction continue through the existing host-managed process path.
 
 Reusable transports receive a run-bound `liveSession` capability. Before creating

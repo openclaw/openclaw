@@ -91,7 +91,7 @@ it.each([
       modelId: "fixture-model",
       executionMode: "agent",
     });
-    const execute = expectDefined(prepared?.execute, "Claude native transport");
+    const execute = expectDefined(prepared?.executeV2, "Claude native transport");
     const records = [];
     for await (const record of execute({
       ...turn,
@@ -103,6 +103,14 @@ it.each([
       useResume: false,
       toolAvailability: { native: [], openClaw: ["message"] },
       timeoutMs: 10_000,
+      worktrees: {
+        create: async () => {
+          throw new Error("No worktrees in this probe.");
+        },
+        remove: async () => {
+          throw new Error("No worktrees in this probe.");
+        },
+      },
       requestToolPermission: async () => ({ behavior: "deny", message: "No tools in this probe." }),
       requestUserInput: async () => ({ status: "cancelled", message: "No input in this probe." }),
     })) {

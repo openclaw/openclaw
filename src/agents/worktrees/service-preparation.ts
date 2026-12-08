@@ -4,6 +4,7 @@ import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { ProjectCheckoutBusyError } from "../../projects/project-checkout.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { createCrustaceanSlug } from "../session-slug.js";
@@ -30,7 +31,7 @@ import {
   runGit,
 } from "./git.js";
 import { appendWorktreeIdSuffix, validateName } from "./name.js";
-import { assertOwnerWorktreeReuse, worktreeOwnerMatches } from "./owner.js";
+import { admitWorktreeCreation, assertOwnerWorktreeReuse, worktreeOwnerMatches } from "./owner.js";
 import {
   readPendingWorktrees,
   readWorktreeSlotCount,
@@ -109,9 +110,12 @@ export async function prepareWorktreeDestination(params: {
 }) {
   const { env, repository } = params;
   const configuredRoot = resolveManagedWorktreeRoot(env, params.configuredRoot);
-  await fs.mkdir(configuredRoot, { recursive: true });
   // Git canonicalizes checkout paths; creation and lock/adoption comparisons must agree.
-  const root = path.join(await fs.realpath(configuredRoot), repository.fingerprint);
+  // Resolve a missing root without creating it before operation admission.
+  const root = path.join(
+    await resolveIdentityPathViaExistingAncestor(configuredRoot),
+    repository.fingerprint,
+  );
   const name = await resolveWorktreeName(
     env,
     params.gitInventory,
@@ -615,6 +619,7 @@ async function createOwnedWorktree<T>(
       return await withWorktreeSource(params, async (current) => {
         const validated = await rebindLiveWorktreeRepository(env, existing, current);
         assertOwnerWorktreeReuse(validated, current, repository.repoRoot);
+        await admitWorktreeCreation(current, validated);
         current.commitGuard?.();
         return { record: validated, materialized: false };
       });

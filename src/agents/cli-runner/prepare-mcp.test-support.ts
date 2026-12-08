@@ -7,7 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as grants from "../../gateway/mcp-grant-store.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendLiveSessionHandle,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
@@ -222,7 +222,7 @@ export function registerCliMcpPreparationTests({
       pluginId: "native-plugin",
       bundleMcp: true,
       bundleMcpMode: "claude-config-file",
-      prepareExecution: () => ({ execute: vi.fn<CliBackendExecute>() }),
+      prepareExecution: () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }),
       config: {
         ...createJsonlStdinBackendConfig("native-cli"),
         liveSession: "claude-stdio",
