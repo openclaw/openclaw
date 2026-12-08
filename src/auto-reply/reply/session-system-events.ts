@@ -22,7 +22,7 @@ import {
 } from "../../infra/system-events.js";
 import { SESSION_CREATED_NOTICE_CONTEXT_PREFIX } from "../../sessions/session-state-event-kinds.js";
 import { acknowledgeSessionStateNotices } from "../../sessions/session-state-events.js";
-import { decodeSessionStateNoticeContextKey } from "../../sessions/session-state-notices.js";
+import { decodeSessionStateNoticeTargetKeys } from "../../sessions/session-state-notices.js";
 
 function compactSystemEvent(event: SystemEvent): string | null {
   const trimmed = event.text.trim();
@@ -101,14 +101,12 @@ export async function drainFormattedSystemEvents(params: {
     ),
   );
   params.onEventsAdmitted?.(queued);
-  const sessionStateNotices = queued.flatMap((event) => {
-    const targetSessionKey = event.contextKey
-      ? decodeSessionStateNoticeContextKey(event.contextKey)
-      : undefined;
-    return targetSessionKey === undefined
-      ? []
-      : [{ targetSessionKey, watcherStorePath: event.sessionStorePath ?? null }];
-  });
+  const sessionStateNotices = queued.flatMap((event) =>
+    decodeSessionStateNoticeTargetKeys(event).map((targetSessionKey) => ({
+      targetSessionKey,
+      watcherStorePath: event.sessionStorePath ?? null,
+    })),
+  );
   if (sessionStateNotices.length > 0) {
     await acknowledgeSessionStateNotices(params.sessionKey, sessionStateNotices);
   }

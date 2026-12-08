@@ -23,6 +23,11 @@ import { acknowledgeSessionStateNoticesInWorker } from "./session-state-notice-a
 import { sessionStateNoticeText } from "./session-state-notice-text.js";
 
 const SESSION_STATE_CONTEXT_PREFIX = "session-state:";
+const SESSION_STATE_AMBIENT_SUMMARY_CONTEXT_KEY = "session-state-ambient:";
+const SESSION_STATE_AMBIENT_SUMMARY_HEADER =
+  "Recent watched session changes (bounded summary; older entries may be omitted):";
+const SESSION_STATE_AMBIENT_SUMMARY_MAX_CHARS = 8192;
+const ambientSummaryEntries = new WeakMap<SystemEvent, Map<string, string>>();
 const log = createSubsystemLogger("sessions/state-notices");
 type PendingNotice = {
   sessionKey: string;
@@ -147,6 +152,57 @@ export function decodeSessionStateNoticeContextKey(contextKey: string): string |
   }
 }
 
+export function decodeSessionStateNoticeTargetKeys(
+  event: Pick<SystemEvent, "contextKey" | "text">,
+): string[] {
+  if (!event.contextKey) {
+    return [];
+  }
+  if (event.contextKey === SESSION_STATE_AMBIENT_SUMMARY_CONTEXT_KEY) {
+    const tracked = ambientSummaryEntries.get(event as SystemEvent);
+    return tracked ? [...tracked.keys()] : [];
+  }
+  const single = decodeSessionStateNoticeContextKey(event.contextKey);
+  return single === undefined ? [] : [single];
+}
+
+function enqueueCoalescedAmbientSessionStateNotice(params: {
+  watcherSessionKey: string;
+  storePath: string | null;
+  targetSessionKey: string;
+  lastSeenSequence: number;
+}): void {
+  const pending = peekSystemEventEntries(params.watcherSessionKey).find(
+    (event) =>
+      event.contextKey === SESSION_STATE_AMBIENT_SUMMARY_CONTEXT_KEY &&
+      (event.sessionStorePath ?? null) === params.storePath,
+  );
+  const existing = pending ? ambientSummaryEntries.get(pending) : undefined;
+  const entries = new Map<string, string>(existing);
+  entries.set(
+    params.targetSessionKey,
+    sessionStateNoticeText(params.targetSessionKey, params.lastSeenSequence),
+  );
+  let text = [SESSION_STATE_AMBIENT_SUMMARY_HEADER, ...entries.values()].join("\n");
+  while (text.length > SESSION_STATE_AMBIENT_SUMMARY_MAX_CHARS && entries.size > 1) {
+    const oldestKey = entries.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    entries.delete(oldestKey);
+    text = [SESSION_STATE_AMBIENT_SUMMARY_HEADER, ...entries.values()].join("\n");
+  }
+  const occurrence = enqueueSystemEventEntry(text, {
+    sessionKey: params.watcherSessionKey,
+    sessionStorePath: params.storePath,
+    contextKey: SESSION_STATE_AMBIENT_SUMMARY_CONTEXT_KEY,
+    replace: true,
+  });
+  if (occurrence) {
+    ambientSummaryEntries.set(occurrence, entries);
+  }
+}
+
 export function enqueueSessionStateNotice(params: {
   watcherSessionKey: string;
   watcherStorePath?: string | null;
@@ -159,17 +215,25 @@ export function enqueueSessionStateNotice(params: {
     return;
   }
   const storePath = params.watcherStorePath ?? null;
+  if (params.queueOnly) {
+    enqueueCoalescedAmbientSessionStateNotice({
+      watcherSessionKey: params.watcherSessionKey,
+      storePath,
+      targetSessionKey: params.targetSessionKey,
+      lastSeenSequence: params.lastSeenSequence,
+    });
+    return;
+  }
   const occurrence = enqueueSystemEventEntry(
     sessionStateNoticeText(params.targetSessionKey, params.lastSeenSequence),
     {
       sessionKey: params.watcherSessionKey,
       sessionStorePath: storePath,
       contextKey: `${SESSION_STATE_CONTEXT_PREFIX}${Buffer.from(params.targetSessionKey, "utf8").toString("hex")}`,
-      ...(params.queueOnly ? { replace: true } : {}),
     },
   );
   // Ambient group and nested-session notices remain context for the next ordinary turn.
-  if (!occurrence || params.queueOnly || isSubagentSessionKey(params.watcherSessionKey)) {
+  if (!occurrence || isSubagentSessionKey(params.watcherSessionKey)) {
     return;
   }
   const assertCurrent = () => {

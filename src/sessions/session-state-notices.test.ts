@@ -10,6 +10,7 @@ import type { SystemEvent } from "../infra/system-events.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
+  decodeSessionStateNoticeTargetKeys,
   enqueueSessionStateNotice,
 } from "./session-state-notices.js";
 
@@ -45,8 +46,20 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
 vi.mock("../infra/system-event-ownership.js", () => ({ isSystemEventStoreCurrent: () => true }));
 // mock-isolation: Keep pending occurrences local so these timer cases cannot drain shared queues.
 vi.mock("../infra/system-events.js", () => ({
-  enqueueSystemEventEntry: (text: string, options: Partial<SystemEvent>) => {
+  enqueueSystemEventEntry: (
+    text: string,
+    options: Partial<SystemEvent> & { replace?: boolean },
+  ) => {
     const occurrence: SystemEvent = { text, ...options, id: String(mocks.pending.length), ts: 1 };
+    if (options.replace && options.contextKey) {
+      const existingIndex = mocks.pending.findIndex(
+        (entry) => entry.contextKey === options.contextKey,
+      );
+      if (existingIndex >= 0) {
+        mocks.pending[existingIndex] = occurrence;
+        return occurrence;
+      }
+    }
     mocks.pending.push(occurrence);
     return occurrence;
   },
@@ -197,4 +210,21 @@ it("does not adopt a notice consumed during coalescing", async () => {
   await vi.advanceTimersByTimeAsync(19_999);
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
+});
+
+it("coalesces 25+ queueOnly ambient-group notices into one bounded queue slot and preserves all targets for acknowledgment", () => {
+  const targets = Array.from({ length: 25 }, (_, index) => `agent:main:group:room-${index + 1}`);
+  for (const [index, targetSessionKey] of targets.entries()) {
+    enqueue(targetSessionKey, { queueOnly: true, lastSeenSequence: index + 1 });
+  }
+  // Updating an already-coalesced group refreshes its line in place without adding a slot.
+  enqueue(targets[0]!, { queueOnly: true, lastSeenSequence: 99 });
+
+  expect(mocks.pending).toHaveLength(1);
+  const summary = mocks.pending[0]!;
+  expect(summary.text).toContain("changesSince 99");
+  expect(summary.text).not.toContain(`"${targets[0]!}" changesSince 1.`);
+  expect(decodeSessionStateNoticeTargetKeys(summary)).toEqual(targets);
+  expect(mocks.capture).not.toHaveBeenCalled();
+  expect(mocks.enqueue).not.toHaveBeenCalled();
 });
