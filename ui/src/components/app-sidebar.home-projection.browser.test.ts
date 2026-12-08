@@ -414,6 +414,23 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
   }
+  // A navigation acknowledgement can replace the closure without changing the held roster.
+  // All cold pins still share the roster's already prepared expiry deadline.
+  const navigation = owner.getSessionNavigationState();
+  const readNavigation = vi.spyOn(owner, "getSessionNavigationState").mockImplementation(() => ({
+    ...navigation,
+  }));
+  const status = vi.fn(() => undefined);
+  Object.defineProperty(roster.at(-1)!, "agentStatus", { configurable: true, get: status });
+  try {
+    read();
+    expect(status).not.toHaveBeenCalled();
+    expect(
+      project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
+    ).toHaveLength(0);
+  } finally {
+    readNavigation.mockRestore();
+  }
   sessions.publishList({
     result: { ...result, sessions: [{ ...child, label: "After" }, ...roster.slice(1)] },
   });
