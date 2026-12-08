@@ -8,7 +8,6 @@ import { isSelfContainedSvg } from "../../packages/gateway-protocol/src/svg-imag
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HttpRepresentationEncoding } from "../infra/http-content-encoding.js";
-import { packageReleasePrefixOfRoot } from "../infra/package-release-slot-path.js";
 import { resolveAvatarMime } from "../shared/avatar-policy.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import {
@@ -229,24 +228,21 @@ function isSafeRelativePath(relPath: string) {
   );
 }
 
-async function readSiblingReleaseAsset(
+async function readTrialReleaseAsset(
   root: ReadyControlUiRoot,
   fileRel: string,
   readBody: boolean,
   encodings: readonly HttpRepresentationEncoding[],
 ) {
-  const realRoot = root.realPath ?? root.path;
-  const release = packageReleasePrefixOfRoot(realRoot);
-  if (!release) {
-    return undefined;
-  }
-  const releases = path.dirname(release);
-  for (const id of await fs.promises.readdir(releases).catch(() => [])) {
-    const sibling = path.join(releases, id, path.relative(release, realRoot));
-    if (id.startsWith(".") || sibling === realRoot) {
+  const { readTrial, resolvePrefix } = await import("../update/store.js");
+  const trial = await readTrial().catch(() => null);
+  for (const release of trial ? [trial.target, trial.previous] : []) {
+    const uiRoot = path.join(path.resolve(resolvePrefix(), release), "dist", "control-ui");
+    const realPath = await fs.promises.realpath(uiRoot).catch(() => null);
+    if (!realPath || realPath === root.realPath) {
       continue;
     }
-    const source = { kind: "bundled" as const, path: sibling, realPath: sibling };
+    const source = { kind: "bundled" as const, path: uiRoot, realPath };
     const asset = await readControlUiRootAsset(source, fileRel, readBody, encodings);
     if (asset) {
       return { source, asset };
@@ -426,7 +422,7 @@ export async function handleControlUiHttpRequest(
   let asset = await readControlUiRootAsset(source, fileRel, readBody, encodings);
   const sibling =
     !asset && fingerprintedAsset
-      ? await readSiblingReleaseAsset(rootState, fileRel, readBody, encodings)
+      ? await readTrialReleaseAsset(rootState, fileRel, readBody, encodings)
       : undefined;
   if (sibling) {
     ({ source, asset } = sibling);

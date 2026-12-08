@@ -1225,34 +1225,37 @@ it("keeps JSON-Accept requests for explicit assets and plugin recovery routes", 
   expect(recovery.text).toContain("plugin-recovery");
 });
 
-it("serves hashed assets from the other release after a release switch or rollback", async () => {
-  const releases = path.join(testTempDirs.make("openclaw-ui-releases-"), "releases");
+it("serves hashed assets from the other trial release after a switch or rollback", async () => {
+  const state = testTempDirs.make("openclaw-ui-releases-");
+  const prefix = path.join(state, "git-install");
   const uiRoot = (id: string) =>
-    path.join(releases, id, "lib", "node_modules", "openclaw", "dist", "control-ui");
+    path.join(prefix, "releases", id, "openclaw", "dist", "control-ui");
   await writeAssetFile(uiRoot("old"), "old-AbCd1234.js", "old chunk\n");
   await writeAssetFile(uiRoot("new"), "new-EfGh5678.js", "new chunk\n");
+  await writeAssetFile(uiRoot("older"), "older-IjKl9012.js", "older chunk\n");
   await writeFile(uiRoot("new"), "stale.txt", "not hashed\n");
-  await fs.mkdir(path.join(releases, ".staging-1"));
-  await fs.mkdir(path.join(releases, "git-layout", "openclaw"), { recursive: true });
+  await writeFile(
+    prefix,
+    "releases/.trial",
+    JSON.stringify({ target: "releases/new/openclaw", previous: "releases/old/openclaw" }),
+  );
+  const request = (root: string, url: string) =>
+    runControlUiRequest(uiRoot(root), url, { rootKind: "bundled" });
 
-  const sibling = await runControlUiRequest(uiRoot("old"), "/assets/new-EfGh5678.js", {
-    rootKind: "bundled",
-  });
-  const reverse = await runControlUiRequest(uiRoot("new"), "/assets/old-AbCd1234.js", {
-    rootKind: "bundled",
-  });
-  const missing = await runControlUiRequest(uiRoot("old"), "/assets/gone-IjKl9012.js", {
-    rootKind: "bundled",
-  });
-  const unhashed = await runControlUiRequest(uiRoot("old"), "/stale.txt", { rootKind: "bundled" });
+  await withEnvAsync({ OPENCLAW_STATE_DIR: state }, async () => {
+    const rolledBack = await request("old", "/assets/new-EfGh5678.js");
+    const committed = await request("new", "/assets/old-AbCd1234.js");
+    const unrelated = await request("new", "/assets/older-IjKl9012.js");
+    const unhashed = await request("old", "/stale.txt");
 
-  expectStatus(sibling);
-  expect(sibling.text).toBe("new chunk\n");
-  expect(sibling.headers["Cache-Control"]).toBe("public, max-age=31536000, immutable");
-  expectStatus(reverse);
-  expect(reverse.text).toBe("old chunk\n");
-  expectStatus(missing, 404);
-  expect(unhashed.text).not.toBe("not hashed\n");
+    expectStatus(rolledBack);
+    expect(rolledBack.text).toBe("new chunk\n");
+    expect(rolledBack.headers["Cache-Control"]).toBe("public, max-age=31536000, immutable");
+    expectStatus(committed);
+    expect(committed.text).toBe("old chunk\n");
+    expectStatus(unrelated, 404);
+    expect(unhashed.text).not.toBe("not hashed\n");
+  });
 });
 
 it("clamps future filesystem mtimes so validators cannot postdate the response", async () => {
