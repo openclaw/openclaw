@@ -47,6 +47,7 @@ import {
   captureResidentUserProfileAccess,
   prepareUserProfileIdentity,
   projectUserProfileDisplay,
+  readResidentUserProfileId,
   readResidentUserProfileRevision,
 } from "../state/user-profile-list.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
@@ -767,9 +768,7 @@ export async function admitScheduledRequesterGrant(
       const original = profileId ? await prepareUserChannelIdentityAuthority(sender) : undefined;
       if (
         profileId &&
-        (!original ||
-          original.linked.profileId !==
-            captureResidentUserProfileAccess(profileId).readCurrentFacts().profileId)
+        (!original || original.linked.profileId !== readResidentUserProfileId(profileId))
       ) {
         throw new OperatorRefusalError("requester-access-ended");
       }
