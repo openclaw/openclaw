@@ -14,13 +14,15 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../config-revision.js";
+import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
-import { clearRetargetedFailureAlertAccount, resolveFailureAlert } from "./failure-alerts.js";
+import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
+import { resolveFailureAlert } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -323,17 +325,32 @@ async function updateLoadedJob(params: {
     mutationSnapshot,
     (previousJob, nextJob) => {
       if (
+        patch.delivery &&
+        nextJob.delivery?.accountId &&
+        clearRetargetedCronDeliveryAccount(
+          nextJob.delivery,
+          patch.delivery,
+          resolveCronDeliveryPlan(previousJob),
+          resolveCronDeliveryPlan(nextJob),
+        )
+      ) {
+        mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
+      }
+      if (
         patch.failureAlert &&
         nextJob.failureAlert &&
         nextJob.failureAlert.accountId &&
-        clearRetargetedFailureAlertAccount(
+        clearRetargetedCronDeliveryAccount(
           nextJob.failureAlert,
           patch.failureAlert,
           resolveFailureAlert({ deps: state.deps }, previousJob),
           resolveFailureAlert({ deps: state.deps }, nextJob),
         )
       ) {
-        mutation.patch = { ...patch, failureAlert: { ...patch.failureAlert, accountId: null } };
+        mutation.patch = {
+          ...mutation.patch,
+          failureAlert: { ...patch.failureAlert, accountId: null },
+        };
       }
     },
   );
