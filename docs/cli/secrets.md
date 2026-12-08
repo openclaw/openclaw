@@ -152,7 +152,7 @@ op read 'op://Engineering/service-account/dotenv' | openclaw secrets store impor
 
 The importer supports quoted values and multiline quoted values such as PEM keys. Use `--yes` to skip confirmation and `--dry-run` to inspect the import without writing. Like `store set`, import preserves an existing entry's kind and uses the name-based rule only for new names. Pass `--kind secret|env` to explicitly reclassify all imported entries.
 
-The store CLI commands do not accept `--url` or `--token` and do not route through the Gateway. The Control UI uses the admin-scoped `secrets.store.*` RPC methods instead. Those methods refresh the runtime automatically when a changed name is referenced by active config.
+Store CLI commands do not accept `--url` or `--token`. The `list` and `get` commands read the selected local store directly. For writes, see [Shared secret store](#shared-secret-store). The Control UI uses the admin-scoped `secrets.store.*` Gateway RPC methods. Gateway writes refresh the runtime automatically when a store SecretRef in the active config or auth-profile snapshot references a changed name.
 
 ## Reload runtime snapshot
 
