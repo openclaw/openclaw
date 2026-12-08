@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { truncateUtf8Prefix } from "../../../utils/utf8-truncate.js";
 import {
   estimateToolResultTextChars,
@@ -6,6 +8,22 @@ import {
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
 import type { ReadToolContinuation, ReadToolDetails } from "./tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead } from "./truncate.js";
+
+export type ExactTextFile = {
+  maxBytes: number;
+  snapshot?: { operations: object; path: string; bytes: Buffer };
+};
+
+export type ExactTextRead = {
+  toolCallId: string;
+  file: ExactTextFile;
+  page?: { content: string; continuation?: ReadToolContinuation };
+};
+
+export const exactTextRead = resolveGlobalSingleton(
+  Symbol.for("openclaw.exactTextRead"),
+  () => new AsyncLocalStorage<ExactTextRead>(),
+);
 
 type BoundedReadTextPage = {
   details: Extract<ReadToolDetails, { kind: "text" | "truncated" }>;

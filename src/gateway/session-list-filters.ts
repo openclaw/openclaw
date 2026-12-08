@@ -521,12 +521,12 @@ export function filterSessionEntries(
         continue;
       }
     }
-    if (
-      entry.snoozedUntil !== undefined &&
-      entry.snoozedUntil > now &&
-      params.personalPins?.has(key)
-    ) {
-      activityExpiresAt = Math.min(activityExpiresAt, entry.snoozedUntil - 1);
+    const snoozedUntil = entry.snoozedUntil ?? 0;
+    if (opts.snoozedOnly === true && snoozedUntil <= now) {
+      continue;
+    }
+    if (snoozedUntil > now && (opts.snoozedOnly === true || params.personalPins?.has(key))) {
+      activityExpiresAt = Math.min(activityExpiresAt, snoozedUntil - 1);
     }
     if (
       opts.pinned !== undefined &&
