@@ -588,11 +588,16 @@ describe("setup inference plugin ownership", () => {
     expect(mocks.loadAgentRuntimePluginRegistryHandle).toHaveBeenCalledWith(
       expect.objectContaining({
         preferBuiltPluginArtifacts: true,
+        // Unrelated Gateway plugins and harnesses stay out of the private generation.
+        basePluginIds: [],
+        getConfiguredHarnessRuntimes: expect.any(Function),
         selections: [
           { provider: "openai", modelId: "gpt-5.6-sol", runtime: "codex", agentId: "main" },
         ],
       }),
     );
+    const [loadParams] = mocks.loadAgentRuntimePluginRegistryHandle.mock.lastCall ?? [];
+    expect(loadParams?.getConfiguredHarnessRuntimes()).toEqual([]);
   });
 
   it("does not load plugins for a direct custom provider using the built-in OpenClaw harness", async () => {
