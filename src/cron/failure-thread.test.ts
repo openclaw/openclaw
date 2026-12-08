@@ -107,4 +107,26 @@ describe("failure destination threads", () => {
       threadId: 42,
     });
   });
+
+  it("drops a channel-scoped account when the alert channel changes", () => {
+    const existing = { ...route, accountId: "tg-ops" };
+    // A channel-only edit must not keep the old channel's account.
+    expect(mergeCronFailureAlert(existing, { channel: "slack" })).toEqual({
+      ...route,
+      channel: "slack",
+    });
+    // An explicit account in the same patch wins over the stale one.
+    expect(mergeCronFailureAlert(existing, { channel: "slack", accountId: "slack-ops" })).toEqual({
+      ...route,
+      channel: "slack",
+      accountId: "slack-ops",
+    });
+    // Keeping the same channel keeps the account.
+    expect(mergeCronFailureAlert(existing, { channel: "telegram" })).toEqual(existing);
+    // Clearing the channel also drops its account.
+    expect(mergeCronFailureAlert(existing, { channel: null })).toEqual({
+      ...route,
+      channel: undefined,
+    });
+  });
 });
