@@ -221,10 +221,19 @@ pnpm frv recover --reconcile-request <private-request-path> --json
 ```
 
 The new aggregate authenticates the original admission, C/Q, complete child receipts,
-and unchanged npm/SDK/plugin/Docker bytes under current P policy. It never changes the
-original parent result. Qualification retains attempt 1; the request separately pins
-the latest terminal parent attempt. Missing evidence, changed attempts, or lost authority
-fail closed: recovery never dispatches qualification jobs as a fallback. Keep the private
+and retained npm/SDK/plugin/Docker artifacts under current P policy. For Docker,
+recovery matches the immutable Actions ZIP digest in the authenticated preparation
+manifest to live artifact metadata and checks that the artifact was created during
+the exact successful architecture upload. Legacy manifests without per-architecture
+producer identities still require downloading and hashing the ZIP. The Actions ZIP
+digest is not an OCI image digest or an extracted file checksum. Docker publication
+still downloads the selected artifacts, checks the ZIP digests, and verifies the OCI
+bytes before pushing.
+
+Recovery never changes the original parent result. Qualification retains attempt 1;
+the request separately pins the latest terminal parent attempt. Missing evidence,
+changed attempts, or lost authority fail closed: recovery never dispatches
+qualification jobs as a fallback. Keep the private
 request: reconciliation never redispatches an uncertain request. Recovery preserves the
 original publication selection. Fresh qualification is a separate, explicit operation.
 
