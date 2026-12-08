@@ -241,11 +241,11 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       // prefetch margin belong to reader intent, even if it stays short.
       if (
         this.historyViewportFillAttempted ||
-        root.clientHeight <= 0 ||
-        root.scrollHeight > root.clientHeight ||
         (!catalogSession &&
           chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
-          this.transcript.hasMessageRows)
+          this.transcript.hasMessageRows) ||
+        root.clientHeight <= 0 ||
+        root.scrollHeight > root.clientHeight
       ) {
         return;
       }
