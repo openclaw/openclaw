@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
@@ -233,7 +234,19 @@ async function createFixture(
   const request = sessionCreation(client, context, key, storePath, "create-account-authority");
   const create = (selection?: string, idempotent = true) =>
     request.create(selection, idempotent ? "create-once" : undefined);
-  return { authProfileId, client, clients, context, key, owner, role, roles, ...request, create };
+  return {
+    authProfileId,
+    client,
+    clients,
+    context,
+    key,
+    owner,
+    role,
+    roles,
+    storePath,
+    ...request,
+    create,
+  };
 }
 
 test.each([
@@ -629,5 +642,50 @@ test.each([undefined, "guarded", "workspace", "full", "read-only"] as const)(
       expect(fixture.respond.mock.calls[0]?.[0]).toBe(true);
       expect(fixture.entry()).toStrictEqual({ ...original, updatedAt: expect.any(Number) });
       expect(fixture.entry()?.updatedAt).toBeGreaterThanOrEqual(original!.updatedAt);
+    }),
+);
+
+test.each([false, true])(
+  "reset-backed creation records only a fresh explicit selection: %s",
+  (selected) =>
+    withFixture(["operator.admin", false], async (fixture) => {
+      const cfg = fixture.context.getRuntimeConfig();
+      cfg.session = { ...cfg.session, dmScope: "main" };
+      const config = await getGatewayConfigModule();
+      config.setRuntimeConfigSnapshot(cfg);
+      const key = "agent:main:main";
+      const cwd = resolveAgentWorkspaceDir(cfg, "main");
+      await fs.mkdir(cwd, { recursive: true });
+      await fixture.send({ key, permissionMode: "full", cwd });
+      expect(
+        fixture.respond.mock.calls[0]?.[0],
+        JSON.stringify(fixture.respond.mock.calls[0]),
+      ).toBe(true);
+      const original = expectDefined(
+        loadSessionEntry({ sessionKey: key, storePath: fixture.storePath }),
+        "original main session",
+      );
+      expect(original.fullAccessConsentSessionId).toBe(original.sessionId);
+      fixture.respond.mockClear();
+      await fixture.send({
+        key: undefined,
+        parentSessionKey: "main",
+        emitCommandHooks: true,
+        cwd,
+        ...(selected ? { permissionMode: "full" } : {}),
+      });
+      expect(
+        fixture.respond.mock.calls[0]?.[0],
+        JSON.stringify(fixture.respond.mock.calls[0]),
+      ).toBe(true);
+      const replacement = expectDefined(
+        loadSessionEntry({ sessionKey: key, storePath: fixture.storePath }),
+        "reset main session",
+      );
+      expect(replacement.lifecycleRevision).not.toBe(original.lifecycleRevision);
+      expect(replacement.permissionMode).toBe("full");
+      expect(replacement.fullAccessConsentSessionId).toBe(
+        selected ? replacement.sessionId : undefined,
+      );
     }),
 );
