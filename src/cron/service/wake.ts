@@ -124,7 +124,7 @@ export async function enqueueCronNotification(
 export async function wake(
   state: CronServiceState,
   opts: Parameters<CronServiceContract["wake"]>[0] & {
-    coalescing?: { onOutcome: (outcome: "queued" | "coalesced") => void };
+    hook?: { onOutcome: (outcome: "queued" | "coalesced") => void };
   },
 ): ReturnType<CronServiceContract["wake"]> {
   opts.commitGuard?.();
@@ -208,6 +208,9 @@ export async function wake(
   const closedRepeating: Receiver[] = [];
   let uncertainAtMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
+    if (opts.hook && candidate.trigger) {
+      continue;
+    }
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
     if (
       !target?.agentId ||
@@ -342,9 +345,7 @@ export async function wake(
       : opts.expectedTarget,
     assertCurrent,
     runAtMs,
-    opts.coalescing
-      ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
-      : undefined,
+    opts.hook ? { ...opts.hook, revision, assertCurrent: assertReceiverCurrent } : undefined,
     createIfMissing,
   );
   return pending ? pending.then(() => ({ ok: true }) as const) : ({ ok: true } as const);

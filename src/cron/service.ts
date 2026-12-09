@@ -322,7 +322,7 @@ export class CronService implements CronServiceContract {
       ...opts,
       commitGuard,
       mode: "next-heartbeat",
-      coalescing: {
+      hook: {
         onOutcome: (outcome) => {
           eventOutcome = outcome;
         },
