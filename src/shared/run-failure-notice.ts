@@ -29,10 +29,6 @@ export type RunFailureNotice = {
 const readCauseField = (value: unknown) =>
   typeof value === "string" && value.length <= 120 ? value.trim() || undefined : undefined;
 
-/**
- * Keeps only a bounded provider id and failover reason from an error observation, plus the
- * host-authored update code (observation `providerErrorCode`, recorded cause `code`) and known reset.
- */
 export function readRunFailureCause(value: unknown): RunFailureCause | undefined {
   const source = asOptionalRecord(value);
   const provider = readCauseField(source?.provider);
