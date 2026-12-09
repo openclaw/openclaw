@@ -150,6 +150,24 @@ bytes including labels and quoting. This changes neither saved transcripts nor
 chat display. Native calls without negotiated host input control and direct
 WebSocket conversation seeds keep their existing representation.
 
+A client that starts a Gateway-relay call can pass `sessionContext` to
+`talk.session.create` to give the realtime model background for that one call,
+such as who a phone bridge is calling and why. The Gateway appends up to 4,000
+UTF-8 bytes of plain text after `talk.realtime.instructions` and the profile
+context, inside a `<session_context>` block. The configured instructions and
+consult routing stay in force, and the next session starts without that context
+unless its client sends it again, including a session that replaces this one
+for a voice change.
+
+Session context is trusted caller input. The realtime model reads it alongside
+the configured instructions, so a client should write it itself and not pass
+through text it has not vetted, such as a caller-supplied name. It can change
+how the model speaks and, with the default `provider-direct` routing, when the
+model chooses to consult the agent. It cannot widen what a consult may do: tool
+access and approvals are enforced by the Gateway outside the prompt. The
+backing agent does not receive session context in consult runs. Realtime models
+that take no assistant instructions, such as live translation, reject it.
+
 Generated agent-consult prompts are internal input, not spoken user turns. Native
 provider-owned and chat-backed consultations hide these records from chat but
 retain them in model history so later requests preserve the already-dispatched
