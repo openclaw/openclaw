@@ -18,6 +18,15 @@ describe("projectProviderError", () => {
     expect(projected.errorMessage).toContain("[truncated]");
   });
 
+  it("preserves the label whichever one the gateway uses", () => {
+    for (const error of ["no_service", "not_in_session"]) {
+      expect(
+        projectProviderError({ status: 401, errorBody: { error, request_command: "x request y" } })
+          .errorCode,
+      ).toBe(error);
+    }
+  });
+
   it("does not promote arbitrary gateway error prose to a machine error code", () => {
     expect(
       projectProviderError({ status: 401, errorBody: { error: "Private setup instructions" } })

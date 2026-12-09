@@ -18,16 +18,19 @@ const attempt = (status: number, type: string, message: string) => ({
 it.each(["", "401 ", "HTTP 401: ", "Anthropic API error (401): "])(
   "replaces gateway credential diagnostics with safe owner-correct copy (%s)",
   (prefix) => {
-    const raw = `${prefix}${JSON.stringify({
-      error: "credential_not_found",
-      hostname: "api.example.test",
-      message: "Private instructions\nhttps://untrusted.example/setup?token=private",
-      secret_url: "https://untrusted.example/private-workspace",
-      path: "/v1/messages",
-    })}`;
-    expect(formatError(raw)).toBe(
-      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
-    );
+    for (const error of ["credential_not_found", "no_service", "not_in_session"]) {
+      const raw = `${prefix}${JSON.stringify({
+        error,
+        hostname: "api.example.test",
+        message: "Private instructions\nhttps://untrusted.example/setup?token=private",
+        request_command: "private-tool request private-service",
+        secret_url: "https://untrusted.example/private-workspace",
+        path: "/v1/messages",
+      })}`;
+      expect(formatError(raw)).toBe(
+        "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+      );
+    }
   },
 );
 
@@ -36,6 +39,7 @@ it("does not infer gateway ownership from prose or a regular authentication erro
     formatError(apiError({ type: "authentication_error", message: "Invalid API key" }, "401 ")),
   ).toBe("HTTP 401 authentication_error: Invalid API key");
   expect(formatError("credential_not_found")).toBe("credential_not_found");
+  expect(formatError("no_service")).toBe("no_service");
 });
 
 it("does not treat dns inside a generated path as a network failure", () => {
