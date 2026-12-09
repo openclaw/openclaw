@@ -341,7 +341,11 @@ export async function addTemplateAgent(
         }
       }
       if (result.status !== "complete" || !creation.admitted) {
-        throw new Error(result.error?.message ?? t("templatesCatalog.addFailed"));
+        const message =
+          result.error?.code === "agent_runtime_recovery_required"
+            ? `${name} was saved. Restart the Gateway, then retry setup in this chat.`
+            : (result.error?.message ?? t("templatesCatalog.addFailed"));
+        throw new Error(message);
       }
     } catch (error) {
       // A first request answered with an error kept nothing: the Gateway removed the
