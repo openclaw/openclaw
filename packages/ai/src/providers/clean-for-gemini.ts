@@ -59,10 +59,13 @@ export function resolveGeminiUnsupportedSchemaKeywords(
     : GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS;
 }
 
+const JSON_VALUE_TYPES = ["array", "boolean", "null", "number", "object", "string"];
+
 function projectGeminiRecord(
   obj: Record<string, unknown>,
   visit: (value: unknown) => unknown,
 ): unknown {
+  let rule = Object.hasOwn(obj, "additionalProperties") ? obj.additionalProperties : undefined;
   const patterns = obj.patternProperties;
   if (
     obj.type === "object" &&
@@ -73,16 +76,21 @@ function projectGeminiRecord(
     const keys = Object.keys(patterns);
     if (keys.length === 1 && (keys[0] === "^.*$" || keys[0] === ".*")) {
       const value = patterns[keys[0]];
-      if (isRecord(value)) {
-        return Object.keys(value).length === 0 ? true : visit(value);
-      }
-      if (typeof value === "boolean") {
-        return value;
+      if (isRecord(value) || typeof value === "boolean") {
+        rule = value;
       }
     }
   }
-  const rule = Object.hasOwn(obj, "additionalProperties") ? obj.additionalProperties : undefined;
-  return typeof rule === "boolean" || isRecord(rule) ? visit(rule) : undefined;
+  if (!isRecord(rule)) {
+    return typeof rule === "boolean" ? rule : undefined;
+  }
+  let valueSchema = rule;
+  const types = rule.type;
+  if (isStringArray(types) && JSON_VALUE_TYPES.every((type) => types.includes(type))) {
+    valueSchema = { ...rule };
+    delete valueSchema.type;
+  }
+  return Object.keys(valueSchema).length === 0 ? true : visit(valueSchema);
 }
 
 const SCHEMA_META_KEYS = ["description", "title", "default"] as const;
