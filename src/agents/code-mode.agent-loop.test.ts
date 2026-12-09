@@ -424,6 +424,12 @@ describe("Code Mode agent-loop error recovery", () => {
         aggregated: "ordinary-exit\n\n(Command exited with code 7)",
       },
     });
+    const texts = agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) =>
+        message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      );
+    expect(texts[2]).toBe(`ordinary-exit\nexit 7\n${storeEnvWarning}`);
     for (const result of results.slice(1)) {
       expect(resultDetails({ details: result?.value })).not.toHaveProperty("message");
       expect(resultDetails({ details: result?.value }).warningText).toBe(storeEnvWarning);

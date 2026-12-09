@@ -63,15 +63,14 @@ function retainSource(
   json: string,
   originalBytes: number,
   maxBytes: number,
-  tail = "",
+  tail = json,
 ): CodeModeJsonSource {
-  const tailBytes = tail ? Math.floor(maxBytes / 2) : 0;
   return originalBytes <= maxBytes
     ? { kind: "complete", json }
     : {
         kind: "prefix",
-        json: truncateUtf8Prefix(json, maxBytes - tailBytes),
-        tail: truncateUtf8Suffix(tail, tailBytes),
+        json: truncateUtf8Prefix(json, maxBytes),
+        tail: truncateUtf8Suffix(tail, Math.floor(maxBytes / 2)),
         originalBytes,
       };
 }
@@ -91,7 +90,7 @@ export function captureCodeModeValue(
     json.startsWith("{") || json.startsWith("[")
       ? Math.max(maxBytes, structuredMaxBytes)
       : maxBytes;
-  return retainSource(json, Buffer.byteLength(json, "utf8"), allowance, json);
+  return retainSource(json, Buffer.byteLength(json, "utf8"), allowance);
 }
 
 export function captureCodeModeOutput(output: unknown[], maxBytes: number): CodeModeOutputSource {
@@ -244,9 +243,15 @@ export class CodeModeOutputState {
       previous.kind === "prefix"
         ? previous.json
         : previous.json.slice(0, -1) + "," + leg.source.json.slice(1);
+    const tail =
+      leg.source.kind === "prefix"
+        ? leg.source.tail
+        : (previous.kind === "prefix" ? previous.tail : previous.json).slice(0, -1) +
+          "," +
+          leg.source.json.slice(1);
     this.source = {
       count: this.source.count + leg.count,
-      source: retainSource(json, originalBytes, this.maxBytes),
+      source: retainSource(json, originalBytes, this.maxBytes, tail),
     };
   }
 

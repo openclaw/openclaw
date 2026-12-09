@@ -1,3 +1,4 @@
+import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import type { CodeModeOutputSource } from "./code-mode-json.js";
 
 // One task owns this bounded prefix. The host reads it only after Worker termination.
@@ -8,6 +9,7 @@ export class CodeModeNodeProgress {
   private readonly state: Int32Array;
   private readonly headers: DataView;
   private readonly bytes: Buffer;
+  private tail = "";
 
   constructor(buffer: SharedArrayBuffer | number) {
     this.buffer =
@@ -37,6 +39,7 @@ export class CodeModeNodeProgress {
     const active = Atomics.load(this.state, 0);
     const [count, originalBytes, length] = this.header(active);
     const part = (count === 0 ? "[" : ",") + json;
+    this.tail = truncateUtf8Suffix(this.tail + part, Math.floor(this.bytes.length / 2));
     const total = originalBytes + Buffer.byteLength(part);
     const written = originalBytes === length ? this.bytes.write(part, length) : 0;
     const next = 8 + (1 - active) * 24;
@@ -49,6 +52,7 @@ export class CodeModeNodeProgress {
 
   resetOutput(): void {
     const next = 1 - Atomics.load(this.state, 0);
+    this.tail = "";
     for (let field = 0; field < 3; field++) {
       this.headers.setFloat64(8 + next * 24 + field * 8, 0);
     }
@@ -63,7 +67,12 @@ export class CodeModeNodeProgress {
       source:
         count === 0 || originalBytes + 1 <= this.bytes.length
           ? { kind: "complete", json: count === 0 ? json : json + "]" }
-          : { kind: "prefix", json, tail: "", originalBytes: originalBytes + 1 },
+          : {
+              kind: "prefix",
+              json,
+              tail: truncateUtf8Suffix(`${this.tail}]`, Math.floor(this.bytes.length / 2)),
+              originalBytes: originalBytes + 1,
+            },
     };
   }
 

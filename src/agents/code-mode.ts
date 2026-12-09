@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
   copyInternalToolResultState,
@@ -278,6 +279,53 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
   );
 }
 
+function renderModelValue(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (isRecord(value) && value.truncated === true && typeof value.prefix === "string") {
+    return `${value.prefix}\n… ${String(value.omittedBytes)} bytes cut …\n${String(value.suffix ?? "")}`;
+  }
+  if (
+    isRecord(value) &&
+    (value.status === "completed" || value.status === "failed") &&
+    typeof value.aggregated === "string" &&
+    "exitCode" in value
+  ) {
+    const lines = [
+      (value.aggregated || "(no output)").replace(
+        /\n\n\(Command exited with code (-?\d+)\)$/,
+        "\nexit $1",
+      ),
+    ];
+    if (value.status === "failed") {
+      lines.push(String(value.message ?? value.failureKind ?? "failed"));
+    }
+    if (typeof value.warningText === "string") {
+      lines.push(value.warningText);
+    }
+    return lines.join("\n");
+  }
+  return JSON.stringify(value);
+}
+
+function renderCompletedText(result: {
+  output?: unknown[];
+  value?: unknown;
+  warnings?: string[];
+}): string {
+  const parts = (result.output ?? []).map((entry) =>
+    isRecord(entry) && entry.type === "text" && typeof entry.text === "string"
+      ? entry.text
+      : renderModelValue(isRecord(entry) && entry.type === "json" ? entry.value : entry),
+  );
+  if (result.value !== null && result.value !== undefined) {
+    parts.push(renderModelValue(result.value));
+  }
+  parts.push(...(result.warnings ?? []));
+  return parts.join("\n") || "(no output)";
+}
+
 export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   // The surface planner owns activation. Capture limits once so an admitted
@@ -295,7 +343,12 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
     const controlResult = formatToolSearchControlResult(
       runtime ? { ...result, telemetry: telemetry(runtime) } : result,
       runtime,
-      { terminalBatchStatus: result.status, modelPayload: result },
+      {
+        terminalBatchStatus: result.status,
+        ...(result.status === "completed"
+          ? { modelContent: [{ type: "text" as const, text: renderCompletedText(result) }] }
+          : { modelPayload: result }),
+      },
     );
     const images = runtime?.drainValueDeliveryImages(toolCallId);
     if (images?.length) {
