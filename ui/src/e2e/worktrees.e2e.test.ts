@@ -27,7 +27,10 @@ const restorableWorktree = {
 };
 
 suite.define(() => {
-  it.each([1440, 390])("keeps the Worktrees title above left-aligned hub tabs at %ipx", (width) =>
+  it.each([
+    { width: 1440, layout: "desktop" },
+    { width: 390, layout: "phone" },
+  ])("keeps the Worktrees $layout header aligned at $width px", ({ width, layout }) =>
     suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, {
         methodResponses: { "worktrees.list": { worktrees: [] } },
@@ -35,31 +38,63 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}worktrees`);
       await evaluateControlUiContext(page, (context) => context.theme.setMode("dark"));
       await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
+      await page.evaluate(() => document.fonts.ready);
       const title = await page
         .getByRole("heading", { name: "Sessions – Worktrees", exact: true, level: 1 })
         .boundingBox();
-      const tabs = await page.getByRole("tablist", { name: "Session sections" }).boundingBox();
+      const tablist = page.getByRole("tablist", { name: "Session sections" });
+      const tabs = await tablist.boundingBox();
       expect(title).not.toBeNull();
       expect(tabs).not.toBeNull();
-      expect(tabs!.y).toBeGreaterThan(title!.y + title!.height);
-      const firstTab = await page
-        .getByRole("tab", { name: "Sessions", exact: true })
-        .evaluate((tab) => {
+      const guides = await tablist.getByRole("tab").evaluateAll((buttons) =>
+        buttons.map((tab) => {
           const label = document.createRange();
           label.selectNodeContents(tab);
+          const text = label.getBoundingClientRect();
           const box = tab.getBoundingClientRect();
           return {
-            labelLeft: label.getBoundingClientRect().left,
+            name: tab.textContent?.trim(),
+            left: box.left,
+            right: box.right,
+            labelLeft: text.left,
+            labelRight: text.right,
             leadingEdgeClickable: tab.contains(
               document.elementFromPoint(box.left + 1, box.top + box.height / 2),
             ),
           };
-        });
-      const readingEdge = await page
-        .locator(".page-subtitle")
-        .evaluate((text) => text.getBoundingClientRect().left);
-      expect(Math.abs(firstTab.labelLeft - readingEdge)).toBeLessThanOrEqual(1);
+        }),
+      );
+      expect(guides.map(({ name }) => name)).toEqual(["Sessions", "Projects", "Worktrees"]);
+      const firstTab = guides[0]!;
       expect(firstTab.leadingEdgeClickable).toBe(true);
+      const description = page.locator(".page-subtitle");
+      if (layout === "phone") {
+        expect(
+          await tablist.evaluate((list) => {
+            const heading = list.closest(".sessions-hub-header")!.querySelector("h1")!;
+            return Boolean(
+              list.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+            );
+          }),
+        ).toBe(true);
+        const descriptionBox = await description.boundingBox();
+        expect(descriptionBox).not.toBeNull();
+        expect(tabs!.y + tabs!.height).toBeLessThanOrEqual(descriptionBox!.y);
+        const slotWidth = tabs!.width / guides.length;
+        for (const [index, { left, right, labelLeft, labelRight }] of guides.entries()) {
+          const slotLeft = tabs!.x + index * slotWidth;
+          expect(Math.abs(left - slotLeft)).toBeLessThanOrEqual(1);
+          expect(Math.abs(right - (slotLeft + slotWidth))).toBeLessThanOrEqual(1);
+          expect(labelRight).toBeGreaterThan(labelLeft);
+          expect(Math.abs((labelLeft + labelRight) / 2 - (left + right) / 2)).toBeLessThanOrEqual(
+            1,
+          );
+        }
+      } else {
+        expect(tabs!.y).toBeGreaterThan(title!.y + title!.height);
+        const readingEdge = await description.evaluate((text) => text.getBoundingClientRect().left);
+        expect(Math.abs(firstTab.labelLeft - readingEdge)).toBeLessThanOrEqual(1);
+      }
       for (const [name, heading, subtitle] of [
         ["Sessions", "Sessions", "Active sessions and defaults."],
         [
@@ -70,7 +105,7 @@ suite.define(() => {
       ]) {
         await page.getByRole("tab", { name, exact: true }).click();
         await page.getByRole("heading", { name: heading, exact: true, level: 1 }).waitFor();
-        expect(await page.locator(".page-subtitle").textContent()).toContain(subtitle);
+        expect(await description.textContent()).toContain(subtitle);
       }
     }),
   );
