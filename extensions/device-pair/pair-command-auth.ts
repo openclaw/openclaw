@@ -15,7 +15,6 @@ type PairingCommandAuthParams = {
 const COMMAND_OWNER_PAIRING_SCOPES = ["operator.pairing"] as const;
 const PAIRING_SCOPE = "operator.pairing";
 const ADMIN_SCOPE = "operator.admin";
-const TALK_SECRETS_SCOPE = "operator.talk.secrets";
 
 export function resolveAuthLabel(cfg: OpenClawPluginApi["config"]): ResolveAuthLabelResult {
   const mode = cfg.gateway?.auth?.mode;
@@ -59,21 +58,18 @@ function hasPairingPrivilege(scopes: readonly string[]): boolean {
   return scopes.includes(PAIRING_SCOPE) || scopes.includes(ADMIN_SCOPE);
 }
 
-function hasSetupHandoffPrivilege(scopes: readonly string[]): boolean {
-  return scopes.includes(TALK_SECRETS_SCOPE) || scopes.includes(ADMIN_SCOPE);
-}
-
 export function resolvePairingCommandAuthState(params: PairingCommandAuthParams) {
   const isInternalGatewayCaller = isInternalGatewayPairingCaller(params);
   if (isInternalGatewayCaller) {
     const approvalCallerScopes = Array.isArray(params.gatewayClientScopes)
       ? params.gatewayClientScopes
       : [];
+    const canIssueFullAccessSetup = approvalCallerScopes.includes(ADMIN_SCOPE);
     return {
       isInternalGatewayCaller,
       isMissingPairingPrivilege: !hasPairingPrivilege(approvalCallerScopes),
-      isMissingSetupHandoffPrivilege: !hasSetupHandoffPrivilege(approvalCallerScopes),
-      canIssueFullAccessSetup: approvalCallerScopes.includes(ADMIN_SCOPE),
+      isMissingSetupHandoffPrivilege: !canIssueFullAccessSetup,
+      canIssueFullAccessSetup,
       approvalCallerScopes,
     };
   }

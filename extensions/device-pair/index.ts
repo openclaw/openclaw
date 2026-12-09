@@ -469,7 +469,7 @@ export default definePluginEntry({
 
         if (authState.isMissingSetupHandoffPrivilege) {
           return {
-            text: "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.",
+            text: "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.",
           };
         }
 
