@@ -161,6 +161,7 @@ async function runEmbeddedAttemptOwned(
   let toolSearchCatalogRef: ToolSearchCatalogRef | undefined;
   let toolSearchCatalogApplied = false;
   let releasePreparedTools: ((reason: string) => Promise<void>) | undefined;
+  let releaseTurnTools: typeof releasePreparedTools;
   let toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor | undefined;
   let unsubscribeYieldTurnEnd: (() => void) | undefined;
   const sessionResources = createEmbeddedAttemptSessionResources(runAbortController.signal);
@@ -335,6 +336,7 @@ async function runEmbeddedAttemptOwned(
       params = { ...params, ...flush };
     }
     releasePreparedTools = preparedToolBase.releaseTools;
+    releaseTurnTools = preparedToolBase.releaseTurnTools;
     prepStages.mark("core-plugin-tools");
     emitCorePluginToolStageSummary("core-plugin-tools", corePluginToolStages.snapshot());
     const preparedBootstrap = await prepare("attempt.bootstrap", () =>
@@ -699,7 +701,8 @@ async function runEmbeddedAttemptOwned(
         externalAbortController.dispose();
       }
     };
-    if (resolveCleanupReason() === "completion") {
+    const completing = resolveCleanupReason() === "completion";
+    if (completing) {
       // Accepted tool work can still own a caller-authorized commit after the
       // native reply. Keep its generation and genuine abort listener live until
       // that work settles, without joining the independently owned payload.
@@ -722,5 +725,10 @@ async function runEmbeddedAttemptOwned(
       terminal.promptError ?? new Error("run exited before diagnostic completion"),
     );
     restoreSkillEnv?.();
+    // Hand off retained work first: even a failed desktop close cannot abandon it.
+    if (completing && releaseTurnTools) {
+      const release = releaseTurnTools;
+      await cleanupStep("embedded-turn-resources", () => release("completion"));
+    }
   }
 }
