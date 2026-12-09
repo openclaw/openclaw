@@ -159,8 +159,6 @@ export function buildMcpToolSchema(tools: McpLoopbackTool[]): McpToolSchemaEntry
       inputSchema: raw,
     };
     if (name === "sessions_history") {
-      // Claude Code spills MCP text results above 50,000 UTF-16 code units to disk
-      // unless the tool advertises an explicit inline allowance matching its cap.
       entry._meta = {
         "anthropic/maxResultSizeChars": SESSIONS_HISTORY_MAX_BYTES,
       };
