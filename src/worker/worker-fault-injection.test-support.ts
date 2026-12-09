@@ -700,7 +700,7 @@ export class ComposedGatewayHarness {
       advanceHandshakePhase: () => {},
       setCloseCause: () => {},
       setLastFrameMeta: () => {},
-      logGateway: { warn: () => {} },
+      logGateway: { warn: () => {}, debug: () => {}, isEnabled: () => false },
       logWsControl: { warn: () => {} },
     });
     this.socketCleanups.add(cleanup);

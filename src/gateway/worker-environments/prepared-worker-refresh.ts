@@ -16,6 +16,7 @@ export function createPreparedWorkerRefresh(
   > & {
     signal: AbortSignal;
     confirmLease: (record: WorkerEnvironmentRecord, signal: AbortSignal) => Promise<void>;
+    yieldInspection: (environmentId: string, providerId: string) => void;
     withLock: <T>(id: string, run: () => Promise<T>) => Promise<T>;
   },
 ) {
@@ -32,8 +33,13 @@ export function createPreparedWorkerRefresh(
       | { idle: true; sessionId?: never; expectedGeneration?: never }
       | { idle?: never; sessionId: string; expectedGeneration: number }
     ),
-  ) =>
-    options.withLock(request.environmentId, async () => {
+  ) => {
+    if (!request.idle) {
+      // The durable claim owns this reserve now. Release a repeat observation's
+      // queue slot before joining the environment owner, retaining its last fact.
+      options.yieldInspection(request.environmentId, request.intent.providerId);
+    }
+    return options.withLock(request.environmentId, async () => {
       const signal = request.signal
         ? AbortSignal.any([options.signal, request.signal])
         : options.signal;
@@ -202,4 +208,5 @@ export function createPreparedWorkerRefresh(
         operation.close();
       }
     });
+  };
 }

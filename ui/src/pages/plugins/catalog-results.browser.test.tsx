@@ -249,11 +249,19 @@ it("windows large catalogs without losing keyboard traversal, reordered cards, o
     expect(first.height).toBeCloseTo(compactHeight);
     expect(nextRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(first.bottom);
   });
+  // Focus traversal leaves a later row active. Measure the first two rows from the top.
+  find('input[type="search"]').focus({ preventScroll: true });
   container.style.width = "360px";
   await page.viewport(390, 844);
+  container.scrollTop = 0;
   await waitForSolid(() => {
-    expect(card(1).getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      card(0).getBoundingClientRect().bottom,
+    const first = card(0);
+    const second = card(1);
+    expect(container.scrollTop).toBe(0);
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      first.getBoundingClientRect().bottom,
     );
     expect(cards().length).toBeLessThan(100);
   });
@@ -534,12 +542,27 @@ it.each([
     for (const selector of [".installed-plugins-card__art", ".plugin-catalog-detail__icon"]) {
       const frame = find(selector);
       const image = frame.querySelector("img")!;
+      const tile = image.parentElement!;
+      const tileStyles = getComputedStyle(tile);
       expect(image.naturalWidth).toBe(width);
       const frameBounds = frame.getBoundingClientRect();
       const imageBounds = image.getBoundingClientRect();
-      expect(imageBounds).toMatchObject({ width: frameBounds.width, height: frameBounds.height });
+      expect(tile.getBoundingClientRect()).toMatchObject({
+        width: frameBounds.width,
+        height: frameBounds.height,
+      });
+      expect(imageBounds).toMatchObject({
+        width:
+          tile.clientWidth -
+          Number.parseFloat(tileStyles.paddingLeft) -
+          Number.parseFloat(tileStyles.paddingRight),
+        height:
+          tile.clientHeight -
+          Number.parseFloat(tileStyles.paddingTop) -
+          Number.parseFloat(tileStyles.paddingBottom),
+      });
       expect(getComputedStyle(image)).toMatchObject({ padding: "0px", objectFit: "contain" });
-      expect(getComputedStyle(image.parentElement!).borderWidth).toBe("0px");
+      expect(tileStyles.borderWidth).toBe("0px");
     }
   },
 );
@@ -612,13 +635,13 @@ it.each([390, 768, 1366, 1440])(
     const oneColumn =
       getComputedStyle(find(".plugin-catalog-detail__content")).gridTemplateColumns.split(/\s+/u)
         .length === 1;
-    // One column puts the facts between what the plugin adds and its README.
-    const above = oneColumn ? sidebar : capabilities;
-    const gap = () => readme.getBoundingClientRect().top - above.getBoundingClientRect().bottom;
+    const gap = () =>
+      readme.getBoundingClientRect().top - capabilities.getBoundingClientRect().bottom;
     if (oneColumn) {
-      expect(
-        sidebar.getBoundingClientRect().top - capabilities.getBoundingClientRect().bottom,
-      ).toBeLessThanOrEqual(32);
+      const sidebarGap =
+        sidebar.getBoundingClientRect().top - readme.getBoundingClientRect().bottom;
+      expect(sidebarGap).toBeGreaterThanOrEqual(0);
+      expect(sidebarGap).toBeLessThanOrEqual(32);
     }
     expect(gap()).toBeGreaterThanOrEqual(20);
     expect(gap()).toBeLessThanOrEqual(32);

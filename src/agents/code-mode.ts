@@ -125,7 +125,9 @@ function formatCodeModeCatalogIndex(
 ): string {
   const priority = (entry: CodeModeCatalogBinding) =>
     entry.id === `openclaw:core:${entry.name}` &&
-    (isCoreCodingSurfaceToolName(entry.name) || entry.name === AUTOMATIONS_TOOL_NAME)
+    (isCoreCodingSurfaceToolName(entry.name) ||
+      entry.name === AUTOMATIONS_TOOL_NAME ||
+      entry.name === "progress_card")
       ? 0
       : entry.output
         ? 1

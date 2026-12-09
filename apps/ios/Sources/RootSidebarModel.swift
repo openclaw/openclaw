@@ -412,7 +412,16 @@ final class RootSidebarModel {
     {
         let authority = appModel.operatorAuthorityGeneration
         let sessionIdentity = appModel.chatViewModelIdentityID
-        if self.liveDrawerOwner == nil,
+        var shouldRestoreCachedDrawer = self.liveDrawerOwner == nil
+        if let previous = self.liveDrawerOwner, previous != appModel.sidebarOwner {
+            self.sessionChangesDuringLoad = [:]
+            self.applyRoster(.init(sessions: [], isCached: false, isComplete: false))
+            self.liveDrawerOwner = nil
+            self.loadedDrawerRosterAuthority = nil
+            self.loadedDrawerPinsAuthority = nil
+            shouldRestoreCachedDrawer = !appModel.isOperatorGatewayConnected
+        }
+        if shouldRestoreCachedDrawer,
            self.cachedDrawerAttempt?.identity != sessionIdentity || self.cachedDrawerAttempt?.authority != authority
         {
             let cached = await appModel.loadConfirmedSidebar()
@@ -429,13 +438,6 @@ final class RootSidebarModel {
             }
         }
         let owner = appModel.sidebarOwner
-        if let previous = self.liveDrawerOwner, previous != owner {
-            self.sessionChangesDuringLoad = [:]
-            self.applyRoster(.init(sessions: [], isCached: false, isComplete: false))
-            self.liveDrawerOwner = nil
-            self.loadedDrawerRosterAuthority = nil
-            self.loadedDrawerPinsAuthority = nil
-        }
         if !appModel.isOperatorGatewayConnected, let owner, self.liveDrawerOwner == owner {
             return // The offline cache is only a recent subset of the rows already on screen.
         }

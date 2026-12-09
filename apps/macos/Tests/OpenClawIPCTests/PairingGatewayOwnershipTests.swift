@@ -147,7 +147,7 @@ private final class PairingGatewayFixture: @unchecked Sendable {
         return #"""
         {"requestId":"\#(requestId)","nodeId":"\#(requestId)-node","deviceId":"\#(requestId)-device",
          "publicKey":"synthetic","displayName":"Gateway \#(server)","silent":\#(silent),"ts":1800000000000,
-         "commands":["browser.proxy"]\#(approvalScopes)}
+         "commands":["browser.proxy"],"permissions":{"accessibility":true,"camera":false}\#(approvalScopes)}
         """#
     }
 }
@@ -183,7 +183,9 @@ struct PairingGatewayOwnershipTests {
     }
 
     @Test(arguments: ["list", "push", "refresh"])
-    func `gateway admin requirement survives delivery into the approval panel`(delivery: String) async throws {
+    func `gateway admin requirement and requested permissions survive delivery into the approval panel`(
+        delivery: String) async throws
+    {
         try await self.withPrompter(
             kind: .node,
             prepare: { fixture in
@@ -219,6 +221,7 @@ struct PairingGatewayOwnershipTests {
                 let rows = PairingCardPresentation.accessRows(for: card)
                 #expect(rows.contains { $0.isElevated && $0.text == "Requires administrator approval" })
                 #expect(rows.contains { $0.text == "Commands: browser.proxy" })
+                #expect(rows.last?.text == "Permissions: accessibility")
             })
     }
 

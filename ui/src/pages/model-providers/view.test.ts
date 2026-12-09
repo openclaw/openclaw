@@ -931,7 +931,7 @@ describe("renderModelProviders", () => {
       }),
     );
     button(expand(container), "Test access")!.click();
-    expect(onProbe).toHaveBeenCalledWith("openai", ["anthropic", "claude-cli"]);
+    expect(onProbe).toHaveBeenCalledWith("openai", "OpenAI", ["anthropic", "claude-cli"]);
   });
 
   it("keeps the key editor focused while typing and uses the original config key for mutations", () => {

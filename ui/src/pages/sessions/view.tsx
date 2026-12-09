@@ -5,82 +5,83 @@ import {
   createMemo,
   createSignal,
   Errored,
+  For,
   isPending,
   Loading,
+  onSettled,
   Repeat,
   Show,
 } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { personalSessionPinKeys } from "../../app-navigation.ts";
-import { Checkbox } from "../../components/solid/checkbox.tsx";
+import { hasMenuSurface } from "../../components/menu-surface.ts";
+import { hasModalSurface } from "../../components/overlay-registry.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ContextNewSessionAction } from "../../components/solid/new-session-link.tsx";
-import { RefreshButton } from "../../components/solid/refresh-button.tsx";
-import { SettingsSelect } from "../../components/solid/settings-select.tsx";
-import {
-  SettingsPage,
-  SettingsSection,
-  SettingsStatus,
-} from "../../components/solid/settings-ui.tsx";
+import { SettingsPage, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { createSessionSnoozeWake } from "../../lib/reactive/session-snooze-wake.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
+import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
 import { isPinnableUiSessionRow } from "../../lib/sessions/session-key.ts";
 import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
-import { groupSessionRows } from "../../lib/sessions/table-grouping.ts";
-import { sessionsTableColumnCount } from "./session-row.tsx";
-import { labelAgentGroups, SessionWindow, type SessionEntry } from "./session-window.tsx";
-import { SessionsAdvancedFilters } from "./sessions-filters.tsx";
+import { limitSessionList, projectSessionList, SessionList } from "./session-list.tsx";
+import { countActiveSessionFilters, SessionsAdvancedFilters } from "./sessions-filters.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
 import type { SessionsProps } from "./view-types.ts";
 
 registerSessionMenuEnglish();
 
-const PAGE_SIZES = [10, 25, 50, 100] as const;
-
 const SKELETON_ROW_COUNT = 4;
 // Keep in sync with the phone block in styles/sessions.css.
 const PHONE_LAYOUT_QUERY = "(max-width: 640px)";
 type RosterOutcome = { ok: true } | { ok: false; error: unknown };
 
-// Initial load renders shimmer rows instead of flashing the empty state
-// before the first sessions.list result arrives.
-function SkeletonRows(props: { columnCount: number }) {
+function SkeletonRows() {
   return (
-    <Repeat count={SKELETON_ROW_COUNT}>
-      {(rowIndex) => (
-        <tr class="session-skeleton-row" aria-hidden="true">
-          <Repeat count={props.columnCount}>
-            {(columnIndex) =>
-              columnIndex === 0 ? (
-                <td class="data-table-checkbox-col" />
-              ) : (
-                <td>
-                  <span
-                    class={["session-skeleton", { "session-skeleton--key": columnIndex === 1 }]}
-                    style={{ "animation-delay": `${rowIndex * 120}ms` }}
-                  />
-                </td>
-              )
-            }
-          </Repeat>
-        </tr>
-      )}
-    </Repeat>
+    <div class="session-list session-list--skeleton" aria-hidden="true">
+      <Repeat count={SKELETON_ROW_COUNT}>
+        {(index) => (
+          <div class="session-row session-row--skeleton">
+            <span class="session-row__lead">
+              <span class="session-skeleton session-skeleton--avatar" />
+            </span>
+            <span class="session-row__main">
+              <span
+                class="session-skeleton session-skeleton--title"
+                style={{ "animation-delay": index * 120 + "ms" }}
+              />
+              <span
+                class="session-skeleton session-skeleton--facts"
+                style={{ "animation-delay": index * 120 + "ms" }}
+              />
+            </span>
+          </div>
+        )}
+      </Repeat>
+    </div>
   );
 }
 
+const STATUS_FILTERS = [
+  ["active", "common.active"],
+  ["archived", "sessionsView.archived"],
+  ["all", "sessionsView.all"],
+] as const satisfies ReadonlyArray<readonly [SessionArchivedFilter, string]>;
+
 export function SessionsView(props: SessionsProps) {
-  const application = useOptionalApplication();
   const phoneLayout = createMediaQuery(
     PHONE_LAYOUT_QUERY,
     globalThis.matchMedia?.(PHONE_LAYOUT_QUERY).matches ?? false,
   );
+  const [selecting, setSelecting] = createSignal(false);
   const rows = createMemo(() => props.result?.sessions ?? []);
   const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
   const receipt = createMemo(() => ({ promise: props.roster }), {
@@ -103,6 +104,26 @@ export function SessionsView(props: SessionsProps) {
     }
     return null;
   });
+  const projection = createSessionsProjection(props);
+  const visible = createMemo(() => limitSessionList(projection(), props.visibleRows));
+  const stopSelecting = () => {
+    setSelecting(false);
+    props.onDeselectAll();
+  };
+  onSettled(() =>
+    listen(document, "keydown", (event) => {
+      if (
+        selecting() &&
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !hasModalSurface(document) &&
+        !hasMenuSurface(document)
+      ) {
+        event.preventDefault();
+        stopSelecting();
+      }
+    }),
+  );
   return (
     <SettingsPage wide>
       <Show when={!props.commandPending}>
@@ -127,69 +148,42 @@ export function SessionsView(props: SessionsProps) {
           <SessionsRosterStatus readRoster={roster} />
         </Loading>
       </Errored>
-      <SettingsSection
-        title={t("sessionsView.title")}
-        description={
-          !props.transcriptSearchAvailable ? (
-            <span role="status">{t("sessionsView.transcriptSearchUnavailable")}</span>
-          ) : undefined
-        }
-        actions={
-          <>
-            <Show when={props.commandPending}>
-              <span role="status">
-                <SettingsStatus kind="muted" label={t("common.working")} />
-              </span>
-            </Show>
-            <Show when={phoneLayout()}>
-              <div class="sessions-search">
-                <span class="sessions-search__icon" aria-hidden="true">
-                  <Icon name="search" />
-                </span>
-                <input
-                  type="search"
-                  class="settings-input"
-                  value={props.searchQuery}
-                  aria-label={t("sessionsView.searchPlaceholder")}
-                  placeholder={t("sessionsView.searchPlaceholder")}
-                  onInput={(event) => props.onSearchChange(event.currentTarget.value)}
-                />
-              </div>
-            </Show>
-            <TranscriptSearchForm {...props} phoneLayout={phoneLayout()} />
-            <RefreshButton
-              class="sessions-toolbar__icon sessions-toolbar__refresh"
-              label={t("common.refresh")}
-              busy={props.refreshing}
-              disabled={props.refreshDisabled}
-
-              onClick={() => props.onRefresh()}
-            />
-            <SessionsAdvancedFilters
+      <section class="sessions-hub" aria-label={t("sessionsView.title")}>
+        <div
+          class={["sessions-controls", { "sessions-controls--selecting": selecting() }]}
+          role="toolbar"
+          aria-label={t("sessionsView.filterControls")}
+        >
+          <Show
+            when={selecting()}
+            fallback={
+              <SessionsControls
+                {...props}
+                phoneLayout={phoneLayout()}
+                archivedCount={archivedCount()}
+                onSelect={() => setSelecting(true)}
+              />
+            }
+          >
+            <SelectionControls
               {...props}
-              searchQuery={props.searchQuery}
-              archivedCount={archivedCount()}
-              phoneLayout={phoneLayout()}
+              rootKeys={visible().rootKeys}
+              onStop={stopSelecting}
+              onArchived={() => setSelecting(false)}
             />
-            <Show when={application}>
-              {(context) => (
-                <ContextNewSessionAction
-                  context={context()}
-                  class="btn btn--xs btn--icon primary sessions-toolbar__icon sessions-toolbar__new-session"
-                  agentId={props.agentId}
-                  label={t("newSession.title")}
-                  showTooltip={false}
-                />
-              )}
-            </Show>
-          </>
-        }
-      >
+          </Show>
+        </div>
         <Show when={props.transcriptSearch !== null}>
           <TranscriptSearchResults {...props} />
         </Show>
-        <SessionsTable {...props} readRoster={roster} phoneLayout={phoneLayout()} />
-      </SettingsSection>
+        <SessionsListArea
+          {...props}
+          readRoster={roster}
+          projection={visible()}
+          selecting={selecting()}
+          onRevealMore={() => props.onShowMore(visible().hiddenCount === 0)}
+        />
+      </section>
     </SettingsPage>
   );
 }
@@ -205,36 +199,7 @@ function SessionsRosterStatus(props: { readRoster: () => RosterOutcome }) {
   return <>{error()}</>;
 }
 
-function SortHeader(
-  props: Pick<SessionsProps, "sortColumn" | "sortDir" | "onSortChange"> & {
-    column: SessionsProps["sortColumn"];
-    label: string;
-    extraClass?: string;
-  },
-) {
-  const active = () => props.sortColumn === props.column;
-  return (
-    <th
-      class={props.extraClass ?? ""}
-      data-sortable
-      data-sort-dir={active() ? props.sortDir : ""}
-      aria-sort={active() ? (props.sortDir === "asc" ? "ascending" : "descending") : undefined}
-      onClick={() => {
-        const nextDir = !active() || props.sortDir === "asc" ? "desc" : "asc";
-        props.onSortChange(props.column, nextDir);
-      }}
-    >
-      <button class="data-table-sort-button" type="button">
-        {props.label}
-        <span class="data-table-sort-icon" aria-hidden="true">
-          <Icon name={active() ? "arrowUp" : "arrowUpDown"} />
-        </span>
-      </button>
-    </th>
-  );
-}
-
-function withTablePin(
+function withListPin(
   row: GatewaySessionRow,
   ranks: ReadonlyMap<string, number>,
   now: number,
@@ -248,12 +213,8 @@ function withTablePin(
   return (row.pinned === true) === pinned ? row : { ...row, pinned };
 }
 
-function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome }) {
+function createSessionsProjection(props: SessionsProps) {
   const rawRows = createMemo(() => props.result?.sessions ?? []);
-  const pageSize = createMemo(() => props.pageSize);
-  const groupBy = createMemo(() => props.groupBy);
-  const categoryCatalog = createMemo(() => props.categoryCatalog);
-  const pageSizeValue = createMemo(() => String(props.pageSize));
   const sortColumn = createMemo(() => props.sortColumn);
   const direction = createMemo(() => (props.sortDir === "asc" ? 1 : -1));
   const sidebarEntries = createMemo(() => props.personalSidebarEntries);
@@ -279,84 +240,202 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
       gatewayTime === undefined ? roster.filter((row) => ranks.has(row.key) && !row.archived) : [],
       now,
     );
-    const rows = roster.map((row) => withTablePin(row, ranks, now));
-    return rows.toSorted((a, b) => {
-      const pinnedDiff =
-        (a.pinned ? ranks.get(a.key)! : ranks.size) - (b.pinned ? ranks.get(b.key)! : ranks.size);
-      if (pinnedDiff !== 0) {
-        return pinnedDiff;
-      }
-      const diff =
-        column === "key" ? a.key.localeCompare(b.key) : (a.updatedAt ?? 0) - (b.updatedAt ?? 0);
-      return diff * sortDirection;
-    });
+    return roster
+      .map((row) => withListPin(row, ranks, now))
+      .toSorted((a, b) => {
+        const pinnedDiff =
+          (a.pinned ? ranks.get(a.key)! : ranks.size) - (b.pinned ? ranks.get(b.key)! : ranks.size);
+        if (pinnedDiff !== 0) {
+          return pinnedDiff;
+        }
+        const diff =
+          column === "key" ? a.key.localeCompare(b.key) : (a.updatedAt ?? 0) - (b.updatedAt ?? 0);
+        return diff * sortDirection;
+      });
   });
-  const totalRows = () => sorted().length;
-  const totalPages = createMemo(() => Math.max(1, Math.ceil(totalRows() / props.pageSize)));
-  const page = createMemo(() => Math.min(props.page, totalPages() - 1));
-  // Date buckets depend on the local calendar day, not the page number or every clock tick.
   const groupDay = createMemo(() =>
     props.groupBy === "date" ? new Date(readVisibleTime(60_000)).toDateString() : null,
   );
+  const groupBy = createMemo(() => props.groupBy);
+  const categoryCatalog = createMemo(() => props.categoryCatalog);
   const agents = createMemo(() => props.agents);
   const agentIdentityById = createMemo(() => props.agentIdentityById);
-  const groups = createMemo(() => {
-    const mode = groupBy();
+  return createMemo(() => {
     groupDay();
-    if (mode === "none") {
-      return null;
-    }
-    const grouped = groupSessionRows({
-      rows: sorted(),
-      mode,
-      knownCategories: mode === "category" ? categoryCatalog() : undefined,
+    return projectSessionList(sorted(), {
+      groupBy: groupBy(),
+      categoryCatalog: categoryCatalog(),
+      agents: agents(),
+      agentIdentityById: agentIdentityById(),
     });
-    return mode === "agent"
-      ? labelAgentGroups(grouped, { agents: agents(), agentIdentityById: agentIdentityById() })
-      : grouped;
   });
-  const categoryOptions = createMemo(() =>
-    groupBy() === "category"
-      ? groups()!
-          .map((group) => group.id)
-          .filter(Boolean)
-      : [],
-  );
-  const entries = createMemo<SessionEntry[]>(() => {
-    const start = page() * pageSize();
-    const end = start + pageSize();
-    const grouped = groups();
-    if (!grouped) {
-      return sorted()
-        .slice(start, end)
-        .map((row) => ({ key: row.key, row }));
-    }
-    // Each group owns its ordered rows. Empty groups stay drop targets on every page.
-    const pageEntries: SessionEntry[] = [];
-    let offset = 0;
-    for (const group of grouped) {
-      const length = group.rows.length;
-      if (!length || (offset < end && offset + length > start)) {
-        pageEntries.push({ key: `group:${group.id}`, group });
-        for (let i = Math.max(0, start - offset); i < Math.min(length, end - offset); i++) {
-          const row = group.rows[i]!;
-          pageEntries.push({ key: row.key, row });
+}
+
+function SessionsControls(
+  props: SessionsProps & {
+    phoneLayout: boolean;
+    archivedCount: number;
+    onSelect: () => void;
+  },
+) {
+  const application = useOptionalApplication();
+  return (
+    <>
+      <div class="sessions-search">
+        <span class="sessions-search__icon" aria-hidden="true">
+          <Icon name="search" />
+        </span>
+        <input
+          type="search"
+          class="sessions-search__input"
+          value={props.searchQuery}
+          aria-label={t("sessionsView.searchPlaceholder")}
+          placeholder={t("sessionsView.searchPlaceholder")}
+          onInput={(event) => props.onSearchChange(event.currentTarget.value)}
+        />
+      </div>
+      <TranscriptSearchForm {...props} phoneLayout />
+      <div class="sessions-state" role="group" aria-label={t("sessionsView.sessionState")}>
+        <For each={STATUS_FILTERS}>
+          {([value, label]) => (
+            <button
+              type="button"
+              class="sessions-state__option"
+              aria-pressed={props.statusFilter === value ? "true" : "false"}
+              onClick={() => props.onStatusFilterChange(value)}
+            >
+              {t(label)}
+            </button>
+          )}
+        </For>
+      </div>
+      <span class="sessions-controls__fill" />
+      <SessionsAdvancedFilters
+        {...props}
+        archivedCount={props.archivedCount}
+        phoneLayout={props.phoneLayout}
+      />
+      <Show
+        when={props.phoneLayout}
+        fallback={
+          <button
+            type="button"
+            class="btn btn--ghost sessions-select"
+            onClick={() => props.onSelect()}
+          >
+            {t("sessionsView.select")}
+          </button>
         }
-      }
-      offset += length;
-    }
-    return pageEntries;
-  });
-  const pageKeys = createMemo(() => entries().flatMap((entry) => (entry.row ? entry.key : [])));
-  const selectedOnPage = createMemo(
-    () => pageKeys().filter((key) => props.selectedKeys.has(key)).length,
+      >
+        <IconButton
+          class="sessions-select sessions-select--icon"
+          icon="listChecks"
+          label={t("sessionsView.select")}
+          tooltip={false}
+          onClick={() => props.onSelect()}
+        />
+      </Show>
+      <Show when={application}>
+        {(context) => (
+          <ContextNewSessionAction
+            context={context()}
+            class="btn primary sessions-new-session"
+            agentId={props.agentId}
+            label={t("newSession.title")}
+            showLabel={!props.phoneLayout}
+            showTooltip={false}
+          />
+        )}
+      </Show>
+      <Show when={props.commandPending}>
+        <span class="sessions-controls__status" role="status">
+          <SettingsStatus kind="muted" label={t("common.working")} />
+        </span>
+      </Show>
+    </>
   );
-  const allSelected = () => selectedOnPage() === pageKeys().length;
+}
+
+function SelectionControls(
+  props: SessionsProps & {
+    rootKeys: readonly string[];
+    onStop: () => void;
+    onArchived: () => void;
+  },
+) {
+  const count = () => props.selectedKeys.size;
+  const allSelected = () =>
+    props.rootKeys.length > 0 && props.rootKeys.every((key) => props.selectedKeys.has(key));
+  return (
+    <>
+      <span class="sessions-selection__count" role="status">
+        {t("sessionsView.selected", { count: String(count()) })}
+      </span>
+      <button
+        type="button"
+        class="btn btn--ghost sessions-selection__all"
+        disabled={props.rootKeys.length === 0}
+        onClick={() =>
+          allSelected() ? props.onDeselectAll() : props.onSelectPage([...props.rootKeys])
+        }
+      >
+        {t("sessionsView.selectAll")}
+      </button>
+      <span class="sessions-controls__fill" />
+      <button
+        type="button"
+        class="btn btn--ghost sessions-selection__archive"
+        disabled={count() === 0 || props.loading || Boolean(props.archiveDisabledReason)}
+        title={props.archiveDisabledReason ?? undefined}
+        onClick={() => {
+          void props.onArchiveSelected().then((outcome) => {
+            if (outcome === "completed") {
+              props.onArchived();
+            }
+          });
+        }}
+      >
+        <Icon name="archive" />
+        {t("sessionsView.archive")}
+      </button>
+      <button
+        type="button"
+        class="btn btn--ghost danger sessions-selection__delete"
+        disabled={count() === 0 || props.loading || Boolean(props.deleteSelectedDisabledReason)}
+        title={props.deleteSelectedDisabledReason ?? undefined}
+        onClick={() => {
+          void props.onDeleteSelected();
+        }}
+      >
+        <Icon name="trash" />
+        {t("sessionsView.deleteSelectedEllipsis")}
+      </button>
+      <IconButton
+        class="sessions-selection__exit"
+        icon="x"
+        label={t("sessionsView.stopSelecting")}
+        tooltip={false}
+        onClick={props.onStop}
+      />
+    </>
+  );
+}
+
+function SessionsListArea(
+  props: SessionsProps & {
+    readRoster: () => RosterOutcome;
+    projection: ReturnType<typeof limitSessionList>;
+    selecting: boolean;
+    onRevealMore: () => void;
+  },
+) {
+  const empty = () => props.projection.groups.every((group) => group.rows.length === 0);
   const emptyBecauseFiltered = () =>
-    rawRows().length === 0 &&
+    (props.result?.sessions.length ?? 0) === 0 &&
     (normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
       parseStrictPositiveInteger(props.activeMinutes) !== undefined ||
-      !props.includeGlobal);
+      !props.includeGlobal ||
+      countActiveSessionFilters(props) > 0);
   const emptyStateMessage = () =>
     t(
       emptyBecauseFiltered()
@@ -367,154 +446,51 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
             ? "sessionsView.noActiveSessions"
             : "sessionsView.noSessions",
     );
-
-  function StatusRows() {
+  function ListStatus() {
     // Only cold loads consult pending; accepted empty rows use the deferred outcome.
     return (
       <>
         {!props.result && isPending(props.readRoster) ? (
-          <SkeletonRows columnCount={sessionsTableColumnCount(props)} />
-        ) : !props.readRoster().ok ||
-          props.error ||
-          !props.result ||
-          pageKeys().length > 0 ? undefined : (
-          <tr>
-            <td colspan={sessionsTableColumnCount(props)} class="data-table-empty-cell">
-              <div class="data-table-empty-state" role="status" aria-live="polite">
-                <div class="data-table-empty-state__message">
-                  <Icon name={emptyBecauseFiltered() ? "search" : "messageSquare"} />
-                  <span>{emptyStateMessage()}</span>
-                </div>
-                {emptyBecauseFiltered() ? (
-                  <button class="btn btn--sm" onClick={() => props.onClearFilters()}>
-                    {t("sessionsView.clearFilters")}
-                  </button>
-                ) : undefined}
-              </div>
-            </td>
-          </tr>
+          <SkeletonRows />
+        ) : !props.readRoster().ok || props.error || !props.result || !empty() ? undefined : (
+          <div class="sessions-empty" role="status" aria-live="polite">
+            <div class="sessions-empty__message">
+              <Icon name={emptyBecauseFiltered() ? "search" : "messageSquare"} />
+              <span>{emptyStateMessage()}</span>
+            </div>
+            {emptyBecauseFiltered() ? (
+              <button class="btn btn--ghost" onClick={() => props.onClearFilters()}>
+                {t("sessionsView.clearFilters")}
+              </button>
+            ) : undefined}
+          </div>
         )}
       </>
     );
   }
-  function SelectAllOnPage() {
-    return (
-      <Checkbox
-        checked={allSelected()}
-        indeterminate={selectedOnPage() > 0 && !allSelected()}
-        onChange={() => {
-          const update = allSelected() ? props.onDeselectPage : props.onSelectPage;
-          update(pageKeys());
-        }}
-        aria-label={t("sessionsView.selectAllOnPage")}
-      />
-    );
-  }
   return (
     <>
-      {props.selectedKeys.size > 0 ? (
-        <div class="data-table-bulk-bar">
-          {/* The phone list has no header row, so select-all joins the bulk bar. */}
-          {props.phoneLayout ? <SelectAllOnPage /> : undefined}
-          <span>{t("sessionsView.selected", { count: String(props.selectedKeys.size) })}</span>
-          <button class="btn btn--sm" onClick={() => props.onDeselectAll()}>
-            {t("common.unselect")}
-          </button>
+      <Loading fallback={!props.result ? <SkeletonRows /> : null}>
+        <ListStatus />
+      </Loading>
+      <SessionList {...props} projection={props.projection} selecting={props.selecting} />
+      <Show
+        when={
+          props.projection.hiddenCount > 0 ||
+          (props.result?.hasMore && props.result.nextOffset != null)
+        }
+      >
+        <div class="sessions-load-more">
           <button
-            class="btn btn--sm danger"
-            disabled={props.loading || Boolean(props.deleteSelectedDisabledReason)}
-            title={props.deleteSelectedDisabledReason ?? undefined}
-            onClick={() => {
-              void props.onDeleteSelected();
-            }}
+            type="button"
+            class="btn btn--ghost"
+            disabled={props.loading}
+            onClick={() => props.onRevealMore()}
           >
-            <Icon name="trash" /> {t("sessionsView.deleteSelected")}
+            {t("sessionsView.loadMore")}
           </button>
         </div>
-      ) : undefined}
-
-      <div class="data-table-container">
-        <table
-          class="data-table sessions-table"
-          aria-rowcount={
-            entries().length +
-            1 +
-            Number(pageKeys().some((key) => key === props.expandedSessionKey))
-          }
-        >
-          <thead>
-            <tr>
-              <th class="data-table-checkbox-col">
-                {pageKeys().length > 0 && !props.phoneLayout ? <SelectAllOnPage /> : undefined}
-              </th>
-              <SortHeader
-                {...props}
-                column="key"
-                label={t("sessionsView.session")}
-                extraClass="data-table-key-col"
-              />
-              {props.allAgentsScope ? (
-                <th class="session-agent-col">{t("sessionsView.agent")}</th>
-              ) : undefined}
-              {props.groupBy === "category" ? <th>{t("sessionsView.group")}</th> : undefined}
-              <SortHeader {...props} column="updated" label={t("sessionsView.updated")} />
-              <th class="session-actions-col">
-                <span class="sr-only">{t("sessionsView.actions")}</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <Loading
-              fallback={
-                !props.result ? (
-                  <SkeletonRows columnCount={sessionsTableColumnCount(props)} />
-                ) : null
-              }
-            >
-              <StatusRows />
-            </Loading>
-          </tbody>
-          <SessionWindow {...props} entries={entries()} categoryOptions={categoryOptions()} />
-        </table>
-      </div>
-
-      {totalRows() > 0 ? (
-        <div class="data-table-pagination">
-          <div class="data-table-pagination__info">
-            {t("sessionsView.pagination", {
-              start: String(page() * props.pageSize + 1),
-              end: String(Math.min((page() + 1) * props.pageSize, totalRows())),
-              total: String(totalRows()),
-            })}
-          </div>
-          <div class="data-table-pagination__controls">
-            <SettingsSelect
-              class="data-table-pagination__size"
-              aria-label={t("sessionsView.pageSize")}
-              value={pageSizeValue()}
-              options={PAGE_SIZES.map((size) => ({
-                value: String(size),
-                label: t("sessionsView.rowsPerPage", { count: String(size) }),
-              }))}
-              onChange={(e) => props.onPageSizeChange(Number(e.currentTarget.value))}
-            />
-            {props.result?.hasMore && props.result.nextOffset != null ? (
-              <button disabled={props.loading} onClick={() => props.onLoadMore()}>
-                {t("chat.selectors.loadMoreRosterSessions")}
-              </button>
-            ) : undefined}
-            <button disabled={page() <= 0} onClick={() => props.onPageChange(page() - 1)}>
-              {t("common.previous")}
-            </button>
-            <button
-              disabled={page() >= totalPages() - 1}
-              onClick={() => props.onPageChange(page() + 1)}
-            >
-              {t("common.next")}
-            </button>
-          </div>
-        </div>
-      ) : undefined}
+      </Show>
     </>
   );
 }

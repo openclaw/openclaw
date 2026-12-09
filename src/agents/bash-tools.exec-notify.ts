@@ -37,6 +37,7 @@ import {
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
+  markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
   type ProcessSession,
@@ -119,7 +120,7 @@ const processChat = (session: ProcessSession) =>
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
 export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
   for (const session of sessions) {
-    session.resumesYieldedRun = true;
+    markProcessAwaitedByYield(session);
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
@@ -408,10 +409,11 @@ export function wakeOwedExec(
   try {
     receipt = enqueueSessionEvent(owed.text, {
       ...options,
-      ...(storedRetries !== undefined ? { execResultStored: true } : {}),
+      execResultStored: storedRetries !== undefined,
       agentId: owed.to.agentId,
       sessionKey: owed.to.sessionKey,
       source: "exec",
+      sourceRunId: owed.originFacts?.sourceRunId,
       contextKey: owed.id,
       sourceTurnId: owed.id,
     });
@@ -508,7 +510,7 @@ async function notifyOnExit(
         kind: "exec",
         text: eventText,
         // Restart recovery replays the requester through admission, not the session principal.
-        originFacts: { operatorSource },
+        originFacts: { operatorSource, sourceRunId: session.startedByRunId },
       };
       // The completion outlives the turn that started the command, so it stores and wakes under
       // its own session actor and work scope: an incognito turn's actor and signal end with it.
@@ -561,7 +563,6 @@ async function notifyOnExit(
             owed,
             {
               ...eventOptions,
-              sourceRunId: session.startedByRunId,
               expectedTarget: admitted?.target ?? target,
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),

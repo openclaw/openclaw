@@ -1,3 +1,4 @@
+import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
@@ -32,7 +33,7 @@ import {
   createCompactionRequestBudget,
   estimateCompactedRequestTokens,
 } from "./compaction/request-budget.js";
-import { SAFETY_MARGIN } from "./context-token-pressure.js";
+import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
@@ -98,11 +99,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   /**
    * Resolves to the committed compaction, or undefined when nothing was written. Without
    * `summary` (a request over the window) the checkpoint comes from the cold variant. Each
-   * summary request, warm or cold, runs under `timeoutMs`.
+   * summary request, warm or cold, runs under `timeoutMs`. `precomputed` (an idle summary
+   * generated while the cache was warm) replaces generation only; everything else runs.
    */
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
-    options: { timeoutMs: number; hooksHandled?: boolean },
+    options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: CompactionResult },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     return await this.completeAutoCompaction({ summary, ...options });
   }
@@ -231,6 +233,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     onSummaryReady?: () => void;
     /** Warm variant: the session's next request plus the instruction; absent runs cold only. */
     warmSummary?: WarmCheckpointSummary;
+    /** An idle summary generated earlier from this branch; generation is skipped. */
+    precomputed?: CompactionResult;
     /** Deadline for each summary request; a timed-out request fails like any other reply. */
     summaryTimeoutMs?: number;
   }): Promise<CompactionWorkOutcome> {
@@ -339,6 +343,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
     }
 
+    compactionResult ??= options.precomputed;
     if (!compactionResult) {
       const { systemPrompt, tools } = this.agent.state;
       const fixedTokens = createCompactionRequestBudget({
@@ -350,6 +355,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Overflow recovery narrows the request budget to the window the endpoint serves,
       // which can be smaller than the catalog window.
       const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
+      // Dense content measures above the local estimate. Scale the cold history by the
+      // provider's measurement over the history it measured, so history and output fit.
+      const measured = estimateContextTokens(this.agent.state.messages);
+      const measuredScale =
+        measured.lastUsageIndex === null
+          ? 1
+          : measured.usageTokens /
+            (fixedTokens +
+              estimateCompactionHistoryTokens(
+                this.agent.state.messages.slice(0, measured.lastUsageIndex + 1),
+              ));
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
@@ -387,7 +403,18 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             options: coldOptions,
             promptTokens: servingWindow
               ? Math.floor(
-                  (servingWindow - options.settings.reserveTokens - fixedTokens) / SAFETY_MARGIN,
+                  ((servingWindow -
+                    Math.max(
+                      options.settings.reserveTokens,
+                      resolveCompletionTokenReservation(
+                        model,
+                        coldOptions.maxTokens ?? model.maxTokens,
+                        coldOptions.reasoning,
+                      ),
+                    )) /
+                    Math.max(1, measuredScale) -
+                    fixedTokens) /
+                    SAFETY_MARGIN,
                 )
               : Number.POSITIVE_INFINITY,
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),
@@ -410,6 +437,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     // complete result before commit, without modifying an already audited artifact.
     const { firstKeptEntryId } = completedCompaction;
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
+    // An idle summary was generated earlier; the history it keeps must still be on this branch.
+    if (completedCompaction === options.precomputed && firstKeptIndex < 0) {
+      throw new Error("The idle summary's kept history is no longer on the current branch.");
+    }
     if (pendingEntryIndex >= 0 && (firstKeptIndex < 0 || firstKeptIndex > pendingEntryIndex)) {
       throw new Error("Compaction must retain the unprocessed pending user request.");
     }
@@ -501,6 +532,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary?: WarmCheckpointSummary;
     timeoutMs: number;
     hooksHandled?: boolean;
+    precomputed?: CompactionResult;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};
@@ -519,6 +551,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         signal: abortController.signal,
         summaryTimeoutMs: warm.timeoutMs,
         ...(warm.summary ? { warmSummary: warm.summary } : {}),
+        ...(warm.precomputed ? { precomputed: warm.precomputed } : {}),
       });
       if (outcome.status !== "completed") {
         this.emit({

@@ -13,6 +13,7 @@ import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -190,15 +191,16 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  // A pending child or tool handoff still owes this turn's result, even after authored silence.
   const replyRecoverySuppressed =
-    !authoredSilenceRequiresResult &&
-    // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
-    ((replyExpectation === "optional" &&
-      !textToolCallAttempt &&
-      !isRejectedBeforeDispatch(attempt)) ||
-      emptyAssistantReplyIsSilent ||
-      continuationPending ||
-      input.prepared.replyDeliveryState !== "missing");
+    continuationPending ||
+    (!authoredSilenceRequiresResult &&
+      // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
+      ((replyExpectation === "optional" &&
+        !textToolCallAttempt &&
+        !isRejectedBeforeDispatch(attempt)) ||
+        emptyAssistantReplyIsSilent ||
+        input.prepared.replyDeliveryState !== "missing"));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
     replyRecoveryAllowed
@@ -595,7 +597,18 @@ async function completeEmbeddedRun(
                 ...input.payloadsForTerminalPath,
                 setReplyPayloadMetadata(
                   { text: TRUNCATED_REPLY_NOTICE_TEXT },
-                  { hostNotice: true },
+                  {
+                    hostNotice: true,
+                    sourceReplyTranscriptMirror:
+                      (input.runParams.messageChannel ?? input.runParams.messageProvider) ===
+                        INTERNAL_MESSAGE_CHANNEL && input.runParams.sessionKey
+                        ? {
+                            sessionKey: input.runParams.sessionKey,
+                            text: TRUNCATED_REPLY_NOTICE_TEXT,
+                            idempotencyKey: `${input.runParams.runId}:truncated-reply`,
+                          }
+                        : undefined,
+                  },
                 ),
               ]
             : input.payloadsForTerminalPath;

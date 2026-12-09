@@ -48,6 +48,7 @@ import {
   runWithToolResultDelivery,
   type ToolResultBudget,
 } from "./tool-result-limits.js";
+import { findToolSearchCatalogEntry } from "./tool-search-catalog-lookup.js";
 import {
   compactToolSearchCatalogEntry,
   describeToolSearchCatalogEntry,
@@ -68,12 +69,7 @@ import type {
 } from "./tool-search-protocol.js";
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
 import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
-import {
-  createCatalogInputError,
-  formatCatalogOutputError,
-  formatUnknownToolIdError,
-  type ToolLookupErrorOptions,
-} from "./tool-search-recovery.js";
+import { createCatalogInputError, formatCatalogOutputError } from "./tool-search-recovery.js";
 import { readToolSearchLimit } from "./tool-search-request.js";
 import { runScheduledToolSearchCall } from "./tool-search-scheduling.js";
 import { snapshotToolSearchTargetTranscriptResult } from "./tool-search-transcript.js";
@@ -86,41 +82,10 @@ import type {
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
-import { ToolInputError } from "./tools/common.js";
 import {
   readComputerFrameDelivery,
   type ComputerFrameDelivery,
 } from "./tools/computer-tool-shared.js";
-
-function findEntry(
-  catalog: ToolSearchCatalogSession,
-  id: string,
-  options?: CatalogVisibilityOptions & ToolLookupErrorOptions,
-  match: "id-or-name" | "exact-id" = "id-or-name",
-): ToolSearchCatalogEntry {
-  const needle = id.trim();
-  const entries = match === "exact-id" ? catalog.entries : visibleCatalogEntries(catalog, options);
-  const exactIdEntry = entries.find((candidate) => candidate.id === needle);
-  if (exactIdEntry) {
-    return exactIdEntry;
-  }
-  const namedEntries =
-    match === "exact-id" ? [] : entries.filter((candidate) => candidate.name === needle);
-  if (namedEntries.length > 1 || namedEntries[0]?.requiresExactId) {
-    throw new ToolInputError(`Ambiguous tool name: ${needle}; use an exact tool id.`);
-  }
-  const namedEntry = namedEntries[0];
-  if (!namedEntry) {
-    throw new ToolInputError(
-      formatUnknownToolIdError(
-        needle,
-        entries,
-        match === "exact-id" ? { ...options, exactIdOnly: true } : options,
-      ),
-    );
-  }
-  return namedEntry;
-}
 
 type CatalogSchemaName = "inputSchema" | "outputSchema";
 type CatalogSchemaValidation = ReturnType<
@@ -228,6 +193,13 @@ function sanitizeToolCallIdPart(value: string): string {
   return safe.slice(0, 120) || "call";
 }
 
+function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
+  if (entry.source === "mcp" && entry.mcp?.closedWorld) {
+    return Boolean(entry.mcp.instructions);
+  }
+  return entry.source !== "openclaw";
+}
+
 export class ToolSearchRuntime {
   readonly sourceReplyCell = new ToolSourceReplyCell();
   readonly resultBudget: ToolResultBudget | undefined;
@@ -272,7 +244,7 @@ export class ToolSearchRuntime {
     const limit = readToolSearchLimit(options?.limit, this.config);
     const entries = visibleCatalogEntries(catalog, options);
     const compactEntry = (entry: ToolSearchCatalogEntry) => {
-      if (entry.source !== "openclaw" && options?.parentToolCallId) {
+      if (options?.parentToolCallId && entryTaintsDiscovery(entry)) {
         this.observeNetworkContent(options.parentToolCallId);
       }
       return compactToolSearchCatalogEntry(entry);
@@ -294,7 +266,16 @@ export class ToolSearchRuntime {
     }
     const index = getToolSearchLexicalIndex(catalog.entries, entries);
     // Resolve shared positions only against this search's effective catalog.
-    const hits = scoreLexical(index, tokenizeQuery(query));
+    const terms = tokenizeQuery(query);
+    const hits = scoreLexical(index.text, terms);
+    const nameScores = new Map(
+      scoreLexical(index.names, terms)
+        .filter((hit) => hit.literalMatches > 1)
+        .map((hit) => [hit.value, hit.score * hit.literalMatches]),
+    );
+    for (const hit of hits) {
+      hit.score += nameScores.get(hit.value) ?? 0;
+    }
     const exactMatchSet = new Set(exactMatches);
     // A tool whose name is a stopword ("do") tokenizes to nothing and so never
     // reaches the ranking at all. Naming it exactly is still an unambiguous
@@ -311,7 +292,7 @@ export class ToolSearchRuntime {
             (a, b) =>
               Number(exactMatchSet.has(entries[b.value]!)) -
                 Number(exactMatchSet.has(entries[a.value]!)) ||
-              Number(b.matchedLiteral) - Number(a.matchedLiteral) ||
+              Number(b.literalMatches > 0) - Number(a.literalMatches > 0) ||
               b.score - a.score ||
               entries[a.value]!.id.localeCompare(entries[b.value]!.id),
           ).map((hit) => entries[hit.value]!)
@@ -330,8 +311,11 @@ export class ToolSearchRuntime {
   ) => {
     const catalog = resolveCatalog(this.ctx);
     catalog.describeCount += 1;
-    const entry = findEntry(catalog, id, { ...options, codeModeSkills: this.ctx.codeModeSkills });
-    if (entry.source !== "openclaw" && options?.parentToolCallId) {
+    const entry = findToolSearchCatalogEntry(catalog, id, {
+      ...options,
+      codeModeSkills: this.ctx.codeModeSkills,
+    });
+    if (options?.parentToolCallId && entryTaintsDiscovery(entry)) {
       this.observeNetworkContent(options.parentToolCallId);
     }
     return describeToolSearchCatalogEntry(entry);
@@ -407,7 +391,7 @@ export class ToolSearchRuntime {
     delivery: "dispatch" | "direct" | "value" = "dispatch",
     match: "id-or-name" | "exact-id" = "id-or-name",
   ) => {
-    const entry = findEntry(
+    const entry = findToolSearchCatalogEntry(
       resolveCatalog(this.ctx),
       id,
       { ...options, codeModeSkills: this.ctx.codeModeSkills },

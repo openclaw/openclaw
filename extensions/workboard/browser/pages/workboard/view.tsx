@@ -2,7 +2,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardToast } from "../../components/toast.tsx";
 import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
@@ -24,7 +23,7 @@ import {
 } from "../../lib/workboard/types.ts";
 import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
-import { getVisibleDetailCard, CardDetailsPanel } from "./view-card-details.tsx";
+import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
 import { openCreateModal, CardModal, workboardCardModalId } from "./view-card-modal.tsx";
 import { WorkboardColumn } from "./view-column.tsx";
@@ -41,11 +40,9 @@ import {
 import {
   canMutate,
   formatPriorityLabel,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   PriorityIcon,
-  dispatchSummaryMessage,
   refreshStatusLabel,
   matchesCardQuery,
   type WorkboardProps,
@@ -189,7 +186,6 @@ export function WorkboardView(
       });
     };
     const filtered = cardsForFilters();
-    const visibleError = workboardErrorMessage(current, props.pageError);
     const selectedCards = current.cards.filter((card) => current.selectedCardIds.has(card.id));
     const byStatus = groupWorkboardCardsByStatus(filtered, current.statuses);
     const visibleStatuses = current.statuses.filter(
@@ -328,7 +324,6 @@ export function WorkboardView(
       filtered,
       cardsKnown,
       statusCards: () => (cardsKnown ? cardsForFilters("status") : null),
-      visibleError,
       selectedCards,
       byStatus,
       visibleStatuses,
@@ -342,16 +337,6 @@ export function WorkboardView(
       hasAgentControl,
       writable: canMutate(props),
       refreshStatus: current.loading ? t("common.refreshing") : refreshStatusLabel(current),
-      toastMessage:
-        visibleError ??
-        (current.bulkResult
-          ? t("workboard.bulkResult", {
-              completed: String(current.bulkResult.completed),
-              total: String(current.bulkResult.total),
-            })
-          : dispatchSummaryMessage(current)),
-      toastKey: visibleError ?? current.bulkResult ?? current.lastDispatchSummary,
-      // The active dialog owns the error alert while the board is inert.
       dialogOpen:
         props.overlayOpen ||
         current.draftOpen ||
@@ -642,6 +627,16 @@ export function WorkboardView(
                 </button>
               </div>
             ) : null}
+            <Show when={props.initialError}>
+              {(message) => (
+                <div class="workboard-empty-state">
+                  <span role="alert">{message()}</span>
+                  <button class="btn" type="button" onClick={() => props.onRefresh()}>
+                    {t("common.retry")}
+                  </button>
+                </div>
+              )}
+            </Show>
             <Show when={view().cardsKnown}>
               {state().boards.length === 0 && state().cards.length === 0 ? (
                 <div class="workboard-empty-state" role="status">
@@ -671,14 +666,6 @@ export function WorkboardView(
             </Show>
             {menu}
           </div>
-          <WorkboardToast
-            owner={state()}
-            outcomeSource
-            message={view().toastMessage}
-            hidden={view().dialogOpen}
-            key={view().toastKey}
-            tone={view().visibleError ? "error" : "info"}
-          />
           <CardModal {...props} />
           <CardDetailsPanel {...props} cardRow={cardRefs.get} />
           <SelectionDialog workboard={props} />

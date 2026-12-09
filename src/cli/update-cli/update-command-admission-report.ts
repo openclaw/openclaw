@@ -123,10 +123,9 @@ export async function tryRunReleaseUpdateCommand(
     const switching =
       prepared.installKind === "package" &&
       (prepared.requestedChannel ?? (tagOverride ? null : channelConfig.storedChannel)) === "dev";
-    const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
     const releaseRoute =
       (prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride))) ||
-      (prepared.installKind === "git" && staysGit);
+      (prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable");
     const owned = await hasReleaseUpdateOwner(env);
     const legacyRoute = (resident: boolean) => {
       if (resident) {
@@ -186,12 +185,17 @@ export async function tryRunReleaseUpdateCommand(
     const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
-    if (prepared.installKind === "package" && !switching) {
+    if (
+      !switching &&
+      (prepared.installKind === "package" ||
+        prepared.requestedChannel === "stable" ||
+        prepared.requestedChannel === "beta")
+    ) {
       const requested = tagOverride ?? "";
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
       tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
     }
-    const legacy = await runReleaseUpdateCli({
+    await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
@@ -211,18 +215,6 @@ export async function tryRunReleaseUpdateCommand(
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
     });
-    if (legacy) {
-      prepared.devTarget =
-        devTarget?.mode === "tracked"
-          ? { ...devTarget, upstreamSha: legacy.sha }
-          : {
-              mode: "detached",
-              ref: legacy.sha,
-              ...(legacy.cursor ? { cursor: legacy.cursor } : {}),
-            };
-      prepared.timeoutMs = legacy.timeoutMs;
-      return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
-    }
     return true;
   });
 }
