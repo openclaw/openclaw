@@ -1,4 +1,4 @@
-import { Type, type Static } from "typebox";
+import { ArrayOptions, ObjectOptions, Type, type Static } from "typebox";
 import { RememberInput } from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({
@@ -6,17 +6,28 @@ const MemoryImportPath = Type.String({
 });
 const uuid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 const rowPath = Type.String({ pattern: `^lancedb:${uuid}$` });
+const rowFile = Type.Object({ path: rowPath }, { additionalProperties: false });
 const source = Type.Union([MemoryImportPath, rowPath]);
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String({ pattern: `^${uuid}$` });
+const rememberedItems = RememberInput.properties.items;
+const claimItem = rememberedItems.items;
+// Both publication operations include this schema. A compact enum keeps their shared claim kinds within budget.
+const claimKind = Type.Enum(
+  claimItem.properties.kind.anyOf.map((choice) => choice.const),
+  { type: "string" },
+);
 const learning = Type.Object(
   {
     excerpt: Type.String({
       ...RememberInput.properties.excerpt,
       description: "Quote this source verbatim.",
     }),
-    items: RememberInput.properties.items,
+    items: Type.Array(
+      Type.Object({ ...claimItem.properties, kind: claimKind }, ObjectOptions(claimItem)),
+      ArrayOptions(rememberedItems),
+    ),
   },
   { additionalProperties: false },
 );
@@ -60,7 +71,7 @@ const lanceDb = Type.Object(
 const complete = Type.Object(
   {
     operation: Type.Literal("complete"),
-    file: Type.Union([Type.Required(file), rowPath]),
+    file: Type.Union([Type.Required(file), rowPath, rowFile]),
     result: Type.Optional(Type.Union([learning, reviewed])),
   },
   { additionalProperties: false },
@@ -68,7 +79,7 @@ const complete = Type.Object(
 const save = Type.Object(
   {
     operation: Type.Literal("save"),
-    file: Type.Union([file, rowPath]),
+    file: Type.Union([file, rowPath, rowFile]),
     result: learning,
   },
   { additionalProperties: false },

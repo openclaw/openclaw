@@ -7,6 +7,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
+import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
 import { selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
@@ -494,24 +495,34 @@ it("keeps a saved decision’s original date and category alongside its explicit
   };
   const complete = {
     operation: "complete" as const,
-    file: rowRef,
+    file: { path: rowRef },
     result: { excerpt: text, items: [{ kind: "fact" as const, text, occurred_at: "2022-03-02" }] },
   };
+  expect(Check(SelectedMemoryImportProgressInput, complete)).toBe(true);
+  expect(
+    Check(SelectedMemoryImportProgressInput, {
+      ...complete,
+      file: { path: rowRef, sha256: "a".repeat(64) },
+    }),
+  ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /List this agent/,
   );
   const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
   expect(page.files?.[0]).not.toHaveProperty("sha256");
   row.category = "other";
-  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
-    /source has changed/,
-  );
+  await expect(
+    f.service.memory_import_progress({ ...complete, operation: "save" }, f.tool),
+  ).rejects.toThrow(/source has changed/);
   expect(checkpoints.size).toBe(0);
   row.category = "decision";
   await expect(f.service.memory_import_progress(complete, f.tool)).resolves.toMatchObject({
     completed: [rowRef],
     saved: 1,
   });
+  await expect(
+    f.service.memory_import_progress({ ...complete, file: rowRef }, f.tool),
+  ).resolves.toMatchObject({ completed: [rowRef], unchanged: true });
   expect([...checkpoints.values()]).toEqual([listedHash]);
   const { hits } = await f.service.grep({ query: "Orchard", kind: "claim" }, f.tool);
   const { record } = await f.service.record_detail(

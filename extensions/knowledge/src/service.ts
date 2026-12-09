@@ -28,7 +28,7 @@ import {
   listDailyMemoryPaths,
   listLanceDbImportSources,
   resolveMemoryImportFile,
-  resolveMemoryImportReference,
+  resolveListedMemoryRow,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
 } from "./memory-import-sources.js";
@@ -414,14 +414,16 @@ export function createKnowledgeService(
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
-            completedFile =
-              input.operation === "complete"
-                ? await resolveMemoryImportReference(input.file, observe)
-                : undefined;
-            const sourceFile =
-              input.operation === "save"
-                ? await resolveMemoryImportReference(input.file, observe)
-                : completedFile;
+            const listedRow = sourcePath?.startsWith("lancedb:")
+              ? await resolveListedMemoryRow(sourcePath, observe)
+              : undefined;
+            const sourceFile: { path: string; sha256?: string } | undefined =
+              listedRow ?? (typeof reference === "object" ? reference : undefined);
+            if (input.operation === "complete") {
+              completedFile =
+                listedRow ??
+                (typeof input.file === "object" && "sha256" in input.file ? input.file : undefined);
+            }
             let row: Required<CheckedMemorySource> | undefined;
             if (sourceFile && decision) {
               if (

@@ -218,20 +218,14 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
-/** Resolve a listed row using the fingerprint held by this Scribe run. Workspace references already carry their hash. */
-export async function resolveMemoryImportReference<T extends { path: string }>(
-  reference: T | string,
-  observe: unknown,
-) {
-  if (typeof reference !== "string") {
-    return reference;
-  }
+/** Read the fingerprint captured when this Scribe listed the row. */
+export async function resolveListedMemoryRow(path: string, observe: unknown) {
   const sha256: unknown =
-    typeof observe === "function" ? await observe({ hashForListedRow: reference }) : undefined;
+    typeof observe === "function" ? await observe({ hashForListedRow: path }) : undefined;
   if (typeof sha256 !== "string") {
     throw new Error("List this agent’s saved memories before saving the row.");
   }
-  return { path: reference, sha256 };
+  return { path, sha256 };
 }
 
 export async function verifyMemoryImportSource(
