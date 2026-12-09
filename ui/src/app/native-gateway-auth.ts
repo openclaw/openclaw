@@ -145,7 +145,6 @@ export function createNativeGatewayConnectAuth(
   };
   let connect: NativeGatewayConnectAuth | undefined;
   return async (challenge) => {
-    // Keep the native port listener synchronous; load only challenge processing on demand.
     const { createNativeGatewayChallengeHandler } =
       await import("./native-gateway-authorization.runtime.ts");
     return await (connect ??= createNativeGatewayChallengeHandler(gatewayUrl, transport))(

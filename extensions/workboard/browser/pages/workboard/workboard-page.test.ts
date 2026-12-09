@@ -710,7 +710,7 @@ it("keeps refreshed cards visible when only diagnostics fails", async () => {
   requireButton(page.container, "Refresh").click();
   await afterWorkboardUpdate(() => {
     expect(page.container.querySelector(".workboard-card h3")?.textContent).toBe("Updated card");
-    expect(visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(page.activeNotices().find(({ severity }) => severity === "error")?.message).toContain(
       "Diagnostics unavailable",
     );
     const refresh = requireButton(page.container, "Refresh");
