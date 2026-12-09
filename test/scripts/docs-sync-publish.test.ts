@@ -118,7 +118,6 @@ it("reuses only exact successful page checks and checks docs.json on warm runs",
     fs.copyFileSync(path.join("scripts", name), path.join(root, ".openclaw-sync", name));
   }
   files(path.join(root, ".openclaw-sync")).linkDependencies("junction");
-  // Synthetic lock inputs; dependency code stays in the read-only shared install.
   for (const name of ["package.json", "package-lock.json", "node_modules/.package-lock.json"]) {
     write(name, "{}\n");
   }
@@ -153,13 +152,19 @@ it("reuses only exact successful page checks and checks docs.json on warm runs",
   expect(Object.keys(json("cache.json").files)).toEqual(["docs/b.MD"]);
   for (const name of [
     ".openclaw-sync/check-docs-mdx.mts",
+    ".openclaw-sync/lib/arg-utils.runtime.mjs",
     ".openclaw-sync/lib/numeric-options.mjs",
+    "package.json",
     "package-lock.json",
     "node_modules/.package-lock.json",
   ]) {
     append(name, "\n");
     expect(run().cacheHits).toBe(0);
   }
+  const saved = json("cache.json");
+  saved.files["docs/invalid.md"] = "invalid";
+  write("cache.json", JSON.stringify(saved));
+  expect(run().cacheHits).toBe(0);
   fs.writeFileSync(cache, "{corrupt");
   expect(run().cacheHits).toBe(0);
 });

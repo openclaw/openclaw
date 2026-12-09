@@ -21,9 +21,6 @@ function validationCache(cacheFile: string) {
   const fingerprint = createHash("sha256").update(
     JSON.stringify([process.version, process.platform, process.arch, process.execArgv]),
   );
-  // The publish workflow installs with npm ci before invoking this opt-in cache.
-  // Include the installed lock as well as the requested lock; never infer a
-  // successful check from a source commit or translation's source_hash.
   for (const input of [
     fileURLToPath(import.meta.url),
     fileURLToPath(new URL("./lib/arg-utils.runtime.mjs", import.meta.url)),
@@ -35,7 +32,7 @@ function validationCache(cacheFile: string) {
     fingerprint.update(fs.readFileSync(input)).update("\0");
   }
   const key = fingerprint.digest("hex");
-  let previous = new Map<string, string>();
+  const previous = new Map<string, string>();
   try {
     const saved = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
     if (
@@ -44,17 +41,15 @@ function validationCache(cacheFile: string) {
       typeof saved.files === "object" &&
       !Array.isArray(saved.files)
     ) {
-      const entries: [string, string][] = [];
       for (const [file, digest] of Object.entries(saved.files)) {
         if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) {
           throw new Error("Invalid validation cache entry");
         }
-        entries.push([file, digest]);
+        previous.set(file, digest);
       }
-      previous = new Map(entries);
     }
   } catch {
-    // Missing, obsolete, or corrupt disposable build artifacts are cold checks.
+    previous.clear();
   }
   const checked = new Map<string, string>();
   return {
@@ -173,7 +168,6 @@ function stripFrontmatter(raw: string): string {
   const lines = raw.split(/\r?\n/u);
   for (let index = 1; index < lines.length; index += 1) {
     if (lines[index] === "---" || lines[index] === "...") {
-      // Preserve source line numbers for both MDX and component diagnostics.
       return lines.fill("", 0, index + 1).join("\n");
     }
   }
