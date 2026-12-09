@@ -523,6 +523,10 @@ nothing to stop. It does not start a new reply. If the acknowledgment is lost
 while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
 targets only that reply, not a newer turn. This also applies if the reply already
 shows **Interrupted** when you first type `/stop` after reconnecting.
+In a fresh Quick Chat window with no known reply, an unchanged stop retry reuses
+the original receipt while the same Gateway retains it, rather than stopping a
+newer dashboard reply. This recovery does not survive a Gateway restart or
+receipt-cache expiry.
 If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 

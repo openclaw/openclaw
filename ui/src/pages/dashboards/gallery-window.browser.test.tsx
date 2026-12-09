@@ -35,7 +35,6 @@ it("keeps the adjacent author’s dashboard reachable without reading offscreen 
           mainKey: "main",
           globalScope: false,
         }}
-        readReady={() => undefined}
         filters={{ view: "list", group: "author", sort: "updated", ownerIds: [], query: "" }}
         handlers={{ onFilterChange: () => {} }}
       />

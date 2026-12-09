@@ -1,5 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
@@ -320,7 +321,7 @@ export function createSessionDeletions(host: DeletionHost) {
       records.set(record, callerTargets);
     }
     publish();
-    return import("./session-delete-operation.ts").then(
+    return retryControlUiImport(() => import("./session-delete-operation.ts")).then(
       ({ settleSessionDeleteBatch }) =>
         settleSessionDeleteBatch(records, targets, scope, operationsHost),
       (error: unknown) => {

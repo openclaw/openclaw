@@ -353,18 +353,23 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const sessionDetails: TranslationMap = {};
+  const optionalSessionDetails = registerChatSessionOptionalEnglish.catalog.chat.sessionDetails;
   for (const [key, value] of Object.entries(
     registerChatSessionEnglish.catalog.chat.sessionDetails,
   )) {
     sessionDetails[key] = value;
+    // Rejoin deferred copy at its original positions to preserve translation-memory order.
+    if (key === "automationError") {
+      sessionDetails.automationUpdateError = optionalSessionDetails.automationUpdateError;
+    } else if (key === "automationUnavailable") {
+      sessionDetails.automationOffline = optionalSessionDetails.automationOffline;
+    }
     if (key === "close") {
-      // Rejoin cold inspector copy at its original positions to preserve translation-memory order.
-      const inspectorCopy = registerChatSessionOptionalEnglish.catalog.chat.sessionDetails;
       for (const [name, copy] of Object.entries(
         registerChatDetailsEnglish.catalog.chat.sessionDetails,
       )) {
         sessionDetails[name] = copy;
-        const inspectorKeys: Array<keyof typeof inspectorCopy> =
+        const inspectorKeys: Array<keyof typeof optionalSessionDetails> =
           name === "contextTools"
             ? [
                 "contextAgentWorkspace",
@@ -397,7 +402,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                   ]
                 : [];
         for (const inspectorKey of inspectorKeys) {
-          sessionDetails[inspectorKey] = inspectorCopy[inspectorKey];
+          sessionDetails[inspectorKey] = optionalSessionDetails[inspectorKey];
         }
       }
     }
@@ -659,6 +664,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         ...registerChatSessionEnglish.catalog.chat,
         ...registerChatSessionOptionalEnglish.catalog.chat,
         ...registerSessionNavigationEnglish.catalog.chat,
+        sidePanel: mergeControlUiTranslationMaps(
+          en.chat.sidePanel,
+          registerChatDetailsEnglish.catalog.chat.sidePanel,
+        ),
         sessionRoute: {
           ...registerSessionNavigationEnglish.catalog.chat.sessionRoute,
           ...registerSessionNotFoundEnglish.catalog.chat.sessionRoute,

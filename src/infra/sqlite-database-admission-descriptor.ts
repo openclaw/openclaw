@@ -276,39 +276,40 @@ export function createSqliteDatabaseDescriptorOwner(
     expectedIdentity?: DatabaseFileIdentity | "recorded",
     observedLocation?: SqliteDatabaseAdmissionLocation,
   ): boolean {
-    const bound =
-      !observedLocation && expectedIdentity !== undefined
+    const bound = observedLocation
+      ? state.registry.forIdentity(observedLocation.identity)
+      : expectedIdentity !== undefined
         ? state.registry.forLocation(location)
         : undefined;
     const expected = expectedIdentity === "recorded" ? bound?.physicalIdentity : expectedIdentity;
-    const boundCustody = bound && state.registry.getDescriptorCustody(bound.identity);
+    const custodyIdentity = observedLocation?.identity ?? bound?.identity;
+    const custody = custodyIdentity && state.registry.getDescriptorCustody(custodyIdentity);
+    if (!custody || !seals.isLoaded(custody)) {
+      return false;
+    }
+    if (observedLocation) {
+      if (expected) {
+        assertDatabaseFileIdentity(custody.file, expected);
+      }
+      const canonicalPath = observedLocation.canonicalPath;
+      const retained =
+        bound?.racingDescriptor === custody.racingDescriptor
+          ? bound
+          : state.registry.retainDescriptor(canonicalPath, custody.descriptor, custody.file);
+      state.registry.observeLocation(canonicalPath, retained.identity);
+      state.registry.observeLocation(location, retained.identity);
+      seals.markLoaded(retained);
+      return true;
+    }
     if (
       bound &&
       expected?.birthtime !== undefined &&
       bound.physicalIdentity.key === expected.key &&
       bound.physicalIdentity.birthtime === expected.birthtime &&
-      boundCustody &&
-      boundCustody.descriptor === bound.descriptor &&
-      seals.isLoaded(boundCustody)
+      custody.descriptor === bound.descriptor
     ) {
       // Bound workers already checked this identity; unbound opens discover the current file.
       seals.markLoaded(bound);
-      return true;
-    }
-    const custody =
-      observedLocation && state.registry.getDescriptorCustody(observedLocation.identity);
-    if (observedLocation && custody && seals.isLoaded(custody)) {
-      if (expected) {
-        assertDatabaseFileIdentity(custody.file, expected);
-      }
-      const retained = state.registry.retainDescriptor(
-        observedLocation.canonicalPath,
-        custody.descriptor,
-        custody.file,
-      );
-      // Native open already checked this identity; descriptor custody survives generation retirement.
-      state.registry.observeLocation(location, retained.identity);
-      seals.markLoaded(retained);
       return true;
     }
     return false;

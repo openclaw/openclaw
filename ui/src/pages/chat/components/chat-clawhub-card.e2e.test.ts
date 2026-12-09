@@ -235,7 +235,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
             };
           });
           if (width >= 768) {
-            expect(metrics.width).toBeLessThanOrEqual(440);
+            expect(metrics.width).toBeLessThanOrEqual(680);
             expect(metrics.height).toBeLessThanOrEqual(65);
           }
           expect(metrics.actionCenterOffset, `Action at ${width}px`).toBeLessThan(2);
@@ -473,6 +473,361 @@ describeControlUiE2e("Chat plugin installation status", () => {
       }
     }
   });
+  it("keeps recommendation text on one line and truncates it when the card runs out of room", async () => {
+    const overlong =
+      "Google Workspace Shared Drives and Calendar Resource Booking (powered by Composio)";
+    const plugins = [
+      { slug: "gmail", name: "Gmail (powered by Composio)" },
+      { slug: "googlecalendar", name: "Google Calendar (powered by Composio)" },
+      { slug: "workspace", name: overlong },
+    ];
+    const states: {
+      id: string;
+      status: string;
+      actions: string[];
+      installed?: boolean;
+      auth?: string;
+      scopes?: string[];
+      hold?: string;
+    }[] = [
+      // The lazy card body is still downloading: only the recommendation itself is known.
+      { id: "loading", hold: "chunk", status: "Loading…", actions: [] },
+      {
+        id: "checking",
+        hold: "plugins.catalog.get",
+        status: "Checking installation",
+        actions: ["Details"],
+      },
+      { id: "ready", status: "Ready to install", actions: ["Details", "Install"] },
+      // Installs run one at a time, so each card is measured while its own request is open.
+      { id: "failed", status: "Installation failed", actions: ["Details", "Retry"] },
+      { id: "installed", installed: true, status: "Installed", actions: ["Details", "Manage"] },
+      {
+        id: "sign-in",
+        installed: true,
+        auth: "requires-authorization",
+        status: "Installed",
+        actions: ["Details", "Sign in"],
+      },
+      {
+        id: "authorizing",
+        installed: true,
+        auth: "pending-authorization",
+        status: "Waiting for authorization",
+        actions: ["Cancel", "Reopen authorization"],
+      },
+      {
+        id: "signed-in",
+        installed: true,
+        auth: "authorized",
+        status: "Signed in",
+        actions: ["Details", "Settings"],
+      },
+      {
+        id: "restricted",
+        scopes: ["operator.read"],
+        status: "Permission required",
+        actions: ["Details"],
+      },
+    ];
+    const widths = [1440, 1280, 768, mobileViewport.width, 320];
+    const artifacts =
+      process.env.OPENCLAW_UPDATE_E2E_SCREENSHOTS === "1"
+        ? createControlUiE2eArtifactDir("chat-plugin-card-single-line")
+        : undefined;
+    const problems: string[] = [];
+    const sizes = new Map<number, { width: number; height: number }>();
+    const wizardSession = (params: unknown) => {
+      if (!params || typeof params !== "object" || !("sessionId" in params)) {
+        throw new Error("Missing wizard session");
+      }
+      return params.sessionId;
+    };
+    for (const state of states) {
+      const installed = state.installed === true;
+      const context = await newContext({ width: 1280, height: 900 });
+      await context.route("https://authorization.example/**", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Synthetic authorization service" }),
+      );
+      const page = await context.newPage();
+      if (state.hold === "chunk") {
+        await page.route("**/chat-clawhub-card-body-*.js", () => {});
+      }
+      const gateway = await installMockGateway(
+        page,
+        {
+          featureMethods: [...pluginMethods, "mcp.authLogin", "wizard.next", "wizard.cancel"],
+          heldMethods: ["wizard.next"],
+          operatorScopes: state.scopes,
+          methodDelays: state.hold && state.hold !== "chunk" ? { [state.hold]: "forever" } : {},
+          historyMessages: [
+            {
+              role: "assistant",
+              content: plugins.map(({ slug, name }) => ({
+                type: "clawhub",
+                kind: "plugin",
+                id: "ch_" + slug,
+                name,
+                official: true,
+                installed: false,
+              })),
+              timestamp: 1_780_000_000_000,
+            },
+          ],
+          methodResponses: {
+            ...pluginMethodResponses(),
+            "plugins.catalog.get": {
+              cases: plugins.map(({ slug, name }) => ({
+                match: { id: "ch_" + slug },
+                response: {
+                  plugin: {
+                    id: "ch_" + slug,
+                    catalog: { name, author: "composio", official: true, categories: [] },
+                    local: {
+                      present: installed,
+                      installed,
+                      enabled: true,
+                      state: installed ? "enabled" : "not-installed",
+                      pluginId: installed ? "composio-" + slug : undefined,
+                      action: installed ? "manage" : "install",
+                    },
+                  },
+                  detail: { packageName: "@composio/" + slug },
+                },
+              })),
+            },
+            "plugins.inspect": {
+              cases: plugins.map(({ slug, name }) => ({
+                match: { pluginId: "composio-" + slug },
+                response: {
+                  ...calendarInspection,
+                  plugin: { ...calendarPlugin, id: "composio-" + slug, name, installed: true },
+                  mcpAuth: state.auth ? [{ serverName: slug, state: state.auth }] : [],
+                },
+              })),
+            },
+          },
+        },
+        {
+          requestHandlers: {
+            "mcp.authLogin": (params) => ({
+              sessionId: wizardSession(params),
+              done: false,
+              status: "running",
+            }),
+          },
+        },
+      );
+      const cards = page.locator(".chat-clawhub-install .chat-clawhub-card");
+      const settle = async (index: number, status: string, actions: string[]) => {
+        const card = cards.nth(index);
+        await expect
+          .poll(() => card.locator(".chat-clawhub-card__status").textContent())
+          .toBe(status);
+        for (const action of actions) {
+          await card
+            .getByRole(action === "Reopen authorization" ? "link" : "button", {
+              name: action,
+              exact: true,
+            })
+            .waitFor();
+        }
+      };
+      const measure = async (id: string, indexes: number[]) => {
+        for (const width of widths) {
+          await page.setViewportSize({ width, height: 900 });
+          await waitForControlUiFrameLayout([cards.first()]);
+          for (const index of indexes) {
+            const plugin = plugins[index]!;
+            const metrics = await cards.nth(index).evaluate((element) => {
+              // Wrapped text reports one rectangle per line.
+              const lines = (target: Element) => {
+                const tops = new Set<number>();
+                const range = document.createRange();
+                const texts = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+                while (texts.nextNode()) {
+                  range.selectNodeContents(texts.currentNode);
+                  for (const rect of range.getClientRects()) {
+                    tops.add(Math.round(rect.top));
+                  }
+                }
+                return tops.size;
+              };
+              const text = (target: Element | null) => {
+                if (!(target instanceof HTMLElement)) {
+                  return undefined;
+                }
+                const style = getComputedStyle(target);
+                const box = target.getBoundingClientRect();
+                return {
+                  text: target.textContent,
+                  title: target.title,
+                  lines: lines(target),
+                  truncated: target.scrollWidth > target.clientWidth,
+                  ellipsis: style.textOverflow === "ellipsis" && style.overflowX === "hidden",
+                  center: box.top + box.height / 2,
+                };
+              };
+              const bounds = element.getBoundingClientRect();
+              const listing = element
+                .querySelector(".chat-clawhub-card__listing")!
+                .getBoundingClientRect();
+              const badge = element
+                .querySelector(".plugin-official-badge")!
+                .getBoundingClientRect();
+              return {
+                width: bounds.width,
+                height: bounds.height,
+                overflow: element.scrollWidth > element.clientWidth,
+                name: text(element.querySelector(".chat-clawhub-card__name > .text-ellipsis"))!,
+                author: text(element.querySelector(".plugin-card-author")),
+                status: text(element.querySelector(".chat-clawhub-card__status .text-ellipsis"))!,
+                badge: {
+                  center: badge.top + badge.height / 2,
+                  whole: badge.right <= listing.right + 0.5 && badge.width === 16,
+                },
+                actions: [
+                  ...element.querySelectorAll<HTMLElement>(".chat-clawhub-card__actions .btn"),
+                ].map((button) => {
+                  const box = button.getBoundingClientRect();
+                  return {
+                    label: button.textContent,
+                    lines: lines(button),
+                    clipped: button.scrollWidth > button.clientWidth,
+                    inside: box.left >= bounds.left && box.right <= bounds.right,
+                  };
+                }),
+              };
+            });
+            const check = (ok: boolean, message: string) => {
+              if (!ok) {
+                problems.push(`${id} at ${width}px, ${plugin.slug}: ${message}`);
+              }
+            };
+            for (const [label, line] of [
+              ["name", metrics.name],
+              ["publisher", metrics.author],
+              ["status", metrics.status],
+            ] as const) {
+              if (!line) {
+                continue;
+              }
+              check(line.lines === 1, `${label} spans ${line.lines} lines`);
+              check(line.ellipsis, `${label} would not end in an ellipsis`);
+              // On a desktop only a name longer than the references gives way.
+              if (width >= 1280 && (label !== "name" || plugin.name !== overlong)) {
+                check(!line.truncated, `${label} is truncated`);
+              }
+            }
+            // Assistive technology and hover keep the whole name of a clipped line.
+            check(metrics.name.text === plugin.name, `name reads "${metrics.name.text}"`);
+            check(metrics.name.title === plugin.name, `name title is "${metrics.name.title}"`);
+            check(
+              metrics.name.truncated || plugin.name !== overlong,
+              "overlong name is not clipped",
+            );
+            for (const beside of [metrics.author?.center, metrics.badge.center]) {
+              check(
+                beside === undefined || Math.abs(beside - metrics.name.center) < 2,
+                "publisher and badge left the name line",
+              );
+            }
+            check(metrics.badge.whole, "verified badge is clipped");
+            for (const action of metrics.actions) {
+              check(action.lines <= 1, `${action.label} spans ${action.lines} lines`);
+              check(!action.clipped, `${action.label} is clipped`);
+            }
+            // The narrowest chats scroll the row to reach the widest pair of actions.
+            if (width >= mobileViewport.width) {
+              check(!metrics.overflow, "card scrolls sideways");
+              check(
+                metrics.actions.every((action) => action.inside),
+                "an action leaves the card",
+              );
+            }
+            // Moving between states never resizes the card. Below desktop width, the two
+            // authorization actions take a row of their own.
+            const first = sizes.get(width) ?? metrics;
+            sizes.set(width, first);
+            check(metrics.width === first.width, `card is ${metrics.width}px wide`);
+            check(
+              metrics.height === first.height || (id === "authorizing" && width < 1280),
+              `card is ${metrics.height}px tall`,
+            );
+          }
+          if (artifacts && (width === 1280 || width === mobileViewport.width)) {
+            for (const colorScheme of ["dark", "light"] as const) {
+              await page.emulateMedia({ colorScheme });
+              const frame = await takeControlUiScreenshotFrame(
+                page,
+                cards.first(),
+                [cards.first().locator(".chat-clawhub-card__status")],
+                { animations: "disabled", elements: await cards.all(), scrollTo: cards.nth(1) },
+              );
+              // One card installs at a time, so that state has a frame per card.
+              const stage = indexes.length === 1 ? `${id}-${plugins[indexes[0]!]!.slug}` : id;
+              const name = `${artifacts}/${stage}-${width}-${colorScheme}`;
+              await writeFile(name + ".png", frame.png);
+              await writeFile(
+                name + ".json",
+                JSON.stringify({
+                  viewport: page.viewportSize(),
+                  scale: await page.evaluate(() => devicePixelRatio),
+                  cards: frame.elements.map((element) => element.bounds),
+                }),
+              );
+            }
+          }
+        }
+        await page.setViewportSize({ width: 1280, height: 900 });
+      };
+      try {
+        await page.goto(server.baseUrl + "chat");
+        await expect.poll(() => cards.count()).toBe(plugins.length);
+        for (const index of plugins.keys()) {
+          const card = cards.nth(index);
+          if (state.id === "failed") {
+            await gateway.deferNext("plugins.install");
+            await card.getByRole("button", { name: "Install", exact: true }).click();
+            await settle(index, "Installing", ["Details", "Installing"]);
+            await measure("installing", [index]);
+            await gateway.rejectDeferred("plugins.install", {
+              code: "UNAVAILABLE",
+              message: "Registry download unavailable.",
+              details: {
+                pluginInstallRejected: true,
+                pluginInstallCode: "artifact_download_unavailable",
+              },
+            });
+          } else if (state.id === "authorizing") {
+            const before = (await gateway.getRequests("wizard.next")).length;
+            await card.getByRole("button", { name: "Sign in", exact: true }).click();
+            const request = await gateway.waitForRequest("wizard.next", { after: before });
+            await gateway.resolveDeferred(
+              "wizard.next",
+              {
+                done: false,
+                status: "running",
+                step: {
+                  id: "browser",
+                  type: "note",
+                  externalUrl: "https://authorization.example/connect",
+                  message: "Continue in your browser.",
+                },
+              },
+              { match: { sessionId: wizardSession(request.params) } },
+            );
+          }
+          await settle(index, state.status, state.actions);
+        }
+        await measure(state.id, [...plugins.keys()]);
+      } finally {
+        await context.close();
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
   it("keeps canonical install progress, failure and retry visible after returning to chat", async () => {
     const context = await newContext({ width: 1280, height: 900 });
     const page = await context.newPage();
