@@ -10,6 +10,7 @@ import type {
   SessionListOptions,
   SessionListSnapshot,
 } from "../lib/sessions/index.ts";
+import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
 import type {
@@ -17,6 +18,7 @@ import type {
   SidebarSessionStatusFilter,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
+import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 // Chat panes announce catalog adoptions so rows bind immediately.
 export function subscribeSessionCatalogBrowserEvents(
@@ -35,6 +37,8 @@ type SidebarSessionListOwner = {
   readonly context: ApplicationContext | undefined;
   sessionResultsByAgent: Record<string, NonNullable<SessionListSnapshot["result"]>>;
   sessionsResult: SessionListSnapshot["result"];
+  readonly sidebarContinuationSnapshot?: SessionListSnapshot;
+  readonly sessionListProjection: SidebarProjectionMemo<SessionListSnapshot["result"]>;
   sessionsAgentId: SessionListSnapshot["agentId"];
   sessionsLoading: boolean;
   sessionsStartupPending?: boolean;
@@ -124,14 +128,31 @@ export function publishSidebarSessionList(
   owner: SidebarSessionListOwner,
   snapshot: SessionListSnapshot,
 ): void {
-  owner.sessionsResult = snapshot.result;
+  const base = snapshot.result;
+  const continuation = owner.sidebarContinuationSnapshot;
+  const page = continuation?.pagination ?? continuation?.result;
+  const result = owner.sessionListProjection.read(
+    () => [base, continuation?.result, page],
+    () =>
+      base && page
+        ? {
+            ...appendSessionResults(base, {
+              ...base,
+              sessions: continuation?.result?.sessions ?? [],
+            }),
+            hasMore: page.hasMore,
+            nextOffset: page.nextOffset,
+          }
+        : base,
+  );
+  owner.sessionsResult = result;
   owner.sessionsAgentId = snapshot.agentId;
   owner.sessionsLoading = snapshot.loading;
   owner.sessionsStartupPending = snapshot.startupPending === true;
-  if (snapshot.result && snapshot.agentId) {
+  if (result && snapshot.agentId) {
     const agentId = normalizeAgentId(snapshot.agentId);
-    if (owner.sessionResultsByAgent[agentId] !== snapshot.result) {
-      owner.sessionResultsByAgent = { ...owner.sessionResultsByAgent, [agentId]: snapshot.result };
+    if (owner.sessionResultsByAgent[agentId] !== result) {
+      owner.sessionResultsByAgent = { ...owner.sessionResultsByAgent, [agentId]: result };
     }
   }
 }

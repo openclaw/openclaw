@@ -130,7 +130,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   abstract shouldPublishSessionData(): boolean;
-  abstract recoverSidebarContinuation(): Promise<void>;
 
   private admittedRoster:
     | { context: ApplicationContext; collapsedAgentIds: ReadonlySet<string> }
@@ -407,7 +406,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   getSessionNavigationState(): SidebarSessionNavigationState {
     const data = this.sessionData;
-    const currentResult = this.rosterSessionSource?.result ?? data.continuedSessionsResult;
+    const currentResult = this.rosterSessionSource?.result ?? data.sessionsResult;
     return this.navigationMemo.read(
       () => sidebarNavigationInputs(this, currentResult),
       () => {

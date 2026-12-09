@@ -276,7 +276,7 @@ export class SidebarSessionProjection {
       host.sessionOwnershipVisibility,
       data.sessionsLoading,
       data.sessionsStartupPending,
-      data.continuedSessionsResult?.hasMore,
+      data.sessionsResult?.hasMore,
       data.sessionListError,
       data.sessionCatalogRefreshStatus,
       data.loadingMoreSessionCatalogIds,

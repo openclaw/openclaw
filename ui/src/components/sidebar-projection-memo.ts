@@ -152,7 +152,7 @@ export function memoizedSidebarSections(
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
-    host.sessionData.continuedSessionsResult?.hasMore === true ||
+    host.sessionData.sessionsResult?.hasMore === true ||
     host.sessionOwnershipVisibility.filters ||
     host.sessionsStatusFilter !== "active" ||
     (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
@@ -173,7 +173,7 @@ export function memoizedSidebarSections(
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
       host.sessionOwnerFilterId,
-      host.sessionData.continuedSessionsResult,
+      host.sessionData.sessionsResult,
       host.gatewayPinTime,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
@@ -231,7 +231,7 @@ export function memoizedSidebarSections(
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
-        roster: host.sessionData.continuedSessionsResult,
+        roster: host.sessionData.sessionsResult,
         ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
@@ -272,7 +272,7 @@ export function projectSidebarNavigation(
   const navigation = buildSidebarSessionNavigationState({
     context: host.sessionDataContext,
     routeSessionKey: admittedKey,
-    sessionsResult: roster?.result ?? host.sessionData.continuedSessionsResult,
+    sessionsResult: roster?.result ?? host.sessionData.sessionsResult,
     activeSession: findActiveSidebarLineageRow(host.sessionData, admittedKey),
     sessionsAgentId: host.sessionData.sessionsAgentId,
     showCron: host.sessionsShowCron,
@@ -332,7 +332,7 @@ export function memoizedSidebarCatalogs(
       host.sessionsStatusFilter,
       ownerId,
       host.sessionInvolvingMeFilterActive,
-      host.sessionData.continuedSessionsResult,
+      host.sessionData.sessionsResult,
       host.sessionData.sessionResultsByAgent,
     ],
     () => projectSidebarSnoozeCatalogs(host, ownerId),
@@ -348,12 +348,7 @@ export function sidebarRowsInputs(
   // Resolved selection and source facts matter here; a fresh navigation closure
   // after Gateway selection acknowledgement does not change the row projection.
   return [
-    ...sidebarNavigationInputs(
-      host,
-      data.continuedSessionsResult,
-      navigationState,
-      stableSelection,
-    ),
+    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState, stableSelection),
     host.gatewayPinTime,
     host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null,
     host.expandedAgentId(),

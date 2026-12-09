@@ -62,7 +62,6 @@ export interface SessionDataInputs {
   dismissTransientMenus(): boolean;
   expandedAgentId(): string;
   promoteCreatedSession(sessionKey: string): void;
-  recoverSidebarContinuation(): Promise<void>;
   selectedAgentIdForSessions(): string;
   sidebarSessionStatusFilter(): SidebarSessionStatusFilter;
   sidebarSessionOwnerFilter(): SidebarSessionOwnerFilter;
