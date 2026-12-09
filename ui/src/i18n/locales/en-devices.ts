@@ -32,6 +32,12 @@ const enDevices = {
       loadFailed: "Couldn’t load bindings. Try again.",
       unavailable: "Unavailable",
     },
+    errors: {
+      editor: {
+        title: "Device name editor unavailable",
+        description: "OpenClaw couldn’t open the field for editing this device’s name.",
+      },
+    },
     inventory: {
       title: "Paired devices",
       connected: "Connected",

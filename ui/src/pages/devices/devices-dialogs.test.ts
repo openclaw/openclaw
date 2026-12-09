@@ -6,6 +6,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
 import { t } from "../../i18n/index.ts";
 import { createInitialDevicesState } from "../../lib/nodes/page-operations.ts";
+import * as toast from "../../lib/toast.ts";
 import { createDevicesDialogs, type DevicesDialogHost } from "./devices-dialogs.ts";
 
 vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
@@ -28,7 +29,6 @@ function createHost(request = vi.fn(), canManagePairing = () => true): DevicesDi
       await task(state);
     },
     rotateDevice: vi.fn(),
-    setDevicesError: vi.fn(),
   };
 }
 
@@ -51,6 +51,20 @@ afterEach(() => {
 });
 
 describe("Devices dialogs editAlias", () => {
+  it("reports an editor opening failure without starting a page operation", async () => {
+    const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    vi.mocked(showInputDialog).mockRejectedValueOnce(new Error("Fixture modal failed to load"));
+    const host = createHost();
+    const runPageTask = vi.spyOn(host, "runPageTask");
+    const { pending } = await openAlias(host);
+    await pending;
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      message: "Device name editor unavailable",
+      description: "OpenClaw couldn’t open the field for editing this device’s name.",
+      severity: "error",
+    });
+    expect(runPageTask).not.toHaveBeenCalled();
+  });
   it("renames a paired device through the input dialog", async () => {
     const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === "device.pair.rename") {

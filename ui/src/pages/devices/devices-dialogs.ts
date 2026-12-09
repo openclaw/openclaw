@@ -4,7 +4,6 @@ import { showConfirmDialog, type ConfirmDialogOptions } from "../../components/c
 import { showSecretRevealDialog } from "../../components/secret-reveal-dialog.tsx";
 import { t } from "../../i18n/index.ts";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import type {
   DevicesPageDataState,
   InventoryRemovalRequest,
@@ -19,6 +18,7 @@ import {
   renameDevice,
   revokeDeviceToken,
 } from "../../lib/nodes/page-operations.ts";
+import { showToast } from "../../lib/toast.ts";
 
 registerDevicesEnglish();
 
@@ -36,7 +36,6 @@ export type DevicesDialogHost = {
   rotateDevice: (
     params: Parameters<typeof rotateDeviceToken>[1],
   ) => Promise<RotatedDeviceTokenOutcome | null>;
-  setDevicesError: (message: string) => void;
 };
 
 export function createDevicesDialogs(host: DevicesDialogHost) {
@@ -108,8 +107,15 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
             );
           },
         });
-      } catch (error) {
-        host.setDevicesError(formatUiError(error));
+      } catch {
+        // The input dialog keeps Save failures inline; this promise only rejects when opening.
+        if (!controller.signal.aborted) {
+          showToast({
+            message: t("devices.errors.editor.title"),
+            description: t("devices.errors.editor.description"),
+            severity: "error",
+          });
+        }
       } finally {
         if (pending === controller) {
           pending = null;

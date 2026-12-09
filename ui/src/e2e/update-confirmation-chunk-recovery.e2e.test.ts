@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import {
   type ControlUiMockGatewayScenario,
   createControlUiMockBootstrapConfig,
@@ -35,11 +36,16 @@ async function startReleaseSwitchProxy(
   upstream: URL,
   missing: RegExp,
   bootstrap: ControlUiMockGatewayScenario,
+  holdReachability?: Promise<void>,
 ) {
   const misses = new Map<string, number>();
-  const state = { oldRelease: true };
-  const server = createServer((req, res) => {
+  const state = { oldRelease: true, reachabilityProbes: 0 };
+  const server = createServer(async (req, res) => {
     const pathname = new URL(req.url ?? "/", upstream).pathname;
+    if (holdReachability && req.headers["x-openclaw-reachability-probe"] === "1") {
+      state.reachabilityProbes++;
+      await holdReachability;
+    }
     if (pathname === CONTROL_UI_BOOTSTRAP_CONFIG_PATH) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(createControlUiMockBootstrapConfig(bootstrap)));
@@ -182,11 +188,19 @@ suite.define(() => {
     }
   });
 
-  it("opens a click-time dialog once the serving release replaces a cached missing chunk", async () => {
+  it("shows one editor-opening toast only after chunk recovery fails, then opens on the new release", async () => {
+    const reachability = Promise.withResolvers<void>();
+    const renameRequests = (page: Page) =>
+      page.evaluate(() =>
+        (window as MockGatewayWindow).openclawControlUiE2eGateway!.findRequests(
+          "device.pair.rename",
+        ),
+      );
     const proxy = await startReleaseSwitchProxy(
       new URL(suite.server.baseUrl),
       /\/assets\/input-dialog-[\w-]+\.(?:js|css)$/u,
       devicesScenario,
+      reachability.promise,
     );
     try {
       await suite.withPage(
@@ -197,8 +211,41 @@ suite.define(() => {
           });
           await page.goto(`${proxy.baseUrl}settings/devices`);
           await editAlias(page);
-          await page.locator("[role=alert]").first().waitFor();
+          const toast = page
+            .locator(".app-toast")
+            .filter({ hasText: "Device name editor unavailable" });
+          await expect.poll(() => proxy.state.reachabilityProbes).toBeGreaterThan(0);
           expect(proxy.misses.size).toBeGreaterThan(0);
+          expect(await toast.count()).toBe(0);
+          expect(await renameRequests(page)).toEqual([]);
+
+          reachability.resolve();
+          await expect.poll(() => toast.count()).toBe(1);
+          expect(await toast.getAttribute("role")).toBe("alert");
+          await toast.waitFor({ state: "visible" });
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              path: path.join(suite.artifactDir, "device-alias-opening-failure.png"),
+              animations: "disabled",
+            });
+          }
+          expect(
+            await toast.getByText("Device name editor unavailable", { exact: true }).isVisible(),
+          ).toBe(true);
+          expect(
+            await toast
+              .getByText("OpenClaw couldn’t open the field for editing this device’s name.", {
+                exact: true,
+              })
+              .isVisible(),
+          ).toBe(true);
+          expect(await toast.locator("details").count()).toBe(0);
+          expect(await toast.getByRole("button", { name: /^(Show )?Details$/i }).count()).toBe(0);
+          expect(await page.locator("openclaw-modal-dialog .input-dialog").count()).toBe(0);
+          expect(await page.getByText(/Failed to fetch dynamically imported module/i).count()).toBe(
+            0,
+          );
+          expect(await renameRequests(page)).toEqual([]);
 
           proxy.state.oldRelease = false;
           const current = await context.newPage();
@@ -209,12 +256,26 @@ suite.define(() => {
             .locator("openclaw-modal-dialog")
             .locator('input[name="value"]')
             .waitFor({ timeout: 30_000 });
+          expect(
+            await current
+              .locator(".app-toast")
+              .filter({ hasText: "Device name editor unavailable" })
+              .count(),
+          ).toBe(0);
+          expect(await renameRequests(current)).toEqual([]);
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await current.screenshot({
+              path: path.join(suite.artifactDir, "device-alias-recovered.png"),
+              animations: "disabled",
+            });
+          }
           expect([...proxy.misses].some(([asset, count]) => count > (before.get(asset) ?? 0))).toBe(
             true,
           );
         },
       );
     } finally {
+      reachability.resolve();
       await proxy.close();
     }
   });
