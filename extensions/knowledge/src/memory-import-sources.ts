@@ -4,7 +4,13 @@ import path from "node:path";
 import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  resolveToolResultBudget,
+  toolResultFitsBudget,
+  truncateUtf8Prefix,
+} from "openclaw/plugin-sdk/text-utility-runtime";
+import { Type } from "typebox";
 import { Check } from "typebox/value";
 import {
   MemoryImportPath,
@@ -180,6 +186,26 @@ sha256sum < "$1"
   return { path: file.path, sha256: hash.digest("hex") };
 }
 
+type ImportReader = {
+  read(cursor?: string, signal?: AbortSignal, idFilter?: string): Promise<unknown>;
+  contextWindowTokens?: number;
+  markSourceResult(result: object): void;
+};
+
+function isImportReader(value: unknown): value is ImportReader {
+  return (
+    isRecord(value) &&
+    typeof value.read === "function" &&
+    typeof value.markSourceResult === "function" &&
+    (value.contextWindowTokens === undefined || typeof value.contextWindowTokens === "number")
+  );
+}
+
+export function memoryImportReader(tool: OpenClawPluginToolContext) {
+  const reader = tool.toolBindings?.knowledge_memory_import_lancedb;
+  return !tool.sandboxed && !tool.sandbox && isImportReader(reader) ? reader : undefined;
+}
+
 export async function listLanceDbImportSources(
   tool: OpenClawPluginToolContext,
   cursor?: string,
@@ -190,12 +216,12 @@ export async function listLanceDbImportSources(
   nextCursor?: string;
   lanceDbStatus?: LanceDbImportStatus;
 }> {
-  const read = tool.toolBindings?.knowledge_memory_import_lancedb;
-  if (tool.sandboxed || tool.sandbox || typeof read !== "function") {
+  const reader = memoryImportReader(tool);
+  if (!reader) {
     return { files: [], lanceDbStatus: "unavailable" };
   }
   try {
-    const page: unknown = await read(cursor, signal, idFilter);
+    const page: unknown = await reader.read(cursor, signal, idFilter);
     if (Check(LanceDbImportRecovery, page)) {
       return { files: [], lanceDbStatus: page.lanceDbStatus };
     }
@@ -219,28 +245,40 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
-/** Every passage fits one retained Knowledge attachment and joins back to the exact source. */
-export function lanceDbRowPassages(text: string): string[] {
-  const passages: string[] = [];
-  let offset = 0;
-  do {
-    const passage = truncateUtf8Prefix(text.slice(offset), REMEMBER_EXCERPT_MAX_BYTES);
-    passages.push(passage);
-    offset += passage.length;
-  } while (offset < text.length);
-  return passages;
+/** Bound the quoted evidence and its complete serialized delivery independently. */
+export function fitMemoryImportPassage(
+  text: string,
+  contextWindow: number | undefined,
+  encode: (excerpt: string) => string,
+) {
+  const budget = resolveToolResultBudget(contextWindow) ?? {
+    maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+    maxContextChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  };
+  let excerpt = truncateUtf8Prefix(text, REMEMBER_EXCERPT_MAX_BYTES);
+  while (excerpt && !toolResultFitsBudget(encode(excerpt), budget)) {
+    excerpt = truncateUtf8Prefix(excerpt, Math.floor(Buffer.byteLength(excerpt) / 2));
+  }
+  if (!excerpt) {
+    throw new Error("The next saved memory passage could not fit in this reply.");
+  }
+  return excerpt;
 }
 
-/** Read the fingerprint captured when this Scribe listed the row. */
+const PresentedRow = Type.Object({
+  sha256: Type.String(),
+  range: Type.Optional(Type.Tuple([Type.Integer({ minimum: 0 }), Type.Integer({ minimum: 1 })])),
+});
+
 export async function resolveListedMemoryRow(rowPath: string, passage: number, observe: unknown) {
-  const sha256: unknown =
+  const receipt: unknown =
     typeof observe === "function"
       ? await observe({ hashForListedRow: rowPath, passage })
       : undefined;
-  if (typeof sha256 !== "string") {
+  if (!Check(PresentedRow, receipt)) {
     throw new Error("List this agent’s saved memories and use the indicated row and passage.");
   }
-  return { path: rowPath, sha256 };
+  return { path: rowPath, ...receipt };
 }
 
 export async function verifyMemoryImportSource(

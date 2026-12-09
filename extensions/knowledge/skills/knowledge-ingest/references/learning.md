@@ -120,8 +120,8 @@ completed path with the same hash is already covered. Leave all originals intact
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending workspace file with `read`. When `nextAction` asks for
-   saved database memories, call the tool with `operation: "lancedb"`. A
-   pending row contains the current agent’s source text and category. Keep any
+   saved database memories, call the tool with `operation: "lancedb"`. The page lists the current agent’s rows. Read the text of the source accompanying
+   the next action. Keep any
    event date stated in the text. Otherwise use the daily note’s date or let
    the importer date the claim from the row’s creation time.
    Never open the database with file or shell tools.
@@ -129,8 +129,8 @@ completed path with the same hash is already covered. Leave all originals intact
    `operation: "complete"`. For a workspace file, pass `file: {path, sha256}`
    and `result: {excerpt, items}` with a verbatim quote from that file. For a
    saved database row, pass its listed `lancedb:<uuid>` as `row` with `items`.
-   Knowledge checks the row and copies its evidence. If the tool lists numbered
-   passages, finish them in the order given by `nextAction`. Use the indicated
+   Knowledge checks the row and copies its evidence. The tool supplies one passage with each next action. For a longer row, finish
+   its numbered passages in order. Use the indicated
    `row: {path, passage}` for each. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
    only while another batch remains. Finish a workspace file with both `file` and

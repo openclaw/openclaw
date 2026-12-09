@@ -148,19 +148,21 @@ const checkedSource = Type.Object(
   {
     path: source,
     sha256: Type.Optional(hash),
-    text: Type.Optional(Type.String()),
-    passages: Type.Optional(Type.Array(Type.String())),
-    createdAt: Type.Optional(Type.Number()),
-    category: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
 );
-export type CheckedMemorySource = Static<typeof checkedSource>;
-export type LanceDbMemorySource = Required<Omit<CheckedMemorySource, "passages">>;
+export type CheckedMemorySource = Static<typeof checkedSource> & { text?: string };
+export type LanceDbMemorySource = Required<CheckedMemorySource> & {
+  createdAt: number;
+  category: string;
+};
 export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(checkedSource, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
   completed: Type.Array(source, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
   nextAction: Type.Optional(Type.String()),
+  source: Type.Optional(
+    Type.Object({ path: rowPath, passage: Type.Integer({ minimum: 1 }), text: Type.String() }),
+  ),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),
   noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),

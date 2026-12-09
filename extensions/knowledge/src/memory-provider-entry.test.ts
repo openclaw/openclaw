@@ -382,9 +382,12 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
   const stop = () => release.reject(new Error("LanceDB unavailable"));
   f.tool.tool.toolBindings = {
     knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
-    knowledge_memory_import_lancedb: () => {
-      started.resolve();
-      return release.promise;
+    knowledge_memory_import_lancedb: {
+      read: () => {
+        started.resolve();
+        return release.promise;
+      },
+      markSourceResult: vi.fn(),
     },
   };
   const input = { operation: "lancedb" } as const;
@@ -499,20 +502,38 @@ it("keeps a saved decision’s original date and category alongside its explicit
   const rowRef = `lancedb:${row.id}`;
   const checkpoints = importCheckpoints(f);
   let listedHash: string | undefined;
+  let range: [number, number] | undefined;
   f.tool.tool.toolBindings = {
     knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
-    knowledge_memory_import_lancedb: () => ({ entries: [row] }),
-    knowledge_memory_import_progress: (event: {
-      hashForListedRow?: string;
-      files?: { sha256?: string }[];
-    }) => {
+    knowledge_memory_import_lancedb: {
+      read: () => ({ entries: [row] }),
+      markSourceResult: vi.fn(),
+    },
+    knowledge_memory_import_progress: (
+      event: { hashForListedRow?: string; files?: { sha256?: string }[]; finishedPassage?: number },
+      _file: unknown,
+      _paths: unknown,
+      _daily: unknown,
+      present: (path: string, passage: number, text: string, nextAction: string) => number,
+    ) => {
       if (event.hashForListedRow === rowRef) {
-        return listedHash;
+        return listedHash ? { sha256: listedHash, range } : undefined;
       }
-      if (event.files) {
-        listedHash = event.files[0]?.sha256;
+      if (event.files || event.finishedPassage) {
+        if (event.files) {
+          listedHash = event.files[0]?.sha256;
+        }
+        const start = event.finishedPassage ? range![1] : 0;
+        const action = "Complete the displayed passage.";
+        const length = present(
+          rowRef,
+          (event.finishedPassage ?? 0) + 1,
+          row.text.slice(start),
+          action,
+        );
+        range = [start, start + length];
+        return action;
       }
-      return undefined;
     },
   };
   const complete = {
@@ -570,10 +591,12 @@ it("keeps a saved decision’s original date and category alongside its explicit
   row.text = first + "\n" + "界".repeat(5600) + "\n" + last;
   const before = [...checkpoints.values()];
   const next = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
-  const passages = next.files?.[0]?.passages;
-  expect(passages?.length).toBe(2);
-  expect(passages?.join("")).toBe(row.text);
+  let passage = next.source;
+  expect(next.files?.[0]).not.toHaveProperty("text");
+  const seen: string[] = [];
   for (const [index, statement] of [first, last].entries()) {
+    expect(passage?.passage).toBe(index + 1);
+    seen.push(passage!.text);
     const result = await f.service.memory_import_progress(
       {
         operation: "complete",
@@ -592,8 +615,10 @@ it("keeps a saved decision’s original date and category alongside its explicit
       { id: passageHits[0]!.record.id, includeEvidence: true, maxEvidenceChars: 20000 },
       f.tool,
     );
-    expect(read.evidence?.[0]).toMatchObject({ verified: true, excerpt: passages?.[index] });
+    expect(read.evidence?.[0]).toMatchObject({ verified: true, excerpt: passage!.text });
+    passage = result.source;
   }
+  expect(seen.join("")).toBe(row.text);
 });
 
 it("continues a selected directory after the last returned filename", async () => {

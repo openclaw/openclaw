@@ -29,8 +29,9 @@ import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
-  lanceDbRowPassages,
+  fitMemoryImportPassage,
   listLanceDbImportSources,
+  memoryImportReader,
   resolveMemoryImportFile,
   resolveListedMemoryRow,
   selectedMemoryFilePage,
@@ -47,7 +48,6 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
-import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -459,12 +459,9 @@ export function createKnowledgeService(
               observedFile = verified.file;
               row = verified.row;
             }
-            const passages = row && lanceDbRowPassages(row.text);
-            const excerpt = passages ? passages[passage - 1] : learning?.excerpt;
-            if (passages && excerpt === undefined) {
-              throw new Error("Use a listed passage from this saved memory.");
-            }
-            if (passages && checkpointHash && passage < passages.length) {
+            const range = listedRow?.range;
+            const excerpt = row && range ? row.text.slice(...range) : learning?.excerpt;
+            if (row && range && checkpointHash && range[1] < row.text.length) {
               finishedPassage = passage;
             }
             const publication =
@@ -481,6 +478,9 @@ export function createKnowledgeService(
                 const sourceKey = key(path);
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
+                }
+                if (listedRow && !range) {
+                  throw new Error("Check this saved memory again before completing it.");
                 }
                 if (
                   !publication &&
@@ -559,9 +559,6 @@ export function createKnowledgeService(
                 if (file.sha256 !== undefined && current.value === file.sha256) {
                   completed.push(file.path);
                   delete file.text;
-                } else if (file.text && Buffer.byteLength(file.text) > REMEMBER_EXCERPT_MAX_BYTES) {
-                  file.passages = lanceDbRowPassages(file.text);
-                  delete file.text;
                 }
               }
               return {
@@ -574,6 +571,12 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
+        const reader = memoryImportReader(tool);
+        const output =
+          input.operation === "lancedb" && "files" in result
+            ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
+            : result;
+        let source: { path: string; passage: number; text: string } | undefined;
         let nextAction: unknown;
         if (typeof observe === "function") {
           nextAction = await observe(
@@ -585,14 +588,27 @@ export function createKnowledgeService(
             observedFile,
             requestedFiles?.map((file) => file.path),
             listDaily,
+            reader
+              ? (path: string, nextPassage: number, remaining: string, action: string) => {
+                  const text = fitMemoryImportPassage(
+                    remaining,
+                    reader.contextWindowTokens,
+                    (excerpt) =>
+                      JSON.stringify({
+                        ...output,
+                        nextAction: action,
+                        source: { path, passage: nextPassage, text: excerpt },
+                      }),
+                  );
+                  source = { path, passage: nextPassage, text };
+                  return text.length;
+                }
+              : undefined,
           );
         }
-        if (input.operation === "lancedb" && "files" in result) {
-          for (const file of result.files ?? []) {
-            delete file.sha256;
-          }
-        }
-        return typeof nextAction === "string" ? { ...result, nextAction } : result;
+        return typeof nextAction === "string"
+          ? { ...output, nextAction, ...(source && { source }) }
+          : output;
       },
       relink: (input, context) =>
         input.dryRun

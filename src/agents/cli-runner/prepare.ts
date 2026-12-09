@@ -697,7 +697,7 @@ async function prepareCliRunContextWithinReadFence(
   // Ring-zero OpenClaw runs replace the bundle MCP surface entirely: no
   // loopback server, no plugin/user servers. A selectable backend also removes
   // its native tools, leaving only this openclaw stdio server.
-  const memoryScribe = createMemoryScribeWork(params.toolBindings?.knowledge_scribe);
+  const memoryScribe = createMemoryScribeWork(params.toolBindings?.knowledge_scribe, params.config);
   const systemAgentMcpConfig = internalParams.systemAgentTool
     ? buildSystemAgentToolsMcpServerConfig(internalParams.systemAgentTool)
     : undefined;

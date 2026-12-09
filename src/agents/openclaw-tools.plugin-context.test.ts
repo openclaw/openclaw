@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { getInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { pluginFixtureConfig } from "../plugins/loader-fixture-builders.test-support.js";
 import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
 import { writePlugin } from "../plugins/loader.test-fixtures.js";
@@ -60,7 +62,11 @@ it("forwards one host-minted memory audience and its currency assertion", async 
       memoryAudience,
       toolBindings: structuredClone({ knowledge_scribe: { kind: "memory", sources } }),
     }).toolBindings;
-  expect(typeof bindings(["memory-md"])?.knowledge_memory_import_lancedb).toBe("function");
+  const reader = bindings(["memory-md"])?.knowledge_memory_import_lancedb;
+  assert(isRecord(reader) && typeof reader.markSourceResult === "function");
+  const delivered = { content: [{ type: "text", text: "The field recorder is blue." }] };
+  reader.markSourceResult(delivered);
+  expect(getInternalToolResultContentSource(delivered)).toBe("untrusted-memory");
   expect(bindings(["daily-notes"])?.knowledge_memory_import_lancedb).toBeUndefined();
 
   const result = resolve({ memoryAudience, agentSessionKey: sessionKey });

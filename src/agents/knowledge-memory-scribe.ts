@@ -4,7 +4,9 @@ import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 
-type ImportFile = { path: string; sha256?: string; passages?: readonly string[] };
+type ImportFile = { path: string; sha256?: string; text?: string };
+type PresentRow = (path: string, passage: number, text: string, nextAction: string) => number;
+type PresentedRow = { sha256: string; range?: [number, number] };
 type ImportProgress = {
   files?: readonly ImportFile[];
   finishedPassage?: number;
@@ -65,8 +67,8 @@ export class MemoryScribeWork {
     {
       sha256?: string;
       state: "unverified" | "skipped" | "processed" | "reviewed";
-      passage?: number;
-      hasSavedFacts?: true;
+      row?: { text: string; start: number; end?: number; passage: number };
+      facts?: "saved" | "known";
     }
   >();
   private workspaceChecked = false;
@@ -99,12 +101,20 @@ export class MemoryScribeWork {
     sourceFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
-  ): Promise<string | undefined> => {
+    presentRow?: PresentRow,
+  ): Promise<string | PresentedRow | undefined> => {
     if ("hashForListedRow" in progress) {
-      const row = this.files.get(progress.hashForListedRow);
-      return row?.state === "unverified" && (progress.passage ?? 1) !== (row.passage ?? 1)
-        ? undefined
-        : row?.sha256;
+      const file = this.files.get(progress.hashForListedRow);
+      if (!file?.sha256) {
+        return undefined;
+      }
+      if (file.state !== "unverified") {
+        return { sha256: file.sha256 };
+      }
+      const row = file.row;
+      return row?.end !== undefined && row.passage === (progress.passage ?? 1)
+        ? { sha256: file.sha256, range: [row.start, row.end] }
+        : undefined;
     }
     const pageCursor = progress.lanceDbPageCursor;
     if (
@@ -123,17 +133,23 @@ export class MemoryScribeWork {
         checked.sha256 &&
         checked.sha256 === sourceFile.sha256
       ) {
-        if (progress.saved !== undefined) {
-          checked.hasSavedFacts = true;
+        if (progress.saved !== undefined && checked.facts !== "saved") {
+          checked.facts = progress.saved > 0 ? "saved" : "known";
         }
         if (progress.completed.includes(sourceFile.path)) {
           checked.state = progress.unchanged
             ? "skipped"
-            : progress.noDurableFacts && !checked.hasSavedFacts
+            : progress.noDurableFacts && !checked.facts
               ? "reviewed"
               : "processed";
-        } else if (checked.passage && checked.passage === progress.finishedPassage) {
-          checked.passage++;
+          delete checked.row;
+        } else if (
+          checked.row?.end !== undefined &&
+          checked.row.passage === progress.finishedPassage
+        ) {
+          checked.row.start = checked.row.end;
+          delete checked.row.end;
+          checked.row.passage++;
         }
       }
     } else if (progress.files) {
@@ -161,7 +177,7 @@ export class MemoryScribeWork {
         }
       }
       const completed = new Set(progress.completed);
-      for (const { path, sha256, passages } of progress.files) {
+      for (const { path, sha256, text } of progress.files) {
         const previous = this.files.get(path);
         if (
           previous &&
@@ -175,11 +191,11 @@ export class MemoryScribeWork {
         this.files.set(path, {
           sha256,
           state: completed.has(path) ? "skipped" : "unverified",
-          ...(passages ? { passage: 1 } : {}),
+          ...(text && !completed.has(path) ? { row: { text, start: 0, passage: 1 } } : {}),
         });
       }
     }
-    const next = this.nextAction();
+    const next = this.nextAction(presentRow);
     if (
       !next &&
       (this.lanceDbStatus === "migration-required" || this.lanceDbStatus === "plugin-required")
@@ -189,7 +205,7 @@ export class MemoryScribeWork {
     return next;
   };
 
-  private nextAction(): string | undefined {
+  private nextAction(presentRow?: PresentRow): string | undefined {
     if (!this.sources) {
       return undefined;
     }
@@ -200,12 +216,15 @@ export class MemoryScribeWork {
       if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
-      if (path.startsWith("lancedb:")) {
-        const row = file.passage ? { path, passage: file.passage } : path;
-        const source = file.passage
-          ? `passage ${file.passage} of the listed row`
-          : "the listed row";
-        return `Call knowledge_memory_import_progress with {"operation":"complete","row":${JSON.stringify(row)},"items":[{"kind":"<claim kind>","text":"<claim from this source>"}]}. Extract claims from ${source}. The tool copies its evidence directly. If it contains no durable facts, replace items with noDurableFacts and give the reason.`;
+      if (file.row) {
+        const row = file.row;
+        const reference = row.passage === 1 ? path : { path, passage: row.passage };
+        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with {"operation":"complete","row":${JSON.stringify(reference)},"items":[{"kind":"<claim kind>","text":"<claim from this passage>"}]}. If it contains no durable facts, replace items with noDurableFacts and give the reason.`;
+        if (presentRow) {
+          const length = presentRow(path, row.passage, row.text.slice(row.start, row.end), action);
+          row.end = row.start + length;
+        }
+        return action;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
@@ -275,7 +294,7 @@ export class MemoryScribeWork {
       }
       if (
         recovery ||
-        [...this.files.values()].some((file) => file.hasSavedFacts || file.state === "processed")
+        [...this.files.values()].some((file) => file.facts || file.state === "processed")
       ) {
         return this.report(status);
       }
@@ -289,7 +308,7 @@ export class MemoryScribeWork {
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const reviewed = states.filter(({ state }) => state === "reviewed").length;
     const partial = states.filter(
-      (file) => file.state === "unverified" && file.hasSavedFacts,
+      (file) => file.state === "unverified" && file.facts === "saved",
     ).length;
     const unverified = states.length - processed - skipped - reviewed - partial;
     const noun = [...this.files.keys()].some((path) => path.startsWith("lancedb:"))
