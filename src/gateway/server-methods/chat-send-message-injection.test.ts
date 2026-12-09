@@ -468,27 +468,6 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
           async (text, options, assertCurrent) => {
             assertCurrent();
-            if (pending) {
-              if (document) {
-                expect(text.split("Original document correction")).toHaveLength(2);
-                expect(options?.media).toEqual(params.turn.ctx.media);
-                expect(options?.imageOrder).toEqual(["inline", "inline", "inline"]);
-                expect(text.indexOf("steer")).toBeLessThan(
-                  text.indexOf("Original document correction"),
-                );
-                expect(options?.images?.[0]).toEqual(params.turn.replyOptionImages?.[0]);
-                expect(options?.images).toHaveLength(3);
-                for (const image of options?.images?.slice(1) ?? []) {
-                  const png = Buffer.from(image.data, "base64");
-                  expect(png.subarray(1, 4).toString()).toBe("PNG");
-                  expect(png.readUInt32BE(16)).toBeGreaterThan(1);
-                }
-              } else {
-                expect(text).toBe("steer");
-              }
-              expect(options?.queueIdentity).toBe(input.instance.id);
-              expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
-            }
             options?.onQueueAccepted?.(true);
             if (pending) {
               await withinTest(pending.release.promise, signal);
@@ -501,6 +480,7 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           toolAuthorityFingerprint: fingerprint,
           taskSuggestionDeliveryMode: mode,
           supportsTranscriptCommitWait: true,
+          ...(document ? { supportsQueueMessageImages: true } : {}),
           cancel,
           messageInjectionV2: {
             version: 2,
@@ -547,6 +527,36 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           ).resolves.toEqual([{ status: "accepted" }, { status: "accepted" }]);
           expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
           expect(queueMessage).toHaveBeenCalledOnce();
+          const [text, options] = expectDefined(queueMessage.mock.calls[0], "delivered input");
+          if (document) {
+            expect
+              .soft(options?.images, "inline image followed by both PDF page images")
+              .toHaveLength(3);
+            expect
+              .soft(text.split("Original document correction"), "document text exactly once")
+              .toHaveLength(2);
+            expect
+              .soft(options?.media, "original prepared attachment media")
+              .toEqual(params.turn.ctx.media);
+            expect
+              .soft(options?.imageOrder, "inline image before extracted pages")
+              .toEqual(["inline", "inline", "inline"]);
+            expect
+              .soft(text.indexOf("steer"))
+              .toBeLessThan(text.indexOf("Original document correction"));
+            expect
+              .soft(options?.images?.[0], "original inline image")
+              .toEqual(params.turn.replyOptionImages?.[0]);
+            for (const image of options?.images?.slice(1) ?? []) {
+              const png = Buffer.from(image.data, "base64");
+              expect.soft(png.subarray(1, 4).toString()).toBe("PNG");
+              expect.soft(png.readUInt32BE(16)).toBeGreaterThan(1);
+            }
+          } else {
+            expect(text).toBe("steer");
+          }
+          expect(options?.queueIdentity).toBe(input.instance.id);
+          expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
           expect(cancel).not.toHaveBeenCalled();
           expect(interrupt).not.toHaveBeenCalled();
           expect(operation.abortSignal.aborted).toBe(false);
