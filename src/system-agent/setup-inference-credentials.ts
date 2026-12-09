@@ -285,14 +285,11 @@ async function stagePreparedCandidate(
       modelTarget === "utility"
         ? "Your primary model and connection stay unchanged."
         : "Any separately configured utility model keeps its existing connection; API utility calls can still be billed separately.";
-    await ctx.params.prompter.note(
-      `${params.result.connection.label}\n${params.result.connection.detail}\nThe test sends a small request using no private conversation or agent tools and consumes usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback. Existing chats keep their original connection. ${otherRole}`,
-      "Choose how to use Claude",
-    );
+    const question = current
+      ? "Keep your current connection or use Claude for this Claw?"
+      : "Verify and use this model?";
     selectModel = await ctx.params.prompter.select({
-      message: current
-        ? "Keep your current connection or use Claude for this Claw?"
-        : "Verify and use this model?",
+      message: `${question}\n\n${params.result.connection.label}\n${params.result.connection.detail}\n\nThe test sends a small request using no private conversation or agent tools and consumes usage. ${current ? `Your current model and connection (${current}) stay unchanged unless you switch.` : "No model is selected yet."} Switching selects only this Claw and stops on subscription failure instead of using another account or API fallback. Existing chats keep their original connection. ${otherRole}`,
       options: [
         { value: false, label: "Verify only — keep current model and connection" },
         { value: true, label: current ? "Verify and switch" : "Verify and use this model" },

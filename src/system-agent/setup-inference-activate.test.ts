@@ -1039,6 +1039,15 @@ it.each([
       ok: true,
       connection: { selected, label: "chosen@example.test" },
     });
+    expect(setup.prompter.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          modelTarget === "utility"
+            ? "Your primary model and connection stay unchanged."
+            : "API utility calls can still be billed separately.",
+        ),
+      }),
+    );
     const after = (await readSnapshot()).sourceConfig;
     if (selected) {
       const target = after.agents?.entries?.main;
