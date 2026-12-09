@@ -714,6 +714,78 @@ suite.define(() => {
     });
   });
 
+  it("returns keyboard focus to the selected catalog result on Back", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const prefix = "0123456789ab";
+      const firstId = prefix + "0".repeat(20);
+      const selectedId = prefix + "f".repeat(20);
+      const title = "Evening observatory handoff";
+      const catalog = {
+        id: "beam",
+        label: "Beam",
+        shareRoute: SHARE_ROUTE,
+        hosts: [
+          {
+            hostId: "gateway",
+            label: "Beamed sessions",
+            kind: "gateway",
+            connected: true,
+            sessions: [firstId, selectedId].map((threadId) => ({
+              threadId,
+              name: title,
+              status: "stored",
+              canContinue: false,
+              canArchive: false,
+            })),
+          },
+        ],
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...featureMethods, "sessions.catalog.route"],
+        methodResponses: {
+          "sessions.catalog.route": {
+            catalogId: "beam",
+            routeSegment: "beam",
+            methods: { list: "sessions.catalog.list", read: "sessions.catalog.read" },
+          },
+          "sessions.catalog.list": { catalogs: [catalog] },
+          "sessions.catalog.read": {
+            catalogId: "beam",
+            hostId: "gateway",
+            threadId: selectedId,
+            items: [{ id: "selected", type: "agentMessage", text: "Second handoff transcript." }],
+          },
+        },
+      });
+      const listPath = "/beam/" + prefix;
+      await page.goto(new URL(listPath, suite.server.baseUrl).href);
+      const choices = page.locator(".card a").filter({ hasText: title });
+      const first = choices.nth(0);
+      const second = choices.nth(1);
+      const isFocused = (link: Locator) =>
+        link.evaluate((el) => el === el.ownerDocument.activeElement);
+      await first.focus();
+      await page.keyboard.press("Tab");
+      expect(await isFocused(second)).toBe(true);
+      await page.keyboard.press("Enter");
+      await exactText(page, "Second handoff transcript.").waitFor();
+      expect((await gateway.waitForRequest("sessions.catalog.read")).params).toMatchObject({
+        catalogId: "beam",
+        hostId: "gateway",
+        threadId: selectedId,
+      });
+
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await second.waitFor();
+      expect(new URL(page.url()).pathname).toBe(listPath);
+      await expect.poll(() => isFocused(second)).toBe(true);
+      await page.keyboard.press("Shift+Tab");
+      expect(await isFocused(first)).toBe(true);
+      await page.keyboard.press("Tab");
+      expect(await isFocused(second)).toBe(true);
+    });
+  });
+
   it("shows both paired-node catalogs and opens their view-only transcripts", async () => {
     const page = await suite.browser.newPage({ viewport: { width: 1440, height: 900 } });
     const pairedCatalogs = [

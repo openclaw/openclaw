@@ -1,5 +1,7 @@
-import { createMemo, For } from "solid-js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { createMemo, For, onSettled } from "solid-js";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
+import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import type { SessionRouteCandidate } from "./session-route-data.ts";
@@ -15,9 +17,26 @@ export function SessionRouteChoices(props: {
     props.focusDocument && !app.agents.state.agentsList
       ? undefined
       : agents.read().agentsList?.agents;
+  const returnThreadId = asOptionalRecord(window.history.state)?.openclawCatalogChoiceThreadId;
   return (
     <For each={props.candidates}>
       {(candidate) => {
+        const catalogThreadId = "catalogLabel" in candidate ? candidate.idPrefix : undefined;
+        let link: HTMLAnchorElement | undefined;
+        if (catalogThreadId && catalogThreadId === returnThreadId) {
+          onSettled(() => {
+            const [navigation] = window.performance.getEntriesByType("navigation");
+            if (
+              navigation &&
+              "type" in navigation &&
+              navigation.type === "back_forward" &&
+              link?.isConnected &&
+              link.ownerDocument.activeElement === link.ownerDocument.body
+            ) {
+              link.focus({ preventScroll: true });
+            }
+          });
+        }
         const label = createMemo(() => {
           if ("catalogLabel" in candidate) {
             return candidate.catalogLabel;
@@ -36,7 +55,25 @@ export function SessionRouteChoices(props: {
         return (
           <p class={props.focusDocument ? "board-document__choice" : undefined}>
             <a
+              ref={(element) => {
+                link = element;
+              }}
               href={candidate.href}
+              onClick={
+                catalogThreadId
+                  ? (event) => {
+                      if (shouldHandleNavigationClick(event)) {
+                        window.history.replaceState(
+                          {
+                            ...asOptionalRecord(window.history.state),
+                            openclawCatalogChoiceThreadId: catalogThreadId,
+                          },
+                          "",
+                        );
+                      }
+                    }
+                  : undefined
+              }
               title={props.focusDocument ? candidate.displayName : undefined}
               aria-label={
                 "catalogLabel" in candidate
