@@ -20,12 +20,17 @@ const violation = (rule: string, reason = `Fixture violation of ${rule}`) => ({
 describe.skipIf(process.platform === "win32")("SwiftLint limit policy", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  function run(report: unknown, { github = true, exit = 2, release = false } = {}) {
+  function run(
+    report: unknown,
+    { github = true, exit = 2, release = false } = {},
+    executable?: string,
+  ) {
     const fixtureDir = tempDirs.make("openclaw-swiftlint-");
     const summary = path.join(fixtureDir, "summary.md");
     writeFileSync(
       path.join(fixtureDir, "swiftlint"),
-      `#!/usr/bin/env node
+      executable ??
+        `#!/usr/bin/env node
 process.stdout.write(process.env.SWIFTLINT_TEST_REPORT);
 process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
 `,
@@ -103,6 +108,30 @@ process.exitCode = Number(process.env.SWIFTLINT_TEST_EXIT);
     expect(mixed.stderr).toContain(`error: ${invalid} (${rule})`);
     expect(mixed.summary).not.toContain(invalid);
   });
+
+  it.each([
+    ["type_name", "Type name 'lowercaseName' should start with an uppercase character"],
+    [
+      "generic_type_name",
+      "Generic type name 'lowercaseGeneric' should start with an uppercase character",
+    ],
+  ])("keeps lowercase %s violations blocking", (rule, reason) => {
+    const result = run([violation(rule, reason)]);
+    expectNoWarnings(result, 2);
+    expect(result.stderr).toContain(`error: ${reason} (${rule})`);
+  });
+
+  it.each([
+    [true, "lint\n--strict\n--reporter\njson\n"],
+    [false, "lint\n--strict\n"],
+  ] as const)(
+    "forwards strict arguments and preserves tool failures (github=%s)",
+    (github, stdout) => {
+      const tool = '#!/bin/sh\nprintf "%s\\n" "$@"\nexit "$SWIFTLINT_TEST_EXIT"\n';
+      const result = run("", { github, exit: 64 }, tool);
+      expect(result).toMatchObject({ status: 64, stdout, stderr: "", summary: "" });
+    },
+  );
 
   it.each([
     [JSON.stringify([violation("line_length")]), 1],
