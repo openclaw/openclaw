@@ -52,6 +52,7 @@ const enTemplates = {
     setupRunning: "Setup is still running. This chat will update when it finishes.",
     setupUnconfirmed:
       "OpenClaw couldn’t confirm whether setup finished. Select Check setup status to look for the result without running setup again.",
+    setupRecoveryRequired: "{name} was saved. Restart the Gateway, then retry setup in this chat.",
     addFailed: "Couldn’t add the agent. Try again.",
     openChatFailed: "The agent was added, but its chat didn’t open. Select Retry opening chat.",
     retryOpenChat: "Retry opening chat",
