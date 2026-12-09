@@ -382,7 +382,11 @@ export class TranscriptReadingPosition {
       this.syncVirtual();
       this.scrollBy(drift);
     }
-    anchor.logical += this.logicalOffset(element) - logical;
+    const applied = this.logicalOffset(element) - logical;
+    anchor.logical += applied;
+    if (Math.abs(drift - applied) >= 0.5) {
+      this.capture();
+    }
   };
 
   syncVirtual(): void {

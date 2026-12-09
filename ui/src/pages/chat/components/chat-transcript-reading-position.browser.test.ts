@@ -70,6 +70,15 @@ it("keeps native zero when content above the reader grows at the transcript star
   expect(viewport.scrollTop).toBe(0);
 });
 
+it("does not replay a correction native zero clamped on the reader's next scroll", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  rows[0]!.style.height = "70px";
+  position.reconcile();
+  viewport.scrollTop = 30;
+  position.onScroll();
+  expect(viewport.scrollTop).toBe(30);
+});
+
 it.each(["resize clamp", "native return"] as const)(
   "keeps a near-end reader through a %s",
   (movement) => {
