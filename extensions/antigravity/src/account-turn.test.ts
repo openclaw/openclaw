@@ -37,7 +37,7 @@ it.for([
   "streams $context and stores one authoritative reply",
   async ({ privateCompletion, spawnedBy, matrix, continuation }) => {
     vi.mocked(prepareManagedAgyPlacement).mockClear();
-    const provider = "antigravity-native";
+    const provider = "antigravity";
     const modelId = "fixture-model-high";
     const lowEffortModel = "fixture-model-low";
     const conversationId = "8c3857ae-d629-42c3-896c-b1254237101e";

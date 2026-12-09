@@ -15,8 +15,8 @@ vi.mock("./subagent-spawn-billing-route.js", async (importOriginal) => {
     resolveSpawnBillingRoute: (
       params: Parameters<typeof actual.resolveSpawnBillingRoute>[0],
     ): ReturnType<typeof actual.resolveSpawnBillingRoute> =>
-      params.provider === "antigravity-native"
-        ? Promise.resolve({ resolvedRuntime: "antigravity-native", resolvedAuth: "native" })
+      params.provider === "antigravity"
+        ? Promise.resolve({ resolvedRuntime: "antigravity", resolvedAuth: "native" })
         : actual.resolveSpawnBillingRoute(params),
   };
 });
@@ -182,8 +182,8 @@ it("keeps explicit cwd separate from the target agent workspace and Gateway para
 });
 
 it.each([
-  { model: "antigravity-native/fixture", parentMode: "full", childMode: "guarded" },
-  { model: "antigravity-native/fixture", parentMode: "read-only", childMode: "read-only" },
+  { model: "antigravity/fixture", parentMode: "full", childMode: "guarded" },
+  { model: "antigravity/fixture", parentMode: "read-only", childMode: "read-only" },
   { model: "openai/gpt-5.4", parentMode: "full", childMode: "full" },
 ] as const)("persists $childMode for $model from a $parentMode parent", async (scenario) => {
   config = createSubagentSpawnTestConfig("/tmp/workspace-main", {

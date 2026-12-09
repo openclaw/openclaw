@@ -9,7 +9,7 @@ import plugin from "./index.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("registers only an explicitly selected native account route", () => {
-  const runtime = "antigravity-native";
+  const runtime = "antigravity";
   const registerAgentHarness = vi.fn<(harness: AgentHarnessV2) => void>();
   const registerProvider = vi.fn<ReturnType<typeof createTestPluginApi>["registerProvider"]>();
   plugin.register(createTestPluginApi({ id: runtime, registerAgentHarness, registerProvider }));
@@ -69,7 +69,7 @@ it.skipIf(process.platform === "win32")(
       vi.stubEnv("HOME", home);
       vi.stubEnv("PATH", bin);
       const registerAgentHarness = vi.fn<(harness: AgentHarnessV2) => void>();
-      plugin.register(createTestPluginApi({ id: "antigravity-native", registerAgentHarness }));
+      plugin.register(createTestPluginApi({ id: "antigravity", registerAgentHarness }));
       const harness = registerAgentHarness.mock.calls[0]![0];
       const result = await harness.loadModelCatalog!({
         config: {},
@@ -80,7 +80,7 @@ it.skipIf(process.platform === "win32")(
       expect(await readdir(home)).toEqual([]);
       expect(result).toEqual({
         entries: [],
-        outcomes: [{ provider: "antigravity-native", status: "unavailable" }],
+        outcomes: [{ provider: "antigravity", status: "unavailable" }],
       });
     } finally {
       vi.unstubAllEnvs();

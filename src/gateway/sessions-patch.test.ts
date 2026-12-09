@@ -609,7 +609,7 @@ describe("gateway sessions patch", () => {
 
   test("rejects enabling Fast for an Antigravity session and allows clearing a saved value", async () => {
     const store = mainStoreEntry({
-      providerOverride: "antigravity-native",
+      providerOverride: "antigravity",
       modelOverride: "fixture-high",
       fastMode: "auto",
     });

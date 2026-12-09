@@ -70,7 +70,7 @@ Each entry lists the package, distribution route, and description.
 
 - **[anthropic](/plugins/reference/anthropic)** (`@openclaw/anthropic-provider`) - included in OpenClaw. Anthropic models, Claude CLI, and native Claude session catalog.
 
-- **[antigravity-native](/plugins/reference/antigravity-native)** (`@openclaw/antigravity-native`) - included in OpenClaw. Runs selected turns through the Google Antigravity CLI.
+- **[antigravity](/plugins/reference/antigravity)** (`@openclaw/antigravity`) - included in OpenClaw. Runs selected turns through the Google Antigravity CLI.
 
 - **[apple-fm](/plugins/reference/apple-fm)** (`@openclaw/apple-fm-provider`) - included in OpenClaw. On-device Apple Intelligence inference for lightweight setup and short tasks.
 

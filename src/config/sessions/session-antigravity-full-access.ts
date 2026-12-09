@@ -4,7 +4,7 @@ import {
 } from "./session-antigravity-full-access-write.js";
 import type { InternalSessionEntry } from "./types.js";
 
-const RUNTIME = "antigravity-native";
+const RUNTIME = "antigravity";
 
 /** A saved mode describes policy; only the session writer's receipt records Antigravity opt-in. */
 export function hasAntigravitySessionFullAccess(

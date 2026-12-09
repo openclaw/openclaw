@@ -31,7 +31,7 @@ suite.define(() => {
       await suite.withPage(
         { viewport: { width: 1280, height: 900 }, colorScheme: "light", reducedMotion: "reduce" },
         async ({ page }) => {
-          const provider = "antigravity-native";
+          const provider = "antigravity";
           const modelRef = provider + "/fixture-test-model";
           const completed = {
             done: true,
@@ -52,12 +52,29 @@ suite.define(() => {
             {
               featureMethods: [
                 ...defaultControlUiFeatureMethods,
+                "acpx.agents.list",
                 "models.authLogin",
+                "openclaw.setup.runtime.start",
                 "wizard.next",
                 "sessions.create",
               ],
               methodResponses: {
-                "models.list": { models: [] },
+                "acpx.agents.list": {
+                  agents: [
+                    {
+                      id: "antigravity",
+                      name: "Google Antigravity",
+                      runtimeId: "acp-antigravity",
+                      installation: "installed",
+                      enabled: true,
+                      signInCommand: "agy acp --login",
+                    },
+                  ],
+                },
+                "models.list": {
+                  models: [],
+                  providerOutcomes: [{ provider: "acp-antigravity", status: "auth-rejected" }],
+                },
                 "models.authStatus": {
                   ts: 1,
                   providers: [],
@@ -81,6 +98,7 @@ suite.define(() => {
                   ],
                 },
                 "models.authLogin": { done: false, status: "running" },
+                "openclaw.setup.runtime.start": { done: true, status: "done" },
                 "wizard.next": completed,
                 "sessions.create": {
                   key: "agent:main:antigravity-fixture",
@@ -122,8 +140,9 @@ suite.define(() => {
           );
           await page.goto(suite.server.baseUrl + "settings/model-providers");
           await page.locator("[data-models-catalog-search]").fill("Antigravity");
-          await page.locator('[data-models-catalog-provider="antigravity-native"] button').click();
-          await gateway.waitForRequest("models.authLogin");
+          await page.locator('[data-models-catalog-provider="antigravity"] button').click();
+          const login = await gateway.waitForRequest("models.authLogin");
+          expect(login.params).toMatchObject({ authChoice: "antigravity/antigravity-personal" });
           const dialog = page.locator(".model-setup-wizard");
           if (kind === "retry") {
             const retry = dialog.getByRole("button", { name: "Check again", exact: true });
@@ -161,6 +180,15 @@ suite.define(() => {
                 : "antigravity-before.png",
             dialog,
           );
+          if (kind === "ready") {
+            await dialog.getByRole("button", { name: "Close", exact: true }).click();
+            await page
+              .locator('[data-installed-agent="antigravity"]')
+              .getByRole("button", { name: "Sign in to Google Antigravity", exact: true })
+              .click();
+            const installedLogin = await gateway.waitForRequest("openclaw.setup.runtime.start");
+            expect(installedLogin.params).toMatchObject({ runtimeId: "acp-antigravity" });
+          }
           if (kind === "retry") {
             await dialog
               .getByRole("button", { name: "Start a new chat with Example Antigravity model" })

@@ -40,11 +40,11 @@ export function registerNativeTranscriptHandoffCases({
       };
       const runAttempt = vi.fn(async () => createAttemptResult(attempt.sessionId));
       registerHarness({
-        id: "antigravity-native",
+        id: "antigravity",
         interruptedRestartRecovery: "explicit-resume",
         runAttempt,
       });
-      attempt.agentHarnessRuntimeOverride = "antigravity-native";
+      attempt.agentHarnessRuntimeOverride = "antigravity";
       attempt.sessionTarget =
         kind === "other target" ? { ...target, sessionId: "replaced-target" } : target;
       if (kind !== "missing receipt") {

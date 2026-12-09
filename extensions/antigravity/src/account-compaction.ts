@@ -21,7 +21,7 @@ export async function summarizeAgyCheckpoint(
 ): Promise<string> {
   const { model } = params;
   if (
-    params.provider !== "antigravity-native" ||
+    params.provider !== "antigravity" ||
     !model ||
     params.authProfileId ||
     params.resolvedApiKey ||

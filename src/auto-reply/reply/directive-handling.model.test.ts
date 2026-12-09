@@ -1114,7 +1114,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
   it("rejects an Antigravity fast-mode directive before changing session settings", async () => {
     const sessionEntry = createSessionEntry();
     const reply = await runHandleCommand("/fast on", {
-      provider: "antigravity-native",
+      provider: "antigravity",
       model: "fixture-high",
       sessionEntry,
     });

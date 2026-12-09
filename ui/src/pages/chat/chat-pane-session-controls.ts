@@ -418,7 +418,7 @@ export function renderChatPaneComposerControls(params: {
     permissionPicker: {
       canSelectFull,
       fullUnavailableReason:
-        selectedSession?.modelProvider === "antigravity-native" &&
+        selectedSession?.modelProvider === "antigravity" &&
         (selectedSession.modelOverrideSource === null ||
           selectedSession.modelOverrideSource === "auto")
           ? t("chat.permissionControls.fullRequiresAntigravityModel")

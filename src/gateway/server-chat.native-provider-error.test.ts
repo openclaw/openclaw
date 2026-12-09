@@ -65,7 +65,7 @@ it("publishes the input correction needed after a harness preflight rejection", 
     "error",
     new AgentHarnessPreflightError("Internal image projection diagnostic", {
       userMessage,
-      inputChangeRequiredForProvider: "antigravity-native",
+      inputChangeRequiredForProvider: "antigravity",
     }),
     { errorNotice: userMessage },
   );
@@ -73,7 +73,7 @@ it("publishes the input correction needed after a harness preflight rejection", 
   expect(h.chat().at(-1)?.[1]).toMatchObject({
     state: "error",
     errorMessage: userMessage,
-    errorDetail: { provider: "antigravity-native", providerErrorCode: "input_change_required" },
+    errorDetail: { provider: "antigravity", providerErrorCode: "input_change_required" },
   });
   expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { summaryAsTitle: true } });
 });

@@ -47,7 +47,7 @@ export function resolveAttendedSessionCreateMode(
       request.permissionMode === undefined && isAttendedSessionCreator(client),
     attendedFullAccessOptIn:
       request.permissionMode === "full" &&
-      request.agentRuntime === "antigravity-native" &&
+      request.agentRuntime === "antigravity" &&
       isAttendedSessionAdmin(client),
   };
 }

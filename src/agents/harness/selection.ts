@@ -344,10 +344,7 @@ export async function runAgentHarnessAttempt(
           if (harness.interruptedRestartRecovery === "explicit-resume") {
             const { hasNativeHarnessTranscriptAdmission, recordNativeRestartRecovery } =
               await import("../../config/sessions/session-native-restart-recovery.js");
-            if (
-              selection.ownerPluginId === "antigravity-native" &&
-              harness.id === "antigravity-native"
-            ) {
+            if (selection.ownerPluginId === "antigravity" && harness.id === "antigravity") {
               params.preparedSessionTarget?.assertCurrent();
               if (
                 !hasNativeHarnessTranscriptAdmission(
@@ -462,8 +459,8 @@ export async function runAgentHarnessAttempt(
     harness,
     selection.builtIn,
     selection.ownerPluginId,
-    selection.ownerPluginId === "antigravity-native" &&
-      harness.id === "antigravity-native" &&
+    selection.ownerPluginId === "antigravity" &&
+      harness.id === "antigravity" &&
       !nativeOwnsModel &&
       (await prepareAntigravityFullToolAdmission(attemptParams)),
   );

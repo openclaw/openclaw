@@ -643,8 +643,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
         version: host.capabilities.version,
         assertActive: host.capabilities.assertActive,
         retainSourceAuthority,
-        ...(options.compactTranscript &&
-        resolveAgentHarnessOwnerPluginId(harness) === "antigravity-native"
+        ...(options.compactTranscript && resolveAgentHarnessOwnerPluginId(harness) === "antigravity"
           ? {
               compactTranscript: (
                 summarize: import("./transcript-checkpoint.js").SummarizeHarnessCheckpoint,

@@ -7,8 +7,8 @@ import {
 } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/sandbox";
 import { describe, expect, it, vi } from "vitest";
-import { managedNativeAgent } from "./native-policy.js";
 import { runBoundAgyTurn, type AgySessionBinding, type OpenAgyBindingStore } from "./bound-turn.js";
+import { managedNativeAgent } from "./native-policy.js";
 import { runAgyTurn } from "./turn.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {

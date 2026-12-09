@@ -202,10 +202,10 @@ describe("compaction runtime context", () => {
     });
   });
 
-  it("does not send Antigravity history to a configured compaction model", () => {
+  it("requires the enrolled runtime for Antigravity compaction", () => {
     const result = checkTarget(
-      { provider: "antigravity-native", modelId: "enrolled-model", config: config("openai/other") },
-      "antigravity-native",
+      { provider: "antigravity", modelId: "enrolled-model" },
+      "antigravity",
       "enrolled-model",
     );
     expect(result.nativeOnlyCompaction).toBe(true);

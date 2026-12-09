@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { managedNativeAgent } from "./native-policy.js";
 import type { AgyCatalog } from "./catalog.js";
+import { managedNativeAgent } from "./native-policy.js";
 import { isAgyConversationId, runAgyTurn, type AgyTurnResult } from "./turn.js";
 
 /** Values supplied by the admitted route, not inferred from environment variables. */

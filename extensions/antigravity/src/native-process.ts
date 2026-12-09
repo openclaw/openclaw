@@ -28,7 +28,7 @@ export function managedAgyProfile(agentId: string, generation: string) {
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(agentId) || !agyGenerationPattern.test(generation)) {
     throw new Error("Invalid managed Antigravity enrollment identity.");
   }
-  return join(resolveStateDir(), "antigravity-native", "profiles", agentId, generation);
+  return join(resolveStateDir(), "antigravity", "profiles", agentId, generation);
 }
 
 export async function acquireAgyProfile(profile: string, wait: boolean, signal: AbortSignal) {
@@ -100,7 +100,7 @@ async function reclaimAbandonedAgyAttempts(profile: string) {
 }
 
 export async function reclaimAbandonedAgyLaunches(signal: AbortSignal) {
-  const root = join(resolveStateDir(), "antigravity-native", "profiles");
+  const root = join(resolveStateDir(), "antigravity", "profiles");
   const agents = await ownedDirectory(root)
     .then(() => readdir(root, { withFileTypes: true }))
     .catch(() => []);

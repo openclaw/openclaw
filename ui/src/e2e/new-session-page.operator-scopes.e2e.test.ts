@@ -389,9 +389,9 @@ suite.define(() => {
 
   it("explains inherited Antigravity Full access and sends the chosen model and runtime", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const agentRuntime = { id: "antigravity-native", source: "model" as const };
-      const defaultModel = "antigravity-native/audit-default";
-      const model = "antigravity-native/audit-alternate";
+      const agentRuntime = { id: "antigravity", source: "model" as const };
+      const defaultModel = "antigravity/audit-default";
+      const model = "antigravity/audit-alternate";
       const reason = "Choose a specific Antigravity model to turn on Full access.";
       const gateway = await installMockGateway(page, {
         operatorScopes: adminScopes,

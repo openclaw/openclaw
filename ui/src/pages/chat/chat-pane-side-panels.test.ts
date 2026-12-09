@@ -68,7 +68,7 @@ it("projects the Side Chat model catalog only when its panel mounts", async () =
   context.gateway.snapshot.hello = state.hello;
   const compatible = { id: "test-model", name: "Test model", provider: "example" };
   state.chatModelCatalog = [
-    { id: "native-model", name: "Antigravity model", provider: "antigravity-native" },
+    { id: "native-model", name: "Antigravity model", provider: "antigravity" },
     compatible,
   ];
   state.updateSidebarLayout(openSlot(openSlot({ columns: [] }, "companion"), "terminal"));

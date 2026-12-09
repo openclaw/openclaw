@@ -1,8 +1,8 @@
 ---
 summary: "Runs selected turns through the Google Antigravity CLI."
 read_when:
-  - You are installing, configuring, or auditing the antigravity-native plugin
-title: "Antigravity Native plugin reference"
+  - You are installing, configuring, or auditing the antigravity plugin
+title: "Antigravity plugin reference"
 ---
 
 <!-- Generated file. Do not edit by hand.
@@ -14,9 +14,9 @@ Runs selected turns through the Google Antigravity CLI.
 
 ## Distribution
 
-- Package: `@openclaw/antigravity-native`
+- Package: `@openclaw/antigravity`
 - Install route: included in OpenClaw
 
 ## Surface
 
-- Providers: `antigravity-native`
+- Providers: `antigravity`

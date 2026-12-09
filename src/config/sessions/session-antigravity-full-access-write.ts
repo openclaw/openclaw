@@ -8,8 +8,8 @@ export function antigravityHostFullAccessReceipt(model: string): string {
 /** Only an exact session pin identifies the route; effective defaults and last-run telemetry do not. */
 export function resolvePinnedAntigravityModel(entry: SessionEntry): string | undefined {
   const model = entry.modelOverride;
-  return entry.providerOverride === "antigravity-native" &&
-    entry.agentRuntimeOverride === "antigravity-native" &&
+  return entry.providerOverride === "antigravity" &&
+    entry.agentRuntimeOverride === "antigravity" &&
     entry.modelOverrideSource !== "default" &&
     entry.modelOverrideSource !== "auto" &&
     typeof model === "string" &&

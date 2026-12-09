@@ -63,9 +63,9 @@ afterEach(() => {
 });
 
 it("includes the enrolled runtime when a new chat explicitly requests Full access", async () => {
-  const runtime = { id: "antigravity-native", source: "model" as const };
-  const model = "antigravity-native/audit-alternate";
-  const agent = { id: "main", model: { primary: "antigravity-native/audit-default" } };
+  const runtime = { id: "antigravity", source: "model" as const };
+  const model = "antigravity/audit-alternate";
+  const agent = { id: "main", model: { primary: "antigravity/audit-default" } };
   const { context } = contextWith(
     [
       { id: "audit-default", name: "Default", provider: runtime.id, agentRuntime: runtime },

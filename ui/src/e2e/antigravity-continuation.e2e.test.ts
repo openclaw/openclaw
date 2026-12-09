@@ -14,7 +14,7 @@ const suite = createControlUiE2eSuite({
   name: "Antigravity inline account continuation fixture",
   startServerBeforeBrowser: true,
 });
-const provider = "antigravity-native";
+const provider = "antigravity";
 const modelRef = provider + "/fixture-test-model";
 const viewerMethod = "openclaw.setup.viewer";
 const width = 640;
@@ -293,7 +293,7 @@ suite.define(() => {
         try {
           await page.goto(suite.server.baseUrl + "settings/model-providers");
           await page.locator("[data-models-catalog-search]").fill("Antigravity");
-          await page.locator('[data-models-catalog-provider="antigravity-native"] button').click();
+          await page.locator('[data-models-catalog-provider="antigravity"] button').click();
           const dialog = page.locator(".model-setup-wizard");
           const canvas = dialog.locator(".wizard-step__private-viewer canvas");
           const color = () =>

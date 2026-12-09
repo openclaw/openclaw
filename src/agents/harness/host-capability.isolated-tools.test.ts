@@ -23,7 +23,7 @@ describe("Antigravity Gateway tools", () => {
         workspaceDir,
         config,
       },
-      { pluginId: "antigravity-native", gatewayContext: true, antigravityFullAccess },
+      { pluginId: "antigravity", gatewayContext: true, antigravityFullAccess },
     );
     return {
       getTools: (allowDelegation = false) =>

@@ -96,7 +96,7 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     request.fork === true &&
     !existingEntry &&
     entry.permissionMode === undefined &&
-    resolveSessionModelRef(request.cfg, entry, params.agentId)?.provider === "antigravity-native"
+    resolveSessionModelRef(request.cfg, entry, params.agentId)?.provider === "antigravity"
   ) {
     entry.permissionMode =
       params.parentEntry?.permissionMode === "read-only" ||

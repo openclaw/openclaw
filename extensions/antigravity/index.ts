@@ -5,7 +5,7 @@ import type { AgySessionBinding } from "./src/bound-turn.js";
 import { createAgyEnrollmentOwner, type AgyEnrollment } from "./src/managed-enrollment.js";
 import { reclaimAbandonedAgyLaunches } from "./src/native-process.js";
 
-const id = "antigravity-native";
+const id = "antigravity";
 
 export default definePluginEntry({
   id,
@@ -14,7 +14,7 @@ export default definePluginEntry({
   register(api) {
     if (api.registrationMode === "full") {
       api.registerService({
-        id: "antigravity-native-launch-cleanup",
+        id: "antigravity-launch-cleanup",
         apiVersion: 2,
         start({ scheduler }) {
           scheduler.schedule({

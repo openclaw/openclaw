@@ -118,7 +118,7 @@ it("explains when the input needs to change and offers no continuation", () => {
         runId: "run-a",
         summary,
         summaryAsTitle: true,
-        cause: { provider: "antigravity-native", code: "input_change_required" },
+        cause: { provider: "antigravity", code: "input_change_required" },
       },
     },
   })[0];

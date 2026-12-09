@@ -242,12 +242,12 @@ export function prepareSessionCreatePermissionSelection(
   // Model and runtime admission still validate the selected route.
   const antigravityRoute =
     request.model !== undefined
-      ? (request.agentRuntime === undefined || request.agentRuntime === "antigravity-native") &&
-        splitTrailingAuthProfile(request.model).model.startsWith("antigravity-native/")
+      ? (request.agentRuntime === undefined || request.agentRuntime === "antigravity") &&
+        splitTrailingAuthProfile(request.model).model.startsWith("antigravity/")
       : request.agentRuntime === undefined &&
         !request.parentSessionKey &&
         resolveDefaultModelForAgent({ cfg: request.cfg, agentId: target.agentId })?.provider ===
-          "antigravity-native";
+          "antigravity";
   const mode =
     antigravityRoute && configuredMode !== "read-only"
       ? "guarded"

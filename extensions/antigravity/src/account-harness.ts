@@ -10,7 +10,7 @@ import {
 } from "./catalog.js";
 import type { AgyEnrollmentOwner } from "./managed-enrollment.js";
 
-const runtime = "antigravity-native";
+const runtime = "antigravity";
 type SessionMutationHook = NonNullable<AgentHarnessV2["withSessionDeletion"]>;
 
 /**

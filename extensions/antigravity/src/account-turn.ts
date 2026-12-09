@@ -38,7 +38,7 @@ import type { AgyEnrollmentOwner } from "./managed-enrollment.js";
 import { prepareManagedAgyPlacement } from "./managed-placement.js";
 import { createBoundTools, prepareManagedTools } from "./managed-tools.js";
 
-const runtime = "antigravity-native";
+const runtime = "antigravity";
 type Attempt = Parameters<AgentHarnessV2["runAttempt"]>[0];
 
 export async function runAccountAttempt(

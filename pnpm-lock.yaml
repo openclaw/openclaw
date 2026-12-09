@@ -799,7 +799,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
 
-  extensions/antigravity-native:
+  extensions/antigravity:
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*

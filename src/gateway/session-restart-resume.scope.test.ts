@@ -89,7 +89,7 @@ async function crashSession(
       sessionKey: target.sessionKey,
       event: { ...event, runId, sessionId: target.sessionId },
     });
-    if (event.data.phase === "start" && agentHarnessId === "antigravity-native") {
+    if (event.data.phase === "start" && agentHarnessId === "antigravity") {
       await patchSessionEntryCore(target, () => ({
         nativeRestartRecovery: { runId, state: "running" },
       }));
@@ -99,7 +99,7 @@ async function crashSession(
     // The process died after claiming the writer, before its lifecycle start was persisted.
     await patchSessionEntryCore(target, () => ({
       activeWriterRunId: runId,
-      ...(agentHarnessId === "antigravity-native"
+      ...(agentHarnessId === "antigravity"
         ? { nativeRestartRecovery: { runId, state: "running" as const } }
         : {}),
     }));
@@ -144,12 +144,7 @@ it.for(nativeRuns)("recovers the Antigravity queue after a $0 run", (run) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot(cfg);
     const scope = "native-unknown-outcome";
-    const { target, inputId } = await crashSession(
-      "native-unknown",
-      run,
-      scope,
-      "antigravity-native",
-    );
+    const { target, inputId } = await crashSession("native-unknown", run, scope, "antigravity");
     const { admission, dispatch } = observeAdmission();
     try {
       setScope(scope);

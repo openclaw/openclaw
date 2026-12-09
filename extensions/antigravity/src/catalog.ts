@@ -14,7 +14,7 @@ export function prepareAgyModelPolicy(params: {
   models: AgyCatalog;
   resolveAllowedModelRef: ResolveAllowedAgyModel;
 }) {
-  const provider = "antigravity-native";
+  const provider = "antigravity";
   const catalog = params.models.map(({ id, label }) => ({ id, name: label, provider }));
   return (id: string) => {
     const result = params.resolveAllowedModelRef({

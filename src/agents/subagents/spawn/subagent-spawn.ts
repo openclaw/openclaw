@@ -188,7 +188,7 @@ export async function spawnSubagentDirect(
     } = childPlan.resolved;
     // Antigravity Full Access approval belongs to an individual chat and route.
     const childPermissionPolicy =
-      acceptedModelFields.resolvedRuntime === "antigravity-native" &&
+      acceptedModelFields.resolvedRuntime === "antigravity" &&
       ctx.sessionPermissionPolicy?.mode === "full"
         ? { ...ctx.sessionPermissionPolicy, mode: "guarded" as const }
         : ctx.sessionPermissionPolicy;

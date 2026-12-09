@@ -88,8 +88,7 @@ export function persistSessionPatchModelSelection(params: {
     isSessionStatusModelPatchOrigin() ||
     typeof params.patch.model !== "string" ||
     params.patch.sandboxMode !== undefined ||
-    (params.patch.permissionMode === "full" &&
-      params.patch.agentRuntime === "antigravity-native") ||
+    (params.patch.permissionMode === "full" && params.patch.agentRuntime === "antigravity") ||
     params.patch.nativeRuntimeConsent !== undefined ||
     params.entry.nativeRuntimeConsent !== undefined
   ) {
@@ -544,7 +543,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     const explicitAntigravityModel =
       params.attendedFullAccessOptIn &&
       pinnedAntigravityModel &&
-      model?.provider === "antigravity-native" &&
+      model?.provider === "antigravity" &&
       model.model === pinnedAntigravityModel
         ? pinnedAntigravityModel
         : undefined;
@@ -558,7 +557,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     } else {
       delete entry.antigravityFullAccessModel;
       if (
-        model?.provider === "antigravity-native" &&
+        model?.provider === "antigravity" &&
         entry.permissionMode === "full" &&
         (params.validateInheritedRuntime ||
           params.patch.model !== undefined ||

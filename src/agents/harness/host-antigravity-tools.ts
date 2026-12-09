@@ -37,7 +37,7 @@ export async function prepareAntigravityFullToolAdmission(
 
 /** Capture the deployment and session facts before the plugin can supply tool options. */
 export function captureAntigravityToolPlacement(params: AgentHarnessHostCapabilityParams) {
-  if (params.pluginId !== "antigravity-native") {
+  if (params.pluginId !== "antigravity") {
     return undefined;
   }
   const { workspaceDir: workspace, sessionRoot, permissionMode } = params.attempt;

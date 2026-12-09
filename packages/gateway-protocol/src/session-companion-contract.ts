@@ -7,7 +7,7 @@ export const SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS = 16_000;
 /** Side chat uses direct models or subscription CLI side questions. The managed
  * Antigravity account can only run through its foreground harness. */
 export function supportsSessionCompanionModel(provider: string): boolean {
-  return provider !== "antigravity-native";
+  return provider !== "antigravity";
 }
 
 export const SESSION_COMPANION_SLOW_MS = 60_000;

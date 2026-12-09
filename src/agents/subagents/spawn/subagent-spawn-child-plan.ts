@@ -275,7 +275,7 @@ export async function resolveSubagentChildPlan(params: {
     params.ctx.isolatedRequester &&
     params.request.collect &&
     params.requesterAgentId === params.targetAgentId &&
-    billingRoute.resolvedRuntime === "antigravity-native"
+    billingRoute.resolvedRuntime === "antigravity"
   ) {
     return rejectSubagentSpawnRequest(
       "forbidden",

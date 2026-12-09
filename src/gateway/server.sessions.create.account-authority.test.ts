@@ -568,7 +568,7 @@ test.each([
         entries: {
           main: {
             newSessionPermissionMode: row.configured,
-            ...("native" in row ? { model: "antigravity-native/selected" } : {}),
+            ...("native" in row ? { model: "antigravity/selected" } : {}),
           },
         },
       };
@@ -626,7 +626,7 @@ test.each([
   (row) => {
     const { configured, scope, explicit, expected } = row;
     return withFixture([scope, false], async (fixture) => {
-      const provider = "antigravity-native";
+      const provider = "antigravity";
       if (!("authenticated" in row)) {
         fixture.client.internal = { ...fixture.client.internal, authenticatedOperator: true };
       }

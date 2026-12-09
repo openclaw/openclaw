@@ -1,5 +1,5 @@
 {
-  "name": "@openclaw/antigravity-native",
+  "name": "@openclaw/antigravity",
   "version": "2026.11.7",
   "description": "Bundled Google Antigravity native agent harness",
   "type": "module",

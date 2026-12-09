@@ -244,7 +244,7 @@ describe("handleFastCommand", () => {
     async (command) => {
       const target = entry();
       const params = fastParams(command, {
-        provider: "antigravity-native",
+        provider: "antigravity",
         model: "fixture-high",
         sessionEntry: target,
       });

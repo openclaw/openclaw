@@ -419,7 +419,7 @@ describe("session companion embedded invocation", () => {
   it.each(["explicit", "configured"])(
     "refuses an Antigravity %s model before Side chat execution and accepts a supported model",
     async (source) => {
-      const native = "antigravity-native/stock-test-model";
+      const native = "antigravity/stock-test-model";
       const supported = "test/model-a";
       const companion = createCompanion(
         config({
@@ -430,7 +430,7 @@ describe("session companion embedded invocation", () => {
       );
       resolveSelection.mockImplementation(({ modelRef }) =>
         modelRef === native
-          ? { provider: "antigravity-native", modelId: "stock-test-model" }
+          ? { provider: "antigravity", modelId: "stock-test-model" }
           : { provider: "test", modelId: "model-a" },
       );
       if (source === "configured") {

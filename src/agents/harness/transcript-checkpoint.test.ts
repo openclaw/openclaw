@@ -30,7 +30,7 @@ it("saves the managed native checkpoint and keeps the last complete turn", async
         sessionFile: scope.storePath,
         workspaceDir,
         agentDir: state.agentDir("main"),
-        provider: "antigravity-native",
+        provider: "antigravity",
         model: "gemini-example",
         trigger: "manual",
         contextTokenBudget: 4096,

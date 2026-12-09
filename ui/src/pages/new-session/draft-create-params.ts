@@ -52,8 +52,8 @@ export function buildSelectedSessionCreateParams(
     normalizeOptionalString(draft.agentRuntime) ??
     (draft.permissionMode === "full" &&
     model &&
-    place.modelControl.resolveAgentRuntime()?.id === "antigravity-native"
-      ? "antigravity-native"
+    place.modelControl.resolveAgentRuntime()?.id === "antigravity"
+      ? "antigravity"
       : undefined);
   const contextWindow = normalizeOptionalString(draft.contextWindow);
   const thinkingLevel = normalizeOptionalString(draft.thinkingLevel);

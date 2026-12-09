@@ -6,15 +6,15 @@ const chat: InternalSessionEntry = {
   sessionId: "chat-1",
   lifecycleRevision: "lifecycle-1",
   updatedAt: 1,
-  agentRuntimeOverride: "antigravity-native",
-  providerOverride: "antigravity-native",
+  agentRuntimeOverride: "antigravity",
+  providerOverride: "antigravity",
   modelOverride: "fixture-model",
   permissionMode: "full",
   antigravityFullAccessModel: "gateway-host:fixture-model",
 };
 const attempt = {
   target: { sessionId: chat.sessionId, expectedLifecycleRevision: chat.lifecycleRevision },
-  provider: "antigravity-native",
+  provider: "antigravity",
   modelId: "fixture-model",
 };
 

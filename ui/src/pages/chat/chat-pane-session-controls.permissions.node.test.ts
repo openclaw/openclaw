@@ -153,7 +153,7 @@ describe("chat pane model-setting permissions", () => {
     const controls = renderControls(state, {
       selectedSession: {
         ...selectedSession,
-        modelProvider: "antigravity-native",
+        modelProvider: "antigravity",
         modelOverrideSource: null,
         permissionMode: "guarded",
       },

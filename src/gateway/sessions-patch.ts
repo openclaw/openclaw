@@ -592,8 +592,8 @@ function* projectSessionPatchSteps(
       // IDs match the agent default. Full Access consent can bind only to that pin.
       if (
         selection.isDefault &&
-        selection.provider === "antigravity-native" &&
-        patch.agentRuntime === "antigravity-native"
+        selection.provider === "antigravity" &&
+        patch.agentRuntime === "antigravity"
       ) {
         selection = { ...selection, isDefault: false };
       }
