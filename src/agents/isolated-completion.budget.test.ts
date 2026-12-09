@@ -61,7 +61,11 @@ describe("isolated completion token budgets", () => {
       );
       expect(completion).toHaveBeenNthCalledWith(
         5,
-        expect.objectContaining({ thinkLevel: "off", streamParams: { maxTokens: 300 } }),
+        // The private answer budget carries its marker; explicit limits above never do.
+        expect.objectContaining({
+          thinkLevel: "off",
+          streamParams: expect.objectContaining({ maxTokens: 300 }),
+        }),
       );
     },
   );

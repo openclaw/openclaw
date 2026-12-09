@@ -41,7 +41,7 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
-  trackUnsentOffThinkingHeadroom,
+  releaseUnsentOffThinkingHeadroom,
 } from "./openai-completions-params.js";
 import {
   processCompletionsStream,
@@ -416,7 +416,6 @@ export function streamOpenAICompletionsRequest(
             })();
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
-      const finishUnsentOffHeadroom = trackUnsentOffThinkingHeadroom(builtParams);
       const encodeBody = prepareModelRequestBody(options);
       const nextParams = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
@@ -425,7 +424,7 @@ export function streamOpenAICompletionsRequest(
       if (nextParams !== undefined) {
         params = nextParams as typeof params;
       }
-      finishUnsentOffHeadroom(params);
+      params = releaseUnsentOffThinkingHeadroom(builtParams, params);
       if (mode === "managed") {
         if (
           (options as { openclawCodeModeToolSurface?: unknown } | undefined)

@@ -1,8 +1,8 @@
+import { answerTokenBudgetPolicy } from "@openclaw/ai/internal/openai";
 import type {
   AgentHarnessIsolatedCompletionParamsV2,
   AgentHarnessIsolatedCompletionResult,
 } from "./harness/types.js";
-import { isPrivateAnswerBudget } from "./isolated-completion-model-authority.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 
 /** Executes one zero-tool completion using the exact host-prepared model and credential. */
@@ -18,6 +18,17 @@ export async function runHostPreparedIsolatedCompletion(
     ? AbortSignal.any([params.abortSignal, timeoutSignal])
     : timeoutSignal;
   const requestStartedAt = params.onRequestComplete ? performance.now() : undefined;
+  const options = {
+    maxTokens: params.streamParams?.maxTokens,
+    temperature: params.streamParams?.temperature,
+    reasoning: params.thinkLevel,
+    responseFormat: params.outputSchema,
+    // Title callers must select strict parsing before transport recovery loses tag provenance.
+    strictReasoningTags: params.outputTextPolicy === "strict-visible",
+    signal,
+  };
+  // Only a private answer budget may gain thinking room in the transport, never a caller ceiling.
+  answerTokenBudgetPolicy.copy(params.streamParams, options);
   try {
     const assistant = await completeWithPreparedSimpleCompletionModel({
       assertCurrent: params.assertCurrent,
@@ -29,16 +40,7 @@ export async function runHostPreparedIsolatedCompletion(
         messages: [{ role: "user", content: params.prompt, timestamp: Date.now() }],
         tools: [],
       },
-      options: {
-        maxTokens: params.streamParams?.maxTokens,
-        privateAnswerBudget: isPrivateAnswerBudget(params.streamParams),
-        temperature: params.streamParams?.temperature,
-        reasoning: params.thinkLevel,
-        responseFormat: params.outputSchema,
-        // Title callers must select strict parsing before transport recovery loses tag provenance.
-        strictReasoningTags: params.outputTextPolicy === "strict-visible",
-        signal,
-      },
+      options,
     });
     params.onResult?.({ assistant });
     signal.throwIfAborted();

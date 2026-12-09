@@ -213,44 +213,19 @@ const unsentOffHeadroom = new WeakMap<
 
 /**
  * Configured payload hooks run after the builder and may add the off control it could not
- * emit; then the private answer budget no longer needs thinking room. Any cap a hook writes
- * is configured and stays, whatever its value; a replacement payload that still carries the
- * widened cap counts as a copy. Returns the step to run on the final payload.
+ * emit; then the private answer budget no longer needs thinking room. A cap a hook changed
+ * stays as written. The hook-owned payload is never modified, so a frozen original or
+ * replacement is safe; the narrower cap goes out on a shallow copy.
  */
-export function trackUnsentOffThinkingHeadroom(
+export function releaseUnsentOffThinkingHeadroom<T extends Record<string, unknown>>(
   request: Record<string, unknown>,
-): (payload: Record<string, unknown>) => void {
+  payload: T,
+): T {
   const entry = unsentOffHeadroom.get(request);
-  if (!entry) {
-    return () => {};
+  if (!entry || payload[entry.field] !== entry.cap || !sendsThinkingOff(payload)) {
+    return payload;
   }
-  let value = request[entry.field];
-  let written = false;
-  Object.defineProperty(request, entry.field, {
-    configurable: true,
-    enumerable: true,
-    get: () => value,
-    set: (next: unknown) => {
-      value = next;
-      written = true;
-    },
-  });
-  return (payload) => {
-    if (Object.getOwnPropertyDescriptor(request, entry.field)?.get) {
-      Object.defineProperty(request, entry.field, {
-        configurable: true,
-        enumerable: true,
-        writable: true,
-        value,
-      });
-    }
-    // A hook may return a replacement; a copied cap still holds the widened value.
-    const carriesWidenedCap = payload === request || payload[entry.field] === entry.cap;
-    if (!written && carriesWidenedCap && sendsThinkingOff(payload)) {
-      // Reflect.set leaves a frozen replacement unchanged instead of failing the completion.
-      Reflect.set(payload, entry.field, entry.answerCap);
-    }
-  };
+  return { ...payload, [entry.field]: entry.answerCap };
 }
 
 /** Hook-added fields only count when they actually switch thinking off. */

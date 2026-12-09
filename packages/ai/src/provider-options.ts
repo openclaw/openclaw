@@ -93,19 +93,37 @@ function isStrictReasoningTagText(options: object | undefined): boolean {
 }
 
 const PRIVATE_ANSWER_TOKEN_BUDGET = Symbol("privateAnswerTokenBudget");
+type AnswerTokenBudgetOptions = { maxTokens?: number };
 
-/** Marks maxTokens as an internal answer budget, not an explicit caller ceiling. */
+/**
+ * Marks maxTokens as an internal answer budget, not an explicit caller ceiling. The marker
+ * records the budget itself, so a copy whose maxTokens was overridden is a ceiling again.
+ */
 export const answerTokenBudgetPolicy = {
-  markPrivate(options: object): void {
-    Reflect.set(options, PRIVATE_ANSWER_TOKEN_BUDGET, true);
-  },
-  isPrivate(options: object | undefined): boolean {
-    return options ? Reflect.get(options, PRIVATE_ANSWER_TOKEN_BUDGET) === true : false;
-  },
-  copy(source: object | undefined, target: object): void {
-    if (answerTokenBudgetPolicy.isPrivate(source)) {
-      answerTokenBudgetPolicy.markPrivate(target);
+  markPrivate(options: AnswerTokenBudgetOptions): void {
+    if (options.maxTokens !== undefined) {
+      Reflect.set(options, PRIVATE_ANSWER_TOKEN_BUDGET, options.maxTokens);
     }
+  },
+  isPrivate(options: AnswerTokenBudgetOptions | undefined): boolean {
+    return (
+      options?.maxTokens !== undefined &&
+      Reflect.get(options, PRIVATE_ANSWER_TOKEN_BUDGET) === options.maxTokens
+    );
+  },
+  copy(source: AnswerTokenBudgetOptions | undefined, target: AnswerTokenBudgetOptions): void {
+    if (source && answerTokenBudgetPolicy.isPrivate(source)) {
+      Reflect.set(target, PRIVATE_ANSWER_TOKEN_BUDGET, source.maxTokens);
+    }
+  },
+  /** Returns options whose maxTokens counts as a ceiling; the original stays unchanged. */
+  withoutPrivate<T extends AnswerTokenBudgetOptions>(options: T): T {
+    if (!answerTokenBudgetPolicy.isPrivate(options)) {
+      return options;
+    }
+    const ceiling = { ...options };
+    Reflect.deleteProperty(ceiling, PRIVATE_ANSWER_TOKEN_BUDGET);
+    return ceiling;
   },
 };
 

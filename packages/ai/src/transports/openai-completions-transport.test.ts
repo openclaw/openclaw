@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import type { OpenAICompletionsOptions } from "../provider-options.js";
+import { answerTokenBudgetPolicy, type OpenAICompletionsOptions } from "../provider-options.js";
 import type { Context, Model, SimpleStreamOptions } from "../types.js";
 import type { FirstStreamEventInternalOptions } from "../utils/stream-first-event-timeout.js";
 import {
@@ -17,7 +17,8 @@ import { buildOpenAISdkRequestOptions } from "./openai-transport-params.js";
 async function captureTransportRequest(
   model: Model<"openai-completions">,
   tools: Context["tools"] = [],
-  options: SimpleStreamOptions & Pick<OpenAICompletionsOptions, "toolChoice"> = {},
+  options: SimpleStreamOptions &
+    Pick<OpenAICompletionsOptions, "toolChoice" | "reasoningEffort"> = {},
   chunks = [makeCompletionsChunk({ content: "ok" }, "stop")],
 ) {
   const previousHost = getAiTransportHost();
@@ -43,7 +44,9 @@ async function captureTransportRequest(
     }
     const collected = await collectStream(stream);
     if (!captured) {
-      throw new Error("Expected the transport to issue a request");
+      throw new Error(
+        `Expected the transport to issue a request: ${collected.result.errorMessage}`,
+      );
     }
     return { request: captured, ...collected };
   } finally {
@@ -327,5 +330,52 @@ describe("openai completions transport", () => {
     expect(request.headers.get("api-key")).toBe("azure-key");
     expect(request.headers.get("x-tenant")).toBe("acme");
     expect(request.headers.has("api-version")).toBe(false);
+  });
+});
+
+describe("unsent thinking-off headroom after payload hooks", () => {
+  const thinkingOff = { chat_template_kwargs: { enable_thinking: false } };
+  type Hook = (payload: Record<string, unknown>) => Record<string, unknown> | void;
+
+  async function sentCap(onPayload: Hook) {
+    const options: Parameters<typeof captureTransportRequest>[2] = {
+      maxTokens: 240,
+      reasoningEffort: "off",
+      onPayload: (payload) => onPayload(payload as Record<string, unknown>),
+    };
+    answerTokenBudgetPolicy.markPrivate(options);
+    const model = makeCompletionsModel({
+      provider: "local",
+      baseUrl: "http://127.0.0.1:18100/v1",
+      reasoning: true,
+      maxTokens: 8_192,
+      contextWindow: 32_768,
+    });
+    const { request, terminal } = await captureTransportRequest(model, [], options);
+    expect(terminal?.type).toBe("done");
+    return ((await request.json()) as Record<string, unknown>).max_completion_tokens;
+  }
+
+  it.each<[string, Hook, number]>([
+    ["no hook switches thinking off", () => {}, 240 + 1_024],
+    ["a hook switches thinking off in place", (p) => void Object.assign(p, thinkingOff), 240],
+    [
+      "a hook freezes the request after switching thinking off",
+      (p) => void Object.freeze(Object.assign(p, thinkingOff)),
+      240,
+    ],
+    ["a hook returns a frozen replacement", (p) => Object.freeze({ ...p, ...thinkingOff }), 240],
+    [
+      "a hook keeps thinking on",
+      (p) => ({ ...p, chat_template_kwargs: { preserve_thinking: true } }),
+      240 + 1_024,
+    ],
+    [
+      "a hook sets its own cap",
+      (p) => Object.freeze({ ...p, ...thinkingOff, max_completion_tokens: 900 }),
+      900,
+    ],
+  ])("sends the answer cap when %s", async (_case, hook, cap) => {
+    await expect(sentCap(hook)).resolves.toBe(cap);
   });
 });

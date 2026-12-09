@@ -1,4 +1,4 @@
-import { supportsOpenAITemperature } from "@openclaw/ai/internal/openai";
+import { answerTokenBudgetPolicy, supportsOpenAITemperature } from "@openclaw/ai/internal/openai";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import type { Model } from "../llm/types.js";
@@ -21,13 +21,6 @@ import {
 export type AgentHarnessIsolatedCompletionParams = Parameters<
   NonNullable<AgentHarness["runIsolatedCompletion"]>
 >[0];
-
-const privateAnswerBudgets = new WeakSet<object>();
-
-/** Whether these stream params carry an internal answer budget rather than a caller ceiling. */
-export function isPrivateAnswerBudget(streamParams: object | undefined): boolean {
-  return streamParams ? privateAnswerBudgets.has(streamParams) : false;
-}
 
 export function resolveIsolatedStreamParams(
   {
@@ -64,7 +57,7 @@ export function resolveIsolatedStreamParams(
     supported?.maxTokens === undefined
   ) {
     // The transport may add thinking room only to a private answer budget, never to a caller ceiling.
-    privateAnswerBudgets.add(resolved);
+    answerTokenBudgetPolicy.markPrivate(resolved);
   }
   return resolved;
 }
