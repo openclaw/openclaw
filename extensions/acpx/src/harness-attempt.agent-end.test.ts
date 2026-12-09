@@ -372,7 +372,24 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     status: "completed",
     text: "Read complete",
   };
+  const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   it.each([
+    {
+      name: "one visible message split into chunks",
+      events: [chunk("Fir"), chunk("st.")],
+      text: "First.",
+      visible: "First.",
+    },
+    ...[false, true].map((identified) => ({
+      name: `silent messages around thought (identified: ${identified})`,
+      events: [
+        chunk("NO_REPLY", identified ? "one" : undefined),
+        thought,
+        chunk("NO_REPLY", identified ? "two" : undefined),
+      ],
+      text: "NO_REPLY",
+      visible: "",
+    })),
     {
       name: "repeated silent segments",
       events: [chunk("NO_REPLY"), tool, chunk("NO_REPLY")],
@@ -388,8 +405,8 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "visible segments",
       events: [chunk("First."), tool, chunk("Second.")],
-      text: "First.Second.",
-      visible: "First.Second.",
+      text: "First.\n\nSecond.",
+      visible: "First.\n\nSecond.",
     },
     {
       name: "literal repeated token",
@@ -400,26 +417,26 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "punctuated token",
       events: [chunk("NO_REPLY."), tool, chunk("Visible.")],
-      text: "NO_REPLY.Visible.",
-      visible: "NO_REPLY.Visible.",
+      text: "NO_REPLY.\n\nVisible.",
+      visible: "NO_REPLY.\n\nVisible.",
     },
     {
       name: "mixed text after a token",
       events: [chunk("NO_REPLY"), tool, chunk("Visible.")],
-      text: "NO_REPLYVisible.",
-      visible: "NO_REPLYVisible.",
+      text: "Visible.",
+      visible: "Visible.",
     },
     {
       name: "mixed text before a token",
       events: [chunk("Visible."), tool, chunk("NO_REPLY")],
-      text: "Visible.NO_REPLY",
-      visible: "Visible.NO_REPLY",
+      text: "Visible.",
+      visible: "Visible.",
     },
     {
       name: "punctuation after an anonymous interleaved tool update",
       events: [chunk("NO_REPLY"), tool, chunk(".")],
-      text: "NO_REPLY.",
-      visible: "NO_REPLY.",
+      text: ".",
+      visible: ".",
     },
     {
       name: "identified message across a tool update",
@@ -436,8 +453,8 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "partial token across anonymous tool updates",
       events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
-      text: "NO_REPLY is literal.",
-      visible: "NO_REPLY is literal.",
+      text: "NO_\n\nREPLY is literal.",
+      visible: "NO_\n\nREPLY is literal.",
     },
   ])("preserves $name in streaming, transcript and delivery payloads", async (scenario) => {
     streamMock.consume.mockImplementation(
@@ -457,7 +474,10 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const result = await runAttempt(makeInput({ onAgentEvent, onPartialReply }));
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual([scenario.text]);
-    expect(result.lastAssistant?.content).toEqual([{ type: "text", text: scenario.text }]);
+    expect(result.lastAssistant?.content).toEqual([
+      ...(scenario.events.includes(thought) ? [{ type: "thinking", thinking: thought.text }] : []),
+      { type: "text", text: scenario.text },
+    ]);
     expect(onAgentEvent.mock.calls.map(([event]) => event.data.delta).join("")).toBe(
       scenario.visible,
     );

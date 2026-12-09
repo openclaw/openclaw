@@ -97,8 +97,9 @@ export async function runAcpHarnessAttempt(params: {
   let streamedText = "";
   let segmentText = "";
   let segmentMessageId: string | undefined;
-  let toolBoundary = false;
-  let completedSegmentsSilent = true;
+  let fallbackBoundary = false;
+  let completedText = "";
+  let sawSilentSegment = false;
   let segmentMayBeSilent = true;
   let assistantStarted = false;
   let reasoning = "";
@@ -407,6 +408,18 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       await input.onPartialReply?.({ text: next });
     };
+    const joinedText = () => (completedText ? `${completedText}\n\n${segmentText}` : segmentText);
+    const finishSegment = () => {
+      if (isSilentReplyText(segmentText)) {
+        sawSilentSegment = true;
+      } else if (segmentText) {
+        completedText = joinedText();
+      }
+      text = completedText;
+      segmentText = "";
+      segmentMessageId = undefined;
+      segmentMayBeSilent = true;
+    };
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
@@ -442,6 +455,7 @@ export async function runAcpHarnessAttempt(params: {
         assertActive();
         if (event.type === "text_delta") {
           if (event.stream === "thought") {
+            fallbackBoundary = true;
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
@@ -450,36 +464,32 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            // Explicit message identity survives interleaved tool updates. Without it,
-            // a tool batch separates assistant segments, not arbitrary text chunks.
+            // An explicit message ID takes precedence over interleaved tools or thoughts.
             if (
               segmentText &&
               (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : toolBoundary)
+                : fallbackBoundary)
             ) {
-              completedSegmentsSilent &&= isSilentReplyText(segmentText);
-              segmentText = "";
-              segmentMessageId = undefined;
-              segmentMayBeSilent = true;
+              finishSegment();
             }
-            toolBoundary = false;
+            fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
-            text += event.text;
-            if (completedSegmentsSilent && segmentMayBeSilent) {
+            if (segmentMayBeSilent) {
               const candidate = segmentText.trimStart();
               segmentMayBeSilent =
                 (candidate.length <= SILENT_REPLY_TOKEN.length &&
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
                 isSilentReplyText(segmentText);
             }
-            if (!completedSegmentsSilent || !segmentMayBeSilent) {
+            if (!segmentMayBeSilent) {
+              text = joinedText();
               await publishText(text);
             }
           }
         } else {
-          toolBoundary = true;
+          fallbackBoundary = true;
           const existing = event.toolCallId
             ? toolMetas.find((tool) => tool.toolCallId === event.toolCallId)
             : undefined;
@@ -499,8 +509,8 @@ export async function runAcpHarnessAttempt(params: {
       },
     });
     assertActive();
-    // Mixed turns keep their raw text, including literal control-token examples.
-    if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
+    finishSegment();
+    if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
     } else {
       await publishText(text);
