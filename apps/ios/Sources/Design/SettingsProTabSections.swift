@@ -33,7 +33,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
+                .sheet(item: self.$systemReview) { ApprovalReviewSheet(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
