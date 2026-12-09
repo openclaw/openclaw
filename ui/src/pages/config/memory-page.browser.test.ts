@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, describe, expect, it } from "vitest";
 import { nextFrame } from "../../test-helpers/modal-dialog.ts";
 import "../../styles/base.css";
 import "../../styles/layout.css";
@@ -12,16 +11,9 @@ const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
 const layoutTolerancePx = 1;
 let host: HTMLDivElement | undefined;
 
-const viewport = { width: window.innerWidth, height: window.innerHeight };
-
-beforeEach(async () => {
-  await page.viewport(1280, 900);
-});
-
-afterEach(async () => {
+afterEach(() => {
   host?.remove();
   host = undefined;
-  await page.viewport(viewport.width, viewport.height);
 });
 
 function mountMemory(settings = false) {
