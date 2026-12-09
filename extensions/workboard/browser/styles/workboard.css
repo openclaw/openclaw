@@ -2511,6 +2511,11 @@ button.workboard-heading__scope-name:hover {
 }
 
 .workboard-card__action-menu-panel {
+  --workboard-card-menu-icon-size: 16px;
+  --workboard-card-menu-icon-gap: 10px;
+  --workboard-card-menu-label-indent: calc(
+    var(--workboard-card-menu-icon-size) + var(--workboard-card-menu-icon-gap)
+  );
   overflow-y: auto;
   display: grid;
   grid-auto-rows: max-content;
@@ -2527,9 +2532,9 @@ button.workboard-heading__scope-name:hover {
 
 .workboard .workboard-card__action-menu-panel .btn {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: var(--workboard-card-menu-icon-size) minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
+  gap: var(--workboard-card-menu-icon-gap);
   width: 100%;
   min-height: 32px;
   padding: 6px 8px;
@@ -2542,8 +2547,8 @@ button.workboard-heading__scope-name:hover {
 }
 
 .workboard-card__action-menu-panel .btn > svg {
-  width: 16px;
-  height: 16px;
+  width: var(--workboard-card-menu-icon-size);
+  height: var(--workboard-card-menu-icon-size);
   color: var(--muted);
 }
 
@@ -2581,6 +2586,7 @@ button.workboard-heading__scope-name:hover {
 }
 
 .workboard-card__menu-status > span {
+  padding-inline-start: calc(1px + var(--workboard-card-menu-label-indent));
   color: var(--muted);
   font-size: 0.72rem;
 }
@@ -2593,7 +2599,7 @@ button.workboard-heading__scope-name:hover {
 
 .workboard-card__menu-status .workboard-card__move-select {
   height: 32px;
-  padding-left: 8px;
+  padding-inline-start: var(--workboard-card-menu-label-indent);
   font-size: 0.78rem;
 }
 

@@ -4,6 +4,56 @@ import { installWorkboardPage } from "./workboard-page.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Workboard inline card properties" });
 suite.define(() => {
+  it("aligns the card menu move field with the action labels on touch", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const board = { id: "ops", name: "Operations" };
+        const card = {
+          id: "harbor-handoff",
+          title: "Review harbor handoff",
+          status: "todo",
+          priority: "normal",
+          labels: [],
+          createdAt: 1795730400000,
+          updatedAt: 1795730400000,
+          position: 1000,
+          metadata: { automation: { boardId: board.id } },
+        };
+        await installWorkboardPage(page, suite.server.baseUrl, board.id, {
+          "workboard.boards.list": { boards: [board] },
+          "workboard.cards.list": { cards: [card], boards: [board], statuses: ["todo", "ready"] },
+        });
+        await page.goto(suite.server.baseUrl + "workboard/ops");
+        await page.getByRole("button", { name: "Card actions", exact: true }).tap();
+        const menu = page.locator(".workboard-card__action-menu-panel:popover-open");
+        await menu.waitFor();
+        const [action, move, value] = await menu.evaluate((element) => {
+          const [actionLabel, moveLabel, select] = [
+            element.querySelector(".workboard-card__menu-group button > span")!,
+            element.querySelector(".workboard-card__menu-status > span")!,
+            element.querySelector("select")!,
+          ];
+          const start = (label: Element) => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            return range.getBoundingClientRect().left;
+          };
+          const style = getComputedStyle(select);
+          return [
+            start(actionLabel),
+            start(moveLabel),
+            select.getBoundingClientRect().left +
+              Number.parseFloat(style.borderLeftWidth) +
+              Number.parseFloat(style.paddingLeft),
+          ];
+        });
+        expect(move).toBeCloseTo(action, 0);
+        expect(value).toBeCloseTo(action, 0);
+      },
+    );
+  });
+
   it("previews inline properties and recovers rejected edits from the Gateway", async () => {
     await suite.withPage(
       { viewport: { width: 1120, height: 760 }, reducedMotion: "reduce" },
