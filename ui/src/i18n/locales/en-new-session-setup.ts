@@ -128,7 +128,7 @@ const enNewSessionSetup = {
     browserUse: "Use this folder",
     browserEmpty: "No subfolders yet.",
     browserNoMatches: "No folders match your search.",
-    browserLoadFailed: "Couldn’t show the folder’s contents.",
+    browserLoadFailed: "Couldn’t show the folder’s contents. Enter the folder path again.",
     hiddenFolder: "Hidden folder",
     worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
@@ -227,7 +227,7 @@ const enNewSessionSetup = {
     agentsUnavailable:
       "No agents are available on this Gateway. Ask an admin to add one before starting a session.",
     loadingAgentDefaults: "Refreshing agent defaults…",
-    agentDefaultsUnavailable: "Couldn’t load the agent list.",
+    agentDefaultsUnavailable: "Couldn’t load the agent list. Reload this page to try again.",
     terminalHostUnavailable:
       "Native CLI unavailable on this device. Check that the CLI is installed and the device is connected with its fresh-start command approved, then try again.",
     terminalDisabled: "Enable CLI agents and terminals in Gateway settings to start a native CLI.",
