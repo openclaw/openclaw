@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./server-context.chrome-test-harness.js";
 import { withTimeout } from "../sdk-node-runtime.js";
@@ -173,9 +174,13 @@ describe("browser server-context ensureBrowserAvailable", () => {
       options?.onSpawn?.(child);
       spawned.resolve();
       return await new Promise<never>((_resolve, reject) => {
-        options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
-          once: true,
-        });
+        options?.signal?.addEventListener(
+          "abort",
+          () => reject(toErrorObject(options.signal?.reason, "Browser launch aborted")),
+          {
+            once: true,
+          },
+        );
       });
     });
     const start = expect(profile.ensureBrowserAvailable()).rejects.toThrow("hard-timeout");
