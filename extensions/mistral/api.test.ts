@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyMistralModelCompat,
+  buildMistralProvider,
   MISTRAL_MEDIUM_3_5_ID,
   MISTRAL_SMALL_4_ID,
   MISTRAL_SMALL_LATEST_ID,
@@ -23,6 +24,8 @@ describe("applyMistralModelCompat", () => {
   it.each([MISTRAL_SMALL_LATEST_ID, MISTRAL_SMALL_4_ID, MISTRAL_MEDIUM_3_5_ID])(
     "applies reasoning compat and overrides unsafe flags for %s",
     (id) => {
+      const catalogModel = buildMistralProvider().models.find((model) => model.id === id);
+      expect(catalogModel?.compat?.adaptiveThinking).toBe(true);
       const normalized = applyMistralModelCompat({
         id,
         compat: {
