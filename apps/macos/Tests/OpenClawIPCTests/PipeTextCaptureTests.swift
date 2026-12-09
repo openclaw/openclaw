@@ -116,6 +116,18 @@ struct PipeTextCaptureTests {
         }
     }
 
+    @Test func `retains a four-byte scalar across three incomplete reads`() {
+        let capture = PipeTextCapture(characterLimit: 32, retention: .tail)
+        #expect(capture.append(Data([0x61, 0xF0])) == "a")
+        for byte in [UInt8(0x9F), 0x92] {
+            #expect(capture.append(Data([byte])).isEmpty)
+            #expect(capture.snapshot() == "a")
+        }
+        #expect(capture.append(Data([0xA1, 0x62])) == "💡b")
+        #expect(capture.snapshot() == "a\n💡b")
+        #expect(capture.append(Data(), atEOF: true).isEmpty)
+    }
+
     @Test(arguments: ["é", "€", "💡"])
     func `incomplete scalars flush once at EOF`(scalar: String) {
         let bytes = Data(scalar.utf8)
