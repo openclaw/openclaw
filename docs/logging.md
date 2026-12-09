@@ -17,8 +17,8 @@ logs live, how to read them, and how to configure log levels and formats.
 
 ## Where logs live
 
-To find the active Gateway log on any platform, run this command and read the
-`Log file:` line. The command also prints up to one log entry.
+To see which Gateway log file the CLI is reading, run this command on any
+platform and check the `Log file:` line. It also prints up to one log entry.
 
 ```bash
 openclaw logs --limit 1 --plain
