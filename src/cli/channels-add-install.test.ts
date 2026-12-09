@@ -152,7 +152,10 @@ it.each([false, true])(
         },
         () =>
           expectInstallFailure(
-            { clawhubSpec: "clawhub:@fixture/fixture-chat", localPath: "plugins/fixture-chat" },
+            {
+              clawhubSpec: "clawhub:@fixture/fixture-chat@1.0.0",
+              localPath: "plugins/fixture-chat",
+            },
             "Package not found on ClawHub.",
           ),
       );
