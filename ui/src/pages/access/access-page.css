@@ -328,6 +328,11 @@
   row-gap: 0;
 }
 
+.ocid-access__row--member,
+.ocid-access__row--invited {
+  grid-template-columns: 30px minmax(0, 1fr) fit-content(40%);
+}
+
 #ocid-access-pending {
   display: flex;
   align-items: center;
@@ -519,6 +524,12 @@
 .ocid-access__member-actions {
   position: relative;
   justify-self: end;
+}
+
+.ocid-access__member-actions > .chip,
+.ocid-access__row--invited > .chip {
+  border-radius: 12px;
+  overflow-wrap: anywhere;
 }
 
 .ocid-access__remove {
@@ -744,6 +755,10 @@
     grid-column: 2 / -1;
     justify-self: stretch;
     justify-content: flex-end;
+  }
+
+  .ocid-access__member-actions > .chip {
+    max-inline-size: 65%;
   }
 
   .ocid-access__remove {
