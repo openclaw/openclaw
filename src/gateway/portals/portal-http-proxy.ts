@@ -318,9 +318,16 @@ function connectionHeaderTokens(headers: IncomingHttpHeaders): Set<string> {
   );
 }
 
-function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): OutgoingHttpHeaders {
+function proxyHeaders(
+  headers: IncomingHttpHeaders,
+  cookieNamespace?: string,
+  identityHeaders?: readonly string[],
+): OutgoingHttpHeaders {
   const result: OutgoingHttpHeaders = {};
   const connectionTokens = connectionHeaderTokens(headers);
+  const configuredIdentityHeaders = new Set(
+    identityHeaders?.map((name) => name.trim().toLowerCase()),
+  );
   for (const [name, value] of Object.entries(headers)) {
     const normalized = name.toLowerCase();
     if (
@@ -336,6 +343,12 @@ function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): O
       cookieNamespace !== undefined &&
       (normalized === "forwarded" ||
         normalized === "x-real-ip" ||
+        normalized === "remote-user" ||
+        normalized === "x-remote-user" ||
+        normalized === "x-occ-identity" ||
+        normalized === "x-occ-browser-key" ||
+        normalized === "x-openclaw-scopes" ||
+        configuredIdentityHeaders.has(normalized) ||
         normalized.startsWith("x-forwarded-") ||
         normalized.startsWith("tailscale-") ||
         normalized.startsWith("cf-access-"))
@@ -366,8 +379,9 @@ function targetRequestHeaders(
   req: IncomingMessage,
   target: PortalProxyTarget,
   tls: boolean,
+  identityHeaders?: readonly string[],
 ): OutgoingHttpHeaders {
-  const headers = proxyHeaders(req.headers, target.cookieNamespace);
+  const headers = proxyHeaders(req.headers, target.cookieNamespace, identityHeaders);
   const publicUrl = target.publicOrigin ? new URL(target.publicOrigin) : undefined;
   const targetPort = target.target.kind === "local" ? target.target.port : target.target.remotePort;
   headers.host = `localhost:${targetPort}`;
@@ -422,6 +436,7 @@ export function handlePortalProxyRequest(params: {
   res: ServerResponse;
   target: PortalProxyTarget;
   tls: boolean;
+  identityHeaders?: readonly string[];
 }): void {
   const { req, res, target, tls } = params;
   const authorization = authorizePortalRequest(req, target);
@@ -433,7 +448,7 @@ export function handlePortalProxyRequest(params: {
     res.setHeader("Set-Cookie", portalCookie(target, tls));
   }
 
-  const headers = targetRequestHeaders(req, target, tls);
+  const headers = targetRequestHeaders(req, target, tls, params.identityHeaders);
   const targetPort = target.target.kind === "local" ? target.target.port : target.target.remotePort;
   void connectPortalTarget(target.target).then(
     (targetSocket) => {
@@ -498,9 +513,10 @@ function websocketHeaders(
   target: PortalProxyTarget,
   tls: boolean,
   requestPath: string,
+  identityHeaders?: readonly string[],
 ): string {
   const lines = [`${req.method ?? "GET"} ${requestPath} HTTP/1.1`];
-  const headers = targetRequestHeaders(req, target, tls);
+  const headers = targetRequestHeaders(req, target, tls, identityHeaders);
   headers.connection = "Upgrade";
   headers.upgrade = req.headers.upgrade;
   for (const [name, value] of Object.entries(headers)) {
@@ -583,6 +599,7 @@ export function handlePortalProxyUpgrade(params: {
   target: PortalProxyTarget;
   upgradedSockets: Set<Duplex>;
   tls: boolean;
+  identityHeaders?: readonly string[];
 }): void {
   const { req, socket, head, target, upgradedSockets, tls } = params;
   // Node releases socket errors on upgrade; own them before replies or worker attachment.
@@ -623,7 +640,9 @@ export function handlePortalProxyUpgrade(params: {
       forwardWebSocketResponse(targetSocket, socket, target, () => {
         responseStarted = true;
       });
-      targetSocket.write(websocketHeaders(req, target, tls, authorization.requestPath));
+      targetSocket.write(
+        websocketHeaders(req, target, tls, authorization.requestPath, params.identityHeaders),
+      );
       if (head.length > 0) {
         targetSocket.write(head);
       }
