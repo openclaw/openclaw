@@ -1,10 +1,7 @@
 import { hash } from "node:crypto";
 import { memoizeFrozenPlainDataProjection } from "../shared/immutable-data.js";
 
-export type SessionRowDeltaFields = {
-  readonly fingerprints: ReadonlyMap<string, number | boolean | null | bigint>;
-  readonly fieldCount: number;
-};
+export type SessionRowDeltaFields = ReadonlyMap<string, number | boolean | null | bigint>;
 
 type SessionRowDelta = {
   patch: { set: Record<string, unknown>; remove: string[] };
@@ -76,41 +73,37 @@ export function prepareSessionRowDeltaFields(
   if (cached) {
     return cached;
   }
-  // Certified copies can reuse their immutable source before a publication sample exists.
   const sample =
     immutableSource ??
     (publicationIdentity && publicationSamples.get(publicationIdentity)?.deref());
-  const sampleFields = sample && (preparedRows.get(sample) ?? prepareSessionRowDeltaFields(sample));
+  const sampleFields =
+    (sample && preparedRows.get(sample)) ??
+    (immutableSource && prepareSessionRowDeltaFields(immutableSource));
   const fingerprints = new Map<string, number | boolean | null | bigint>();
   for (const field of Object.keys(row)) {
     const value = row[field];
-    if (sampleFields && value === sample[field]) {
-      const fingerprint = sampleFields.fingerprints.get(field);
-      if (fingerprint !== undefined) {
-        fingerprints.set(field, fingerprint);
-      }
-      continue;
-    }
     if (value === null || typeof value === "boolean") {
       fingerprints.set(field, value);
     } else if (typeof value === "number") {
       // JSON treats nonfinite numbers as null and both zero signs identically.
       fingerprints.set(field, Number.isFinite(value) ? value : null);
-    } else {
+    } else if (value !== undefined) {
       const valueFingerprint =
-        typeof value === "object" ? fingerprintObject(value) : hashJson(JSON.stringify(value));
+        sampleFields && value === sample?.[field]
+          ? sampleFields.get(field)
+          : typeof value === "object"
+            ? fingerprintObject(value)
+            : hashJson(JSON.stringify(value));
       if (valueFingerprint !== undefined) {
         fingerprints.set(field, valueFingerprint);
       }
     }
   }
-  const prepared = { fingerprints, fieldCount: fingerprints.size };
-  preparedRows.set(row, prepared);
-  // Keep one weak sample per row lineage; collected samples recompute normally.
-  if (publicationIdentity && !sample) {
+  preparedRows.set(row, fingerprints);
+  if (publicationIdentity) {
     publicationSamples.set(publicationIdentity, new WeakRef(row));
   }
-  return prepared;
+  return fingerprints;
 }
 
 /** A publication owns patch fields and encoding; identical baselines share both. */
@@ -130,8 +123,8 @@ export function createSessionRowDeltaDiffer() {
       return cached;
     }
     const set: Record<string, unknown> = {};
-    for (const [field, fingerprint] of current.fingerprints) {
-      if (previous.fingerprints.get(field) !== fingerprint) {
+    for (const [field, fingerprint] of current) {
+      if (previous.get(field) !== fingerprint) {
         Object.defineProperty(set, field, {
           value: row[field],
           enumerable: true,
@@ -141,8 +134,8 @@ export function createSessionRowDeltaDiffer() {
       }
     }
     const remove: string[] = [];
-    for (const field of previous.fingerprints.keys()) {
-      if (!current.fingerprints.has(field)) {
+    for (const field of previous.keys()) {
+      if (!current.has(field)) {
         remove.push(field);
       }
     }
