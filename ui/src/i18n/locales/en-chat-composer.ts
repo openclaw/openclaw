@@ -339,10 +339,11 @@ const catalog = {
       htmlPreviewUnavailable:
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
       emptyFile: "OpenClaw can’t attach empty files.",
-      readFailed: "Could not attach file. Try again.",
+      readFailed: "Couldn’t attach this file. Try adding it again.",
       imagesOnly: "Side chat accepts image attachments only.",
-      tooLarge: "Too large to send: {names}{more}",
-      tooLargeToast: "File too large. Try a smaller file.",
+      tooLarge:
+        "The attachments exceed the size limit ({names}{more}). Use smaller files or send fewer at once if each fits on its own.",
+      tooLargeToast: "Over the size limit. Try a smaller file.",
       openOriginal: "Open original",
       compressionRequired: "Video is too large to send. Compress a copy or remove it.",
       compressingVideo: "Compressing video…",
