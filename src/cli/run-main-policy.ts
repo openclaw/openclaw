@@ -76,9 +76,6 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   if (!loadGlobalEnv) {
     return false;
   }
-  // Gate on the same file set the global loader reads, including the
-  // ~/.config/openclaw/gateway.env compatibility fallback. Otherwise a CLI
-  // whose password lives only in gateway.env skips the loader entirely.
   const stateEnvPath = path.join(resolveStateDir(), ".env");
   const { globalEnvPaths, gatewayEnvPath } = deriveGlobalDotEnvPaths({
     stateEnvPath,

@@ -18,7 +18,6 @@ describe("deriveGlobalDotEnvPaths", () => {
   });
 
   it("keeps the gateway.env fallback when only HOME is set", () => {
-    // Mirrors the Ubuntu fresh-install case: no OPENCLAW_STATE_DIR override.
     const result = deriveGlobalDotEnvPaths({
       stateEnvPath: defaultStateEnv,
       home,
