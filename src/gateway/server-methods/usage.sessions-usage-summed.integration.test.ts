@@ -639,6 +639,62 @@ it("reports archives the refresh has not summarized yet as pending", async () =>
   });
 });
 
+it("reports every session as pending before the usage tables exist", async () => {
+  await withOpenClawTestState({ label: "usage-summed-no-tables" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+      const at = Date.now() - 60_000;
+      for (const sessionId of ["upgraded-0", "upgraded-1", "upgraded-2"]) {
+        const scope = {
+          agentId: "main",
+          sessionKey: `agent:main:dashboard:${sessionId}`,
+          sessionId,
+          storePath,
+        };
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: at });
+        await persistSessionTranscriptTurn(scope, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: usageMessage(100, at, 0.01), now: at }],
+        });
+      }
+      // A store an older build wrote: no usage refresh has created the usage tables yet.
+      expect(
+        openOpenClawAgentDatabase({ agentId: "main" })
+          .db.prepare(
+            "SELECT count(*) AS count FROM sqlite_master WHERE name LIKE 'session_usage_%'",
+          )
+          .get(),
+      ).toEqual({ count: 0 });
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+      try {
+        const reply = await readUsage({ projection: "overview", range: "7d", mode: "specific" });
+        const results = await Promise.all(worker.mock.results.map((result) => result.value));
+        expect(
+          results.filter((result) => result.kind === "overview-sql" && "report" in result),
+        ).toHaveLength(1);
+        expect(reply.partial?.reason).toBe("summarizing");
+        expect(reply.cacheStatus).toMatchObject({ pendingFiles: 3 });
+        expect(reply.sessions.map((session) => session.key).toSorted()).toEqual([
+          "agent:main:dashboard:upgraded-0",
+          "agent:main:dashboard:upgraded-1",
+          "agent:main:dashboard:upgraded-2",
+        ]);
+      } finally {
+        worker.mockRestore();
+        uncached.mockRestore();
+      }
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
+
 it("sums an operator's view in SQL by the session filter's rule, deleted sessions included", async () => {
   await withOpenClawTestState(
     { label: "usage-summed-viewer", prepareProfileCatalog: true },
