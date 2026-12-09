@@ -233,14 +233,19 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
   });
 
   it("restores roomy padding when the title or action wraps after resizing", async () => {
+    // Leave room on both sides of the wrap threshold across system font metrics.
+    root.style.setProperty("--font-body", "monospace");
+    await useViewport(1280);
     const { host, toast } = await renderToast({
-      message: "Sitzung wurde archiviert",
-      actionLabel: "Wiederherstellen",
+      message: "Sitzung archiviert",
+      actionLabel: "Rückgängig",
     });
     const padding = () => getComputedStyle(toast).paddingBlockStart;
-    for (const width of [1280, 320, 1280]) {
+    for (const width of [1280, 280, 1280]) {
       await useViewport(width);
-      await waitForSolid(() => expect(padding()).toBe(width === 320 ? "12px" : "8px"));
+      await waitForSolid(() =>
+        expect(padding(), "viewport width " + width).toBe(width === 280 ? "12px" : "8px"),
+      );
     }
     root.style.setProperty("--control-ui-text-scale", "1.6");
     await useViewport(390);
