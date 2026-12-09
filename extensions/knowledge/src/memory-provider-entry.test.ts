@@ -449,9 +449,13 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   ).rejects.toThrow(/not selected/);
   const complete = { operation: "complete" as const, file };
   const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
-  await expect(
-    f.service.memory_import_progress({ ...complete, result: { items: result.items } }, f.tool),
-  ).rejects.toThrow(/verbatim passage/);
+  expect(
+    Check(SelectedMemoryImportProgressInput, {
+      operation: "save",
+      file,
+      result: { items: result.items },
+    }),
+  ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
     /without a source outcome/,
   );
@@ -499,14 +503,14 @@ it("keeps a saved decision’s original date and category alongside its explicit
   };
   const complete = {
     operation: "complete" as const,
-    file: { path: rowRef },
-    result: { items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }] },
+    row: { path: rowRef },
+    items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }],
   };
   expect(Check(SelectedMemoryImportProgressInput, complete)).toBe(true);
   expect(
     Check(SelectedMemoryImportProgressInput, {
       ...complete,
-      file: { path: rowRef, sha256: "a".repeat(64) },
+      row: { path: rowRef, sha256: "a".repeat(64) },
     }),
   ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -516,7 +520,11 @@ it("keeps a saved decision’s original date and category alongside its explicit
   expect(page.files?.[0]).not.toHaveProperty("sha256");
   await expect(
     f.service.memory_import_progress(
-      { ...complete, result: { ...complete.result, excerpt: "Another row’s text." } },
+      {
+        operation: "complete",
+        file: rowRef,
+        result: { items: complete.items, excerpt: "Another row’s text." },
+      },
       f.tool,
     ),
   ).rejects.toThrow(/does not contain the excerpt/);
@@ -531,7 +539,7 @@ it("keeps a saved decision’s original date and category alongside its explicit
     saved: 1,
   });
   await expect(
-    f.service.memory_import_progress({ ...complete, file: rowRef }, f.tool),
+    f.service.memory_import_progress({ ...complete, row: rowRef }, f.tool),
   ).resolves.toMatchObject({ completed: [rowRef], unchanged: true });
   expect([...checkpoints.values()]).toEqual([listedHash]);
   const { hits } = await f.service.grep({ query: "Orchard", kind: "claim" }, f.tool);

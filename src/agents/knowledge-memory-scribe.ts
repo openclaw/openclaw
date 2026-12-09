@@ -169,7 +169,7 @@ export class MemoryScribeWork {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
       if (path.startsWith("lancedb:")) {
-        return `Call knowledge_memory_import_progress with {"operation":"complete","file":${JSON.stringify(path)},"result":{"items":[{"kind":"<claim kind>","text":"<claim from this row>"}]}}. Use the returned row for its claims. Omit excerpt so the tool uses the original text. For a row above the excerpt limit, quote a verbatim passage per batch. If the row has no durable facts, give result.noDurableFacts explaining why.`;
+        return `Call knowledge_memory_import_progress with {"operation":"complete","row":${JSON.stringify(path)},"items":[{"kind":"<claim kind>","text":"<claim from this row>"}]}. The tool retains the original text. For an oversized row use file with result.excerpt and result.items for each batch. For a row with no durable facts use file with result.noDurableFacts explaining why.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });

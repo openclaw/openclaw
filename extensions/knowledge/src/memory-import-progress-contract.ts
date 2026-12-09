@@ -12,24 +12,36 @@ const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String({ pattern: `^${uuid}$` });
 const rememberedItems = RememberInput.properties.items;
+// The Scribe supplies source-specific instructions. Share the writer's constraints
+// without repeating its conversation-tool prose in each import operation.
 const claimItem = rememberedItems.items;
-// Both publication operations include this schema. A compact enum keeps their shared claim kinds within budget.
-const claimKind = Type.Enum(
-  claimItem.properties.kind.anyOf.map((choice) => choice.const),
-  { type: "string" },
+const fields = claimItem.properties;
+const constraintsOnly = { description: undefined };
+const items = Type.Array(
+  Type.Object(
+    {
+      ...fields,
+      kind: Type.Enum(
+        fields.kind.anyOf.map((choice) => choice.const),
+        { type: "string" },
+      ),
+      text: Type.With(fields.text, { description: "One supported claim." }),
+      subject: Type.With(fields.subject, constraintsOnly),
+      about: Type.With(fields.about, constraintsOnly),
+      infer_subject: Type.With(fields.infer_subject, constraintsOnly),
+      origin: Type.With(fields.origin, constraintsOnly),
+    },
+    ObjectOptions(claimItem),
+  ),
+  ArrayOptions(rememberedItems),
 );
 const learning = Type.Object(
   {
-    excerpt: Type.Optional(
-      Type.String({
-        ...RememberInput.properties.excerpt,
-        description: "Quote workspace text. Omit for a saved row.",
-      }),
-    ),
-    items: Type.Array(
-      Type.Object({ ...claimItem.properties, kind: claimKind }, ObjectOptions(claimItem)),
-      ArrayOptions(rememberedItems),
-    ),
+    excerpt: Type.String({
+      ...RememberInput.properties.excerpt,
+      description: "Quote this source verbatim.",
+    }),
+    items,
   },
   { additionalProperties: false },
 );
@@ -87,12 +99,22 @@ const save = Type.Object(
   { additionalProperties: false },
 );
 
-export const MemoryImportProgressInput = Type.Union([check, lanceDb, complete, save]);
+const publishRow = Type.Object(
+  {
+    operation: Type.Enum(["save", "complete"], { type: "string" }),
+    row: Type.Union([rowPath, rowFile]),
+    items,
+  },
+  { additionalProperties: false },
+);
+
+export const MemoryImportProgressInput = Type.Union([check, lanceDb, complete, save, publishRow]);
 export const SelectedMemoryImportProgressInput = Type.Union([
   check,
   lanceDb,
   Type.Required(complete),
   save,
+  publishRow,
   // Dreaming publishes its inferences before checkpointing the diary.
   Type.Object(
     {

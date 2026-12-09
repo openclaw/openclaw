@@ -128,10 +128,9 @@ completed path with the same hash is already covered. Leave all originals intact
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`. For a workspace file, pass `file: {path, sha256}`
    and `result: {excerpt, items}` with a verbatim quote from that file. For a
-   saved database row, pass its listed `lancedb:<uuid>` as `file` and
-   `result: {items}`. Knowledge rereads the row and retains its original text
-   as evidence. For a row larger than the 16 KiB excerpt limit, quote a verbatim
-   passage for each batch. Give each supported decision, preference, fact, commitment or
+   saved database row, pass its listed `lancedb:<uuid>` as `row` with `items`. Knowledge rereads the row and retains its original text
+   as evidence. For a row larger than the 16 KiB excerpt limit, use its ID as
+   `file` with `result: {excerpt, items}` and quote a passage for each batch. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with a citation to the source, then records completion. For a large source, use `operation: "save"`
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that

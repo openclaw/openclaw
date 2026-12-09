@@ -372,12 +372,20 @@ export function createKnowledgeService(
           through: input.through,
         };
       },
-      memory_import_progress: async (input, context) => {
+      memory_import_progress: async (request, context) => {
         if (context.source !== "tool") {
           throw chatOnly();
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
+        const input =
+          "row" in request
+            ? {
+                operation: request.operation,
+                file: request.row,
+                result: { items: request.items, excerpt: undefined },
+              }
+            : request;
         const reference = "file" in input ? input.file : undefined;
         const sourcePath = typeof reference === "string" ? reference : reference?.path;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
