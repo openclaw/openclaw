@@ -436,13 +436,9 @@ async function processGoogleChatEvent(
                     ? targetThreadName === undefined
                     : false;
               if (deliveryTypingMessage && !typingMatchesReply) {
-                // Typing starts before reply directives are resolved. Never edit a placeholder
-                // from one thread into a final reply targeted at another conversation surface.
                 await cleanupTypingMessage();
                 deliveryTypingMessage = undefined;
               } else if (deliveryTypingMessage?.placement === "thread") {
-                // The requested thread decides whether the placeholder still belongs to this reply;
-                // the provider-returned thread owns every later physical send after fallback.
                 deliveryThreadName = deliveryTypingMessage.deliveredThreadName;
               }
 

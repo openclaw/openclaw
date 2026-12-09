@@ -134,6 +134,7 @@ async function processEvent(params: {
 const SPACE = "spaces/CLASSIFY";
 const SOURCE = `${SPACE}/messages/1`;
 const THREAD = `${SPACE}/threads/requested`;
+const OTHER_THREAD = `${SPACE}/threads/other`;
 const TYPING = `${SPACE}/messages/typing`;
 
 const sent = (account: ResolvedGoogleChatAccount, text: string, thread?: string) => ({
@@ -219,11 +220,14 @@ describe("Google Chat automatic reply target reconciliation", () => {
     event?: GoogleChatEvent;
     thread?: string;
     failTyping?: boolean;
+    replyToId?: string;
   }>([
     { label: "threaded after typing fails", thread: THREAD, failTyping: true },
     { label: "unknown source message", event: createEvent({ messageName: null }), thread: SOURCE },
     { label: "direct message", event: createEvent({ spaceType: "DIRECT_MESSAGE" }) },
-  ])("reconciles delivery and durable metadata: $label", async ({ event, thread, failTyping }) => {
+    { label: "explicit thread", thread: OTHER_THREAD, replyToId: OTHER_THREAD },
+  ])("reconciles delivery and durable metadata: $label", async (scenario) => {
+    const { event, thread, failTyping, replyToId = SOURCE } = scenario;
     const account = createAccount({
       replyToMode: "all",
       typingIndicator: failTyping ? "message" : "none",
@@ -241,7 +245,7 @@ describe("Google Chat automatic reply target reconciliation", () => {
       event,
       runtime,
       run: async (delivery) => {
-        const payload = Object.freeze({ text: "reply", replyToId: SOURCE });
+        const payload = Object.freeze({ text: "reply", replyToId });
         expect(delivery.durable(payload, { kind: "final" })).toEqual(
           thread
             ? { to: SPACE, replyToId: thread, threadId: thread }
