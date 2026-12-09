@@ -8,14 +8,19 @@ import type { CompactionSettings } from "../../packages/agent-core/src/harness/c
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readPromptCacheRecoveryKeysInWorker } from "../config/sessions/session-prompt-cache-recovery.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
+import {
+  captureSessionTranscriptTargetBinding,
+  sessionModelContextMemoryOwner,
+} from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
@@ -45,6 +50,7 @@ import {
   promptCacheKeepWarmState as state,
   resolvePromptCacheKeepWarmLeadMs,
   type PromptCacheKeepWarmCandidate as Candidate,
+  type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
@@ -237,6 +243,7 @@ async function readPlan(
   cfg: OpenClawConfig,
   candidate: Candidate,
   entry: SessionEntry,
+  held: PromptCacheIdleCompaction | undefined,
   signal: AbortSignal,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
@@ -266,7 +273,6 @@ async function readPlan(
     cfg.agents?.defaults?.compaction?.enabled !== false &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
     !(entry.chatType === "direct" && getMemoryProviderRuntime());
-  const held = state.held.get(candidateKey(candidate.agentId, candidate.sessionKey));
   if (
     held &&
     idleEnabled &&
@@ -641,23 +647,51 @@ async function processCandidate(
   candidate: Candidate,
   signal: AbortSignal,
 ): Promise<number | undefined> {
-  const entry = await readSessionEntryReadOnlyInWorker({
+  const scope = captureSessionTranscriptTargetBinding({
     agentId: candidate.agentId,
     sessionKey: candidate.sessionKey,
     storePath: candidate.storePath,
-    projection: "list",
   });
+  const { entry, databasePath, memoryOwner } = await withSessionEntryReadOnlyInWorker(
+    { ...scope, projection: "list" },
+    () => signal.throwIfAborted(),
+    async (read, owner) => {
+      if (!read.ok) {
+        throw read.error;
+      }
+      return {
+        entry: read.value,
+        databasePath:
+          owner.kind === "file"
+            ? (owner.selectedStore?.physicalPath ?? owner.scope?.storePath)
+            : undefined,
+        memoryOwner: owner.memoryOwner,
+      };
+    },
+  );
   if (!entry?.sessionId) {
     return undefined;
   }
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  const held = state.held.get(key);
-  const plan = await readPlan(cfg, candidate, entry, signal);
-  if (plan === "idle summary held") {
+  const target = { ...scope, sessionId: entry.sessionId };
+  if (databasePath) {
+    observeSessionTranscriptDatabase(target, databasePath);
+  } else if (memoryOwner) {
+    Object.defineProperty(target, sessionModelContextMemoryOwner, { value: memoryOwner });
+  }
+  if (databasePath || memoryOwner) {
+    state.held.retireRotated(key, target, databasePath);
+  }
+  const held = state.held.get(key, target);
+  if (held?.pendingAppend) {
     return undefined;
   }
-  if (held && state.held.get(key) === held) {
-    state.held.delete(key);
+  const plan = await readPlan(cfg, candidate, entry, held, signal);
+  if (plan === "idle summary held" || state.held.get(key, target) !== held || held?.pendingAppend) {
+    return undefined;
+  }
+  if (held) {
+    state.held.discard(key, held);
   }
   if (typeof plan === "string") {
     log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
@@ -684,6 +718,8 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
+  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
+  using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({
     cfg,
@@ -704,10 +740,9 @@ async function processCandidate(
     workspaceDir: resolveAgentWorkspaceDir(cfg, candidate.agentId),
     requester,
   });
-  if (!prepared) {
+  if (!prepared || state.candidates.get(key) !== candidate || state.held.get(key, target)) {
     return undefined;
   }
-  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
   const startedAt = Date.now();
   const outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
@@ -776,7 +811,9 @@ async function processCandidate(
   });
   const current = state.candidates.get(key);
   if (
+    preparation &&
     outcome.summary &&
+    !state.held.get(key, target) &&
     current &&
     !signal.aborted &&
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
@@ -784,7 +821,7 @@ async function processCandidate(
     const { personalProfile, ...summary } = outcome.summary;
     const idle = { source, route: model, ...summary };
     if (current === candidate) {
-      state.held.set(key, idle);
+      preparation.hold(idle);
       if (summarize) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
@@ -803,10 +840,9 @@ async function processCandidate(
         !signal.aborted &&
         latest &&
         sameSessionTranscriptStorePath(latest.storePath, current.storePath) &&
-        !state.held.has(key) &&
         matchesIdleCompactionHistory(idle, source, manager, manager.getBranch())
       ) {
-        state.held.set(key, idle);
+        preparation.hold(idle);
       }
     }
   }

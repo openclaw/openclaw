@@ -417,6 +417,14 @@ generated: another reply, compaction, reset or model change, a different
 route, or kept history that is no longer on the branch. This applies to every
 return, including a background result or other automation wake.
 
+If applying a held summary fails, the Gateway keeps it for the next eligible
+request. It reloads the transcript before allowing the current request to
+continue, and checks it again before another application. A checkpoint that
+already committed is not appended again. A changed transcript restarts request
+preparation instead of sending stale history. A failed reload stops the request,
+and rewritten history invalidates the held summary. The normal eligibility rules
+still apply, so a later assistant reply can make the summary unusable.
+
 Edges to know:
 
 - A Gateway restart loses the held summary. If the cache is still warm at the

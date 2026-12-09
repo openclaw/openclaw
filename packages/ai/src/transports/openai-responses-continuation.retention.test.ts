@@ -12,6 +12,7 @@ import { claimConversationProviderState, cleanupSessionResources } from "../sess
 import {
   claimOpenAIResponsesHttpContinuation,
   recordResponsesContinuationState,
+  resolveResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 
 const runDetached = AsyncLocalStorage.snapshot();
@@ -128,6 +129,55 @@ it("reuses retained history byte counts past mutable items without walking their
       stringify.mockRestore();
       cleanupSessionResources("byte-work", host);
     }
+  });
+});
+
+it("keeps shared tool history out of deep comparison when a user item is rebuilt", () => {
+  const host = createAiTransportHost({
+    immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
+  });
+  runWithAiTransportHost(host, () => {
+    const user = { role: "user" as const, content: "prior question" };
+    const tools = Array.from({ length: 8 }, (_, index) =>
+      freezeJsonSnapshot([
+        {
+          type: "function_call" as const,
+          call_id: `call_${index}`,
+          name: "lookup",
+          arguments: "{}",
+        },
+        { type: "function_call_output" as const, call_id: `call_${index}`, output: "result" },
+      ]),
+    ).flat();
+    const original = { model: "fixture", input: [user, ...tools] };
+    const previous = recordResponsesContinuationState(undefined, original, {
+      id: "prior",
+      output: [],
+    });
+    const suffix = { role: "user" as const, content: "next question" };
+    const request = { ...original, input: [{ ...user }, ...tools, suffix] };
+    const hasOwn = Object.hasOwn;
+    let outputComparisons = 0;
+    const spy = vi.spyOn(Object, "hasOwn").mockImplementation((value, key) => {
+      if (key === "call_id" && hasOwn(value, "output")) {
+        outputComparisons++;
+      }
+      return hasOwn(value, key);
+    });
+    let next;
+    try {
+      next = resolveResponsesContinuationRequest(previous, request);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(next.request).toEqual({
+      model: "fixture",
+      previous_response_id: "prior",
+      input: [suffix],
+    });
+    expect(outputComparisons).toBe(0);
+    const changed = { ...request, input: [{ ...user, content: "edited" }, ...tools, suffix] };
+    expect(resolveResponsesContinuationRequest(previous, changed).request).toBe(changed);
   });
 });
 
