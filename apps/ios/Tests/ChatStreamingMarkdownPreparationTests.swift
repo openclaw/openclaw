@@ -95,7 +95,7 @@ final class ChatStreamingMarkdownPreparationTests: XCTestCase {
 
     private func assertEqual(_ actual: ChatMarkdownProse, _ expected: ChatMarkdownProse) {
         XCTAssertEqual(actual.attributed, expected.attributed)
-        XCTAssertEqual(actual.plainText, expected.plainText)
+        XCTAssertEqual(actual.revealInput.text, expected.revealInput.text)
         XCTAssertEqual(actual.prefix, expected.prefix)
         XCTAssertEqual(actual.tail.count, expected.tail.count)
         for (actual, expected) in zip(actual.tail, expected.tail) {

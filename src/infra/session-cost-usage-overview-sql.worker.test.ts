@@ -131,3 +131,53 @@ it("sums a store whose cron job and run keys share a session id in SQL", async (
     ]);
   });
 });
+
+it("pages exactly the page size of sessions tied in table order, in session key order", async () => {
+  await withOpenClawTestState({ label: "usage-overview-ties" }, async (state) => {
+    const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+    const now = Date.now();
+    const keys = Array.from({ length: 5 }, (_, index) => `agent:main:dashboard:tied-${index}`);
+    for (const [index, sessionKey] of keys.entries()) {
+      const scope = { agentId: "main", sessionKey, sessionId: `tied-${index}`, storePath };
+      await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: now - 60_000 });
+      await writeUsage(scope, state.workspaceDir, 100, now - 60_000);
+    }
+    // Bulk-written sessions share one `updatedAt`.
+    openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
+      `UPDATE session_nodes SET updated_at = ${now}, entry_json = json_set(entry_json, '$.updatedAt', ${now})`,
+    );
+    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
+      await loadSessionCostSummary({
+        agentId: "main",
+        sessionId,
+        sessionFile,
+        config: getRuntimeConfig(),
+      });
+    }
+
+    const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
+    const page = async (size: number, sort: "recent" | "tokens", ascending: boolean) => {
+      const result = await readUsageOverviewSqlInWorker({
+        operation: {
+          kind: "overview-sql",
+          startMs: endMs + 1 - 7 * 96 * QUARTER_MS,
+          endMs,
+          dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+          grouping: "instance",
+          page: { size, sort, ascending, selected: [] },
+          pricingFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
+        },
+        agentId: "main",
+        listFiles: async () => [],
+        sessionFileOf: (sessionId) => sessionId,
+        readCache: async (read) => read(openOpenClawAgentDatabase({ agentId: "main" }).db),
+        isCacheStore: () => true,
+      });
+      return "report" in result ? result.report.page.map((row) => row.sessionKey).toSorted() : [];
+    };
+    // `usageOverviewPage` orders tied rows by session key, ascending in a descending table.
+    expect(await page(2, "recent", false)).toEqual(keys.slice(0, 2));
+    expect(await page(4, "recent", false)).toEqual(keys.slice(0, 4));
+    expect(await page(2, "tokens", true)).toEqual(keys.slice(3));
+  });
+});

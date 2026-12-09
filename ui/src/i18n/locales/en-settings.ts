@@ -51,6 +51,12 @@ const enSettings = {
       hiddenSessionSections: "Hidden session sections",
       showSessionSection: "Show",
     },
+    modelControls: {
+      decisionHelp:
+        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
+      decisionAgentHelp:
+        "Use the global decision model, choose an override, or disable decisions for this agent.",
+    },
   },
   agents: {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
@@ -1409,7 +1415,7 @@ const enSettings = {
       verified: "Added {provider}. Access verified.",
       ready: "Added {provider}. {model} is ready to chat.",
       billingFailed:
-        "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then save again.",
+        "API key saved, but setup reported a billing issue. {reason} Check the provider’s billing or quota, then save again.",
     },
     defaults: {
       title: "Defaults for all agents",
@@ -1619,7 +1625,6 @@ const enSettings = {
       keepGatewayRunning: "Keep OpenClaw running when the app is closed",
       keepGatewayRunningHint:
         "Runs the Gateway as a background service so channels and automations keep working after you quit OpenClaw.",
-      keepGatewayRunningFailed: "Couldn’t change whether OpenClaw stays running. Try again.",
       quickChat: "Quick chat enabled",
       quickChatHint:
         "Show a floating composer for quick messages, summoned with a global shortcut.",
@@ -2069,9 +2074,10 @@ const enSettings = {
     appearance: {
       customTheme: "Custom",
       themeImport: {
-        invalidLink: "Unsupported tweakcn link. Expected a theme share URL.",
-        invalidToken: "Unsupported tweakcn token: {token}",
-        missingToken: "tweakcn theme is missing required token: {token}",
+        invalidLink:
+          "OpenClaw can’t read the theme ID in this link. Copy the theme’s Share link from tweakcn.",
+        invalidToken: "OpenClaw can’t use the theme’s {token} value.",
+        missingToken: "The theme is missing a required value: {token}.",
       },
       intro: "Choose how OpenClaw looks in this browser. Preferences stay here unless noted.",
       languageAndText: "Language and text",
@@ -2106,13 +2112,14 @@ const enSettings = {
         visibilityHint: "Adjust to preview. Esc to dismiss.",
 
         browserOnly: "Saved in this browser. Connect with a personal profile to upload an image.",
-        profileRequired: "Connect with a personal profile to save a custom image.",
+        profileRequired:
+          "Connect with a personal profile to add, replace, or remove a custom background image.",
         readOnly: "You need permission to edit your profile to upload images.",
         uploading: "Preparing your image…",
         removing: "Removing your image…",
-        saveFailed: "Couldn’t save your background. Check your connection and try again.",
-        unavailable: "Couldn’t load your background image. Choose another image or try again.",
-        invalidFile: "Choose a JPEG, PNG, or WebP image within the upload size limit.",
+        saveFailed: "There was a problem updating your background.",
+        unavailable: "Couldn’t load the background image preview. Reopen Appearance to try again.",
+        invalidFile: "Choose a nonempty JPEG, PNG, or WebP image up to 8 MiB.",
         conflict: "Your background changed elsewhere. Check the current selection and try again.",
         private: "Only your view · saved to your profile.",
       },
@@ -2160,20 +2167,22 @@ const enSettings = {
         pink: "Pink",
         slate: "Slate",
       },
-      importFailed: "Couldn’t import the theme. Check the link and try again.",
+      importFailed: "There was a problem importing the theme.",
       importErrors: {
         empty: "Paste a tweakcn theme link.",
-        invalidUrl: "Enter a complete tweakcn URL.",
+        invalidUrl: "Enter a tweakcn theme link or a theme ID.",
         unsupportedHost: "Use a theme link from tweakcn.com.",
         unsupportedLink: "Use a tweakcn theme share link.",
         responseUrl: "tweakcn returned an unexpected response URL.",
         redirect: "tweakcn redirected to an unexpected URL.",
         http: "tweakcn returned HTTP {status}.",
-        tooLarge: "The theme file is too large.",
+        tooLarge: "This theme file exceeds the 200 KB limit. Try a different theme.",
         unreadable: "tweakcn returned an unreadable theme file.",
-        invalidJson: "tweakcn returned invalid JSON.",
-        invalidTheme: "tweakcn returned an invalid theme file.",
-        timeout: "The request to tweakcn timed out.",
+        invalidJson:
+          "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
+        invalidTheme:
+          "The theme file doesn’t have the settings OpenClaw expects. Try a different theme.",
+        timeout: "The theme download from tweakcn took too long. Try importing again.",
       },
       importedTheme: "Imported theme",
       import: "Import",
@@ -2261,7 +2270,7 @@ const enSettings = {
       gateway: "Gateway",
       status: "Status",
     },
-    readRestricted: "These settings are managed by Gateway operators.",
+    readRestricted: "These settings require Gateway admin access. Ask an admin for help.",
     readDisconnected: "Reconnect to load these Gateway settings.",
     root: "<root>",
     itemCount: "[{count} item]",
@@ -2291,7 +2300,7 @@ const enSettings = {
     autoSaveConflict: registerSettingsSidebarEnglish.catalog.configView.autoSaveConflict,
     retry: registerSettingsSidebarEnglish.catalog.configView.retry,
     applyChanges: registerSettingsSidebarEnglish.catalog.configView.applyChanges,
-    reloadBlocked: en.configView.reloadBlocked,
+    reloadBlocked: registerSettingsSidebarEnglish.catalog.configView.reloadBlocked,
     rawDraftBlocksApply: registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksApply,
     rawDraftBlocksFormEdit:
       registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksFormEdit,
@@ -2571,8 +2580,9 @@ export const registerSettingsEnglish = Object.assign(
     Object.assign(en.configView, enSettings.configView);
     Object.assign(en.updates, enSettings.updates);
     Object.assign(en.languages, enSettings.languages);
-    const { sidebar, ...chat } = enSettings.chat;
+    const { modelControls, sidebar, ...chat } = enSettings.chat;
     Object.assign(en.chat, chat);
+    Object.assign(en.chat.modelControls, modelControls);
     Object.assign(en.chat.sidebar, sidebar);
   },
   { catalog: enSettings },

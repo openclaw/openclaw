@@ -20,6 +20,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 ## What it does
 
 - Connects to a Gateway over WebSocket (LAN or tailnet).
+- Connection notices (reconnecting or not connected) appear after three seconds, including when returning to the app. Connection attempts are not delayed. Sign-in, pairing, and certificate problems appear immediately.
 - Exposes node capabilities: Screen snapshot, Camera capture, Location, Talk mode, Voice wake, and opt-in Health summaries.
 - Receives `node.invoke` commands and reports node status events.
 - Browses the selected agent's workspace read-only from the Agents surface (Files): directory drill-down, syntax-highlighted text previews, image previews, and share-sheet export. No write operations; previews are size-capped by the Gateway.
