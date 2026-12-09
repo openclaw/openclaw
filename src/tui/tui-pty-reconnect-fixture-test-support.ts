@@ -129,6 +129,7 @@ export const TUI_PTY_RECONNECT_FIXTURE = {
   `,
   loadHistory: `
           if (reconnectOutcome === "recreated") {
+            if (reconnectHistoryReady) record("recreatedHistory", { inputRunIds: opts.inputRunIds ?? [] });
             const sessionId = reconnectHistoryReady ? "recreated" : "original";
             return {
               sessionInfo: { key: sessionKey, sessionId },

@@ -144,7 +144,9 @@ it("previews and restores the exact remembered session behind six newer prefix a
     });
   });
 }, 65_000);
-it("sends after reconnect when a live message identifies a recreated chat before history", async () => {
+it("sends after reconnect when a live message identifies a recreated chat before history", async ({
+  signal,
+}) => {
   const fixture = await createFixture({
     env: {
       OPENCLAW_TUI_PTY_DISCONNECT_REASON: "transport loss",
@@ -162,6 +164,7 @@ it("sends after reconnect when a live message identifies a recreated chat before
       frame.some((row) => /agent is busy|PTY_RESPONSE: next message/.test(row)),
     );
     expect(rows.join("\n")).toContain("PTY_RESPONSE: next message");
+    expect((await fixture.call("recreatedHistory", signal)).payload).toEqual({ inputRunIds: [] });
   });
 }, 65_000);
 it("hides a stale approval when startup restores the remembered session", async ({ signal }) => {
