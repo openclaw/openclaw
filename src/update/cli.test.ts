@@ -31,6 +31,11 @@ import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./sto
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
 
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  VERSION: "2026.11.6",
+}));
+
 let home: TempHomeEnv;
 let root: string;
 const capabilities = vi.hoisted(() => [] as boolean[]);
