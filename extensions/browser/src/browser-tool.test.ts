@@ -988,6 +988,17 @@ describe("browser tool session-scoped routing", () => {
     expect(nodes.listNodes).toHaveBeenCalledTimes(1);
     expect(client.browserTabs).toHaveBeenCalledTimes(1);
   });
+
+  it("uses the host for a caller with operator.read but no operator.admin", async () => {
+    gateway.readGatewayToolOperatorScopes.mockReturnValue(["operator.read", "operator.write"]);
+    mockSingleBrowserProxyNode();
+    client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [] });
+
+    await execute({ action: "tabs" });
+
+    expect(gateway.callGatewayTool).not.toHaveBeenCalled();
+    expect(client.browserTabs).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("browser tool standalone routing", () => {
