@@ -122,6 +122,29 @@ it.each([false, true])(
   },
 );
 
+it("loads dictation and Talk relay errors only with their owners", async () => {
+  const { en, manager } = await loadI18n({});
+  const { registerChatComposerEnglish } = await import("./locales/en-chat-composer.ts");
+  registerChatComposerEnglish();
+  await manager.setLocale("de");
+  const composer = en.chat.composer;
+  const dictationKey = "chat.composer.dictationAudioUnsupported";
+  const relayKey = "chat.composer.realtimeTalkMissingTurnIdentity";
+  expect(manager.t(dictationKey)).toBe(dictationKey);
+  expect(manager.t(relayKey)).toBe(relayKey);
+
+  await import("../pages/chat/composer-dictation-session.ts");
+  expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
+  expect(manager.t(relayKey)).toBe(relayKey);
+
+  await import("../pages/chat/talk/gateway-relay.ts");
+  registerChatComposerEnglish();
+  expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
+  expect(manager.t(relayKey)).toBe("Realtime output is missing its turn identity.");
+  expect(manager.t("chat.composer.dictationInterruptedRecovery")).toBe("Text kept in your draft.");
+  expect(en.chat.composer).toBe(composer);
+});
+
 it("loads picker auth copy without loading Settings and preserves later Settings copy", async () => {
   const { manager } = await loadI18n({
     channels: { hub: { setUp: "Einrichten" } },
