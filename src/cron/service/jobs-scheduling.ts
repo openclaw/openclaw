@@ -30,8 +30,12 @@ import { cronTimerWakeAtMs, MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
 export function supportsCronRestartRetry(job: CronStoredJob): boolean {
+  if (job.payload.kind !== "agentTurn" || !isTimeScheduledJob(job)) {
+    return false;
+  }
   return (
-    job.payload.kind === "agentTurn" && isTimeScheduledJob(job) && !isPluginCommandCronJob(job)
+    !isPluginCommandCronJob(job) ||
+    (job.restartRetry === undefined && Boolean(job.pluginCommand && job.state.pluginCommandBinding))
   );
 }
 
