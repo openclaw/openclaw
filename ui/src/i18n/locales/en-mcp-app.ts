@@ -43,13 +43,13 @@ const enMcpApp = {
     errors: {
       sessionUnavailable: "Couldn’t open this app’s session. Try again.",
       gatewayUnavailable: "Couldn’t connect this app. Reconnect and try again.",
-      mountUnavailable: "Couldn’t load this app. Relaunch it and try again.",
+      mountUnavailable: "There was no place to display this app.",
       sandboxTimedOut: "This app took too long to load. Try again.",
-      sandboxUnavailable: "Couldn’t load this app. Relaunch it and try again.",
+      sandboxUnavailable: "The app’s display frame wasn’t available.",
       initializationTimedOut: "This app took too long to load. Try again.",
-      requestFailed: "Couldn’t complete this app request. Try again.",
+      requestFailed: "OpenClaw couldn’t confirm that this app request succeeded.",
       unsupportedResources: "This app returned a resource list OpenClaw can’t read.",
-      invalidSandboxUrl: "Couldn’t load this app. Check its URL and try again.",
+      invalidSandboxUrl: "OpenClaw couldn’t use the address for displaying this app.",
     },
   },
 } satisfies TranslationMap;

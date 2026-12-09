@@ -119,6 +119,41 @@ const sharedBuildGroups = [
   },
 ];
 
+export function getStandaloneRuntimeProcessBundledDependencies(names: readonly string[]) {
+  const bundleWorkerHelpers = names.some((name) =>
+    [
+      "config/sessions/disk-budget.worker",
+      "infra/fs-safe-copy.worker",
+      "infra/sqlite-readonly-location.worker",
+      "plugins/plugin-generation-preparation.worker",
+      "process/supervisor/service-child-group-anchor",
+      "state/openclaw-state-read.worker",
+      "infra/shared-worker-host.worker",
+    ].includes(name),
+  );
+  const bundleFsSafe =
+    bundleWorkerHelpers ||
+    names.some(
+      (name) =>
+        Object.hasOwn(brokerNativeResourceBuildEntries, name) ||
+        name === "state/openclaw-state-lease-heartbeat.worker",
+    );
+  return [
+    ...(bundleFsSafe ? ["@openclaw/fs-safe"] : []),
+    ...(bundleWorkerHelpers ? ["semver", "tslog"] : []),
+  ];
+}
+
+export function getSharedRuntimeProcessMinify() {
+  return { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } };
+}
+
+export function getStandaloneRuntimeProcessMinify(name: string) {
+  return Object.hasOwn(brokerNativeResourceBuildEntries, name)
+    ? undefined
+    : { codegen: true, compress: true, mangle: { keepNames: true } };
+}
+
 function sharedBuildGroup(name: string) {
   return sharedBuildGroups.find(({ entries }) => Object.hasOwn(entries, name));
 }

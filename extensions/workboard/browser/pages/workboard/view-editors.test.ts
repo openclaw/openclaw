@@ -660,7 +660,7 @@ describe("WorkboardView", () => {
         operation === "conflict" ? "Internal card-revision diagnostic" : `${operation} unavailable`;
       const displayMessage =
         operation === "conflict"
-          ? "The card changed while you were editing. Review the latest values before saving your edits."
+          ? "The card changed, and Workboard kept your edits. Review the form before you save again."
           : message;
       const error =
         operation === "conflict"
@@ -714,6 +714,7 @@ describe("WorkboardView", () => {
         "Unsaved notes",
       );
       if (operation === "conflict") {
+        expect(client.request).toHaveBeenCalledTimes(1);
         expect(
           container.querySelector<HTMLInputElement>('input[name="priority"]:checked')?.value,
         ).toBe("high");

@@ -208,93 +208,119 @@ describe("cron.list scoped SQLite snapshots", () => {
     );
   });
 
-  it("keeps unsupported enabled delivery repairable beside healthy work and quarantine", () =>
-    withCronStore(
-      3,
-      async ({ context, storePath, cron }) => {
-        const db = openOpenClawStateDatabase().db;
-        const storeKey = cronStoreKey(storePath);
-        const update = (sql: string, ...params: (string | number)[]) =>
-          db.prepare(sql).run(...params, storeKey);
-        const read = (columns: string) =>
-          db
-            .prepare(`SELECT ${columns} FROM cron_jobs WHERE store_key = ? AND job_id = 'job-0000'`)
-            .get(storeKey);
-        update(
-          "UPDATE cron_jobs SET enabled = ?, payload_kind = 'systemEvent', job_json = json_set(job_json, '$.enabled', json(?), '$.delivery.mode', 'not-a-route', '$.sessionTarget', 'main', '$.payload', json(?)) WHERE store_key = ? AND job_id = 'job-0000'",
-          1,
-          "true",
-          JSON.stringify({ kind: "systemEvent", text: "synthetic legacy job" }),
-        );
-        update(
-          "UPDATE cron_jobs SET sort_order = 10, grant_definition_generation = 17, job_json = json_set(job_json, '$.notify', json('true'), '$.authoredNote', 'retain me') WHERE store_key = ? AND job_id = 'job-0000'",
-        );
-        update("UPDATE cron_jobs SET sort_order = 20 WHERE store_key = ? AND job_id = 'job-0001'");
-        update(
-          "UPDATE cron_jobs SET sort_order = 0, job_json = json_set(job_json, '$.schedule.everyMs', 0) WHERE store_key = ? AND job_id = 'job-0002'",
-        );
-        const retained = () =>
-          read(
-            "agent_id, updated_at, grant_definition_revision, grant_definition_generation, grant_definition_updated_at",
+  it.each([false, true])(
+    "keeps invalid delivery repairable (account-pinned: %s)",
+    (accountPinned) =>
+      withCronStore(
+        3,
+        async ({ context, storePath, cron }) => {
+          const db = openOpenClawStateDatabase().db;
+          const storeKey = cronStoreKey(storePath);
+          const update = (sql: string, ...params: (string | number)[]) =>
+            db.prepare(sql).run(...params, storeKey);
+          const read = (columns: string) =>
+            db
+              .prepare(
+                `SELECT ${columns} FROM cron_jobs WHERE store_key = ? AND job_id = 'job-0000'`,
+              )
+              .get(storeKey);
+          update(
+            "UPDATE cron_jobs SET enabled = ?, payload_kind = 'systemEvent', job_json = json_set(job_json, '$.enabled', json(?), '$.delivery.mode', 'not-a-route', '$.sessionTarget', 'main', '$.payload', json(?)) WHERE store_key = ? AND job_id = 'job-0000'",
+            1,
+            "true",
+            JSON.stringify({ kind: "systemEvent", text: "synthetic legacy job" }),
           );
-        const retainedBefore = retained();
-        const raw = () => read("job_json")?.job_json;
-        const original = raw();
-        await cron.start();
-        const quarantinedJobs = await loadCronQuarantinedJobs(storePath);
-        expect(quarantinedJobs).toHaveLength(1);
-        expect(quarantinedJobs[0]).toMatchObject({
-          reason: "invalid-schedule",
-          job: { id: "job-0002" },
-        });
-        expect(retained()).toEqual(retainedBefore);
-        const listResponse = await callCron(context, "cron.list", {
-          includeDisabled: true,
-          limit: 10,
-        });
-        expectReply(
-          listResponse,
-          expect.objectContaining({
-            total: 2,
-            jobs: expect.arrayContaining([
-              expect.objectContaining({
-                id: "job-0000",
-                delivery: { mode: "not-a-route" },
-                configRevision: expect.any(String),
-              }),
-              expect.objectContaining({ id: "job-0001" }),
-            ]),
-            deliveryPreviews: expect.any(Object),
-          }),
-        );
-        expect(JSON.stringify(listResponse.mock.calls[0]![1])).toContain(
-          "delivery requires review",
-        );
-        await expect(cron.run("job-0001", "force")).resolves.toEqual({ ok: true, ran: true });
-        await cron.update("job-0001", { name: "healthy sibling still editable" });
-        expect(raw()).toBe(original);
-        expect(retained()).toEqual(retainedBefore);
-        expect((await loadCronStore(storePath)).jobs.map((job) => job.id)).toEqual([
-          "job-0000",
-          "job-0001",
-        ]);
-        const runResponse = await callCron(context, "cron.run", { id: "job-0000", mode: "force" });
-        expectErrorMessage(runResponse, "openclaw doctor --fix");
-        for (const patch of [{ name: "unrelated edit" }, { state: { lastDurationMs: 99 } }]) {
-          const response = await callCron(context, "cron.update", { id: "job-0000", patch });
-          expectErrorMessage(response, "delivery requires an explicit mode");
+          if (accountPinned) {
+            update(
+              "UPDATE cron_jobs SET payload_kind = 'agentTurn', job_json = json_set(job_json, '$.delivery.accountId', 'support', '$.sessionTarget', 'isolated', '$.payload', json(?)) WHERE store_key = ? AND job_id = 'job-0000'",
+              JSON.stringify({ kind: "agentTurn", message: "synthetic legacy job" }),
+            );
+          }
+          update(
+            "UPDATE cron_jobs SET sort_order = 10, grant_definition_generation = 17, job_json = json_set(job_json, '$.notify', json('true'), '$.authoredNote', 'retain me') WHERE store_key = ? AND job_id = 'job-0000'",
+          );
+          update(
+            "UPDATE cron_jobs SET sort_order = 20 WHERE store_key = ? AND job_id = 'job-0001'",
+          );
+          update(
+            "UPDATE cron_jobs SET sort_order = 0, job_json = json_set(job_json, '$.schedule.everyMs', 0) WHERE store_key = ? AND job_id = 'job-0002'",
+          );
+          const retained = () =>
+            read(
+              "agent_id, updated_at, grant_definition_revision, grant_definition_generation, grant_definition_updated_at",
+            );
+          const retainedBefore = retained();
+          const raw = () => read("job_json")?.job_json;
+          const original = raw();
+          await cron.start();
+          const quarantinedJobs = await loadCronQuarantinedJobs(storePath);
+          expect(quarantinedJobs).toHaveLength(1);
+          expect(quarantinedJobs[0]).toMatchObject({
+            reason: "invalid-schedule",
+            job: { id: "job-0002" },
+          });
+          expect(retained()).toEqual(retainedBefore);
+          const listResponse = await callCron(context, "cron.list", {
+            includeDisabled: true,
+            limit: 10,
+          });
+          expectReply(
+            listResponse,
+            expect.objectContaining({
+              total: 2,
+              jobs: expect.arrayContaining([
+                expect.objectContaining({
+                  id: "job-0000",
+                  delivery: {
+                    mode: "not-a-route",
+                    ...(accountPinned ? { accountId: "support" } : {}),
+                  },
+                  configRevision: expect.any(String),
+                }),
+                expect.objectContaining({ id: "job-0001" }),
+              ]),
+              deliveryPreviews: expect.any(Object),
+            }),
+          );
+          expect(JSON.stringify(listResponse.mock.calls[0]![1])).toContain(
+            "delivery requires review",
+          );
+          await expect(cron.run("job-0001", "force")).resolves.toEqual({ ok: true, ran: true });
+          await cron.update("job-0001", { name: "healthy sibling still editable" });
           expect(raw()).toBe(original);
-        }
-        const corrected = await callCron(context, "cron.update", {
-          id: "job-0000",
-          patch: { delivery: { mode: "none" } },
-        });
-        expectReply(corrected, expect.objectContaining({ id: "job-0000" }));
-        expect(JSON.parse(String(raw()))).not.toHaveProperty("delivery");
-        expect((await cron.readJob("job-0001"))?.name).toBe("healthy sibling still editable");
-      },
-      { defaultAgentId: "ops" },
-    ));
+          expect(retained()).toEqual(retainedBefore);
+          expect((await loadCronStore(storePath)).jobs.map((job) => job.id)).toEqual([
+            "job-0000",
+            "job-0001",
+          ]);
+          const runResponse = await callCron(context, "cron.run", {
+            id: "job-0000",
+            mode: "force",
+          });
+          expectErrorMessage(runResponse, "openclaw doctor --fix");
+          for (const patch of [{ name: "unrelated edit" }, { state: { lastDurationMs: 99 } }]) {
+            const response = await callCron(context, "cron.update", { id: "job-0000", patch });
+            expectErrorMessage(response, "delivery requires an explicit mode");
+            expect(raw()).toBe(original);
+          }
+          const corrected = await callCron(context, "cron.update", {
+            id: "job-0000",
+            patch: { delivery: { mode: "none" } },
+          });
+          expectReply(corrected, expect.objectContaining({ id: "job-0000" }));
+          if (accountPinned) {
+            expect(JSON.parse(String(raw()))).toMatchObject({
+              delivery: { mode: "none", accountId: "support" },
+              authoredNote: "retain me",
+            });
+          } else {
+            expect(JSON.parse(String(raw()))).not.toHaveProperty("delivery");
+          }
+          expect((await cron.readJob("job-0001"))?.name).toBe("healthy sibling still editable");
+        },
+        { defaultAgentId: "ops" },
+      ),
+  );
 
   it("keeps migrated owners outside a different ambient agent's reads and mutations", async () => {
     const config: OpenClawConfig = {
