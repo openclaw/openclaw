@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
-import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
@@ -35,7 +34,9 @@ import {
 } from "./service-child-relay-preparation.js";
 import {
   createServiceChildRelayRetirement,
+  failMissingLifecycleChannels,
   retainServiceChildNativeCustody,
+  retireAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
@@ -72,13 +73,7 @@ export async function createServiceChildRelayAdapter(
     !child.connected ||
     (!useWindowsJobAnchor && (!control || !lineage || !child.stdout || !child.stderr))
   ) {
-    stopServiceChildOwner(child, useLinuxSubreaper);
-    let error = new Error(
-      "service child cleanup identity lost: lifecycle channels were not created",
-    );
-    error = (await prepareChildRuntimeFailure({ error })) ?? error;
-    cleanup.completion.reject(error);
-    throw error;
+    throw await failMissingLifecycleChannels(child, useLinuxSubreaper, cleanup.completion);
   }
   const events = createProcessAdapterEvents();
   const outputFailure = (stream: "stdout" | "stderr", error: Error) => {
@@ -249,7 +244,7 @@ export async function createServiceChildRelayAdapter(
   const cleanupDeadline = createServiceChildCleanupDeadline({
     enabled: () => !useWindowsJobAnchor && !completionSettled,
     expire: expireCleanup,
-    force: () => kill("SIGKILL"),
+    force: (hard) => (hard ? retireAnchor(child, anchorPid, state, loseIdentity, custody) : kill()),
   });
   const recordControlError = (error: unknown) => {
     // A broken write cannot replace the receipt and native extinction join.
