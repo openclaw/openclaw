@@ -13,7 +13,6 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
-import { hasCompleteDeliveryBatchEvidence } from "../infra/outbound/delivery-completion.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
@@ -240,39 +239,35 @@ export async function sendCronAnnouncePayloadStrict(params: {
       if (result.status === "failed" || result.status === "partial_failed") {
         throw result.error;
       }
-      const completeBatch =
-        result.status === "sent" &&
-        hasCompleteDeliveryBatchEvidence({
-          results: result.results,
-          payloadCount: payloads.length,
-          payloadOutcomes: (result.payloadOutcomes ?? []).filter(
-            (outcome) => outcome.status === "sent",
-          ),
-        });
+      if (result.status === "sent") {
+        if (
+          result.payloadOutcomes?.some((outcome) =>
+            outcome.status === "sent"
+              ? outcome.incompleteReason !== undefined
+              : outcome.status === "suppressed" &&
+                (outcome.reason === "adapter_returned_no_send" ||
+                  outcome.reason === "adapter_returned_no_identity"),
+          )
+        ) {
+          throw new Error(
+            "The full automation result could not be confirmed as delivered. Check the destination before running the automation again to avoid duplicate messages.",
+          );
+        }
+        return { status: "sent", payloads: deliveredPayloads };
+      }
       if (
         id &&
-        !completeBatch &&
-        (result.status === "sent" ||
-          result.reason === "no_visible_result" ||
-          result.reason === "adapter_returned_no_identity")
+        (result.reason === "no_visible_result" || result.reason === "adapter_returned_no_identity")
       ) {
         const receipt = await readDirectCronDeliveryReceipt(id, queueName);
         if (receipt.status === "completed") {
-          const completed = completedResult(receipt);
-          if (completed.status === "sent" || result.status === "suppressed") {
-            return completed;
-          }
+          return completedResult(receipt);
         }
       }
-      if (result.status === "sent" && !completeBatch) {
-        throw new Error("The full automation result could not be confirmed as delivered.");
-      }
-      return result.status === "sent"
-        ? { status: "sent" as const, payloads: deliveredPayloads }
-        : {
-            status: "suppressed" as const,
-            reason: recipientReached ? "adapter_returned_no_identity" : result.reason,
-          };
+      return {
+        status: "suppressed",
+        reason: recipientReached ? "adapter_returned_no_identity" : result.reason,
+      };
     },
   });
 }

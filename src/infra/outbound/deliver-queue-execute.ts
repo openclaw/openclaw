@@ -458,7 +458,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               .ack(
                 results.length === 0 && typeof params.completionRetention === "object"
                   ? { suppressCompletionReceipt: true }
-                  : results.length > 0 &&
+                  : params.cronRunReceiptId &&
+                      results.length > 0 &&
                       hasCompleteDeliveryBatchEvidence({ results, payloadCount, payloadOutcomes })
                     ? { confirmedDelivery: true }
                     : undefined,

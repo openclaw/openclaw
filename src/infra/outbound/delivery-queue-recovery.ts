@@ -571,7 +571,9 @@ async function drainQueuedEntry(
           );
         }
         await owner.ack(
-          hasCompleteDeliveryBatchEvidence(batch) ? { confirmedDelivery: true } : undefined,
+          entry.cronRunReceiptId && hasCompleteDeliveryBatchEvidence(batch)
+            ? { confirmedDelivery: true }
+            : undefined,
         );
         await commitRecoveredVisibleMessages(opts, stateContext);
         emitRecoveredTerminalEvents(entry, { result });
@@ -851,7 +853,8 @@ async function drainQueuedEntry(
         await owner.ack(
           results.length === 0 && typeof entry.completionRetention === "object"
             ? { suppressCompletionReceipt: true }
-            : results.length > 0 &&
+            : entry.cronRunReceiptId &&
+                results.length > 0 &&
                 hasCompleteDeliveryBatchEvidence({
                   results,
                   payloadCount: entry.preparedBatch.sourcePayloadCount,

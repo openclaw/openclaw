@@ -23,6 +23,7 @@ import {
 } from "../../plugins/runtime.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -35,6 +36,7 @@ import { commitCronConversationResult } from "../conversation-result.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { createCliDeps } from "../isolated-agent.delivery.test-helpers.js";
+import { claimCronRunReceiptForTest } from "../store/run-receipt-store.test-support.js";
 import type { CronStoredJob } from "../types.js";
 import type { DispatchCronDeliveryParams } from "./delivery-dispatch-types.js";
 import type { dispatchCronDelivery } from "./delivery-dispatch.js";
@@ -123,6 +125,7 @@ async function createCompletionFixture(
   const payload: ReplyPayload = { text: "Example report", mediaUrl: imagePath };
   const job: CronStoredJob = {
     ...makeCronJob({ id: "report-job", sessionTarget, sessionKey }),
+    agentId: "main",
     ...(sessionTarget === "isolated"
       ? {
           sourceConversation: { sessionKey, ...generation },
@@ -131,7 +134,19 @@ async function createCompletionFixture(
       : {}),
   };
   const params: DispatchCronDeliveryParams = {
-    deliveryAttemptFence: null,
+    deliveryAttemptFence: {
+      assertCurrent() {},
+      async beforeAttempt() {},
+      standingGrantAuthority: {
+        context: captureOpenClawStateWorkerContext(),
+        handle: claimCronRunReceiptForTest(
+          path.join(state.stateDir, "cron", "jobs.json"),
+          job,
+          1000,
+        ),
+        assertCurrent() {},
+      },
+    },
     cfgWithAgentDefaults: cfg,
     deps: createCliDeps(),
     job,

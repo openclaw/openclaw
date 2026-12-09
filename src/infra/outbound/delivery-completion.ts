@@ -267,15 +267,18 @@ export function hasCompleteDeliveryBatchEvidence(batch: DeliveryEvidenceBatch): 
   const indices = new Set(batch.payloadOutcomes.map((outcome) => outcome.index));
   return (
     batch.payloadCount > 0 &&
+    batch.payloadOutcomes.some((outcome) => outcome.status === "sent") &&
     batch.payloadOutcomes.length === batch.payloadCount &&
     indices.size === batch.payloadCount &&
     batch.payloadOutcomes.every(
       (outcome) =>
         outcome.index >= 0 &&
         outcome.index < batch.payloadCount &&
-        outcome.status === "sent" &&
-        outcome.incompleteReason === undefined &&
-        outcome.results.length > 0,
+        (outcome.status === "sent"
+          ? outcome.incompleteReason === undefined && outcome.results.length > 0
+          : outcome.status === "suppressed" &&
+            outcome.reason !== "adapter_returned_no_send" &&
+            outcome.reason !== "adapter_returned_no_identity"),
     )
   );
 }

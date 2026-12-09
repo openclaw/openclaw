@@ -101,7 +101,10 @@ describe("automation results after an ambiguous transport failure", () => {
       agentId: "main",
       jobId: job.id,
       target: { channel: "matrix", to: "!room:example" },
-      payload: { text: "Backups finished: 3 of 3 hosts, 41 GB." },
+      payload: [
+        { text: "Internal reasoning", isReasoning: true },
+        { text: "Backups finished: 3 of 3 hosts, 41 GB." },
+      ],
       abortSignal,
       onDeliveryReceipt,
       ...(completion
@@ -117,6 +120,20 @@ describe("automation results after an ambiguous transport failure", () => {
           }
         : {}),
     });
+
+  function receiptFence(
+    handle: ReturnType<typeof claimCronRunReceiptForTest>,
+  ): CronCompletionDeliveryFence {
+    return {
+      assertCurrent() {},
+      async beforeAttempt() {},
+      standingGrantAuthority: {
+        context: captureOpenClawStateWorkerContext(),
+        handle,
+        assertCurrent() {},
+      },
+    };
+  }
 
   // Runs the work while skipping its retry backoff and receipt polling.
   async function withoutWaiting<T>(work: Promise<T>): Promise<T> {
@@ -147,7 +164,15 @@ describe("automation results after an ambiguous transport failure", () => {
 
   it("does not call an incomplete live result delivered or replay its accepted part", async () => {
     const channel = register(0, connectionResetAfterWrite, true);
-    await expect(withoutWaiting(send(true))).rejects.toThrow();
+    job.agentId = "main";
+    const fence = receiptFence(
+      claimCronRunReceiptForTest(path.join(fixtures.tmpDir(), "cron", "jobs.json"), job, 1000),
+    );
+    await expect(withoutWaiting(send(true, fence))).rejects.toThrow();
+    await expect(withoutWaiting(send(true, fence))).resolves.toMatchObject({
+      status: "suppressed",
+      reason: "adapter_returned_no_identity",
+    });
     expect(channel.attempts()).toBe(1);
     expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
     expect(onDeliveryReceipt).toHaveBeenCalledExactlyOnceWith(
@@ -226,15 +251,7 @@ describe("automation results after an ambiguous transport failure", () => {
       claimCronRunReceiptForTest(otherStore, otherJob, startedAt);
     }
     const otherBefore = otherStore ? await loadCronStore(otherStore) : undefined;
-    const fence: CronCompletionDeliveryFence = {
-      assertCurrent() {},
-      async beforeAttempt() {},
-      standingGrantAuthority: {
-        context: captureOpenClawStateWorkerContext(),
-        handle,
-        assertCurrent() {},
-      },
-    };
+    const fence = receiptFence(handle);
     const controller = new AbortController();
     const channel = register(
       legacy ? 1 : 4,

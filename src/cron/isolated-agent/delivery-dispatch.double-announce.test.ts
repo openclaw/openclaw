@@ -8,6 +8,7 @@ import type * as SessionAccessor from "../../config/sessions/session-accessor.js
 import type * as SessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 
 const directCronCompletionRetention = {
   idPrefix: "cron-direct-delivery:v1:",
@@ -168,6 +169,28 @@ const descendants = vi.mocked(hasUnsettledCronDescendants);
 const childResult = vi.mocked(waitForDescendantSubagentResult);
 const childSummary = vi.mocked(waitForDescendantSubagentSummary);
 const childFallback = vi.mocked(readDescendantSubagentFallbackReply);
+
+function withRunReceipt(params: DispatchCronDeliveryParams): DispatchCronDeliveryParams {
+  params.deliveryAttemptFence = {
+    assertCurrent() {},
+    async beforeAttempt() {},
+    standingGrantAuthority: {
+      context: captureOpenClawStateWorkerContext(),
+      handle: {
+        receiptId: "test-cron-run-receipt",
+        storeKey: "test-cron-store",
+        jobId: params.job.id,
+        agentId: params.agentId,
+        startedAtMs: params.runStartedAt,
+        configRevision: "test-revision",
+        ownerPid: process.pid,
+        ownerStartTime: null,
+      },
+      assertCurrent() {},
+    },
+  };
+  return params;
+}
 
 function outboundDeliveryCall(callIndex = 0) {
   const call = send.mock.calls[callIndex];
@@ -968,10 +991,14 @@ describe("dispatchCronDelivery", () => {
           },
         });
       if (owner === "live") {
-        status.mockResolvedValueOnce({ status: "completed", pendingEntry: null });
+        status.mockResolvedValueOnce({
+          status: "completed",
+          pendingEntry: null,
+          cronRunReceiptId: "test-cron-run-receipt",
+        });
       }
       const state = await dispatchCronDelivery(
-        makeBaseParams({ synthesizedText: "Cross-process cron update." }),
+        withRunReceipt(makeBaseParams({ synthesizedText: "Cross-process cron update." })),
       );
       expect(state.delivered).toBe(owner !== "stale");
       expect(state.deliveryAttempted).toBe(true);
@@ -1016,7 +1043,11 @@ describe("dispatchCronDelivery", () => {
   it("keeps regenerated signed media URLs on the same durable cron intent", async () => {
     vi.mocked(deliveryQueueSqlite.inspectDeliveryQueueReceipt)
       .mockResolvedValueOnce({ status: undefined, pendingEntry: null })
-      .mockResolvedValueOnce({ status: "completed", pendingEntry: null });
+      .mockResolvedValueOnce({
+        status: "completed",
+        pendingEntry: null,
+        cronRunReceiptId: "test-cron-run-receipt",
+      });
     const params = structuredParams(
       [
         {
@@ -1027,6 +1058,7 @@ describe("dispatchCronDelivery", () => {
       "Signed media report.",
     );
     params.runStartedAt = 1_000;
+    withRunReceipt(params);
     expect((await dispatchCronDelivery(params)).delivered).toBe(true);
     params.deliveryPayloads = [
       { text: "Signed media report.", mediaUrl: "https://example.com/report.png?signature=second" },
