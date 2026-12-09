@@ -65,7 +65,7 @@ export function formatGatewayAuthFailureMessage(params: {
   }
   const uiHint = "open the OpenClaw URL and paste the token in OpenClaw settings";
   const missingUiTokenHint =
-    "paste in OpenClaw settings or openclaw doctor --generate-gateway-token; restart";
+    "run openclaw dashboard on the Gateway host for a one-time sign-in link";
   // Local CLI clients share this gateway's config and have no gateway.remote
   // block; pointing them at gateway.remote.* would be a dead end.
   const tokenHint = isCli
