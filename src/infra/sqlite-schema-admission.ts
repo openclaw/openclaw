@@ -56,6 +56,11 @@ export function readSqliteSchemaObjects(database: DatabaseSync) {
   );
 }
 
+function readAdmissionUserVersion(database: DatabaseSync): number {
+  const row = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
+  return Number(row?.user_version ?? 0);
+}
+
 /** Capture the physical catalog for admission or pre-admission schema maintenance. */
 export function captureSqliteSchemaFacts(
   database: DatabaseSync,
@@ -64,13 +69,11 @@ export function captureSqliteSchemaFacts(
 ): SqliteSchemaFacts {
   const retainedTextEncoding = getSqliteDatabaseAdmission(database, textEncodingAdmission);
   if (validateUserVersion && !database.isTransaction) {
-    const header = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
-    validateUserVersion(Number(header?.user_version ?? 0));
+    validateUserVersion(readAdmissionUserVersion(database));
   }
   const captured = runSqliteSchemaReadSnapshotSync(database, (pinnedSchemaVersion) => {
     const schemaVersion = pinnedSchemaVersion ?? readSqliteSnapshotSchemaVersion(database);
-    const version = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
-    const userVersion = Number(version?.user_version ?? 0);
+    const userVersion = readAdmissionUserVersion(database);
     // Validate the captured header before catalog errors can mask its refusal.
     validateUserVersion?.(userVersion);
     const textEncoding = retainedTextEncoding ?? readSqliteTextEncoding(database);
