@@ -530,20 +530,25 @@ export function isDisposablePreview(turn: Turn, lane: DraftLaneState): boolean {
 }
 
 export async function beginDraftQueuedFollowup(turn: Turn): Promise<void> {
+  turn.sentFailureFallback = false;
   if (turn.finalHandoff === "progress-continuation") {
     turn.answerLane.stream = turn.createAnswerStream();
+    turn.finalHandoff = undefined;
   }
-  for (const lane of [turn.answerLane, turn.reasoningLane]) {
-    if (!lane.stream) {
-      continue;
+  try {
+    for (const lane of [turn.answerLane, turn.reasoningLane]) {
+      if (!lane.stream) {
+        continue;
+      }
+      await lane.stream.waitForInFlight();
+      if (isDisposablePreview(turn, lane)) {
+        lane.stream.rotateToNewMessageDeferringDelete();
+      } else {
+        lane.stream.forceNewMessage();
+      }
+      resetLaneState(turn, lane);
     }
-    await lane.stream.waitForInFlight();
-    if (isDisposablePreview(turn, lane)) {
-      lane.stream.rotateToNewMessageDeferringDelete();
-    } else {
-      lane.stream.forceNewMessage();
-    }
-    resetLaneState(turn, lane);
+  } finally {
+    turn.finalHandoff = undefined;
   }
-  turn.finalHandoff = undefined;
 }

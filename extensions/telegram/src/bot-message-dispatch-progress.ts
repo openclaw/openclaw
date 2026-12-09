@@ -155,9 +155,9 @@ export function createProgressState(
 export async function cleanupDrafts(turn: Turn, outcome?: Turn["queuedFollowupOutcome"]) {
   turn.progressCompositor.cancel();
   const settle = async () => {
-    if (outcome === "failed" && !turn.isSuperseded()) {
+    if (outcome === "failed" && !turn.isSuperseded() && !turn.sentFailureFallback) {
       await turn.answerLane.stream?.discard();
-      await settleTelegramReplyNotice(turn, false);
+      await settleTelegramReplyNotice(turn, false, { failedFollowup: true });
     }
     if (isDisposablePreview(turn, turn.answerLane)) {
       await turn.answerLane.stream?.clear();
@@ -180,15 +180,18 @@ export async function cleanupDrafts(turn: Turn, outcome?: Turn["queuedFollowupOu
 export async function settleTelegramReplyNotice(
   turn: Turn,
   resumesAfterRestart: boolean,
+  { failedFollowup = false } = {},
 ): Promise<void> {
   const stream = turn.answerLane.stream;
   const messageId = stream?.messageId();
   if (
     turn.isSuperseded() ||
-    turn.previewLifecycle.finalSucceeded ||
+    (!failedFollowup && turn.previewLifecycle.finalSucceeded) ||
+    (failedFollowup && (turn.sendPolicyDenied || turn.restartResumeSaved)) ||
     turn.finalHandoff !== undefined ||
     turn.context.ctxPayload.InboundEventKind === "room_event" ||
-    (!resumesAfterRestart &&
+    (!failedFollowup &&
+      !resumesAfterRestart &&
       !turn.previewLifecycle.finalFailed &&
       !(messageId !== undefined && isDisposablePreview(turn, turn.answerLane)))
   ) {
@@ -199,18 +202,31 @@ export async function settleTelegramReplyNotice(
     : hasTelegramNetworkErrorCode(turn.finalDeliveryError)
       ? "I couldn't deliver my reply because of a network problem. Please ask again."
       : "I couldn't deliver my reply. Please ask again.";
+  const keepPartialAnswer =
+    failedFollowup &&
+    messageId !== undefined &&
+    turn.streamMode !== "progress" &&
+    turn.answerLane.hasStreamedMessage &&
+    !turn.activeAnswerDraftIsToolProgressOnly;
+  if (keepPartialAnswer) {
+    turn.previewLifecycle.retainPreview();
+  }
   if (
+    keepPartialAnswer ||
     turn.previewLifecycle.finalDelivered ||
     !stream ||
     typeof messageId !== "number" ||
     !Number.isFinite(messageId) ||
     turn.answerLane.finalized
   ) {
-    await deliverFallback(
+    const result = await deliverFallback(
       turn,
       resumesAfterRestart ? { text, isStatusNotice: true } : { text, isError: true },
       turn.telegramCfg.silentErrorReplies === true,
     );
+    if (!resumesAfterRestart && result.delivered) {
+      turn.sentFailureFallback = true;
+    }
     return;
   }
   try {
@@ -226,6 +242,9 @@ export async function settleTelegramReplyNotice(
       linkPreview: turn.telegramCfg.linkPreview,
     });
     turn.answerLane.finalized = true;
+    if (!resumesAfterRestart) {
+      turn.sentFailureFallback = true;
+    }
     turn.deliveryState.markDelivered();
     await turn.previewLifecycle.observeDelivery(
       {

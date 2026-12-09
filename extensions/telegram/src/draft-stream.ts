@@ -53,7 +53,7 @@ const MIN_PREVIEW_DWELL_MS = 4_000;
 
 export type TelegramDraftStream = ReturnType<typeof createTelegramDraftStream>;
 
-type TelegramDraftUpdate = string | { resolveText: () => string | undefined };
+type TelegramDraftUpdate = string | number;
 
 type RetainedTelegramDraftPage = {
   messageId: number;
@@ -150,6 +150,7 @@ export function createTelegramDraftStream(params: {
   let lastRequestedText = "";
   let attemptedText = "";
   let lastRequestedPreview: TelegramDraftPreview | undefined;
+  let pendingLazyText: (() => string | undefined) | undefined;
   let pendingPlatformSendDispatch: (() => Promise<void>) | undefined;
   let pendingPlatformSendAuthorization: (() => void) | undefined;
   // Counts requested updates: callers may reuse one assertion, so an earlier
@@ -409,7 +410,13 @@ export function createTelegramDraftStream(params: {
 
   const sendOrEditStreamMessage = async (update: TelegramDraftUpdate): Promise<boolean> => {
     const isLazy = typeof update !== "string";
-    const text = isLazy ? update.resolveText() : update;
+    if (isLazy && update !== requestedUpdates) {
+      return true;
+    }
+    const text = isLazy ? (pendingLazyText ? pendingLazyText() : lastRequestedText) : update;
+    if (isLazy) {
+      pendingLazyText = undefined;
+    }
     if (text === undefined) {
       // Sanitizer-empty newest values consume their pending slot without sending or mutating the
       // last delivered draft. Counting the consumed slot as a flush is intentional.
@@ -490,12 +497,17 @@ export function createTelegramDraftStream(params: {
   const {
     loop,
     update: updateDraft,
-    stopForClear,
+    stopForClear: stopPending,
   } = createFinalizableDraftStreamControlsForState({
     throttleMs,
     state: streamState,
     sendOrEditStreamMessage,
   });
+
+  const stopForClear = () => {
+    pendingLazyText = undefined;
+    return stopPending();
+  };
 
   const throwTerminalDeliveryError = () => {
     if (terminalDeliveryError !== undefined) {
@@ -515,7 +527,7 @@ export function createTelegramDraftStream(params: {
   };
 
   const requestDraftUpdate = (
-    update: TelegramDraftUpdate,
+    update: string | (() => string | undefined),
     preview?: TelegramDraftPreview,
     onPlatformSendDispatch?: () => Promise<void>,
     assertPlatformSendAuthorized?: () => void,
@@ -530,7 +542,8 @@ export function createTelegramDraftStream(params: {
     }
     pendingPlatformSendAuthorization = assertPlatformSendAuthorized;
     requestedUpdates += 1;
-    updateDraft(update);
+    pendingLazyText = typeof update === "string" ? undefined : update;
+    updateDraft(typeof update === "string" ? update : requestedUpdates);
   };
 
   const stop = async () => {
@@ -614,6 +627,7 @@ export function createTelegramDraftStream(params: {
       lastDeliveredText = "";
       loop.resetPending();
       lastRequestedPreview = undefined;
+      pendingLazyText = undefined;
       pendingPlatformSendDispatch = undefined;
       pendingPlatformSendAuthorization = undefined;
       requestedUpdates += 1;
@@ -718,7 +732,7 @@ export function createTelegramDraftStream(params: {
       ),
     // An accepted lazy update replaces the pending one and carries no send
     // authority; stopped or final streams ignore it and keep the pending update's.
-    updateLazy: (resolveText: () => string | undefined) => requestDraftUpdate({ resolveText }),
+    updateLazy: (resolveText: () => string | undefined) => requestDraftUpdate(resolveText),
     updatePreview: (preview: TelegramDraftPreview, assertPlatformSendAuthorized?: () => void) => {
       const text = preview.text.trimEnd();
       if (!text) {

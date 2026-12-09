@@ -249,6 +249,32 @@ describe("createTelegramDraftStream", () => {
     },
   );
 
+  it.each(["retain", "replace"] as const)(
+    "drops the throttled parent resolver on %s",
+    async (mode) => {
+      vi.useFakeTimers();
+      try {
+        const api = createMockDraftApi();
+        const stream = createDraftStream(api, { throttleMs: 1_000 });
+        await updateAndFlush(stream, "Parent");
+        const staleParent = vi.fn(() => "Stale parent");
+        stream.updateLazy(staleParent);
+        if (mode === "retain") {
+          stream.forceNewMessage();
+        } else {
+          stream.rotateToNewMessageDeferringDelete();
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        await stream.flush();
+        expect(staleParent).not.toHaveBeenCalled();
+        expect(api.sendMessage).toHaveBeenCalledTimes(1);
+        expect(api.editMessageText).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   itWithFakeTimers("keeps a rotated preview until Telegram accepts its replacement", async () => {
     const replacement = createDeferred<MockSentMessage>();
     const api = createMockDraftApi();

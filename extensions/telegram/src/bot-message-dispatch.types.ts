@@ -175,6 +175,7 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
   TelegramReplyStateSlice & {
     onRestartResumeSaved: (signal?: AbortSignal) => Promise<void>;
     dispatchSettled?: boolean;
+    sentFailureFallback?: boolean;
     queuedFollowupOutcome?: Parameters<NonNullable<GetReplyOptions["onQueuedFollowupSettled"]>>[0];
     restartResumeSaved?: boolean;
     finalDispatchClaimed: boolean;

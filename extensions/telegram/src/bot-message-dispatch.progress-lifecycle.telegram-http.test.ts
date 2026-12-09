@@ -427,6 +427,41 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       expect(wireTexts().includes(DELIVERY_WARNING)).toBe(end === "failed");
     },
   );
+  it("does not warn again after the parent delivered the empty-response fallback", async () => {
+    await produce(
+      async ({ replyOptions, dispatcher }) => {
+        await replyOptions?.onQueuedFollowupAdmitted?.();
+        await startTool(replyOptions, "failed-followup");
+        await replyOptions?.onQueuedFollowupSettled?.("failed");
+        return {
+          queuedFinal: false,
+          counts: dispatcher.getQueuedCounts(),
+          noVisibleReplyFallbackEligible: true,
+        };
+      },
+      { suppressFailureFallback: false },
+    );
+    expect(texts()).toEqual(["No response generated. Please try again."]);
+    expect(wireTexts()).not.toContain(DELIVERY_WARNING);
+  });
+
+  it("sends a notice when a retained follow-up fails before showing a card", async () => {
+    let followup: ReplyResolverOptions;
+    await dispatch(
+      async (options) => {
+        followup = options;
+      },
+      { finalReply: { text: "Done" } },
+    );
+    await followup?.onQueuedFollowupAdmitted?.();
+    await followup?.onQueuedFollowupSettled?.("failed");
+    expect(texts()).toEqual(["Done", DELIVERY_WARNING]);
+    expect(callsFor("sendMessage").map(({ fields }) => fields.text)).toEqual([
+      "Done",
+      DELIVERY_WARNING,
+    ]);
+  });
+
   it.each(["delivered notice", "refused notice", "silent retry"] as const)(
     "settles failed progress with a %s",
     async (outcome) => {
@@ -536,7 +571,11 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       { mode, suppressFailureFallback: true, allowErrors: true, outcome: "failed-retryable" },
     );
     expect(deletedIds()).toEqual(held ? [] : [id]);
-    expect(texts()).toEqual(held ? [parent, answer] : hasAnswer ? [answer] : []);
+    expect(texts()).toEqual([
+      ...(held ? [parent] : []),
+      ...(hasAnswer ? [answer] : []),
+      DELIVERY_WARNING,
+    ]);
   });
 
   it("gives a queued turn its own progress card while the adopted card stays retained", async () => {

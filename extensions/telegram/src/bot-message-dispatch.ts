@@ -297,8 +297,7 @@ export const dispatchTelegramMessage = async (
     return await dispatchPreparedTurn(turn);
   } finally {
     turn.dispatchSettled = true;
-    const parentFailed = turn.dispatchError != null || turn.agentRunFailed;
-    await cleanupDrafts(turn, parentFailed ? undefined : turn.queuedFollowupOutcome);
+    await cleanupDrafts(turn, turn.queuedFollowupOutcome);
   }
 };
 
@@ -471,6 +470,9 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
     });
   }
 
+  if (sentFallback) {
+    turn.sentFailureFallback = true;
+  }
   if (turn.isSuperseded()) {
     return cancelTurn();
   }
