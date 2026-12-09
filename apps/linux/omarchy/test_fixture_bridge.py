@@ -48,10 +48,11 @@ class FixtureLaunchTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {'DBUS_SESSION_BUS_ADDRESS': address}, clear=True),
             patch.object(sys, 'argv', ['fixture_bridge.py', 'launch', 'desktop']),
-            patch.object(fixture_bridge, 'desktop', open_desktop),
+            patch.object(fixture_bridge, 'desktop', side_effect=open_desktop) as desktop,
             patch.object(subprocess, 'Popen', side_effect=start_probe),
             self.assertRaises(SystemExit) as stopped,
         ):
             fixture_bridge.launch()
+        desktop.assert_called_once_with('desktop')
         self.assertEqual(stopped.exception.code, 7)
         peer.quit.assert_called_once_with()
