@@ -275,7 +275,16 @@ describe("check-workflows", () => {
       "${{ inputs.run_windows_ci && inputs.installed_startup_package == '' && !inputs.run_private_node_provisioning && !inputs.installed_repair_worker && inputs.windows_ci_replay == '' }}",
     );
     expect(native["runs-on"]).toBe("windows-2025");
-    expect(probe.if).toBeUndefined();
+    for (const selected of ["", "a".repeat(40)]) {
+      expect(
+        evaluateWorkflowExpression(probe.if, {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          inputs: { native_upgrade_head: selected },
+        }),
+      ).toBe(selected === "");
+    }
     expect(probe["runs-on"]).toBe("${{ inputs.runner_label }}");
     for (const job of [probe, native]) {
       expect(job.needs).toBeUndefined();
@@ -353,6 +362,59 @@ describe("check-workflows", () => {
     expect(native.steps.find((step) => step.name === "Install dependencies")?.run).toContain(
       "pnpm install --frozen-lockfile --prefer-offline",
     );
+  });
+
+  it("isolates the three old-updater cells while reusing authenticated package qualification", () => {
+    const { workflow, probe } = readWindowsProbe();
+    const upgrade = workflow.jobs["native-old-updater"];
+    expect(upgrade).toMatchObject({
+      "runs-on": "windows-2025",
+      "timeout-minutes": 75,
+      permissions: { contents: "read", actions: "read" },
+      strategy: {
+        "fail-fast": false,
+        "max-parallel": 3,
+        matrix: { baseline: ["2026.9.37", "2026.10.35", "2026.12.5"] },
+      },
+    });
+    for (const selected of ["", "a".repeat(40)]) {
+      expect(
+        evaluateWorkflowExpression(upgrade.if, {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          inputs: { native_upgrade_head: selected },
+        }),
+      ).toBe(selected !== "");
+    }
+    for (const id of ["startup_input", "installed_package"]) {
+      expect(findStep(upgrade, id, "id")).toEqual(findStep(probe, id, "id"));
+    }
+    expect(findStep(upgrade, "Download installed startup package")).toEqual(
+      findStep(probe, "Download installed startup package"),
+    );
+    expect(findStep(upgrade, "native_isolation", "id").run).toEqual(
+      findStep(probe, "repair_isolation", "id").run,
+    );
+    expect(upgrade.steps.some((step) => step.name.includes("Keep runner alive"))).toBe(false);
+    expect(findStep(upgrade, "Upload native old-updater evidence").if).toBe("${{ always() }}");
+    const cleanup = findStep(upgrade, "Release owned native resources after interruption");
+    for (const outcome of ["success", "failure", "cancelled", "skipped"] as const) {
+      expect(
+        evaluateWorkflowExpression(cleanup.if, {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          steps: { native_upgrade: { outputs: {}, outcome } },
+        }),
+      ).toBe(outcome !== "skipped");
+    }
+    expect(upgrade.steps.indexOf(cleanup)).toBeLessThan(
+      upgrade.steps.indexOf(findStep(upgrade, "Upload native old-updater evidence")),
+    );
+    for (const entry of [upgrade, ...upgrade.steps]) {
+      expect(entry["continue-on-error"]).toBeUndefined();
+    }
   });
 
   it("honors the Defender exclusion opt-out in every Windows proof job", () => {

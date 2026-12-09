@@ -72,6 +72,11 @@ on:
         required: false
         default: "26.12.1"
         type: string
+      native_upgrade_head:
+        description: "Exact final product SHA for three old-updater cells; requires one authenticated installed_startup_package binding"
+        required: false
+        default: ""
+        type: string
       installed_startup_cpu_diagnostic:
         description: "Capture one established CPU profile after a fresh prime instead of a timing cohort"
         required: false
@@ -86,6 +91,7 @@ env:
 
 jobs:
   probe:
+    if: ${{ inputs.native_upgrade_head == '' }}
     name: Windows probe (${{ matrix.proof_case }})
     strategy:
       fail-fast: false
@@ -360,10 +366,13 @@ jobs:
           $checkoutSha = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $checkoutSha -cne $env:TARGET_REF) { throw "Private Node proof checkout differs from target_ref." }
 
-      - name: Validate installed startup inputs
+      - &windows_startup_input
+        name: Validate installed startup inputs
         id: startup_input
         if: ${{ inputs.installed_startup_package != '' || inputs.installed_startup_cpu_diagnostic || inputs.installed_repair_worker }}
         env:
+          NATIVE_UPGRADE_HEAD: ${{ inputs.native_upgrade_head }}
+          SKIP_DEFENDER_EXCLUSIONS: ${{ inputs.skip_defender_exclusions }}
           STARTUP_PACKAGE: ${{ inputs.installed_startup_package }}
           STARTUP_NODE_VERSION: ${{ inputs.startup_node_version }}
           TARGET_REF: ${{ inputs.target_ref }}
@@ -388,6 +397,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $toolingSha -cne $env:TARGET_REF) { throw "Tooling checkout differs from target_ref." }
           $selection = $env:STARTUP_PACKAGE | ConvertFrom-Json
           $paired = $selection.PSObject.Properties.Name -contains "baseline" -or $selection.PSObject.Properties.Name -contains "candidate"
+          if ($env:NATIVE_UPGRADE_HEAD) {
+            if ($env:NATIVE_UPGRADE_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $selection.sourceSha -cne $env:NATIVE_UPGRADE_HEAD -or $paired -or $env:WORKFLOW_SHA -cne $toolingSha) { throw "Native upgrade requires one final-head package and identical workflow/tooling revisions." }
+            if ($nativePackage -or $env:REPAIR_WORKER -eq "true" -or $env:CPU_DIAGNOSTIC -eq "true" -or $env:REPAIR_MIXED_PROOF -eq "true" -or $env:RUNNER_LABEL -ne "windows-2025" -or $env:KEEPALIVE_MINUTES -ne "0" -or $env:SKIP_DEFENDER_EXCLUSIONS -ne "true" -or $env:STARTUP_NODE_VERSION -ne "24.22.1") { throw "Native upgrade requires isolated windows-2025, private Node 24.22.1, unchanged Defender, keepalive 0, and no other proof mode." }
+          }
           if ($env:REPAIR_WORKER -eq "true") {
             if ($paired -or $env:CPU_DIAGNOSTIC -eq "true" -or $env:REPAIR_MIXED_PROOF -eq "true" -or $env:RUNNER_LABEL -ne "windows-2025" -or $env:KEEPALIVE_MINUTES -ne "0") {
               throw "Repair worker proof requires one package, windows-2025, keepalive 0, and no other proof mode."
@@ -433,7 +446,8 @@ jobs:
           $packages | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence "packages.json")
           "tooling_sha=$toolingSha" >> $env:GITHUB_OUTPUT
 
-      - name: Download installed startup package
+      - &windows_startup_download
+        name: Download installed startup package
         if: ${{ inputs.installed_startup_package != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -679,10 +693,12 @@ jobs:
           node scripts/run-vitest.mjs test/scripts/bench-gateway-installed.test.ts
           if ($LASTEXITCODE -ne 0) { throw "Installed benchmark lifecycle proof failed." }
 
-      - name: Resolve package and install only for local consumers
+      - &windows_resolve_package
+        name: Resolve package and install only for local consumers
         id: installed_package
         if: ${{ inputs.installed_startup_package != '' }}
         env:
+          NATIVE_UPGRADE_HEAD: ${{ inputs.native_upgrade_head }}
           TOOLING_SHA: ${{ steps.startup_input.outputs.tooling_sha }}
           NATIVE_PACKAGE: ${{ inputs.run_windows_ci }}
           STARTUP_NODE_VERSION: ${{ inputs.startup_node_version }}
@@ -727,6 +743,11 @@ jobs:
             if ($candidate.packageSourceSha -cne $binding.sourceSha -or $candidate.sha256 -cne $binding.packageSha256) { throw "Resolved source or package bytes differ." }
             Copy-Item -LiteralPath (Join-Path $candidateDir "package-candidate.json") -Destination (Join-Path $evidence "${prefix}package-candidate.json")
             $tarball = (Resolve-Path -LiteralPath $candidate.tarball).Path
+            if ($env:NATIVE_UPGRADE_HEAD) {
+              if ($candidate.packageSourceSha -cne $env:NATIVE_UPGRADE_HEAD) { throw "Resolved candidate is not the final product head." }
+              @{ head = $env:NATIVE_UPGRADE_HEAD; tarball = $tarball; candidate = $candidate; binding = $binding } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $evidence "native-upgrade-input.json")
+              continue
+            }
             if ($env:NATIVE_PACKAGE -eq "true") {
               # New current-run transport; no installed graph or state crosses jobs.
               $handoff = Join-Path $env:RUNNER_TEMP "native-package-handoff"
@@ -1661,3 +1682,80 @@ jobs:
       NATIVE_PACKAGE_DIGEST: ${{ needs.probe.outputs.native_package_digest }}
       NATIVE_MANIFEST_SHA256: ${{ needs.probe.outputs.native_manifest_sha256 }}
     steps: *native_schtasks_steps
+
+  native-old-updater:
+    name: Native old updater (${{ matrix.baseline }})
+    if: ${{ inputs.native_upgrade_head != '' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        baseline: ["2026.9.37", "2026.10.35", "2026.12.5"]
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      OPENCLAW_PROFILE: windows-upgrade-build
+    steps:
+      - *windows_checkout
+      - name: Qualify fresh native runner isolation
+        id: native_isolation
+        env:
+          NATIVE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          EXPECTED_HEAD: ${{ inputs.target_ref }}
+          NATIVE_ISOLATION_PROOF_NAME: windows-old-updater-isolation.json
+        run: *windows_native_isolation
+      - *windows_startup_input
+      - *windows_startup_download
+      - *windows_pnpm
+      - *windows_node_path
+      - *windows_install
+      - *windows_resolve_package
+      - name: Prove the unmodified published updater before standalone Doctor
+        id: native_upgrade
+        timeout-minutes: 60
+        env:
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $baseline = $env:BASELINE
+          $harness = Join-Path $env:GITHUB_WORKSPACE "scripts/diagnostics/windows-old-updater-proof.ps1"
+          $installer = Join-Path $env:GITHUB_WORKSPACE "scripts/install.ps1"
+          $identityTool = Join-Path $env:GITHUB_WORKSPACE "scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs"
+          $inputPath = Join-Path $env:GITHUB_WORKSPACE ".artifacts/windows-installed-startup/native-upgrade-input.json"
+          $evidence = Join-Path $env:RUNNER_TEMP "windows-old-updater"
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          $nativeEnvironment = @("SystemRoot", "SystemDrive", "WINDIR", "ComSpec", "PATH", "PATHEXT", "PSModulePath", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN", "APPDATA", "LOCALAPPDATA", "ALLUSERSPROFILE", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "TMP", "TEMP")
+          foreach ($entry in @(Get-ChildItem Env:)) {
+            if ($entry.Name -notin $nativeEnvironment) { Remove-Item -LiteralPath "Env:$($entry.Name)" }
+          }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -Baseline $baseline -CandidateInput $inputPath -Installer $installer -PackageIdentityTool $identityTool -Evidence $evidence 2>&1 | Tee-Object -FilePath (Join-Path $evidence "harness.log")
+          if ($LASTEXITCODE -ne 0) { throw "Native old-updater cell failed; inspect retained phase and cleanup evidence." }
+          $result = Get-Content -LiteralPath (Join-Path $evidence "result.json") -Raw | ConvertFrom-Json
+          if ($result.status -ne "passed" -or $result.baseline -cne $baseline -or -not $result.upgradePassedBeforeDoctor -or -not $result.cleanup.passed) { throw "Native result or cleanup is incomplete." }
+      - name: Release owned native resources after interruption
+        if: ${{ always() && contains(fromJSON('["success","failure","cancelled"]'), steps.native_upgrade.outcome) }}
+        timeout-minutes: 3
+        env:
+          BASELINE: ${{ matrix.baseline }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/diagnostics/windows-old-updater-proof.ps1 -Baseline $env:BASELINE -CandidateInput ".artifacts/windows-installed-startup/native-upgrade-input.json" -Installer "scripts/install.ps1" -PackageIdentityTool "scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs" -Evidence (Join-Path $env:RUNNER_TEMP "windows-old-updater") -CleanupOnly
+          if ($LASTEXITCODE -ne 0) { throw "Owned native resources remain after emergency cleanup." }
+      - name: Upload native old-updater evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-old-updater-${{ matrix.baseline }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-old-updater-isolation.json
+            ${{ runner.temp }}/windows-old-updater/
+            .artifacts/windows-installed-startup/*.json
+          if-no-files-found: error
+          retention-days: 7

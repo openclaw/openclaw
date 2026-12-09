@@ -1,0 +1,20 @@
+{
+  "2026.9.37": {
+    "sha256": "40f7494f5ef5151c185aa8f6c0780b592c03df2ded59e4cdbc918927c3744c81",
+    "integrity": "sha512-ETRzzF0mllvQrzKJp8meZ2iTVytTaPDfEc5Oh7qh8FK8c5bcJWcKH+sYxyruAqkEzb8CaB6oTlc38eZf1ufRVw==",
+    "commit": "81da850122080b7187816ab70f145f3bc9e5efff",
+    "buildId": "2026.9.37-release-81da85012208-2026-11-10T08-28-00.374Z"
+  },
+  "2026.10.35": {
+    "sha256": "c0b74812e460ab261eb408faad1b60162b8369c439572188e99e706ba6a3f469",
+    "integrity": "sha512-HJUAz6OeMrpeBVR+ERQqDM0yFBrIJX67RBLi/OKZyaap+TssZrcs3ziHsTIEpUogKBrnrTI2Z2Pi3dvt3hOFpw==",
+    "commit": "eff307fab400f14a0021b55edf63401d748cd5a7",
+    "buildId": "2026.10.35-release-eff307fab400-2026-12-04T17-58-06.917Z"
+  },
+  "2026.12.5": {
+    "sha256": "c993b480402ee25ce5cb0e6a9a426216b4f13f98ee90faf8a6b35bf984ecf5c3",
+    "integrity": "sha512-r6rvwp671JYaM61j1x00OnFmsrEVTCJHnMKD73QP6ysyTKAQ/o5wpY3gqyqlUxtgYtv0pbbTE7CwIwjzTQGZXw==",
+    "commit": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+    "buildId": "2026.12.5-release-7dea2a3e6a26-2026-12-08T01-33-31.769Z"
+  }
+}
