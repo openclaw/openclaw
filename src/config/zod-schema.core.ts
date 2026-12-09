@@ -327,7 +327,7 @@ const LocalModelsConfigSchema = z
     preloadOnChatOpen: z
       .strictObject({ pluggedIn: z.boolean().optional(), onBattery: z.boolean().optional() })
       .optional(),
-    /** Milliseconds after the last reply before the model unloads; 0 never unloads. Default: 0. */
+    /** Milliseconds after the model was last used before it unloads; 0 never unloads. Default: 0. */
     unloadAfterMs: z
       .strictObject({
         pluggedIn: z.number().int().nonnegative().optional(),

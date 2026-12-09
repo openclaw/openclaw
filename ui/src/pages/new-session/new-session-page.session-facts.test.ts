@@ -19,7 +19,18 @@ import { createNewSessionRouteData as routeData } from "./location.test-support.
 import { NewSessionPageOwner, type PageHost } from "./new-session-page-owner.ts";
 import * as targetControls from "./target-controls-view.tsx";
 
-async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
+const MODELS = {
+  models: [
+    { id: "initial-model", provider: "openai", name: "Initial model" },
+    { id: "changed-model", provider: "openai", name: "Changed model" },
+  ],
+};
+
+/** `held` answers the Gateway's saved New chat choices and its model list when each resolves. */
+async function mountSessionDraft(
+  agents = [{ id: "main", name: "Assistant" }],
+  held?: { userPrefs: Promise<unknown>; models: Promise<unknown> },
+) {
   vi.stubGlobal("requestIdleCallback", (callback: IdleRequestCallback) => {
     queueMicrotask(() => callback({ didTimeout: false, timeRemaining: () => 50 }));
     return 1;
@@ -50,8 +61,13 @@ async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
   result.defaults = { modelProvider: "openai", model: "initial-model", contextTokens: null };
   const defaults = createDeferred<{ defaults: Array<{ name: string }> }>();
   let described: GatewaySessionRow = { ...pin, rowMode: undefined, thinkingLevel: "high" };
+  const shown: unknown[] = [];
   const client = createGatewayBrowserClientFixture({
-    request: (method) => {
+    request: (method, params) => {
+      if (method === "sessions.newChat.shown") {
+        shown.push(params);
+        return {};
+      }
       if (method === "sessions.list") {
         return result;
       }
@@ -76,12 +92,10 @@ async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
         };
       }
       if (method === "models.list") {
-        return {
-          models: [
-            { id: "initial-model", provider: "openai", name: "Initial model" },
-            { id: "changed-model", provider: "openai", name: "Changed model" },
-          ],
-        };
+        return held?.models ?? MODELS;
+      }
+      if (method === "users.prefs.get" && held) {
+        return held.userPrefs;
       }
       if (method === "agent.identity.get") {
         return { agentId: "main", name: "Assistant" };
@@ -99,6 +113,7 @@ async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
   });
   context.publishGatewaySnapshot({
     ...context.gateway.snapshot,
+    ...(held ? { selfUser: { id: "person-a" } } : {}),
     hello: gatewayHelloForMethods([
       "agents.list",
       "agent.identity.get",
@@ -109,6 +124,8 @@ async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
       "sessions.create",
       "sessions.groups.list",
       "sessions.groups.defaults",
+      "sessions.newChat.shown",
+      ...(held ? ["users.prefs.get", "users.prefs.set"] : []),
     ]),
   });
   await context.agents.ensureList();
@@ -126,9 +143,13 @@ async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
   });
   await waitForSolid(() => expect(page.querySelector("textarea")).not.toBeNull());
   await vi.dynamicImportSettled();
-  await waitForSolid(() =>
-    expect(page.querySelector("[data-chat-model-select]")?.textContent).toContain("Initial model"),
-  );
+  if (!held) {
+    await waitForSolid(() =>
+      expect(page.querySelector("[data-chat-model-select]")?.textContent).toContain(
+        "Initial model",
+      ),
+    );
+  }
   const pet = () => page.querySelector<HTMLElement & LobsterPetProps>("openclaw-lobster-pet");
   await waitForSolid(() => expect(pet()).not.toBeNull());
   const describe = async (next: GatewaySessionRow) => {
@@ -144,8 +165,72 @@ async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
       observation.dispose();
     }
   };
-  return { context, page, recent, pin, describe, defaults, pet };
+  return { context, page, recent, pin, describe, defaults, pet, shown };
 }
+
+it("tells the Gateway the page is shown, and again on each window focus while it is", async () => {
+  const { page, shown } = await mountSessionDraft();
+  await waitForSolid(() => expect(shown).toEqual([{ agentId: "main" }]));
+
+  window.dispatchEvent(new Event("focus"));
+  expect(shown).toHaveLength(2);
+
+  // A page off screen reports nothing, before its removal settles and after, when it lets go.
+  page.remove();
+  window.dispatchEvent(new Event("focus"));
+  await page.updateComplete;
+  await page.updateComplete;
+  window.dispatchEvent(new Event("focus"));
+  expect(shown).toHaveLength(2);
+});
+
+it("tells the Gateway the model a New chat page picks", async () => {
+  const ready = vi.spyOn(NewSessionPageOwner.prototype, "readyToShowNewChat");
+  const { shown } = await mountSessionDraft();
+  await waitForSolid(() => expect(shown).toEqual([{ agentId: "main" }]));
+  const owner = ready.mock.contexts.at(-1) as NewSessionPageOwner;
+
+  owner.place.modelControl.selectModel("openai/changed-model");
+
+  await waitForSolid(() =>
+    expect(shown).toEqual([
+      { agentId: "main" },
+      { agentId: "main", model: "openai/changed-model" },
+    ]),
+  );
+});
+
+it("tells the Gateway the page is shown only once its saved model is restored", async () => {
+  const ready = vi.spyOn(NewSessionPageOwner.prototype, "readyToShowNewChat");
+  const userPrefs = createDeferred<unknown>();
+  const models = createDeferred<unknown>();
+  const { shown } = await mountSessionDraft(undefined, {
+    userPrefs: userPrefs.promise,
+    models: models.promise,
+  });
+  await waitForSolid(() => expect(ready).toHaveBeenCalled());
+  const owner = ready.mock.contexts.at(-1) as NewSessionPageOwner;
+
+  // The saved choices are still loading from the Gateway.
+  expect(owner.gateway.preferenceLoading).toBe(true);
+  window.dispatchEvent(new Event("focus"));
+  // The saved model waits for the model list.
+  userPrefs.resolve({
+    status: "ok",
+    entries: {
+      "new-session.migration.v1": true,
+      "new-session.v1:main": { model: "openai/changed-model" },
+    },
+  });
+  await waitForSolid(() => expect(owner.place.modelControl.isRestoringPreference()).toBe(true));
+  window.dispatchEvent(new Event("focus"));
+  expect(shown).toEqual([]);
+
+  models.resolve(MODELS);
+  await waitForSolid(() =>
+    expect(shown).toEqual([{ agentId: "main", model: "openai/changed-model" }]),
+  );
+});
 
 it("retains the welcome agent selector across draft publications and removes it for catalog targets", async () => {
   const renderSelector = vi.spyOn(targetControls, "AgentSelect");

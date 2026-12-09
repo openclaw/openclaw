@@ -47,6 +47,7 @@ it.each([
     { since: "2026.9", controlPlaneWrite: true },
   ],
   ["environments.session.exec", "operator.admin", { since: "2026.9" }],
+  ["sessions.newChat.shown sessions.viewers.focused", "operator.read", { since: "2026.12" }],
 ] as const)("applies discovery and authority policy to %s", (names, scope, policy) => {
   const methods = listGatewayMethods();
   for (const name of names.split(" ")) {
@@ -103,6 +104,13 @@ it.each([
   expect(listGatewayMethods()).toContain(name);
   expect(coreGatewayHandlers[name]).toBeTypeOf("function");
 });
+
+it.each(["sessions.viewers.set", "sessions.viewers.focused"])(
+  "admits %s for a connection scoped to session reads",
+  (method) => {
+    expect(authorizeOperatorScopesForMethod(method, ["operator.sessions.read"]).allowed).toBe(true);
+  },
+);
 
 it.each(["toolUsage.status", "toolUsage.import", "toolUsage.reset"])(
   "requires admin authority for %s, including inspection",

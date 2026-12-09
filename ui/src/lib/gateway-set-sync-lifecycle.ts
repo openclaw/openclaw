@@ -16,6 +16,8 @@ export function createGatewaySetSyncLifecycle(
     sync: () => void;
     onAttach?: () => void;
     onDetach?: () => void;
+    /** Runs on each window focus while attached. */
+    onFocus?: () => void;
     onSnapshot?: Parameters<ApplicationGateway["subscribe"]>[0];
     onEvent?: Parameters<ApplicationGateway["subscribeEvents"]>[0];
   },
@@ -26,6 +28,7 @@ export function createGatewaySetSyncLifecycle(
   let stopSnapshots: (() => void) | null = null;
   let stopEvents: (() => void) | null = null;
   let stopVisibility: (() => void) | undefined;
+  let stopFocus: (() => void) | undefined;
   let request: SetSyncRequest | null = null;
 
   function clearRequest() {
@@ -130,6 +133,9 @@ export function createGatewaySetSyncLifecycle(
       if (typeof document !== "undefined") {
         stopVisibility = listen(document, "visibilitychange", handleVisibilityChange);
       }
+      if (options.onFocus && typeof window !== "undefined") {
+        stopFocus = listen(window, "focus", options.onFocus);
+      }
     },
     detach() {
       if (!attached) {
@@ -143,6 +149,8 @@ export function createGatewaySetSyncLifecycle(
       stopEvents = null;
       stopVisibility?.();
       stopVisibility = undefined;
+      stopFocus?.();
+      stopFocus = undefined;
       retry.reset();
       scheduled = false;
       options.onDetach?.();

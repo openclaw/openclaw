@@ -10,24 +10,34 @@ afterEach(() => document.body.replaceChildren());
 
 const box = (element: Element) => element.getBoundingClientRect();
 
+const mountLocalModels = () =>
+  mountSolid(() => (
+    <LocalModels
+      settings={{
+        preloadOnChatOpen: { pluggedIn: true, onBattery: true },
+        unloadAfterMs: { pluggedIn: 0, onBattery: 0 },
+      }}
+      saving={null}
+      pending={false}
+      disabled={false}
+      title={null}
+      providerOverrides={[]}
+      onChange={() => {}}
+    />
+  ));
+
+it("counts the unload time from the model's last use, which a chat open also is", () => {
+  const { container } = mountLocalModels();
+  expect(container.querySelectorAll(".settings-row")[1]?.textContent).toContain(
+    "Unload the model when this much time has passed since the model was last used.",
+  );
+});
+
 it.each([320, 360, 1280])(
   "keeps each power control under its own column heading at %i pixels",
   async (width) => {
     await page.viewport(width, 800);
-    const { container } = mountSolid(() => (
-      <LocalModels
-        settings={{
-          preloadOnChatOpen: { pluggedIn: true, onBattery: true },
-          unloadAfterMs: { pluggedIn: 0, onBattery: 0 },
-        }}
-        saving={null}
-        pending={false}
-        disabled={false}
-        title={null}
-        providerOverrides={[]}
-        onChange={() => {}}
-      />
-    ));
+    const { container } = mountLocalModels();
     await updatePickers(container);
     const headings = [
       ...container.querySelectorAll(".model-providers__local-columns .model-providers__local-cell"),

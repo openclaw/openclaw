@@ -21,6 +21,7 @@ import {
   captureSessionTarget,
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
+import { preloadShownChatModel } from "../chat-open-preload.js";
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -33,6 +34,7 @@ import {
 } from "../session-identity-projection.js";
 import { loadSessionLifecycleRuntime } from "../session-lifecycle-runtime-loader.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
+import { sessionObserverScopeKey } from "../session-observer-model.js";
 import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
@@ -241,6 +243,20 @@ function createSessionPatchHandler(
           : result,
         undefined,
       );
+      // Choosing a chat's model while a client shows the chat loads it, as opening the chat does.
+      const viewerKey = sessionObserverScopeKey(sessionKey, agentId);
+      const isShown = () => Boolean(context.sessionViewerPresence?.isViewed(viewerKey));
+      if (patch.model !== undefined && isShown()) {
+        void preloadShownChatModel({
+          getConfig: () => context.getRuntimeConfig(),
+          agentId,
+          sessionKey,
+          isShown,
+          // The role this patch admitted: the preload loads only a model it may use.
+          operator: (await preparingOperator)?.authority,
+          signal: context.requestEntryLifetime?.signal,
+        });
+      }
     } finally {
       try {
         if (preparingOperator) {

@@ -38,6 +38,7 @@ import type { DraftWelcomeOptions } from "./draft-welcome.tsx";
 import { NewSessionDraft } from "./draft.ts";
 import { forgetInstantThreadPage } from "./instant-thread-restore.ts";
 import type { NewSessionRouteData } from "./location.ts";
+import type { createNewChatShownSignal } from "./new-chat-shown.ts";
 import type { SubmissionPresentation } from "./submission-action.ts";
 
 export type NewSessionPageProps = {
@@ -110,6 +111,7 @@ export class NewSessionPageOwner {
           if (this.isConnected) {
             this.synchronize();
             this.titlePreparation?.synchronize();
+            this.newChatShown?.synchronize();
           }
         } finally {
           this.pendingChange = false;
@@ -163,6 +165,21 @@ export class NewSessionPageOwner {
   // Shown in the composer, apart from page-level start errors; the next dictation clears it.
   dictationError: string | null = null;
   titlePreparation?: ReturnType<typeof createNewSessionTitle>;
+  newChatShown?: ReturnType<typeof createNewChatShownSignal>;
+  /** The page is on screen with its saved agent, model and placement restored, and not starting. */
+  readyToShowNewChat(): boolean {
+    const { submission, place } = this;
+    return (
+      // The page element, not the owner: the owner lets go only once the removal settles.
+      this.host.isConnected &&
+      !this.retainedForHandoff &&
+      !submission.submitting &&
+      !submission.pendingPlacement.sessionKey &&
+      !this.gateway.preferenceLoading &&
+      !place.modelControl.isRestoringPreference() &&
+      place.placementPreferenceReady
+    );
+  }
   readonly flushDraft = () => this.submission.draftPersistence.persistNow();
   readonly setImageLightbox = (item: ImageLightboxItem | null) => {
     this.imageLightbox = item;

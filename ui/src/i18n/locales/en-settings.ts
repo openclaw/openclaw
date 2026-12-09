@@ -1473,7 +1473,8 @@ const enSettings = {
       preload: "Preload when a chat opens",
       preloadHelp: "Loads a chat’s local model when you open the chat, before your first message.",
       unloadAfter: "Unload after",
-      unloadAfterHelp: "Unload the model when this much time has passed since the last reply.",
+      unloadAfterHelp:
+        "Unload the model when this much time has passed since the model was last used.",
       never: "Never",
       note: "Applies to local models that OpenClaw manages on this computer.",
       providerAfter: "{provider} unloads after {time}",

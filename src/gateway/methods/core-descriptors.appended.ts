@@ -46,4 +46,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["worktrees.sessionOwners", "worktrees", "operator.write", "2026.12"],
   ["chat.videoUpload", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
   ["sessions.newChat.shown", "sessions-subscriptions", "operator.read", "2026.12"],
+  ["sessions.viewers.focused", "sessions-subscriptions", "operator.read", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

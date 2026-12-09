@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../../../packages/gateway-protocol/src/session-limits.js";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { isGatewayMethodAdvertised } from "./gateway-methods.ts";
@@ -5,6 +6,7 @@ import { createGatewaySetSyncLifecycle } from "./gateway-set-sync-lifecycle.ts";
 import { resolveSessionKey } from "./sessions/navigation.ts";
 
 const SESSION_VIEWERS_SET_METHOD = "sessions.viewers.set";
+const SESSION_VIEWERS_FOCUSED_METHOD = "sessions.viewers.focused";
 
 type SessionViewerPresenceStore = {
   watch: (owner: object, sessionKeys: readonly string[]) => void;
@@ -44,7 +46,41 @@ export function sessionViewerPresenceForGateway(
       knownClient = gateway.snapshot.client;
       lifecycle.clearRequest();
     },
+    onFocus: reportFocus,
   });
+
+  const agentIdFor = (sessionKeys: readonly string[]) =>
+    sessionKeys.some((key) => !key.startsWith("agent:"))
+      ? gateway.snapshot.assistantAgentId
+      : undefined;
+
+  /** A window focus on the chats already on screen; the Gateway preloads their models again. */
+  function reportFocus() {
+    const snapshot = gateway.snapshot;
+    const client = snapshot.client;
+    if (
+      snapshot.phase !== "connected" ||
+      client === null ||
+      isGatewayMethodAdvertised(snapshot, SESSION_VIEWERS_FOCUSED_METHOD) !== true ||
+      (typeof document !== "undefined" && document.visibilityState === "hidden")
+    ) {
+      return;
+    }
+    const sessionKeys = visibleSessionKeys();
+    if (sessionKeys.length === 0) {
+      return;
+    }
+    const agentId = agentIdFor(sessionKeys);
+    void client
+      .request(
+        SESSION_VIEWERS_FOCUSED_METHOD,
+        { ...(agentId ? { agentId } : {}), sessionKeys },
+        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      )
+      .catch(() => {
+        // Only the model's preload is lost; the next focus or Send loads it.
+      });
+  }
 
   function sync() {
     const snapshot = gateway.snapshot;
@@ -70,9 +106,7 @@ export function sessionViewerPresenceForGateway(
       typeof document !== "undefined" && document.visibilityState === "hidden"
         ? []
         : visibleSessionKeys();
-    const agentId = sessionKeys.some((key) => !key.startsWith("agent:"))
-      ? snapshot.assistantAgentId
-      : undefined;
+    const agentId = agentIdFor(sessionKeys);
     const signature = JSON.stringify({ agentId, sessionKeys });
     if (lifecycle.matchesRequest(signature)) {
       if (!isActive() && lifecycle.requestAcknowledged) {

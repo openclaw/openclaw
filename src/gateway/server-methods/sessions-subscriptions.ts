@@ -5,11 +5,13 @@ import {
   validateSessionsMessagesUnsubscribeParams,
   validateSessionsNewChatShownParams,
   validateSessionsSubscribeParams,
+  validateSessionsViewerPresenceFocusedParams,
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { preloadShownChatModel } from "../chat-open-preload.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { sessionObserverScopeKey } from "../session-observer-model.js";
@@ -21,8 +23,86 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import { sessionsListHandler } from "./sessions-read.js";
 import { requireSessionKey } from "./sessions-shared.js";
-import type { GatewayRequestHandlers, PreparedSessionApprovalReplay, RespondFn } from "./types.js";
+import type {
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  PreparedSessionApprovalReplay,
+  RespondFn,
+} from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+type ShownChatTarget = {
+  agentId: string;
+  sessionKey?: string;
+  model?: string;
+  agentRuntime?: string;
+  /** The key a viewer declaration shows the chat under: it preloads only while that still holds. */
+  shownKey?: string;
+};
+
+// Numbers the requests that preload shown chats in the order they arrive, and keeps the number of
+// the newest one that queued a preload.
+let shownChatRequests = 0;
+let newestQueuingRequest = 0;
+
+/**
+ * Starts the preloads of the chats a request showed, after its answer. The caller's operator role
+ * is admitted now, while the request is current; each preload loads only a model it may use.
+ */
+async function preloadShownChats(
+  {
+    client,
+    context,
+    hasCurrentClientAuthority,
+  }: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority">,
+  chats: readonly ShownChatTarget[],
+): Promise<void> {
+  // Only a provider's managed local server is ever preloaded; without one, nothing is admitted.
+  const providers = Object.values(context.getRuntimeConfig().models?.providers ?? {});
+  if (chats.length === 0 || !providers.some((provider) => provider?.localService)) {
+    return;
+  }
+  // Taken before the admission, which can end after a newer request's admission does.
+  const request = ++shownChatRequests;
+  let operator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
+  try {
+    operator = await prepareGatewayOperatorRunAuthority({
+      client,
+      context,
+      hasCurrentClientAuthority,
+    });
+  } catch {
+    // A role that can't be read now preloads nothing; the chat's Send reads it again.
+    return;
+  }
+  try {
+    // A newer request queued preloads meanwhile: its chats are the ones on screen now.
+    if (request < newestQueuingRequest) {
+      return;
+    }
+    const connId = client?.connId?.trim();
+    for (const { shownKey, ...chat } of chats) {
+      // Whether the connection still shows the chat; its preload asks again when it starts.
+      const isShown = shownKey
+        ? () => Boolean(connId && context.sessionViewerPresence?.isViewedBy(connId, shownKey))
+        : undefined;
+      if (isShown && !isShown()) {
+        continue;
+      }
+      // Only a request that queues a chat still on screen supersedes the requests before it.
+      newestQueuingRequest = request;
+      void preloadShownChatModel({
+        ...chat,
+        isShown,
+        getConfig: () => context.getRuntimeConfig(),
+        operator: operator?.authority,
+        signal: context.requestEntryLifetime?.signal,
+      });
+    }
+  } finally {
+    operator?.release();
+  }
+}
 
 export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.subscribe": async (options) => {
@@ -57,7 +137,8 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.viewers.set": defineValidatedGatewayHandler(
     "sessions.viewers.set",
     validateSessionsViewerPresenceSetParams,
-    ({ params, client, context, respond }) => {
+    async (options) => {
+      const { params, client, context, respond } = options;
       const connId = client?.connId?.trim();
       const declarations = context.sessionViewerPresence;
       if (!connId || !declarations) {
@@ -66,7 +147,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       }
       const cfg = context.getRuntimeConfig();
       const canonicalKeys: string[] = [];
-      const chats = new Map<string, { agentId: string; sessionKey: string }>();
+      const chats = new Map<string, ShownChatTarget>();
       for (const rawKey of params.sessionKeys) {
         const trimmed = rawKey.trim();
         if (!trimmed) {
@@ -85,36 +166,74 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
         const { agentId, sessionKey } = requested.value;
         const canonicalKey = sessionObserverScopeKey(sessionKey, agentId);
         canonicalKeys.push(canonicalKey);
-        chats.set(canonicalKey, { agentId, sessionKey });
+        chats.set(canonicalKey, { agentId, sessionKey, shownKey: canonicalKey });
       }
       let shownKeys: readonly string[] = [];
       const sessionKeys = declarations.replace(connId, canonicalKeys, (keys) => {
         shownKeys = keys;
       });
       respond(true, { sessionKeys }, undefined);
-      for (const key of shownKeys) {
-        const chat = chats.get(key);
-        if (chat) {
-          void preloadShownChatModel({
-            cfg,
-            ...chat,
-            signal: context.requestEntryLifetime?.signal,
-          });
+      await preloadShownChats(
+        options,
+        shownKeys.flatMap((key) => chats.get(key) ?? []),
+      );
+    },
+  ),
+  "sessions.viewers.focused": defineValidatedGatewayHandler(
+    "sessions.viewers.focused",
+    validateSessionsViewerPresenceFocusedParams,
+    async (options) => {
+      const { params, client, context, respond } = options;
+      const connId = client?.connId?.trim();
+      const declarations = context.sessionViewerPresence;
+      if (!connId || !declarations) {
+        respondError(respond, ErrorCodes.UNAVAILABLE, "session viewer presence unavailable");
+        return;
+      }
+      const cfg = context.getRuntimeConfig();
+      const chats = new Map<string, ShownChatTarget>();
+      for (const rawKey of params.sessionKeys) {
+        const trimmed = rawKey.trim();
+        if (!trimmed) {
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "invalid sessions.viewers.focused params",
+          );
+          return;
+        }
+        const requested = resolveRequestedSessionStoreTarget(
+          cfg,
+          trimmed,
+          parseAgentSessionKey(trimmed) ? undefined : params.agentId,
+        );
+        // A key this connection does not show starts nothing, and the presence stays as it is.
+        if (requested.ok) {
+          const { agentId, sessionKey } = requested.value;
+          const canonicalKey = sessionObserverScopeKey(sessionKey, agentId);
+          if (declarations.isViewedBy(connId, canonicalKey)) {
+            chats.set(canonicalKey, { agentId, sessionKey, shownKey: canonicalKey });
+          }
         }
       }
+      respond(true, {}, undefined);
+      await preloadShownChats(options, [...chats.values()]);
     },
   ),
   "sessions.newChat.shown": defineValidatedGatewayHandler(
     "sessions.newChat.shown",
     validateSessionsNewChatShownParams,
-    ({ params, client, context, respond }) => {
+    async (options) => {
+      const { params, client, context, respond } = options;
       const cfg = context.getRuntimeConfig();
       const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
       if (!agentId) {
         return;
       }
       respond(true, {}, undefined);
-      void preloadShownChatModel({ cfg, agentId, signal: context.requestEntryLifetime?.signal });
+      await preloadShownChats(options, [
+        { agentId, model: params.model, agentRuntime: params.agentRuntime },
+      ]);
     },
   ),
   "sessions.messages.subscribe": defineValidatedGatewayHandler(

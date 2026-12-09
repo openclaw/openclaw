@@ -2088,6 +2088,11 @@ export function isSessionsNewChatShownParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").SessionsNewChatShownParamsSchema
 >;
+export function isSessionsViewerPresenceFocusedParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").SessionsViewerPresenceFocusedParamsSchema
+>;
 export function isSessionsAbortParams(
   value: unknown,
 ): value is import("typebox").Static<

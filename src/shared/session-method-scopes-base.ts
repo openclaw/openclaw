@@ -31,6 +31,7 @@ const SESSION_READ_METHODS: ReadonlySet<string> = new Set([
   "sessions.messages.subscribe",
   "sessions.messages.unsubscribe",
   "sessions.viewers.set",
+  "sessions.viewers.focused",
   "sessions.preview",
   "sessions.describe",
   "sessions.diff",

@@ -82,11 +82,11 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "models.localModels.preloadOnChatOpen.onBattery":
     "Whether to load a chat's local model when you open the chat, before your first message. Applies while the computer is on battery (default: true).",
   "models.localModels.unloadAfterMs":
-    "Unload the model when this much time has passed since the last reply.",
+    "Unload the model when this much time has passed since the model was last used.",
   "models.localModels.unloadAfterMs.pluggedIn":
-    "Unload the model when this much time has passed since the last reply. Applies while the computer is plugged in. In milliseconds, time asleep included; set 0 to keep the model loaded (default: 0). A provider's localService.idleStopMs, when set, takes precedence.",
+    "Unload the model when this much time has passed since the model was last used. Applies while the computer is plugged in. In milliseconds, time asleep included; set 0 to keep the model loaded (default: 0). A provider's localService.idleStopMs, when set, takes precedence.",
   "models.localModels.unloadAfterMs.onBattery":
-    "Unload the model when this much time has passed since the last reply. Applies while the computer is on battery. In milliseconds, time asleep included; set 0 to keep the model loaded (default: 0). A provider's localService.idleStopMs, when set, takes precedence.",
+    "Unload the model when this much time has passed since the model was last used. Applies while the computer is on battery. In milliseconds, time asleep included; set 0 to keep the model loaded (default: 0). A provider's localService.idleStopMs, when set, takes precedence.",
   "models.providers.*.request":
     "Optional request overrides for model-provider requests, including extra headers, auth overrides, proxy routing, TLS client settings, and optional allowPrivateNetwork for trusted self-hosted endpoints. Use these only when your upstream or enterprise network path requires transport customization.",
   "models.providers.*.request.headers":
