@@ -15,7 +15,11 @@ import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
-import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
+import type {
+  SessionCapability,
+  SessionListOptions,
+  SessionListSnapshot,
+} from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
 import {
@@ -53,8 +57,8 @@ import {
 } from "./session-data-catalog.ts";
 import {
   hasSidebarListFilter,
-  clearSidebarSessionListError,
   publishScopedSessionError,
+  publishFilteredSidebarSessionList,
   publishSidebarSessionList,
   refreshSidebarSessionList,
   scheduleFilteredSidebarSessions,
@@ -78,6 +82,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   visibleSessionLimits: ReadonlyMap<string, number> = new Map();
   sessionsResult: SessionsListResult | null = null;
   private continuation?: {
+    scope: SessionListOptions;
     snapshot: SessionListSnapshot;
     observation?: ReturnType<SessionCapability["observeList"]>;
   };
@@ -89,32 +94,38 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   async loadMoreSidebarGroup(): Promise<void> {
     const sessions = this.context.sessions;
-    const scope = {
-      ...prepareSessionRefreshOptions(
-        this.sessionListQuery(this.inputs.expandedAgentId()),
-        this.context.gateway.snapshot,
-      ),
-      excludeSubagents: true,
-    };
     let entry = this.continuation;
     if (!entry) {
-      entry = { snapshot: sessions.listSnapshot(scope) };
+      const scope = {
+        ...prepareSessionRefreshOptions(
+          this.sessionListQuery(this.inputs.expandedAgentId()),
+          this.context.gateway.snapshot,
+        ),
+        excludeSubagents: true,
+      };
+      entry = { scope, snapshot: sessions.listSnapshot(scope) };
       this.continuation = entry;
+      this.continuationSessionListError = entry.snapshot.error;
       const current = entry;
       entry.observation = sessions.observeList(scope, (snapshot) => {
         if (this.continuation !== current) {
           return;
         }
+        if (current.snapshot.error !== snapshot.error) {
+          this.continuationSessionListError = snapshot.error;
+        }
         current.snapshot = snapshot;
-        publishSidebarSessionList(
-          this,
-          sessions.listSnapshot(this.sessionListQuery(this.inputs.expandedAgentId())),
-        );
-        this.sessionListError = snapshot.error;
-        this.requestSessionDataUpdate();
+        if (hasSidebarListFilter(this.inputs)) {
+          publishFilteredSidebarSessionList(
+            this,
+            sessions.listSnapshot(this.sessionListQuery(this.inputs.expandedAgentId())),
+          );
+        } else {
+          this.updateSessions(sessions);
+        }
       });
     }
-    const { snapshot } = entry;
+    const { snapshot, scope } = entry;
     const page = snapshot.pagination ?? snapshot.result;
     if (!page) {
       await sessions.refreshList({ ...scope, force: true });
@@ -132,6 +143,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const entry = this.continuation;
     this.continuation = undefined;
     entry?.observation?.dispose();
+    this.continuationSessionListError = null;
   }
   sessionsAgentId: string | null = null;
   sessionsLoading = false;
@@ -143,7 +155,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   activeSessionLineageRoot: GatewaySessionRow | null = null;
   activeSessionLineageSelectedRow: GatewaySessionRow | null = null;
   sessionMutationError: string | null = null;
-  sessionListError: string | null = null;
+  private primarySessionListError: string | null = null;
+  private observedPrimarySessionListError: string | null = null;
+  private continuationSessionListError: string | null = null;
+
+  get sessionListError(): string | null {
+    return this.primarySessionListError ?? this.continuationSessionListError;
+  }
   presencePayload: PresencePayload | undefined;
   presenceInstanceId?: string;
   readonly ownerCounts = new SidebarOwnerSessionCounts(() => this.requestSessionDataUpdate());
@@ -566,7 +584,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
     publishSidebarSessionList(this, { ...snapshot, ...presentation });
     if (listErrorChanged) {
-      this.sessionListError = listError;
+      this.publishPrimarySessionListError(listError);
     }
     this.requestSessionDataUpdate();
   };
@@ -805,7 +823,18 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.requestSessionDataUpdate();
   }
 
-  dismissSessionListError = clearSidebarSessionListError.bind(null, this);
+  publishPrimarySessionListError(error: string | null): void {
+    if (error !== this.observedPrimarySessionListError) {
+      this.observedPrimarySessionListError = error;
+      this.primarySessionListError = error;
+    }
+  }
+
+  dismissSessionListError = (): void => {
+    this.primarySessionListError = null;
+    this.continuationSessionListError = null;
+    this.requestSessionDataUpdate();
+  };
 
   resetSessionList(): void {
     this.retireSidebarContinuation();

@@ -43,16 +43,10 @@ type SidebarSessionListOwner = {
   sessionsLoading: boolean;
   sessionsStartupPending?: boolean;
   sessionMutationError: string | null;
-  sessionListError: string | null;
   expandedAgentId(): string;
   sessionListQuery(agentId: string): SessionListOptions;
   requestSessionDataUpdate(): void;
 };
-
-export function clearSidebarSessionListError(owner: SidebarSessionListOwner): void {
-  owner.sessionListError = null;
-  owner.requestSessionDataUpdate();
-}
 
 export function publishScopedSessionError(
   owner: SidebarSessionListOwner & {
@@ -157,8 +151,24 @@ export function publishSidebarSessionList(
   }
 }
 
+type FilteredSidebarSessionListOwner = SidebarSessionListOwner & {
+  publishPrimarySessionListError(error: string | null): void;
+};
+
+export function publishFilteredSidebarSessionList(
+  owner: FilteredSidebarSessionListOwner,
+  snapshot: SessionListSnapshot,
+): void {
+  if (owner.context?.gateway.snapshot.phase !== "connected" && !snapshot.result) {
+    return;
+  }
+  publishSidebarSessionList(owner, snapshot);
+  owner.publishPrimarySessionListError(snapshot.error);
+  owner.requestSessionDataUpdate();
+}
+
 export function subscribeFilteredSidebarSessions(
-  owner: SidebarSessionListOwner,
+  owner: FilteredSidebarSessionListOwner,
   sessions: SessionCapability,
   scope: SessionListOptions,
   isCurrent: () => boolean,
@@ -168,13 +178,7 @@ export function subscribeFilteredSidebarSessions(
     if (!isCurrent()) {
       return;
     }
-    // Keep visible rows across reconnect until the new connection owns a fresh list.
-    if (owner.context?.gateway.snapshot.phase !== "connected" && !snapshot.result) {
-      return;
-    }
-    publishSidebarSessionList(owner, snapshot);
-    owner.sessionListError = snapshot.error;
-    owner.requestSessionDataUpdate();
+    publishFilteredSidebarSessionList(owner, snapshot);
   };
   const unsubscribe = sessions.subscribeList(scope, apply);
   apply(sessions.listSnapshot(scope));
@@ -182,7 +186,7 @@ export function subscribeFilteredSidebarSessions(
     bootstrap?.cancelQueued(stop);
     unsubscribe();
     owner.sessionsStartupPending = false;
-    owner.sessionListError = null;
+    owner.publishPrimarySessionListError(null);
   };
   return stop;
 }
