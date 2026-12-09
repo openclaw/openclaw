@@ -4,6 +4,7 @@ export * from "./bytes.js";
 export * from "./jcs.js";
 export * from "./keys.js";
 export * from "./crypto.js";
+export * from "./bridge87.js";
 export * from "./kit.js";
 export * from "./member-recovery-kit.js";
 export * from "./statements/index.js";

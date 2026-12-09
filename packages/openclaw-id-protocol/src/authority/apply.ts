@@ -1,5 +1,7 @@
 // Write rules of the reference membership authority: who may change what, over which channel.
 import { hexToBytes } from "../bytes.js";
+import { canonicalize } from "../jcs.js";
+import { bridge87Digest, bridge87Ed25519Signer, bridge87PlanDigest, bridge87SigningInput, parseBridge87Statement, verifyBridge87Envelope, type MlDsa87Verifier } from "../bridge87.js";
 import { inviteSecretHash, verifyInviteRedemption, type AssertedIdentity } from "../invites.js";
 import {
   fingerprint,
@@ -18,7 +20,7 @@ import {
   type UnixSeconds,
 } from "../statements/types.js";
 import { parseStatement } from "../statements/validate.js";
-import { verifyOwnerStatement, type Authority, type VerifyOptions } from "../statements/verify.js";
+import { authorizeOwnerSigningKey, verifyOwnerStatement, type Authority, type VerifyOptions } from "../statements/verify.js";
 import {
   approvalDescendants,
   memberDeviceDescendants,
@@ -49,7 +51,7 @@ import {
 } from "./state.js";
 
 /** Context of one write. */
-export type WriteContext = { channel: Channel; now: UnixSeconds };
+export type WriteContext = { channel: Channel; now: UnixSeconds; bridge87?: { verify: MlDsa87Verifier; storeId: string; admissionDigest: string } };
 
 function verifyOptions(state: AuthorityState, now: UnixSeconds): VerifyOptions {
   return { now, owners: ownerLookup(state, now), members: memberLookup(state) };
@@ -77,6 +79,9 @@ export async function submitStatement(
   input: unknown,
   context: WriteContext,
 ): Promise<AuthorityResult> {
+  if (typeof input === "string") {
+    return submitBridge87Statement(state, input, context);
+  }
   const parsed = parseStatement(input);
   if (!parsed.ok) {
     return refuse(state, parsed.code, parsed.detail);
@@ -98,6 +103,47 @@ export async function submitStatement(
         `${statement.type} is not written through submitStatement`,
       );
   }
+}
+
+async function submitBridge87Statement(state: AuthorityState, input: string, context: WriteContext): Promise<AuthorityResult> {
+  if (!context.bridge87) { return refuse(state, "unsupported", "bridge87 evaluation is not enabled"); }
+  const parsed = parseBridge87Statement(input);
+  if (!parsed.ok) { return refuse(state, parsed.code, parsed.detail); }
+  const statement = parsed.statement;
+  if (!(await verifyBridge87Envelope(statement, context.bridge87.verify))) { return refuse(state, "bad_signature", "bridge87 signatures do not verify"); }
+  const signer = bridge87Ed25519Signer(statement);
+  const authorized = authorizeOwnerSigningKey({ signer, type: "MembershipChange", membershipOp: statement.body.target.op }, state.anchor, verifyOptions(state, context.now));
+  if (!authorized.ok) { return refuse(state, authorized.code, authorized.detail); }
+  if (authorized.authority.kind !== "owner_device" || context.channel === "mailbox") { return refuse(state, "not_direct", "an existing owner device binds its own identity directly"); }
+  const { body } = statement;const target = body.target;
+  if (body.claw_id !== state.claw_id || target.root_pub !== state.anchor.root_pub || target.device_pub !== signer || target.store_id !== context.bridge87.storeId) { return refuse(state, "target_mismatch", "bridge87 plan names another identity or physical store"); }
+  const digest = await bridge87Digest(bridge87SigningInput(statement.type, body, statement.signers));
+  if (Object.values(state.identity_key_sets ?? {}).some((entry) => entry && ((entry.operation_id === target.operation_id && entry.digest !== digest) || (entry.floor_operation?.operation_id === target.operation_id && entry.floor_operation.digest !== digest)))) {
+    return refuse(state, "target_mismatch", "operation ID already names different signed bytes");
+  }
+  const existing = state.identity_key_sets?.[signer];
+  if (target.op === "set_identity_floor") {
+    if (!existing || canonicalize(existing.signers) !== canonicalize(statement.signers) || existing.plan_digest !== target.plan_digest) { return refuse(state, "target_mismatch", "floor names another key set"); }
+    if (existing.floor_operation?.operation_id === target.operation_id && existing.floor_operation.digest === digest) { return applied(state); }
+  if (target.admission_digest !== context.bridge87.admissionDigest) { return refuse(state, "not_direct", "owner admission changed"); }
+    if (Math.abs(context.now - body.issued_at) > 300) { return refuse(state, "expired", "bridge87 approval expired"); }
+    if (existing.floor === "bridge87") { return refuse(state, "target_mismatch", "bridge87 floor already committed"); }
+    const recovery = existing.recovery;
+    if (!recovery || recovery.membership_seq !== state.seq || recovery.plan_digest !== target.plan_digest || recovery.source_digest !== target.recovery_source_digest || recovery.store_id !== target.store_id || context.now < recovery.observed_at || context.now - recovery.observed_at > 900) { return refuse(state, "bad_proof", "complete current owner recovery before raising the floor"); }
+    if (body.seq !== state.seq + 1) { return refuse(state, "seq_conflict", `expected seq ${state.seq + 1}`); }
+    return applied({ ...state, seq: body.seq, identity_key_sets: { ...state.identity_key_sets, [signer]: { ...existing, floor: "bridge87", floor_operation: { operation_id: target.operation_id, digest, seq: body.seq } } } }, [{ type: "identity_floor_changed", device_pub: signer }, { type: "publish_snapshot" }]);
+  }
+  if (existing) {
+    return existing.operation_id === target.operation_id && existing.digest === digest
+      ? applied(state) : refuse(state, "target_mismatch", "identity already has a different bridge87 binding");
+  }
+  if (Math.abs(context.now - body.issued_at) > 300) { return refuse(state, "expired", "bridge87 approval expired"); }
+  if (target.admission_digest !== context.bridge87.admissionDigest) { return refuse(state, "not_direct", "owner admission changed"); }
+  if (body.seq !== state.seq + 1) { return refuse(state, "seq_conflict", `expected seq ${state.seq + 1}`); }
+  if (Object.keys(state.identity_key_sets ?? {}).length >= 256) { return refuse(state, "limit_reached", "identity upgrade history is full"); }
+  const planDigest = await bridge87PlanDigest({ claw_id: state.claw_id, root_pub: state.anchor.root_pub, seq: body.seq, device_pub: signer, operation_id: target.operation_id, signers: statement.signers, store_id: target.store_id, admission_digest: target.admission_digest });
+  if (target.plan_digest !== planDigest) { return refuse(state, "target_mismatch", "identity upgrade plan changed"); }
+  return applied({ ...state, seq: body.seq, identity_key_sets: { ...state.identity_key_sets, [signer]: { signers: statement.signers, operation_id: target.operation_id, digest, plan_digest: target.plan_digest, store_id: target.store_id, admission_digest: target.admission_digest, bound_seq: body.seq, floor: "legacy1" } } }, [{ type: "publish_snapshot" }]);
 }
 
 // Shared gate for owner-signed writes: verify, then channel rules, then dispatch.

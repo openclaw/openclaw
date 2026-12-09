@@ -119,25 +119,49 @@ const REQUIRED_CAPABILITY: Record<
   Revocation: null,
 };
 
-function requiredCapability(
-  statement: SignedStatement<Exclude<OwnerSignedType, "ServerBinding">>,
-): OwnerCapability | null {
-  if (
-    statement.type === "MembershipChange" &&
-    // SAFETY: SignedStatement is not a discriminated union; `type` fixes the body.
-    (statement as SignedStatement<"MembershipChange">).body.target.op === "add_owner_device"
-  ) {
-    return "approve_device";
+/** Authority selection after the owning envelope verifier has checked every signature. */
+export function authorizeOwnerSigningKey(
+  input: {
+    signer: Ed25519PublicKey;
+    type: OwnerSignedType;
+    membershipOp?: string;
+    grantedCaps?: OwnerCapability[];
+  },
+  anchor: TrustAnchor,
+  options: VerifyOptions,
+): { ok: true; authority: Authority } | VerifyFailure {
+  if (input.signer === anchor.root_pub) {
+    return { ok: true, authority: { kind: "root" } };
   }
-  return REQUIRED_CAPABILITY[statement.type];
+  if (input.type === "ServerBinding") {
+    return failure("wrong_signer", "a server binding must be signed by R");
+  }
+  const caps = options.owners?.(input.signer);
+  if (!caps) {
+    if (input.type === "MembershipChange") {
+      const op = input.membershipOp;
+      const member = options.members?.(input.signer);
+      if (member?.recovery_only && op === "add_member_device") {
+        return { ok: true, authority: { kind: "member_recovery_kit", account_id: member.account_id, device_pub: input.signer } };
+      }
+      if (member && !member.recovery_only && (op === "add_member_device" || op === "revoke_device" || op === "set_member_recovery_kit")) {
+        return { ok: true, authority: { kind: "member_device", device_pub: input.signer, ...member } };
+      }
+    }
+    return failure("not_an_owner", "signer is neither R nor a current owner device of this claw");
+  }
+  const needed = input.type === "MembershipChange" && input.membershipOp === "add_owner_device"
+    ? "approve_device" : REQUIRED_CAPABILITY[input.type];
+  if (needed !== null && !caps.includes(needed)) {
+    return failure("missing_capability", `signer lacks ${needed}`);
+  }
+  if (input.type === "OwnerDeviceCert" && !input.grantedCaps?.every((cap) => caps.includes(cap))) {
+    return failure("caps_escalation", "certificate grants capabilities its signer does not hold");
+  }
+  return { ok: true, authority: { kind: "owner_device", device_pub: input.signer, caps: [...caps] } };
 }
 
-/**
- * Verifies a statement that R or an owner device signs: signature and authority.
- * R may sign anything. An owner device must be one of the claw's current owner devices
- * (`options.owners`) holding the capability the statement type needs; an OwnerDeviceCert it
- * signs may not grant caps it lacks. A ServerBinding verifies only when R signed it.
- */
+/** Verifies the v1 signature, then uses the one owner-key authority decision. */
 export async function verifyOwnerStatement<T extends OwnerSignedType>(
   statement: SignedStatement<T>,
   anchor: TrustAnchor,
@@ -146,61 +170,13 @@ export async function verifyOwnerStatement<T extends OwnerSignedType>(
   if (!(await hasValidSignature(statement))) {
     return failure("bad_signature", "envelope signature does not verify");
   }
-  if (statement.signer === anchor.root_pub) {
-    return { ok: true, statement, authority: { kind: "root" } };
-  }
-  if (statement.type === "ServerBinding") {
-    return failure("wrong_signer", "a server binding must be signed by R");
-  }
-  const caps = options.owners?.(statement.signer);
-  if (!caps) {
-    if (statement.type === "MembershipChange") {
-      // SAFETY: the statement type fixes its validated body.
-      const op = (statement as SignedStatement<"MembershipChange">).body.target.op;
-      const member = options.members?.(statement.signer);
-      if (member?.recovery_only && op === "add_member_device") {
-        return {
-          ok: true,
-          statement,
-          authority: {
-            kind: "member_recovery_kit",
-            account_id: member.account_id,
-            device_pub: statement.signer,
-          },
-        };
-      }
-      if (
-        member &&
-        !member.recovery_only &&
-        (op === "add_member_device" || op === "revoke_device" || op === "set_member_recovery_kit")
-      ) {
-        return {
-          ok: true,
-          statement,
-          authority: { kind: "member_device", device_pub: statement.signer, ...member },
-        };
-      }
-    }
-    return failure("not_an_owner", "signer is neither R nor a current owner device of this claw");
-  }
-  // SAFETY: the ServerBinding member of the union returned above.
-  const owned = statement as SignedStatement<Exclude<OwnerSignedType, "ServerBinding">>;
-  const needed = requiredCapability(owned);
-  if (needed !== null && !caps.includes(needed)) {
-    return failure("missing_capability", `signer lacks ${needed}`);
-  }
-  if (statement.type === "OwnerDeviceCert") {
-    // SAFETY: SignedStatement is not a discriminated union; `type` fixes the body.
-    const granted = (statement as SignedStatement<"OwnerDeviceCert">).body.caps;
-    if (!granted.every((cap) => caps.includes(cap))) {
-      return failure("caps_escalation", "certificate grants capabilities its signer does not hold");
-    }
-  }
-  return {
-    ok: true,
-    statement,
-    authority: { kind: "owner_device", device_pub: statement.signer, caps: [...caps] },
-  };
+  const result = authorizeOwnerSigningKey({
+    signer: statement.signer,
+    type: statement.type,
+    ...(statement.type === "MembershipChange" ? { membershipOp: (statement as SignedStatement<"MembershipChange">).body.target.op } : {}),
+    ...(statement.type === "OwnerDeviceCert" ? { grantedCaps: (statement as SignedStatement<"OwnerDeviceCert">).body.caps } : {}),
+  }, anchor, options);
+  return result.ok ? { ...result, statement } : result;
 }
 
 /** Verifies a Gateway-signed membership snapshot against the claw's verified ServerBinding (K_gw). */

@@ -2,6 +2,7 @@
 // Pure and in-memory: the Gateway owns persistence, transport and side effects; it can
 // use these rules directly or must pass the same acceptance tests.
 import { bytesToHex } from "../bytes.js";
+import type { Bridge87IdentityKeySet } from "../bridge87.js";
 import {
   rawPublicKey,
   type Ed25519PublicKey,
@@ -150,6 +151,8 @@ export type AuthorityState = {
   anchor: TrustAnchor;
   /** Monotonic membership seq; a MembershipChange must carry seq + 1. */
   seq: number;
+  /** Opt-in identity upgrades. Removed keys retain their floor; these records grant no access. */
+  identity_key_sets?: Partial<Record<Ed25519PublicKey, Bridge87IdentityKeySet>>;
   /** The owner allowlist, by fingerprint of the device key D. */
   owner_devices: Record<KeyFingerprint, OwnerDeviceRecord>;
   members: Record<string, MemberRecord>;
@@ -160,6 +163,7 @@ export type AuthorityState = {
 
 /** Side effects the Gateway must perform after a write. */
 export type AuthorityEvent =
+  | { type: "identity_floor_changed"; device_pub: Ed25519PublicKey }
   | { type: "disconnect"; peer_keys: IrohEndpointKey[] }
   | { type: "invalidate_tokens"; peer_keys: IrohEndpointKey[] }
   | { type: "remove_node_pairings"; peer_keys: IrohEndpointKey[] }
