@@ -24,7 +24,7 @@ export type TelegramMessageMutationContext = {
   toolContext?: ChannelThreadingToolContext;
 };
 
-const TOPIC_BINDING_ERROR =
+export const TOPIC_BINDING_ERROR =
   "Delegated Telegram message mutation requires a provider-observed binding to the exact current topic and account.";
 const CONVERSATION_BINDING_ERROR =
   "Delegated Telegram conversation read requires the exact current chat and account.";
