@@ -89,8 +89,11 @@ export function captureSqliteDatabaseAdmissions(
   return state.registry.capture(cursor, scope);
 }
 
-export function installSqliteDatabaseAdmissions(admissions: SqliteDatabaseAdmissions): void {
-  state.registry.install(admissions);
+export function installSqliteDatabaseAdmissions(
+  admissions: SqliteDatabaseAdmissions,
+  source?: "parent",
+): void {
+  state.registry.install(admissions, source);
 }
 
 export function exchangeSqliteDatabaseAdmission(
@@ -118,6 +121,7 @@ export function exchangeSqliteDatabaseAdmission(
         create,
         observedLocation,
       ),
+      "parent",
     );
   } catch (error) {
     state.registry.resetExchangeCursor();
@@ -141,7 +145,5 @@ export function canShareSqliteDatabaseAdmissions(): boolean {
 
 const inherited = readSqliteDatabaseAdmissions(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY));
 if (inherited) {
-  installSqliteDatabaseAdmissions(inherited);
-  // The parent already owns the snapshot inherited by this Worker.
-  state.registry.captureExchange();
+  installSqliteDatabaseAdmissions(inherited, "parent");
 }

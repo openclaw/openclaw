@@ -1590,7 +1590,7 @@ var External = [
     /(^kind$|^payload$)/u,
     /(^text$|^delta$|^itemId$)/u,
     /(^kind$|^payload$)/u,
-    /(^name$|^toolCallId$|^hideFromChannelProgress$|^phase$|^args$)/u,
+    /(^name$|^toolCallId$|^hideFromChannelProgress$|^phase$|^args$|^parentToolCallId$)/u,
     /(^name$|^toolCallId$|^hideFromChannelProgress$|^phase$|^partialResult$)/u,
     /(^name$|^toolCallId$|^hideFromChannelProgress$|^phase$|^meta$|^isError$|^result$|^toolErrorSummary$)/u,
     /(^kind$|^payload$)/u,
@@ -19069,7 +19069,10 @@ var External = [
       !("hideFromChannelProgress" in value) ||
       check_331(value.hideFromChannelProgress)) &&
     check_373(value.phase) &&
-    check_308(value.args),
+    check_308(value.args) &&
+    (value.parentToolCallId === void 0 ||
+      !("parentToolCallId" in value) ||
+      check_2802(value.parentToolCallId)),
   check_2835 = (value) =>
     typeof value == "object" &&
     value !== null &&

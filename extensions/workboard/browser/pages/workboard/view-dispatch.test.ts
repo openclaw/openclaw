@@ -6,6 +6,7 @@ import {
 } from "../../lib/workboard/test/index-helpers.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
 import { waitForFast } from "../../test/wait-for.ts";
+import { dispatchSummaryMessage } from "./view-helpers.tsx";
 import { createWorkboardView, requireButton } from "./view.test-support.ts";
 
 it("reports readiness updates and pending planning, preserves failure counts, and redacts the first cause", async () => {
@@ -54,12 +55,8 @@ it("reports readiness updates and pending planning, preserves failure counts, an
   state.cards = [card, { ...first, status: "scheduled" }, second];
   renderView();
   requireButton(container, "Start agents").click();
-  await waitForFast(() =>
-    expect(container.querySelector(".toast .message")?.textContent).toContain(
-      "Failed to start: 2.",
-    ),
-  );
-  const text = container.querySelector(".toast .message")?.textContent;
+  await waitForFast(() => expect(dispatchSummaryMessage(state)).toContain("Failed to start: 2."));
+  const text = dispatchSummaryMessage(state);
   expect.soft(text).toContain("Readiness updated: 1");
   expect.soft(text).toContain("marked for planning: 1");
   expect.soft(text).toContain("First start failure: Review release: Refused [redacted]");
@@ -67,7 +64,5 @@ it("reports readiness updates and pending planning, preserves failure counts, an
   expect(text).not.toContain("Second failure");
   recovered = true;
   requireButton(container, "Start agents").click();
-  await waitForFast(() =>
-    expect(container.querySelector(".toast .message")?.textContent).toBe("No cards were started."),
-  );
+  await waitForFast(() => expect(dispatchSummaryMessage(state)).toBe("No cards were started."));
 });

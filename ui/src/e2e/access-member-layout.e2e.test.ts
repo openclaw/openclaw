@@ -212,7 +212,7 @@ suite.define(() => {
           expect.stringContaining("guest"),
           expect.stringContaining("Viewer"),
         ]);
-        expect(await options.nth(2).textContent()).toContain("Sandbox required · not set up yet");
+        expect(await options.nth(2).textContent()).toContain("Required sandbox unavailable");
         expect(await options.nth(2).getAttribute("aria-disabled")).toBe("true");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [options.last()], {
@@ -223,7 +223,7 @@ suite.define(() => {
         await page.keyboard.press("Escape");
         await expect
           .poll(() => invite.textContent())
-          .toContain("Its sandbox isn't installed on this claw yet.");
+          .toContain("The image this role needs to start its sandbox is missing.");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [invite], {
             animations: "disabled",

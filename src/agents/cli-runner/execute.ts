@@ -154,12 +154,12 @@ export async function executePreparedCliRun(
         params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
       : !params.cliSessionBinding?.forkNextResume);
   const preparedFresh = !cliSessionIdToUse && !resolveCliSessionId(context.reusableCliSession);
-  const handoff =
-    preparedResume || preparedFresh
+  const historyImages = cliSessionIdToUse ? undefined : context.historyImages;
+  const handoff = historyImages
+    ? "Screenshots refer to the numbered attachments in the recovered history."
+    : preparedResume || preparedFresh
       ? context.resumeContext
-      : params.controlOperation === "fork"
-        ? context.freshForkImageContext
-        : options?.freshForkImageContext;
+      : options?.freshForkImageContext;
   const turnContext = [context.contextEngineSystemPromptAddition, handoff]
     .filter(Boolean)
     .join("\n\n");
@@ -228,15 +228,15 @@ export async function executePreparedCliRun(
     preparedFresh && usePluginOwnedExecution && isClaudeCliBackendId(context.backendResolved.id)
       ? []
       : undefined;
-  const forkImages = params.controlOperation === "fork" ? context.forkImages : options?.forkImages;
+  const forkImages = params.controlOperation === "fork" ? historyImages : options?.forkImages;
   if (sentForkHandoff && forkImages) {
     const current = options?.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, forkImages);
     promptContext ??= {};
     let notice: string | undefined;
-    if (params.controlOperation === "fork") {
-      const numbers = readRuntimePromptImageFactIndexes(forkImages)?.flatMap((index, i) =>
-        index !== null && inherited.includes(forkImages[i]!) ? [index + 1] : [],
+    if (historyImages) {
+      const numbers = readRuntimePromptImageFactIndexes(historyImages)?.flatMap((index, i) =>
+        index !== null && inherited.includes(historyImages[i]!) ? [index + 1] : [],
       );
       notice = `Attached screenshots in order: ${numbers?.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
     } else if (inherited.length < (context.forkImages?.length ?? 0)) {

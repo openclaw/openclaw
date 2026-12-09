@@ -79,7 +79,7 @@ const catalog = {
       paused: "Paused",
       pending: "Pending",
       goal: {
-        resumeUnconfirmed: "Goal resume unconfirmed",
+        resumeUnconfirmed: "Couldn’t confirm the goal resumed",
         pursuing: "Pursuing goal",
         active: "Goal active",
         paused: "Goal paused",
@@ -104,7 +104,7 @@ const catalog = {
         checksFailed: "Checks failed",
         checksRunning: "Checks running",
         rateLimitedSuffix: ", update rate-limited; last received data preserved",
-        unavailableSuffix: ", update unavailable; last received data preserved",
+        unavailableSuffix: ", showing the last known details because the update failed",
         description: "{owner}/{repo} #{number}, {title}, {state}{checks}{query}",
         checksSuffix: ", {checks}",
         states: {
