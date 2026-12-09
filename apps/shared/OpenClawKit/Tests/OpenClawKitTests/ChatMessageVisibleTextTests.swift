@@ -231,9 +231,11 @@ struct ChatMessageVisibleTextTests {
         let cases: [([OpenClawChatMessageContent], String)] = [
             ([toolCallContent(name: "read"), typedTextContent(" OUTPUT_TEXT ", "  Ready \n")], "Ready"),
             ([textContent("\u{2003}\n"), typedTextContent("tool_result", "Tool output")], ""),
+            ([typedTextContent("tool_result", "Tool output")], ""),
             ([textContent("<think>Hidden</think>")], ""),
             ([textContent(protected)], ""),
             ([textContent(""), textContent("Second block")], "Second block"),
+            ([textContent("First block"), textContent("")], "First block"),
             (
                 [textContent("Before<think>hidden"), thinkingContent("Structured"), textContent("</think>After")],
                 "Before\n\nAfter"),
