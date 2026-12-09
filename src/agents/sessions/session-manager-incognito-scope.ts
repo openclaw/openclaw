@@ -192,7 +192,6 @@ export function captureSessionManagerIncognitoBinding(
   };
 }
 
-/** Snapshot the installed owner, not a fresh ambient or path-based selection. */
 export function observeSessionManagerMemoryTarget(
   manager: object,
   target: SessionTranscriptTargetBinding,
@@ -200,7 +199,6 @@ export function observeSessionManagerMemoryTarget(
   const binding = activeMemoryBindings.getStore()?.get(manager) ?? managerBindings.get(manager);
   const owner = binding?.getMemoryOwner();
   if (owner) {
-    // Keep this manager observation off persisted, copied and worker-bound routing objects.
     Object.defineProperty(target, sessionModelContextMemoryOwner, { value: owner });
   }
 }
