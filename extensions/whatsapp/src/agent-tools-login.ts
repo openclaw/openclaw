@@ -39,9 +39,6 @@ class WhatsAppToolInputError extends Error {
 const OWNER_ONLY_REFUSAL =
   "I did not run whatsapp_login. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry whatsapp_login.";
 
-// Every sender gets the same definition so the session's tool catalog does not change
-// with the sender (a changed catalog resets native CLI sessions); the owner check runs
-// before any login action instead.
 export function createWhatsAppLoginTool(context: OpenClawPluginToolContext): ChannelAgentTool {
   return {
     label: "WhatsApp Login",
