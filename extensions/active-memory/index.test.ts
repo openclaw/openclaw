@@ -793,6 +793,44 @@ describe("active-memory plugin", () => {
     }
   });
 
+  it("propagates the parent turn's sender identity into the recall run", async () => {
+    await runRecall({
+      sessionKey: "agent:main:telegram:direct:12345",
+      messageProvider: "telegram",
+      channelId: "12345",
+      senderId: "alice",
+    });
+
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(lastRecallParams().senderId).toBe("alice");
+  });
+
+  it("omits sender identity from the recall run when the parent turn has none", async () => {
+    await runRecall("agent:main:main");
+
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(lastRecallParams().senderId).toBeUndefined();
+  });
+
+  it("keeps per-sender identity for concurrent senders sharing a parent session", async () => {
+    const context = {
+      sessionKey: "agent:main:telegram:direct:shared",
+      messageProvider: "telegram",
+      channelId: "shared",
+    };
+    await runPromptBuild("what wings should alice order?", {
+      ...context,
+      senderId: "alice",
+    });
+    expect(lastRecallParams().senderId).toBe("alice");
+
+    await runPromptBuild("what wings should bob order?", {
+      ...context,
+      senderId: "bob",
+    });
+    expect(lastRecallParams().senderId).toBe("bob");
+  });
+
   it("does not inject recall that completes after the turn authority closes", async () => {
     const { promise: recallGate, resolve: releaseRecall } = createDeferred<void>();
     mockSummary("- stale private memory", "stale private memory", recallGate);

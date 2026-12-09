@@ -81,6 +81,8 @@ type ActiveRecallParams = {
   storePath: string;
   messageProvider?: string;
   channelId?: string;
+  /** Originating sender identity, forwarded so toolsBySender resolution inside the recall run matches the parent turn. */
+  senderId?: string;
   query: string;
   /** Undefined uses legacy query identity; null disables request-local reuse. */
   requestKey?: string | null;
