@@ -2,7 +2,6 @@
 import http from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import { withTestTimeout } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { resetGatewayRestartStateForInProcessRestart } from "../infra/restart.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
@@ -224,7 +223,7 @@ it("hot-applies env.vars add, update, and removal via config.patch and updates l
     onClose: connectionClosed,
   });
   client.start();
-  await withTestTimeout(connected.promise, 10_000, "Gateway connect timeout");
+  await connected.promise;
   await server.startupSettled;
 
   const gateway = client;
@@ -378,7 +377,7 @@ it("still requires a Gateway restart for env.shellEnv and startup/selector env.v
     onConnectError: (error) => connected.reject(error),
   });
   client.start();
-  await withTestTimeout(connected.promise, 10_000, "Gateway connect timeout");
+  await connected.promise;
   await server.startupSettled;
 
   const gateway = client;
