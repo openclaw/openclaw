@@ -917,6 +917,153 @@
           ]
         }
       ]
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-30 (bun)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-38 (node)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-45 (node)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-43 (node)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "normalCi",
+      "jobName": "checks-node-worker-e2e-2 (node)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "normalCi",
+      "jobName": "docker-seed-e2e",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 4/4)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "install_smoke_release_checks / bun_only_runtime_smoke",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.9.36)",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "targetSha": "a9665e635ac7625eb586bbff46aaadd5562788dd",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
     }
   ]
 }
