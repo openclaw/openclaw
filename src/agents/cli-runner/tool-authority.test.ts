@@ -177,6 +177,60 @@ describe("CLI question creator binding", () => {
     });
   });
 
+  it("keeps group members of a hook cap in the completion cap", () => {
+    const params: RunCliAgentParams = {
+      sessionId: "agent:main:completion-cap",
+      sessionFile: "/workspace/session.jsonl",
+      workspaceDir: "/workspace",
+      provider: "claude-cli",
+      prompt: "start a background command",
+      timeoutMs: 1_000,
+      runId: "completion-cap",
+    };
+    using authority = captureCliRunToolAuthority(params, {
+      agentId: "main",
+      workspaceDir: "/workspace",
+      cwd: "/workspace",
+    });
+    const hookCap = ["group:fs", "group:runtime", "message", "session_status", "WebSearch"];
+    const openClaw = [
+      "read",
+      "write",
+      "edit",
+      "apply_patch",
+      "exec",
+      "process",
+      "message",
+      "session_status",
+      "web_fetch",
+    ];
+
+    const withNativeTool = authority.finalizeSessionEventSourcePolicy(
+      { ...params, cliToolAvailability: { native: ["WebSearch"], openClaw } },
+      hookCap,
+    ).toolsAllow;
+    const withoutNativeTool = authority.finalizeSessionEventSourcePolicy(
+      { ...params, cliToolAvailability: { native: [], openClaw } },
+      hookCap,
+    ).toolsAllow;
+
+    for (const toolsAllow of [withNativeTool, withoutNativeTool]) {
+      expect(toolsAllow).toEqual(
+        expect.arrayContaining([
+          "read",
+          "write",
+          "edit",
+          "apply_patch",
+          "exec",
+          "process",
+          "message",
+          "session_status",
+        ]),
+      );
+      expect(toolsAllow).not.toContain("web_fetch");
+    }
+  });
+
   it("carries the host-issued profile into question authority", async () => {
     const source = createTestOperatorAuthority({
       profileId: "creator-profile",

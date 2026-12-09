@@ -2,6 +2,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
@@ -16,6 +18,7 @@ import {
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   beginGatewayBootLifecycle,
@@ -149,38 +152,68 @@ it.for(["current-writer", undefined] as const)(
     }),
 );
 
-it("records an actionable refusal for an old restart marker without a requester", () =>
+it("records one refusal and ends a yielded run whose requester was not saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = restartConfig();
     setRuntimeConfigSnapshot(cfg);
     const target = {
       agentId: "main",
-      sessionKey: "agent:main:missing-restart-source",
+      sessionKey: "agent:main:subagent:missing-restart-source",
       sessionId: "missing-restart-source",
     };
-    replaceSessionEntrySync(target, { sessionId: "missing-restart-source", updatedAt: 1 });
+    const runId = "yielded-run";
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: 120,
+      startedAt: 100,
+      endedAt: 120,
+      lifecycleRunId: runId,
+    });
     replaceSessionEntrySync(target, {
       ...loadExactSessionEntry(target)!.entry,
-      resumeAfterRestart: {},
+      resumeAfterRestart: { sourceRunId: runId },
     });
-    const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
-    try {
-      await resumeMarkedSessions({
+    const child = createSubagentRunRecord({
+      runId: "stopped-child",
+      childSessionKey: "agent:main:subagent:stopped-child",
+      requesterSessionKey: target.sessionKey,
+      requesterAgentId: target.agentId,
+      endedAt: 110,
+      endedReason: "subagent-killed",
+      requesterSettleWake: {
+        status: "pending",
+        attemptCount: 0,
+        requesterYieldBatch: true,
+        requesterRunId: runId,
+        batchRunIds: ["stopped-child"],
+      },
+    });
+    subagentRuns.set(child.runId, child);
+    using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    const warn = vi.fn();
+    const boot = () =>
+      resumeMarkedSessions({
         context: createContext([], () => cfg),
         signal: new AbortController().signal,
-        log: { warn: vi.fn() },
+        log: { warn },
       });
-      expect(enqueue).not.toHaveBeenCalled();
+    try {
+      await boot();
+      const settled = loadExactSessionEntry(target)?.entry;
+      expect(settled?.resumeAfterRestart).toBeUndefined();
+      const transcript = await loadSessionTranscriptEvents(target);
       const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
       expect(report.ok && report.value?.content).toContain(
         "The original requester's sign-in was not saved, so its permissions cannot be checked.",
       );
-      expect(report.ok && report.value?.content).toContain(
-        "Send a new message to start the task with your current permissions.",
-      );
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+      await boot();
+      expect(await loadSessionTranscriptEvents(target)).toEqual(transcript);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(settled).toMatchObject({ status: "killed", lastRunId: runId });
+      expect(settled?.lifecycleRunId).toBeUndefined();
+      expect(enqueue).not.toHaveBeenCalled();
     } finally {
-      enqueue.mockRestore();
+      subagentRuns.delete(child.runId);
     }
   }));
 

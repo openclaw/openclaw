@@ -18,7 +18,11 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { observeAgentRunApprovalWait } from "./agent-run-approval-wait.js";
-import { raceWithAbortSignal, readToolTurnHandoff } from "./agent-tools.abort.js";
+import {
+  raceWithAbortSignal,
+  readToolTurnHandoff,
+  type ToolTurnHandoffRow,
+} from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
 import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "./code-mode-control-tools.js";
 import type {
@@ -108,6 +112,7 @@ export function createCodeModeRunOwner(
   // for its final exec/wait result rather than stranding or replaying that work.
   const releaseRuntimeRefresh = captureAgentPluginRuntimeRefresh().hold();
   const runId = `cm_${randomUUID()}`;
+  const handoffRow: ToolTurnHandoffRow = {};
   const closed = new AbortController();
   // Observe approvals for the entire cell, including parked gaps.
   const approvalWait = observeAgentRunApprovalWait(ctx);
@@ -186,7 +191,7 @@ export function createCodeModeRunOwner(
       if (parked?.owner === owner) {
         // A handoff accepted between observers closes its worker and tools now,
         // but its authenticated receipt still belongs to the next wait.
-        if (readToolTurnHandoff(reason)?.owner !== owner || resumingRunIds.has(runId)) {
+        if (readToolTurnHandoff(reason)?.row !== handoffRow || resumingRunIds.has(runId)) {
           activeRuns.delete(runId);
         }
         cancelPendingBridgeStates(parked.pending);
@@ -238,6 +243,7 @@ export function createCodeModeRunOwner(
       required = true;
     },
     runId,
+    handoffRow,
     signal,
     inbox,
     results: createCodeModeResultsAccess(ctx, config),
@@ -245,7 +251,7 @@ export function createCodeModeRunOwner(
     close,
     takeHandoff(toolCallId: string) {
       const handoff = readToolTurnHandoff(signal.reason);
-      if (handoff?.owner !== owner) {
+      if (handoff?.row !== handoffRow) {
         return undefined;
       }
       handoff.toolCallId = toolCallId;

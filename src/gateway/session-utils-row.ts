@@ -602,14 +602,14 @@ type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
   rowPatched?: boolean;
 };
 
-export function readSessionRowWaitState(
+export function readSessionRowYieldWait(
   { row, source }: SessionRowMaterialization,
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
 ) {
   const child = getLatestLiveSubagentRunByChildSessionKey(row.key, undefined, source.agentId);
   return {
     background,
-    queuedCollectorRunId: child && isSubagentRunQueued(child) ? child.runId : undefined,
+    ...(child && isSubagentRunQueued(child) ? { queuedCollectorRunId: child.runId } : {}),
     subagent: readLiveSessionSubagentYieldWait({
       sessionKey: row.key,
       agentId: source.agentId,
@@ -624,7 +624,7 @@ export function presentSessionRow(
   options: Partial<ReturnType<typeof readSessionRowInputs>["presentation"]> & {
     now: number;
     childActivity?: SessionChildActivity;
-    waitState?: ReturnType<typeof readSessionRowWaitState>;
+    yieldWait?: ReturnType<typeof readSessionRowYieldWait>;
     preparedRunState?: ReturnType<typeof projectGatewaySessionRunState>;
   },
 ): GatewaySessionRow {
@@ -639,7 +639,7 @@ export function presentSessionRow(
     background,
     subagent: subagentWait,
     queuedCollectorRunId,
-  } = options.waitState ?? readSessionRowWaitState(materialized);
+  } = options.yieldWait ?? readSessionRowYieldWait(materialized);
   if (queuedCollectorRunId !== undefined) {
     row.queuedCollectorRunId = queuedCollectorRunId;
   }

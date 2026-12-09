@@ -68,7 +68,7 @@ import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
 } from "./session-utils-display.js";
-import { readSessionRowWaitState } from "./session-utils-row.js";
+import { readSessionRowYieldWait } from "./session-utils-row.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
 type PersonalPinOrder = ReadonlyMap<string, number> | null;
@@ -498,7 +498,7 @@ export function prepareProjectedSessionPresentation(
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
-    const waitState = readSessionRowWaitState(
+    const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
     );
@@ -622,10 +622,10 @@ export function prepareProjectedSessionPresentation(
       facts[21] = run?.runIds?.length;
       // A changed child fact retires timestamped views even when the aggregate stays equal.
       facts[22] = childActivity.revision;
-      facts[23] = waitState.background.count;
-      facts[24] = waitState.background.waiting;
-      facts[25] = waitState.subagent;
-      facts[26] = waitState.queuedCollectorRunId;
+      facts[23] = yieldWait.background.count;
+      facts[24] = yieldWait.background.waiting;
+      facts[25] = yieldWait.subagent;
+      facts[26] = yieldWait.queuedCollectorRunId;
       facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
@@ -711,7 +711,7 @@ export function prepareProjectedSessionPresentation(
       childActivity,
       preparedFacts,
       preparedRunState: temporal,
-      waitState,
+      yieldWait,
     });
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];

@@ -12,8 +12,8 @@ export function describeGitHubPublishTool(options: {
 }): string {
   // One line per action; each result's `next` carries the procedure that applies at that point.
   const lines = [
-    "GitHub issues and PRs via Gateway credentials. Each call checks identity, eligibility and write access. Follow next.",
-    "- readiness: observe (optional fields only: publishingSessionKey, existing requestId); never resubmit.",
+    "GitHub issues and PRs via Gateway credentials. Follow next.",
+    "- readiness: observe only; optional publishingSessionKey and existing requestId. Never resubmit.",
     "- inspect_pr: read a PR by pullRequestUrl.",
     "- create_issue: title and optional body.",
     "- create_comment: issueNumber/body in the current project.",
@@ -21,8 +21,9 @@ export function describeGitHubPublishTool(options: {
   if (options.publicationAvailable) {
     lines.push(
       `- publish (default): PR from accepted work; draft: true for draft. Missing title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}.`,
-      "- edit: omit title/body to read; send its headCommit as expectedHeadCommit with a change.",
-      "- ready, request_review: mark a draft ready; post the fixed re-review request when asked.",
+      "- rebase: read by pullRequestUrl, then rebase with expectedHeadCommit.",
+      "- edit: read first, then change title/body with expectedHeadCommit.",
+      "- ready, request_review: mark ready or request re-review when asked.",
     );
     if (options.prepareAvailable) {
       lines.push("- prepare_pr: continue an existing PR by pullRequestUrl.");

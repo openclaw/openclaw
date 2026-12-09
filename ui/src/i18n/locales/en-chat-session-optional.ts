@@ -94,9 +94,9 @@ const catalog = {
       },
       progress: {
         updating: "Updating saved progress",
-        updateUnavailable: "Couldn’t update progress. Try again; your last plan is saved.",
-        timedOut: "Reply timed out; plan saved",
-        failed: "Reply failed; plan saved",
+        updateUnavailable: "Couldn’t update progress. Your last plan is saved. Try again.",
+        timedOut: "Reply timed out. Plan saved.",
+        failed: "Reply failed. Plan saved.",
         stopped: "Reply stopped; plan saved",
         count: "{completed}/{total}",
         description: "Task progress, {step}, {completed} of {total} completed, {status}",
@@ -164,7 +164,7 @@ const catalog = {
       warningTitle: "Cloud session disk space is low",
       criticalTitle: "Cloud session disk space is critically low",
       warningBody:
-        "{percent}% used · {free} free. Delete unneeded files or stop the cloud worker before large writes.",
+        "{percent}% used · {free} free. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
       criticalBody:
         "{percent}% used · {free} free. The agent may stop if it can’t write files. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
     },
@@ -358,7 +358,20 @@ const catalog = {
           "Copy this command to continue the current session. It is safe to paste in common terminals and shells.",
         authNote:
           "The command contains no secrets. The terminal signs in separately, and session access controls still apply.",
+        disconnected: "Reconnect to continue in a terminal.",
+        queryRouted:
+          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
+        unavailable:
+          "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
+      versionsHelp:
+        "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
+      versionsEmptyTitle: "No earlier versions yet.",
+      versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
+      untitledBranch: "Untitled version",
+      oneMessage: "{count} message",
+      messages: "{count} messages",
+      activeBranch: "Current version",
     },
     workspaceConflict: {
       titleOne: "1 cloud workspace conflict",
