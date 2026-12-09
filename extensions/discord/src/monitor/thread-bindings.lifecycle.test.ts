@@ -59,6 +59,26 @@ describe("thread binding clock-controlled lifecycle", () => {
     }
   });
 
+  it("unbinds an archived thread without posting a farewell into it", async () => {
+    const manager = await createTestThreadBindingManager({ enableSweeper: true });
+    try {
+      await bindTestThread(manager);
+      hoisted.restGet.mockResolvedValueOnce({
+        id: "thread-1",
+        type: 11,
+        parent_id: "parent-1",
+        thread_metadata: { archived: true },
+      });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(hoisted.restGet).toHaveBeenCalledOnce();
+      expect(manager.getByThreadId("thread-1")).toBeUndefined();
+      expect(hoisted.sendMessageDiscord).not.toHaveBeenCalled();
+      expect(hoisted.sendWebhookMessageDiscord).not.toHaveBeenCalled();
+    } finally {
+      await manager.stop();
+    }
+  });
+
   it.each([
     ["max-age", null],
     ["transient", new Error("ECONNRESET")],

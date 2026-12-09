@@ -221,7 +221,7 @@ function createLoadedThreadBindingManager(
             threadId: binding.threadId,
             expected: binding,
             reason: "thread-archived",
-            sendFarewell: true,
+            sendFarewell: false,
           });
         }
       } catch (err) {
