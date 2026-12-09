@@ -1825,7 +1825,7 @@ func TestValidateDocChunkTranslationRejectsReorderedFencedPlaceholders(t *testin
 func TestMarkdownLiteralFenceReportsOnlyContentLines(t *testing.T) {
 	t.Parallel()
 
-	lines := []string{"> ~~~~text <sender>", "> <sender>", "> ~~~", "> ~~~~~", "Outside <sender>."}
+	lines := []string{"> ~~~~text <sender>", "> <sender>", "> ~~~", "> ~~~~~", "> Outside <sender>."}
 	var fence markdownLiteralFenceState
 	var content []string
 	for _, line := range lines {
