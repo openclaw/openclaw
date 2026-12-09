@@ -60,7 +60,8 @@ describe("Devices dialogs editAlias", () => {
     await pending;
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
       message: "Device name editor unavailable",
-      description: "OpenClaw couldn’t open the field for editing this device’s name.",
+      description:
+        "OpenClaw couldn’t open the field for editing this device’s name. Reload the page, then select Edit alias again.",
       severity: "error",
     });
     expect(runPageTask).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { createServer, request } from "node:http";
+import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
@@ -40,7 +40,7 @@ async function startReleaseSwitchProxy(
 ) {
   const misses = new Map<string, number>();
   const state = { oldRelease: true, reachabilityProbes: 0 };
-  const server = createServer(async (req, res) => {
+  async function handleRequest(req: IncomingMessage, res: ServerResponse) {
     const pathname = new URL(req.url ?? "/", upstream).pathname;
     if (holdReachability && req.headers["x-openclaw-reachability-probe"] === "1") {
       state.reachabilityProbes++;
@@ -70,6 +70,11 @@ async function startReleaseSwitchProxy(
     );
     forwarded.on("error", () => res.destroy());
     req.pipe(forwarded);
+  }
+  const server = createServer((req, res) => {
+    void handleRequest(req, res).catch(() => {
+      res.destroy();
+    });
   });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", resolve);
@@ -234,9 +239,10 @@ suite.define(() => {
           ).toBe(true);
           expect(
             await toast
-              .getByText("OpenClaw couldn’t open the field for editing this device’s name.", {
-                exact: true,
-              })
+              .getByText(
+                "OpenClaw couldn’t open the field for editing this device’s name. Reload the page, then select Edit alias again.",
+                { exact: true },
+              )
               .isVisible(),
           ).toBe(true);
           expect(await toast.locator("details").count()).toBe(0);
@@ -248,23 +254,22 @@ suite.define(() => {
           expect(await renameRequests(page)).toEqual([]);
 
           proxy.state.oldRelease = false;
-          const current = await context.newPage();
           const before = new Map(proxy.misses);
-          await current.goto(`${proxy.baseUrl}settings/devices`);
-          await editAlias(current);
-          await current
+          await page.reload();
+          await editAlias(page);
+          await page
             .locator("openclaw-modal-dialog")
             .locator('input[name="value"]')
             .waitFor({ timeout: 30_000 });
           expect(
-            await current
+            await page
               .locator(".app-toast")
               .filter({ hasText: "Device name editor unavailable" })
               .count(),
           ).toBe(0);
-          expect(await renameRequests(current)).toEqual([]);
+          expect(await renameRequests(page)).toEqual([]);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            await current.screenshot({
+            await page.screenshot({
               path: path.join(suite.artifactDir, "device-alias-recovered.png"),
               animations: "disabled",
             });

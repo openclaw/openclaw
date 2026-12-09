@@ -108,7 +108,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
           },
         });
       } catch {
-        // The input dialog keeps Save failures inline; this promise only rejects when opening.
         if (!controller.signal.aborted) {
           showToast({
             message: t("devices.errors.editor.title"),
