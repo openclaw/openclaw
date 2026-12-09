@@ -278,6 +278,28 @@ export function planTargetedDockerLaneGroups({
         }),
       );
     groups.sort((left, right) => priority(left) - priority(right));
+    if (capacity === 64 && parsedGroupSize === 1 && groups.length > capacity) {
+      let before = capacity;
+      for (const scenario of ["feishu-channel", "meeting-transcripts-sqlite"]) {
+        const overflow = groups.findLastIndex(
+          (group, index) =>
+            index >= capacity &&
+            group.docker_lanes === "published-upgrade-survivor" &&
+            group.published_upgrade_survivor_scenarios === scenario,
+        );
+        const ordinary = groups.findLastIndex(
+          (group, index) =>
+            index < before &&
+            !group.published_upgrade_survivor_baselines &&
+            !group.published_upgrade_survivor_scenarios &&
+            priority(group) === LONG_LANE_ORDER.length,
+        );
+        if (overflow >= 0 && ordinary >= 0) {
+          [groups[ordinary], groups[overflow]] = [groups[overflow], groups[ordinary]];
+          before = ordinary;
+        }
+      }
+    }
   }
   return groups;
 }

@@ -142,6 +142,29 @@ it.each([32, 48, 64])(
   },
 );
 
+it("moves at most two overflow survivor rows into ordinary slots at cap 64", () => {
+  const ordinary = Array.from({ length: 63 }, (_, i) => `ordinary-${i}`);
+  const plan = (maxParallel: number) =>
+    planGroups(
+      ["update-restart-auth", ...ordinary, "published-upgrade-survivor"].join(" "),
+      "2026.10.35 2026.12.5",
+      "feishu-channel meeting-transcripts-sqlite",
+      { maxParallel },
+    );
+  const base = plan(32);
+  expect(plan(48)).toEqual(base);
+  expect(base.slice(0, 64).map(({ label }) => label)).toEqual(["update-restart-auth", ...ordinary]);
+  const promoted = plan(64);
+  expect(promoted.slice(0, 62)).toEqual(base.slice(0, 62));
+  expect(cells(promoted.slice(62, 64))).toEqual([
+    ["openclaw@2026.10.35", "meeting-transcripts-sqlite"],
+    ["openclaw@2026.10.35", "feishu-channel"],
+  ]);
+  expect(promoted.toSorted((a, b) => a.label.localeCompare(b.label))).toEqual(
+    base.toSorted((a, b) => a.label.localeCompare(b.label)),
+  );
+});
+
 it("retains unsupported baseline cells for the lane planner to report as omitted", () => {
   const baselines = "2026.7.1 2026.8.1";
   const scenarios = "mobile-pairing-reconnect watchos-direct-node";
