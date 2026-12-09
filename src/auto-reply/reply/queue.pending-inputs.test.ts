@@ -314,7 +314,7 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it.each(["execute", "stop", "restart"])(
+  it.for(["execute", "stop", "restart"])(
     "settles refreshed queued input on %s",
     async (mode, { signal }) => {
       const { createFollowupRunner } = await import("./followup-runner.js");
