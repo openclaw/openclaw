@@ -52,9 +52,11 @@ struct LogLocatorTests {
         _ = try write("openclaw.txt", in: structured, modified: 40)
         #expect(await selectedLog() == fallback)
 
-        _ = try write("openclaw-z.log", in: structured, modified: 10)
+        let logZ = try write("openclaw-z.log", in: structured, modified: 10)
         let newest = try write("openclaw-a.log", in: structured, modified: 20)
         #expect(await selectedLog() == newest)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 25)], ofItemAtPath: logZ.path)
+        #expect(await selectedLog() == logZ)
 
         #expect(await selectedLog(override: override) == nil)
         let explicit = try write("openclaw.log", in: override, modified: 1)
