@@ -6,8 +6,8 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { dispatchReplyWithBufferedBlockDispatcher as dispatchThroughSharedOwner } from "openclaw/plugin-sdk/reply-dispatch-runtime";
-import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createBotApiMessageState } from "./bot-api-message-state.test-support.js";
 import {
   createBot,
   createContext,
@@ -364,6 +364,25 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     },
   );
 
+  it("catches a fallback abort before the first Telegram send", async () => {
+    const { bot, sendMessage, deliver } = await observeTransport();
+    const abort = new AbortController();
+    dispatchReplyMock.mockRejectedValueOnce(new Error("fixture dispatch failure"));
+    deliverReplies.mockImplementationOnce((params) => {
+      abort.abort();
+      return deliver(params);
+    });
+    expect(
+      await dispatchTurn(bot, {
+        retryDispatchErrors: true,
+        suppressFailureFallback: false,
+        turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: vi.fn() },
+      }),
+    ).toEqual({ kind: "completed" });
+    expect(deliverReplies).toHaveBeenCalledOnce();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it("does not retry or erase an accepted final after late cancellation", async () => {
     const { bot, messages, sendMessage, deliver } = await observeTransport();
     const status = createReactions();
@@ -406,6 +425,11 @@ const question = {
 const buttons = [[{ text: "Continue", callback_data: "ask:continue" }]];
 const settled = "The question has settled.";
 
+function questionDraft(): TelegramDraftStream | undefined {
+  const result = createDraftStream.mock.results[0];
+  return result?.type === "return" ? result.value : undefined;
+}
+
 describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
   it("delivers a question once while an in-flight progress draft is retired", async () => {
     vi.useFakeTimers();
@@ -423,11 +447,10 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           phase: "update",
           steps: [{ step: "Check the workspace before asking the user", status: "in_progress" }],
         });
-        const draftResult = createDraftStream.mock.results[0];
-        if (draftResult?.type !== "return") {
-          throw new Error("Expected the Telegram draft factory to return a stream");
+        const draft = questionDraft();
+        if (!draft) {
+          throw new Error("No Telegram draft for pending question");
         }
-        const draft: TelegramDraftStream = draftResult.value;
         await draft.flush();
         expect(sendMessage).toHaveBeenCalledOnce();
 
@@ -493,73 +516,44 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
     "keeps the accepted $controls question on the $streamMode stream (controls rejected: $rejectControls)",
     async ({ streamMode, controls, rejectControls }) => {
       vi.useFakeTimers();
-      let draft: TelegramDraftStream | undefined;
       const register = vi
         .spyOn(questionGatewayRuntime, "registerChannelDelivery")
         .mockImplementation(() => {});
       const status = createReactions();
       try {
-        const { draft: realDraft, delivery, edit } = await installRealDelivery();
-        createDraftStream.mockImplementation((params) => {
-          const stream = realDraft.createTelegramDraftStream(params);
-          draft ??= stream;
-          return stream;
-        });
+        const { delivery, edit } = await installRealDelivery();
         deliverReplies.mockImplementation(delivery.deliverReplies);
         editMessageReplyMarkupTelegram.mockImplementation(edit.editMessageReplyMarkupTelegram);
-        const visible = new Map<number, string>();
-        const keyboards = new Map<number, unknown>();
-        let nextMessageId = 1001;
+        const state = createBotApiMessageState();
+        const { visibleMessages: visible, visibleMarkup: keyboards } = state;
         let rejectedControlEdits = 0;
-        const ok = (result: unknown = true) => Response.json({ ok: true, result });
-        const fetch: typeof globalThis.fetch = async (input, init) => {
-          const method = new URL(input instanceof Request ? input.url : String(input)).pathname
-            .split("/")
-            .at(-1);
-          if (typeof init?.body !== "string") {
-            throw new Error("Expected a JSON Telegram request");
-          }
-          const payload = asNonArrayRecord(JSON.parse(init.body));
-          const messageId =
-            typeof payload.message_id === "number" ? payload.message_id : nextMessageId++;
-          if (method === "deleteMessage") {
-            visible.delete(messageId);
-            keyboards.delete(messageId);
-            return ok();
-          }
-          if (method === "editMessageText" && payload.reply_markup && rejectControls) {
-            rejectedControlEdits += 1;
-            return Response.json({
-              ok: false,
-              error_code: 400,
-              description: "Bad Request: BUTTON_DATA_INVALID",
-            });
-          }
-          if (method === "editMessageReplyMarkup") {
-            keyboards.set(messageId, payload.reply_markup);
-            return ok();
-          }
-          if (method !== "sendMessage" && method !== "editMessageText") {
-            throw new Error(`Unexpected Telegram method: ${method}`);
-          }
-          if (typeof payload.text !== "string") {
-            throw new Error("Expected Telegram message text");
-          }
-          visible.set(messageId, payload.text);
-          if (payload.reply_markup !== undefined) {
-            keyboards.set(messageId, payload.reply_markup);
-          }
-          return ok(telegramMessage(messageId, payload.text));
-        };
         const bot = new Bot("123456:question-fixture", {
-          client: { fetch: asTelegramClientFetch(fetch) },
+          client: {
+            fetch: asTelegramClientFetch(async (...[input, init]: Parameters<typeof fetch>) => {
+              const method = new URL(input instanceof Request ? input.url : String(input)).pathname
+                .split("/")
+                .at(-1)!;
+              if (typeof init?.body !== "string") {
+                throw new Error("Expected a JSON Telegram request");
+              }
+              const fields = JSON.parse(init.body);
+              if (method === "editMessageText" && fields.reply_markup && rejectControls) {
+                rejectedControlEdits++;
+                return Response.json({
+                  ok: false,
+                  error_code: 400,
+                  description: "Bad Request: BUTTON_DATA_INVALID",
+                });
+              }
+              return Response.json({ ok: true, result: state.accept(method, fields) });
+            }),
+          },
         });
-
         let questionMessageId: number | undefined;
         dispatchReplyMock.mockImplementation(async ({ dispatcherOptions, replyOptions }) => {
           await toolStart(replyOptions, "exec", "check");
           await vi.advanceTimersByTimeAsync(1500);
-          await draft?.flush();
+          await questionDraft()?.flush();
           expect([...visible.values()].some((text) => text.includes("Exec"))).toBe(true);
           await dispatcherOptions.deliver(
             {
@@ -571,11 +565,11 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
             },
             { kind: "tool" },
           );
-          questionMessageId = draft?.messageId();
+          questionMessageId = questionDraft()?.messageId();
           expect(visible.get(questionMessageId ?? -1)).toBe(question.text);
           await toolStart(replyOptions, "wait", "wait");
           await vi.advanceTimersByTimeAsync(1500);
-          await draft?.flush();
+          await questionDraft()?.flush();
           expect(visible.get(questionMessageId ?? -1)).toBe(question.text);
           if (controls === "buttons") {
             expect(keyboards.get(questionMessageId ?? -1)).toEqual({
@@ -585,17 +579,10 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           await dispatcherOptions.deliver({ text: settled }, { kind: "final" });
           return { queuedFinal: true };
         });
-        await dispatchWithContext({
-          bot,
-          cfg: { channels: { telegram: { botToken: "123456:question-fixture" } } },
-          context: createContext({
-            ctxPayload: createDirectSessionPayload(),
-            threadSpec: { id: undefined, scope: "none" },
-            replyThreadId: undefined,
-            statusReactionController: status,
-          }),
+        await dispatchTurn(bot, {
+          status,
           streamMode,
-          telegramCfg: { streaming: { mode: streamMode, progress: { toolProgress: true } } },
+          cfg: { channels: { telegram: { botToken: "123456:question-fixture" } } },
         });
         await vi.runOnlyPendingTimersAsync();
         if (rejectControls) {
@@ -621,7 +608,7 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           expect([...visible.values()]).toContain(settled);
         }
       } finally {
-        await draft?.discard();
+        await questionDraft()?.discard();
         register.mockRestore();
         vi.useRealTimers();
       }

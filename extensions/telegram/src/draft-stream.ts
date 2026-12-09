@@ -667,13 +667,6 @@ export function createTelegramDraftStream(params: {
       scheduleDetachedDelete(messageId, visibleSinceMs, REPOSITION_DELETE_DELAY_MS);
     }
   };
-  const retireWhenReplaced = (messageId: number, visibleSinceMs: number | undefined) => {
-    supersededPreviews.push({ messageId, visibleSinceMs });
-    if (typeof streamMessageId === "number") {
-      retireSupersededPreviews();
-    }
-  };
-
   const clear = async () => {
     retireSupersededPreviews();
     const visibleSince = streamVisibleSinceMs;
@@ -702,7 +695,10 @@ export function createTelegramDraftStream(params: {
     // Rewind WITHOUT deleting; the old id is captured above.
     resetStreamToNewMessage("replace");
     if (typeof supersededMessageId === "number" && Number.isFinite(supersededMessageId)) {
-      retireWhenReplaced(supersededMessageId, supersededVisibleSince);
+      supersededPreviews.push({
+        messageId: supersededMessageId,
+        visibleSinceMs: supersededVisibleSince,
+      });
     }
   };
 
@@ -758,6 +754,7 @@ export function createTelegramDraftStream(params: {
     /** Reset internal state so the next update creates a new message instead of editing. */
     forceNewMessage: () => resetStreamToNewMessage("retain"),
     rotateToNewMessageDeferringDelete,
+    retireSupersededPreviews,
     /** True when a lost sendMessage response may have delivered exactly this text. */
     sendMayHaveLanded: (text: string) =>
       messageSendAttempted &&

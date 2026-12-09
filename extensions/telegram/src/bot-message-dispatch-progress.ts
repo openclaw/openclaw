@@ -13,6 +13,7 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { deliverFallback } from "./bot-message-dispatch-delivery.js";
 import {
   enqueueDraftEvent,
+  isDisposablePreview,
   prepareAnswerLaneForToolProgress,
   retireAnswerLane,
   rotateAnswerLaneForNewMessage,
@@ -155,12 +156,16 @@ export async function settleTelegramReplyNotice(
   turn: Turn,
   resumesAfterRestart: boolean,
 ): Promise<void> {
+  const stream = turn.answerLane.stream;
+  const messageId = stream?.messageId();
   if (
     turn.isSuperseded() ||
     turn.previewLifecycle.finalSucceeded ||
     turn.finalHandoff !== undefined ||
     turn.context.ctxPayload.InboundEventKind === "room_event" ||
-    (!resumesAfterRestart && !turn.previewLifecycle.finalFailed)
+    (!resumesAfterRestart &&
+      !turn.previewLifecycle.finalFailed &&
+      !(messageId !== undefined && isDisposablePreview(turn, turn.answerLane)))
   ) {
     return;
   }
@@ -169,8 +174,6 @@ export async function settleTelegramReplyNotice(
     : hasTelegramNetworkErrorCode(turn.finalDeliveryError)
       ? "I couldn't deliver my reply because of a network problem. Please ask again."
       : "I couldn't deliver my reply. Please ask again.";
-  const stream = turn.answerLane.stream;
-  const messageId = stream?.messageId();
   if (
     turn.previewLifecycle.finalDelivered ||
     !stream ||
@@ -194,6 +197,7 @@ export async function settleTelegramReplyNotice(
       api: turn.bot.api,
       cfg: turn.cfg,
       accountId: turn.context.route.accountId,
+      assertPlatformSendAuthorized: () => turn.turnAdoptionLifecycle?.abortSignal?.throwIfAborted(),
       linkPreview: turn.telegramCfg.linkPreview,
     });
     turn.answerLane.finalized = true;

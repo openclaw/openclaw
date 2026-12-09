@@ -337,20 +337,29 @@ function createTelegramDispatchReplyOptions(
             turn.progressCompositor.resetReasoningProgress();
           })
       : () => false,
-    onQueuedFollowupAdmitted: () =>
-      enqueueDraftEvent(
+    onQueuedFollowupAdmitted: () => {
+      turn.progressCompositor.cancel();
+      return enqueueDraftEvent(
         turn,
         async () => {
           hasRepliedRef.value = false;
-          beginDraftQueuedFollowup(turn);
+          await beginDraftQueuedFollowup(turn);
           turn.previewLifecycle.reset();
           turn.finalDispatchClaimed = false;
           turn.progressCompositor.beginNewTurn({ force: true });
         },
         "delivery",
-      ),
-    onQueuedFollowupSettled: (outcome) =>
-      cleanupDrafts(turn, outcome === "failed" || outcome === "aborted"),
+      );
+    },
+    onQueuedFollowupSettled: (outcome) => {
+      // A retained follow-up may outlive dispatch. Otherwise the outer finally
+      // owns deletion after the failure notice has had its chance to edit the card.
+      if (turn.dispatchSettled) {
+        return cleanupDrafts(turn, outcome === "failed" || outcome === "aborted");
+      }
+      turn.progressCompositor.cancel();
+      return turn.draftEventQueue;
+    },
     suppressDefaultToolProgressMessages:
       !turn.streamDeliveryEnabled || Boolean(turn.answerLane.stream),
     progressRequiresReply: turn.streamMode === "progress" ? true : undefined,

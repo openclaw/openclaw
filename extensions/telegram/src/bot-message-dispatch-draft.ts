@@ -517,21 +517,20 @@ export function isQueuedAnswerBlock(
   );
 }
 
-function isDisposablePreview(turn: Turn, lane: DraftLaneState): boolean {
+export function isDisposablePreview(turn: Turn, lane: DraftLaneState): boolean {
+  if (lane !== turn.answerLane || lane.finalized || turn.finalHandoff) {
+    return false;
+  }
+  // A refused final may still own the only visible answer or delivery notice.
+  const refusedFinal =
+    turn.previewLifecycle.finalFailed &&
+    (turn.finalDispatchClaimed || turn.finalDeliveryError != null);
   return (
-    lane === turn.answerLane &&
-    !lane.finalized &&
-    !turn.finalHandoff &&
-    // A refused final can still own its only visible answer or delivery notice.
-    !(
-      turn.previewLifecycle.finalFailed &&
-      (turn.finalDispatchClaimed || turn.finalDeliveryError != null)
-    ) &&
-    (turn.streamMode === "progress" || turn.activeAnswerDraftIsToolProgressOnly)
+    !refusedFinal && (turn.streamMode === "progress" || turn.activeAnswerDraftIsToolProgressOnly)
   );
 }
 
-export function beginDraftQueuedFollowup(turn: Turn): void {
+export async function beginDraftQueuedFollowup(turn: Turn): Promise<void> {
   if (turn.finalHandoff === "progress-continuation") {
     turn.answerLane.stream = turn.createAnswerStream();
   }
@@ -540,6 +539,8 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
       continue;
     }
     if (isDisposablePreview(turn, lane)) {
+      // The first send may be accepted while its response is still in flight.
+      await lane.stream.discard();
       lane.stream.rotateToNewMessageDeferringDelete();
     } else {
       lane.stream.forceNewMessage();
@@ -550,16 +551,26 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
 }
 
 export async function cleanupDrafts(turn: Turn, failed = false): Promise<void> {
+  turn.progressCompositor.cancel();
   await enqueueDraftEvent(
     turn,
     async () => {
-      turn.progressCompositor.cancel();
-      if (isDisposablePreview(turn, turn.answerLane)) {
+      const failedDelivery =
+        !turn.isSuperseded() && turn.deliveryState.snapshot().failedNonSilent > 0;
+      if (!failedDelivery && isDisposablePreview(turn, turn.answerLane)) {
         await turn.answerLane.stream?.clear();
       }
       await turn.previewLifecycle.cleanup({
-        failed: failed || turn.isSuperseded() || turn.dispatchError != null || turn.agentRunFailed,
+        failed:
+          failed ||
+          failedDelivery ||
+          turn.isSuperseded() ||
+          turn.dispatchError != null ||
+          turn.agentRunFailed,
       });
+      for (const { stream } of Object.values(turn.lanes)) {
+        stream?.retireSupersededPreviews();
+      }
     },
     "delivery",
   );
