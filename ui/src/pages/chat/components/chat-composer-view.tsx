@@ -219,27 +219,31 @@ export function renderChatComposerView(
       ? {
           text: props.disabledReason,
           tone: props.disabledReasonTone ?? ("danger" as const),
-          icon: props.disabledReasonBusy
-            ? ("spinner" as const)
-            : (props.disabledReasonTone ?? "danger") === "danger"
-              ? ("alertTriangle" as const)
-              : ("shieldQuestion" as const),
+          icon: props.disabledReasonBusy ? (
+            <span class="btn__spinner" aria-hidden="true" />
+          ) : (props.disabledReasonTone ?? "danger") === "danger" ? (
+            <Icon name="alertTriangle" />
+          ) : (
+            <Icon name="shieldQuestion" />
+          ),
         }
       : composerError()
         ? {
             text: composerError(),
             tone: "danger" as const,
-            icon: "alertTriangle" as const,
+            icon: <Icon name="alertTriangle" />,
             dismissible: !context().mentionError,
           }
         : null,
   );
+  // Keep the same branch while a status is visible, including its focused controls.
   const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
     equals: (previous, next) => Boolean(previous) === Boolean(next),
   });
   const composerStatus = (
     <Show when={composerStatusEntry()} keyed>
       {(initialStatus) => {
+        // Solid can rerun the outgoing bindings after the live status clears.
         const status = () => primaryComposerStatus() ?? initialStatus;
         return (
           <div class="agent-chat__composer-status" data-tone={status().tone}>
@@ -254,16 +258,7 @@ export function renderChatComposerView(
               aria-busy={props.disabledReasonBusy ? "true" : "false"}
             >
               <span class="agent-chat__composer-status-icon" aria-hidden="true">
-                <Show
-                  when={status().icon === "spinner"}
-                  fallback={
-                    <Icon
-                      name={status().icon === "alertTriangle" ? "alertTriangle" : "shieldQuestion"}
-                    />
-                  }
-                >
-                  <span class="btn__spinner" aria-hidden="true" />
-                </Show>
+                {status().icon}
               </span>
               <span class="agent-chat__composer-status-text">{status().text}</span>
               <Show when={status().dismissible}>
