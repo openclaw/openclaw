@@ -62,8 +62,6 @@ const componentTag = new RegExp(
   "g",
 );
 
-// Track source lines through the existing rewrites; inserted snippet content has
-// no location in the including file. This metadata never enters rendered tokens.
 class DocsSource {
   constructor(text, firstLine) {
     this.text = text;
@@ -99,7 +97,6 @@ class DocsSource {
       for (let i = end; i < offset; i++) {
         origins.push(this.origins[i]);
       }
-      // Replacement offsets count UTF-16 code units, including both surrogate halves.
       for (let codeUnits = value.length; codeUnits > 0; codeUnits--) {
         origins.push(mapped ? this.origins[offset] : undefined);
       }
@@ -215,8 +212,6 @@ function escapeAttr(value) {
   return escapeHtml(value).replaceAll("'", "&#39;");
 }
 
-// Inline tokens lack block maps. Capture the parser cursor before link rules
-// normalize hrefs or replace reference metadata, only for diagnostic projections.
 const inlineLines = new WeakMap();
 
 /** @public Consumed by openclaw/docs mdx-ish.mjs through the docs-sync support contract. */
@@ -772,8 +767,6 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
     tokens,
     env,
     ids,
-    // The publisher consumes href strings. Audits project each occurrence here,
-    // before its source location is discarded, without a parallel return field.
     links: links.map(({ href, line }) => {
       const target = relativeDocsHref(href, options);
       return options.mapLink ? options.mapLink(target, line) : target;

@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { createDocsMarkdown, parseDocsDocument } from "../../scripts/lib/docs-markdown.mjs";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const mapLink = (href: string, line: number | undefined) => ({ href, line });
 function render(source: string, mapLines = false) {
   const md = createDocsMarkdown();
@@ -26,6 +30,37 @@ function expectVisible(document: ReturnType<typeof parseDocsDocument>, line?: nu
 }
 
 describe("docs Markdown rendering", () => {
+  it("tracks each source link through Unicode rewrites and included snippets", () => {
+    const root = tempDirs.make("docs-link-lines-");
+    writeFileSync(path.join(root, "snippet.md"), "[included](/same)\n");
+    const source = [
+      "---\ntitle: Source map\n---",
+      "<Note>",
+      "  𝑥𝑦𝑧",
+      "  [first][target]",
+      "  [second](/same)",
+      "</Note>",
+      "",
+      '<Snippet file="snippet.md" />',
+      "",
+      "[last][target]",
+      "",
+      "[target]: /same",
+    ].join("\n");
+    const options = { root, sourceFile: path.join(root, "index.md") };
+    const published = parseDocsDocument(source, undefined, options);
+    const projected = parseDocsDocument(source, undefined, { ...options, mapLink });
+
+    expect(projected.links).toEqual([
+      { href: "/same", line: 6 },
+      { href: "/same", line: 7 },
+      { href: "/same", line: undefined },
+      { href: "/same", line: 12 },
+    ]);
+    expect(published.links).toEqual(["/same", "/same", "/same", "/same"]);
+    expect(projected.tokens).toEqual(published.tokens);
+  });
+
   it("makes preserved source fragments real targets without replacing localized IDs", () => {
     const outline =
       '---\nx-i18n:\n  source_headings: ["## Modes", "## Modes", "### Search"]\n---\n';
