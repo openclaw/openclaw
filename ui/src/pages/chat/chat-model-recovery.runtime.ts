@@ -3,7 +3,6 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { registerNativeRuntimeRecoveryEnglish } from "../../i18n/locales/en-native-runtime-recovery.ts";
 import { resolvePreferredServerChatModelValue } from "../../lib/chat/model-ref.ts";
 import { resolveChatModelOverrideValue } from "../../lib/chat/model-select-state.ts";
 import { formatUiError, formatUiErrorDetails } from "../../lib/format-error.ts";
@@ -19,7 +18,6 @@ import {
 } from "./chat-session.ts";
 
 registerChatSessionEnglish();
-registerNativeRuntimeRecoveryEnglish();
 
 async function confirmChatNativeRuntimeRecovery(
   host: ChatModelSettingsHost,
@@ -31,11 +29,6 @@ async function confirmChatNativeRuntimeRecovery(
   retriesMessage = false,
 ): Promise<boolean> {
   const { owner, ownsSelection, agentScope } = selection;
-  const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
-    runtime: restriction.runtimeLabel,
-  });
-  const blocked = () =>
-    setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
   const canRecover = () => ownsSelection() && selectionUnchanged();
   try {
     const materializedSessionId = restriction.recovery?.sessionId;
@@ -69,7 +62,10 @@ async function confirmChatNativeRuntimeRecovery(
       },
     );
     if (!recovered && canRecover()) {
-      blocked();
+      const explanation = t(`chat.nativeRuntimeRecovery.reasons.${restriction.reason}`, {
+        runtime: restriction.runtimeLabel,
+      });
+      setChatError(host, `${explanation} ${t("chat.nativeRuntimeRecovery.chooseAnother")}`);
     }
     if (!ownsSelection() || !recovered) {
       return false;
