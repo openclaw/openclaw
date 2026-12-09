@@ -86,6 +86,16 @@ it.each([
   );
 });
 
+it.each([
+  { input: "2026-04-05T01:45:00", expected: { ok: false, reason: "ambiguous-datetime" } },
+  { input: "2026-04-05T02:15:00", expected: { ok: true, iso: "2026-04-04T15:45:00.000Z" } },
+  { input: "2026-10-04T02:15:00", expected: { ok: false, reason: "invalid-datetime" } },
+])("resolves $input in strict fold mode", ({ input, expected }) => {
+  expect(parseOffsetlessIsoDateTimeInTimeZone(input, "Australia/Lord_Howe", "reject")).toEqual(
+    expected,
+  );
+});
+
 it("distinguishes an invalid timezone from an invalid datetime", () => {
   expect(parseOffsetlessIsoDateTimeInTimeZone("2030-01-01T09:00:00", "Invalid/Timezone")).toEqual({
     ok: false,
