@@ -72,6 +72,47 @@ final class ChatHistoryProjectionTests: XCTestCase {
         return actual
     }
 
+    func testHistoricalTextRowRebuildsForEditedTextAndNewSession() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let original = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Before")], timestamp: 1)
+        func inputs(_ message: OpenClawChatMessage, generation: UInt64 = 0) -> ChatHistoricalTextRowInputs {
+            ChatHistoricalTextRowInputs(
+                scope: .init(
+                    modelID: ObjectIdentifier(model),
+                    sessionTarget: model.currentSessionTarget,
+                    sessionGeneration: generation),
+                message: message,
+                metadata: nil,
+                sources: [],
+                calls: [],
+                reply: nil,
+                tokens: nil,
+                variant: .standard,
+                options: [],
+                showsAvatar: false,
+                footerState: nil,
+                speech: nil,
+                onboarding: false,
+                showsActions: true,
+                showsComposer: true,
+                assistantName: nil)
+        }
+        XCTAssertTrue(ChatHistoricalTextRowInputs.accepts(original))
+        XCTAssertEqual(inputs(original), inputs(original))
+        var edited = original
+        edited.content = [.init(type: "text", text: "After")]
+        XCTAssertEqual(edited.id, original.id)
+        XCTAssertNotEqual(inputs(edited), inputs(original))
+        XCTAssertNotEqual(inputs(original, generation: 1), inputs(original))
+        edited.presentationBlockIndex = 0
+        XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
+        edited = original
+        edited.content.append(.init(type: "image"))
+        XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
+    }
+
     func testStreamingWordsStayInTailUntilToolSealsNarration() throws {
         let model = self.model()
         defer { model.detachTransport() }
