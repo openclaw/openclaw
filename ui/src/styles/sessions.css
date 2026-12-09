@@ -307,7 +307,12 @@
   font-size: 17px;
 }
 
-.session-row__lead--creator .session-row__agent {
+.session-row__lead .session-owner-chip {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  box-shadow: none;
+  font-size: 14px;
   mask-image: radial-gradient(
     circle 10px at calc(100% - 6px) calc(100% - 6px),
     transparent 9.5px,
@@ -315,20 +320,17 @@
   );
 }
 
-.session-row__creator {
+.session-row__lead :is(.session-owner-chip__initials, .viewer-avatar__initials) {
+  translate: -2px -2px;
+}
+
+.session-row__lead--creator .session-row__agent {
   position: absolute;
   inset-inline-end: -2px;
   inset-block-end: -2px;
-  display: flex;
-}
-
-.session-row__creator .session-owner-chip {
   width: 16px;
   height: 16px;
-  border: 0;
-  box-shadow: none;
   font-size: 9px;
-  font-weight: 700;
 }
 
 a.session-row__main {
