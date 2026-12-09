@@ -59,10 +59,28 @@ export function assistantMessageIsAutomationResult(message: unknown): boolean {
   );
 }
 
+// A confirmed send recorded here after another conversation, or a send with no conversation,
+// delivered it. It answers no prompt in this chat, whatever sits above it.
+function assistantMessageIsDeliveredSend(message: unknown): boolean {
+  const record = asRecord(message);
+  if (
+    record?.role !== "assistant" ||
+    record.provider !== "openclaw" ||
+    record.model !== "automation-result"
+  ) {
+    return false;
+  }
+  const automation = asRecord(record.openclawAutomation);
+  return !automation || automation.kind === "session";
+}
+
 export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolean {
   return (
     assistantGroupIsForwardedBoundary(group) ||
-    group.messages.some(({ message }) => assistantMessageIsAutomationResult(message))
+    group.messages.some(
+      ({ message }) =>
+        assistantMessageIsAutomationResult(message) || assistantMessageIsDeliveredSend(message),
+    )
   );
 }
 
