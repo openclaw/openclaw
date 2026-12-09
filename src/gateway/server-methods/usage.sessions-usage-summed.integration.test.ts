@@ -279,7 +279,15 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           { sort: "cost", selectedSessions: ["agent:main:summed-main-8-earlier"] },
           // A one-day range (Today) has a single day bucket.
           { startDate: today, endDate: today },
-        ]) {
+          // A chart click: the dates narrow the table, its sums, and the groups; the calendar
+          // and the filter options keep the whole population.
+          { selectedDays: [today] },
+          { sort: "tokens", offset: 3, selectedDays: [today, kolkataDate(now - 2 * 86_400_000)] },
+          { selectedDays: [today], selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+          { sort: "cost", selectedDays: ["2000-01-01"] },
+        ] as Array<
+          Record<string, unknown> & { selectedSessions?: string[]; selectedDays?: string[] }
+        >) {
           const params = { ...request, groupBy, ...order };
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
           const selection = vi.spyOn(usageSessionSelection, "selectUsageSessions");
