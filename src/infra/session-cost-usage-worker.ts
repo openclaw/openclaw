@@ -403,7 +403,7 @@ export async function executeUsageCostWorker(
       readSessionUsageSourceUpdatesInDatabase(db, gapIds),
       operation.sessionFiles
         ? { rebuild: new Set<string>(), tails: [] }
-        : listBehindSessionUsageSourcesInDatabase(db, operation.pricingFingerprint),
+        : listBehindSessionUsageSourcesInDatabase(db),
     ],
     () => [new Set<string>(), undefined, { rebuild: new Set<string>(), tails: [] }],
   );
@@ -455,16 +455,22 @@ export async function executeUsageCostWorker(
       }
     }
   }
-  // Sources whose usage rows lag their transcript go first.
+  // Sources whose usage rows lag their transcript, or that have none yet, go first.
+  const lagging = new Set(
+    [...sourcesByPath].flatMap(([key, source]) =>
+      behind.rebuild.has(key) ||
+      (source.kind === "sqlite" && sourceUpdates !== undefined && !sourceUpdates.has(key))
+        ? [key]
+        : [],
+    ),
+  );
   const selectedSources = [...sourcesByPath]
     .filter(
       ([key, source]) =>
         quarterGaps.has(key) ||
         (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
     )
-    .toSorted(
-      ([left], [right]) => Number(behind.rebuild.has(right)) - Number(behind.rebuild.has(left)),
-    );
+    .toSorted(([left], [right]) => Number(lagging.has(right)) - Number(lagging.has(left)));
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
   const files = operation.sessionFiles
     ? requestedFiles
@@ -522,8 +528,12 @@ export async function executeUsageCostWorker(
     });
     await pruner.flush();
   }
+  // Lagging rows first: the batch deadline leaves the rest for the next batch.
   const ordered = [...filesByPath.values()].toSorted(
-    (a, b) => a.size - b.size || a.filePath.localeCompare(b.filePath),
+    (a, b) =>
+      Number(lagging.has(b.filePath)) - Number(lagging.has(a.filePath)) ||
+      a.size - b.size ||
+      a.filePath.localeCompare(b.filePath),
   );
   const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
   let completedFiles = 0;

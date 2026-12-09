@@ -358,15 +358,15 @@ export function readSessionUsageSourceUpdatesInDatabase(
 
 /**
  * Sources whose usage rows lag their SQLite transcript, split by the work they need. `tails`
- * still count the current rewrite generation at current prices: rewriting their own stored
- * facts takes the owned-chain path of `writeSessionUsageRowsInDatabase`, which parses only the
- * events after `applied_seq`. `rebuild` needs a re-parse: a rewrite since they were counted,
- * other prices, or a source without recorded facts.
+ * still count the current rewrite generation: rewriting their own stored facts and prices
+ * takes the owned-chain path of `writeSessionUsageRowsInDatabase`, which parses only the events
+ * after `applied_seq`; a later price change still re-parses them. `rebuild` needs a re-parse:
+ * a rewrite since they were counted, or a source without recorded facts.
  */
-export function listBehindSessionUsageSourcesInDatabase(
-  db: EngineConnection,
-  pricingFingerprint: string,
-): { rebuild: Set<string>; tails: SessionUsageRowsWrite[] } {
+export function listBehindSessionUsageSourcesInDatabase(db: EngineConnection): {
+  rebuild: Set<string>;
+  tails: SessionUsageRowsWrite[];
+} {
   const rebuild = new Set<string>();
   const tails: SessionUsageRowsWrite[] = [];
   if (
@@ -380,7 +380,8 @@ export function listBehindSessionUsageSourcesInDatabase(
     UsageTablesDatabase &
       Pick<DB, "session_windows" | "transcript_rewrite_watermarks" | "transcript_events">
   >(db);
-  // Per live window: its source by key, a watermark lookup, and one indexed max(seq) seek.
+  // Per live window: its source by key and a watermark lookup; the indexed max(seq) seek runs
+  // only for windows changed since their source's last scan.
   const query = kysely
     .selectFrom("session_usage_sources as s")
     .innerJoin("session_windows as w", "w.session_id", "s.session_id")
@@ -398,27 +399,25 @@ export function listBehindSessionUsageSourcesInDatabase(
       eb.or([
         eb("s.checkpoint_generation", "is not", eb.ref("rw.generation")),
         eb("s.applied_seq", "is", null),
-        eb(
-          "s.applied_seq",
-          "<",
-          eb
-            .selectFrom("transcript_events as e")
-            .select((inner) => inner.fn.max("e.seq").as("seq"))
-            .whereRef("e.session_id", "=", "s.session_id"),
-        ),
+        eb.and([
+          eb("w.transcript_updated_at", ">", eb.fn.coalesce("s.scanned_at", eb.val(0))),
+          eb(
+            "s.applied_seq",
+            "<",
+            eb
+              .selectFrom("transcript_events as e")
+              .select((inner) => inner.fn.max("e.seq").as("seq"))
+              .whereRef("e.session_id", "=", "s.session_id"),
+          ),
+        ]),
       ]),
     );
   const empty = { quarters: [], models: [], tools: [] };
   for (const row of executeSqliteQuerySync(db, query).rows) {
-    if (
-      row.current &&
-      row.applied_seq !== null &&
-      row.rollup_facts !== null &&
-      row.pricing_fingerprint === pricingFingerprint
-    ) {
+    if (row.current && row.applied_seq !== null && row.rollup_facts !== null) {
       tails.push({
         rollupId: row.rollup_key,
-        pricingFingerprint,
+        pricingFingerprint: row.pricing_fingerprint,
         updatedAt: row.rollup_updated_at,
         facts: row.rollup_facts,
         months: [],

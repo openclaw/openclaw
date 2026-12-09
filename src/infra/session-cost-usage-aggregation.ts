@@ -71,10 +71,9 @@ export async function refreshCostUsageCacheForAgent(params: {
         }
         return "refreshed";
       }
+      // Files a batch could not reach keep their place ahead of files not yet listed.
       sessionFiles ??= [];
-      for (const file of result.remainingFiles ?? []) {
-        sessionFiles.push(file.sessionFile);
-      }
+      sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);
     return "refreshed";
   } catch (error) {

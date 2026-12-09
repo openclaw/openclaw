@@ -287,6 +287,8 @@ it("commits full-refresh repairs before expanding the next batch of transcripts"
               {
                 ...usageEvent,
                 id: "later",
+                // The rewrite left no turn to continue; the failed write continues the first turn.
+                parentId: index === 0 ? null : "usage",
                 message: {
                   ...usageEvent.message,
                   usage: { input: 17, output: 3, totalTokens: 20, cost: { total: 2 } },
@@ -333,7 +335,8 @@ it("commits full-refresh repairs before expanding the next batch of transcripts"
       refreshing,
       "Full refresh did not yield a batch",
     );
-    expect(current.get()).toEqual({ count: 50 });
+    // The first batch's 50 re-parses, plus the failed write's tail, caught up before it.
+    expect(current.get()).toEqual({ count: 51 });
     release.resolve();
     await expect(refreshing).resolves.toBe("refreshed");
     expect(current.get()).toEqual({ count: targets.length });
