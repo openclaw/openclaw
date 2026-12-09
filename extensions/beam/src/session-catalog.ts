@@ -123,6 +123,7 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
   return {
     id: "beam",
     label: "Beam",
+    sessionEntryScope: { pluginFields: { pluginId: "beam", fields: ["catalogContinuation"] } },
     audience: "gateway-operators",
     shareRoute: BEAM_SESSION_SHARE_ROUTE,
     ownedRoute: {

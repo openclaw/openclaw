@@ -38,7 +38,7 @@ describe("sanitizeUserFacingText", () => {
     ["Provider finish_reason: error", "Provider finish_reason: error"],
     [
       "Exec denied (gateway id=req-1, approval-timeout): bash -lc ls",
-      "Command did not run: approval timed out.",
+      "Command did not run: approval timed out. To try again, request the command again and review the new approval prompt.",
     ],
     [
       "OpenAI error: Selected model is at capacity. Please try a different model.",

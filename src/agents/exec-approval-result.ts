@@ -102,21 +102,43 @@ export function formatExecDeniedUserMessage(resultText: string): string | null {
 }
 
 export function formatExecDeniedReasonMessage(deniedReason: string): string {
-  const reason = normalizeLowercaseStringOrEmpty(deniedReason);
-  if (reason.includes("approval-timeout")) {
-    return "Command did not run: approval timed out.";
+  const metadata = normalizeLowercaseStringOrEmpty(deniedReason);
+  const reason = APPROVAL_METADATA_SOURCE_RE.test(metadata)
+    ? metadata.slice(metadata.indexOf(",") + 1).trimStart()
+    : metadata;
+  switch (reason) {
+    case "approval-timeout: policy-unavailable":
+      return "Command did not run: approval timed out and the host policy could not be checked. Check the connection to the execution host before retrying.";
+    case "approval-timeout: execution-plan-miss":
+    case "ask-fallback-deny: execution-plan-miss":
+    case "execution-plan-miss":
+      return "Command did not run: OpenClaw could not verify an execution plan for this command. Review the command and use a directly named executable if possible.";
+    case "user-denied":
+      return "Command did not run: an operator declined this execution approval.";
+    case "participant-allowlist-miss":
+      return "Command did not run: it is not on the allowlist, and a participant cannot request approval for it. Use an allowed command or ask the session creator to run it.";
+    case "allowlist-miss":
+      return "Command did not run: it is not on the host's allowlist. Use an allowed command or ask the operator to check the host's exec approvals.";
+    case "approval-required":
+      return "Command did not run: it needs approval. Ask the operator to review a new request for this command.";
+    case "request-failed":
+    case "approval-request-failed":
+    case "approval-request-failed: retry from a new worker turn":
+      return "Command did not run: the approval request failed. Check the connection to the approval client before requesting approval again.";
+    case "approval-state-write-failed":
+      return "Command did not run: OpenClaw could not save the approval. Ask the operator to check that the execution host can write its approval state.";
+    case "gateway-draining":
+      return "Command did not run: the Gateway is shutting down. Wait until it is ready before retrying.";
+    case "run-aborted":
+      return "Command did not run: the run ended before execution. Start a new request if you still need the command.";
+    case "spawn-failed":
+      return "Command did not run: the process could not be started. Check the executable and working directory on the execution host.";
   }
-  if (reason.includes("user-denied")) {
-    return "Command did not run: an operator declined this execution approval.";
+  if (reason.startsWith("approval-timeout")) {
+    return "Command did not run: approval timed out. To try again, request the command again and review the new approval prompt.";
   }
-  if (reason.includes("participant-allowlist-miss")) {
-    return "Command did not run: it is not on the allowlist, and a participant cannot request approval for it. Use an allowed command or ask the session creator to run it.";
-  }
-  if (reason.includes("allowlist-miss") || reason === "approval-required") {
-    return "Command did not run: approval is required.";
-  }
-  if (reason.includes("approval-request-failed") || reason === "request-failed") {
-    return "Command did not run: approval request failed.";
+  if (reason.startsWith("system_run_denied: ") && reason.endsWith(" changed before execution")) {
+    return "Command did not run: it no longer matches its approval. Review the current command and request a new approval.";
   }
   return "Command did not run.";
 }

@@ -98,7 +98,7 @@ describe("formatExecDeniedUserMessage", () => {
   it.each([
     [
       "Exec denied (gateway id=req-1, approval-timeout: allowlist-miss): uname -a",
-      "Command did not run: approval timed out.",
+      "Command did not run: approval timed out. To try again, request the command again and review the new approval prompt.",
     ],
     [
       "Exec denied (gateway id=req-1, user-denied): uname -a",
@@ -106,7 +106,7 @@ describe("formatExecDeniedUserMessage", () => {
     ],
     [
       "Exec denied (gateway id=req-1, allowlist-miss): uname -a",
-      "Command did not run: approval is required.",
+      "Command did not run: it is not on the host's allowlist. Use an allowed command or ask the operator to check the host's exec approvals.",
     ],
     [
       "Exec denied (gateway id=req-1, participant-allowlist-miss): uname -a",
@@ -114,9 +114,41 @@ describe("formatExecDeniedUserMessage", () => {
     ],
     [
       "Exec denied (gateway id=req-1, approval-request-failed): uname -a",
-      "Command did not run: approval request failed.",
+      "Command did not run: the approval request failed. Check the connection to the approval client before requesting approval again.",
     ],
-    ["Exec denied (gateway id=req-1, spawn-failed): uname -a", "Command did not run."],
+    [
+      "Exec denied (gateway id=req-1, spawn-failed): echo ok",
+      "Command did not run: the process could not be started. Check the executable and working directory on the execution host.",
+    ],
+    [
+      "Exec denied (node=sample id=req-1, approval-timeout: policy-unavailable): echo ok",
+      "Command did not run: approval timed out and the host policy could not be checked. Check the connection to the execution host before retrying.",
+    ],
+    [
+      "Exec denied (gateway id=req-1, approval-timeout: execution-plan-miss): echo ok",
+      "Command did not run: OpenClaw could not verify an execution plan for this command. Review the command and use a directly named executable if possible.",
+    ],
+    [
+      "Exec denied (gateway id=req-1, SYSTEM_RUN_DENIED: approval script operand changed before execution): echo ok",
+      "Command did not run: it no longer matches its approval. Review the current command and request a new approval.",
+    ],
+    [
+      "Exec denied (node=sample id=req-1, approval-required): echo ok",
+      "Command did not run: it needs approval. Ask the operator to review a new request for this command.",
+    ],
+    [
+      "Exec denied (gateway id=req-1, approval-state-write-failed): echo ok",
+      "Command did not run: OpenClaw could not save the approval. Ask the operator to check that the execution host can write its approval state.",
+    ],
+    [
+      "Exec denied (gateway id=req-1, gateway-draining): echo ok",
+      "Command did not run: the Gateway is shutting down. Wait until it is ready before retrying.",
+    ],
+    [
+      "Exec denied (gateway id=req-1, run-aborted): echo ok",
+      "Command did not run: the run ended before execution. Start a new request if you still need the command.",
+    ],
+    ["Exec denied (node=approval-timeout id=req-1, unavailable): echo ok", "Command did not run."],
   ] as const)("maps denied metadata to safe copy", (input, expected) => {
     expect(formatExecDeniedUserMessage(input)).toBe(expected);
   });

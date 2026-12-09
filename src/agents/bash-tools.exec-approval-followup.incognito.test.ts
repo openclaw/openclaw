@@ -95,7 +95,7 @@ it("delivers matching actor completion and denial without consulting native sess
   ).resolves.toBe(true);
   expect(vi.mocked(sendMessage).mock.calls.map(([request]) => request.content)).toEqual([
     "private result",
-    "Command did not run: approval timed out.",
+    "Command did not run: approval timed out. To try again, request the command again and review the new approval prompt.",
   ]);
   expect(callGatewayTool).not.toHaveBeenCalled();
 });
