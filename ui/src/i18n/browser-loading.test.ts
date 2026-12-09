@@ -45,8 +45,9 @@ describe("Browser English loading", () => {
         blocked: manager.t("browser.navigationBlocked"),
         unverified: manager.t("browser.navigationCheckFailed"),
       }).toEqual({
-        blocked: "Browser rules block this address.",
-        unverified: "Couldn’t verify this tab’s address.",
+        blocked:
+          "Browser rules block this address. Select another tab or enter an allowed address.",
+        unverified: "Couldn’t verify this tab’s address. Select Reload to try again.",
       });
       expect(manager.t("browser.errors.downloadEmpty")).toBe(
         "Couldn’t download this file. No file was returned. Try again.",

@@ -547,14 +547,18 @@ it.each(["navigation_blocked", "navigation_check_failed"] as const)(
       const beforeBlocked = gateway.request.mock.calls.length;
       panel.selectHostedTab("t1");
       await panel.updateComplete;
-      expect(status()?.textContent).toContain("Browser rules block this address.");
+      expect(status()?.textContent).toContain(
+        "Browser rules block this address. Select another tab or enter an allowed address.",
+      );
       expect(gateway.request).toHaveBeenCalledTimes(beforeBlocked);
       await panel.closeHostedTab("t1");
       await waitForTitle(panel, "Allowed");
       expect(panel.hostedTabs.map((tab) => tab.id)).toEqual(["t2"]);
     } else {
       await waitForSolid(() =>
-        expect(status()?.textContent).toContain("Couldn’t verify this tab’s address."),
+        expect(status()?.textContent).toContain(
+          "Couldn’t verify this tab’s address. Select Reload to try again.",
+        ),
       );
       expect(panel.textContent).toContain("Kept title");
       expect(panel.querySelector(".bp-shot")).toBeNull();
