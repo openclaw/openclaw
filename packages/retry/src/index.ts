@@ -1,7 +1,6 @@
 const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 
 export function createAbortError(message: string, options?: ErrorOptions): Error {
-  // Abort reasons outlive their run on signals; a captured stack would pin every frame's closure.
   const stackTraceLimit = Error.stackTraceLimit;
   try {
     Error.stackTraceLimit = 0;
