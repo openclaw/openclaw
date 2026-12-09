@@ -296,6 +296,7 @@ export type PreparedCliRunContext = {
   /** Host-held, policy-selected skill_library tool for the paired-node "workshop" slot. */
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   openClawHistoryPrompt?: string;
+  historyImages?: ImageContent[];
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
   /** Only the copied opening's requester images, not the native checkpoint handoff. */

@@ -177,7 +177,7 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
     ...card,
     live: true,
     outputText: `${card.id} output`,
-    details: { approvalReviews: [{ id: "review", label: "Reviewer", status: "approved" }] },
+    details: { approvalReviews: [{ id: "review", label: "Reviewer", status: "timed_out" }] },
   }));
   const [state, setState] = createSignal(prepared);
   const view = mountSolid(() => (
@@ -193,7 +193,12 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
     "printf second",
   ]);
   expect(view.container.querySelectorAll(".chat-command-trail__preview")).toHaveLength(2);
-  expect(view.container.querySelectorAll(".chat-tool-review")).toHaveLength(2);
+  expect(
+    Array.from(
+      view.container.querySelectorAll(".chat-tool-review__label"),
+      (label) => label.textContent,
+    ),
+  ).toEqual(["Review by Reviewer timed out", "Review by Reviewer timed out"]);
   rows[0]!.click();
   expect(initialToggle).toHaveBeenLastCalledWith("bubble-options:toolcard:0", false);
 
