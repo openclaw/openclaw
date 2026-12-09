@@ -140,7 +140,12 @@ suite.define(() => {
           0,
         );
         if (!restored) {
-          expect(await indicator.textContent()).toContain("Your draft is kept");
+          const recoverySummary =
+            rollbackStatus === "unknown"
+              ? "OpenClaw couldn’t confirm that it restored the previous settings."
+              : "OpenClaw couldn’t restore the previous settings.";
+          expect(await indicator.textContent()).toContain(recoverySummary);
+          expect(await prefix.inputValue()).toBe("retained draft");
           const secondPage = await context.newPage();
           const secondGateway = await installMockGateway(secondPage, {
             ...scenario,
@@ -204,7 +209,7 @@ suite.define(() => {
           await gateway.setMethodResponse("config.get", { ...snapshot, hash: "recovered" });
           await recover.click();
           await discard.click();
-          await expect.poll(() => indicator.textContent()).not.toContain("Your draft is kept");
+          await expect.poll(() => indicator.textContent()).not.toContain(recoverySummary);
           await gateway.deferNext("config.set");
           await edit(prefix, finalDraft);
         } else {
