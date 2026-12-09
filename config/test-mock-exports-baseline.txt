@@ -934,7 +934,6 @@
 ["extensions/whatsapp/src/monitor-inbox.delivery-and-dedupe.test.ts","openclaw/plugin-sdk/approval-gateway-runtime","db527d6a50262ef3f9deb0f980841ec8d2481c3f439c73992b3a580b1a934685",1]
 ["extensions/whatsapp/src/monitor-inbox.streams-inbound-messages.test-support.ts","./connection-controller-runtime-context.js","f89c34e694dcf5bddb0a79ac1d5e7cfe03d61e5a8d22b935b8ca3b60bb09dbf4",1]
 ["extensions/whatsapp/src/monitor-inbox.test-harness.ts","./inbound/runtime-api.js","807c93622e11fd3e0fad3870c7af4ce66fe3950925fd1150c863a28a2b4d8994",1]
-["extensions/whatsapp/src/monitor-inbox.test-harness.ts","./session.js","e117e81fb08f3bf9aee3474942f7d2d55c537cebc0c025c237a91e0cd2125570",1]
 ["extensions/whatsapp/src/outbound-base.test.ts","./runtime.js","33153c3729faa5afd619146b3b589f9841d0ff5ac2bcfd432fb4ce5e3c42912a",1]
 ["extensions/whatsapp/src/outbound-base.test.ts","./send.js","a8e632f50d6163e22c2ed98b2dc0f57cddbd2dd13d7ef238a6491e619cec2ab5",1]
 ["extensions/whatsapp/src/pairing-security.test-harness.ts","openclaw/plugin-sdk/conversation-runtime","a6c18ac19ab21585df7808a3b5066de24149aca1cd6f7c32d19ad45e2e47a7ea",1]

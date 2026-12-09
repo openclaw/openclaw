@@ -17,6 +17,7 @@ import { closeInboundMonitorSocket } from "./lifecycle.js";
 import { createWhatsAppMessageDeliveryCoordinator } from "./message-delivery.js";
 import { createWebSendApi } from "./send-api.js";
 import { createWhatsAppAttachedSocketSession } from "./socket-session.js";
+import { captureStartupUpserts } from "./startup-upserts.js";
 
 type MonitorWebInboxOptions = Omit<
   Parameters<typeof createWhatsAppMessageDeliveryCoordinator>[0],
@@ -75,9 +76,27 @@ export async function attachWebInboxToSocket(
     authDir: options.authDir,
   });
 
-  delivery.start();
-  socketSession.start();
-  groupMetadata.start();
+  try {
+    socketSession.start();
+    groupMetadata.start();
+    delivery.start();
+  } catch (error) {
+    delivery.stopIntake();
+    socketSession.stop();
+    groupMetadata.close();
+    try {
+      await delivery.drain();
+    } catch (drainError) {
+      logWhatsAppVerbose(
+        options.verbose,
+        `Inbound startup rollback drain failed: ${String(drainError)}`,
+      );
+    }
+    if (options.socketRef?.current === options.sock) {
+      options.socketRef.current = null;
+    }
+    throw error;
+  }
 
   return {
     close: async () => {
@@ -120,17 +139,22 @@ export async function monitorWebInbox(options: MonitorWebInboxOptions) {
       return meta?.participants?.length ? meta : undefined;
     },
   });
+  const disposeStartupUpserts = captureStartupUpserts(sock);
   try {
     await waitForWaConnection(sock, { timeoutMs: socketTiming.connectTimeoutMs });
+    return await attachWebInboxToSocket({
+      ...options,
+      socketTiming,
+      sock,
+      recentMessageKeys,
+      baileysGroupMetaCache,
+    });
   } catch (error) {
+    disposeStartupUpserts();
+    if (options.socketRef?.current === sock) {
+      options.socketRef.current = null;
+    }
     closeInboundMonitorSocket(sock);
     throw error;
   }
-  return attachWebInboxToSocket({
-    ...options,
-    socketTiming,
-    sock,
-    recentMessageKeys,
-    baileysGroupMetaCache,
-  });
 }
