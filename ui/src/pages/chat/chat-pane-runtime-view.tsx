@@ -379,7 +379,10 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       // Relative labels tick only while this retained pane is presented.
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
       const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
-      const catalogPoll = useVisiblePoll(5_000, () => void runtime.pollCatalogSession());
+      const historyPoll = useVisiblePoll(5_000, () => {
+        runtime.checkQuietRunHistory();
+        void runtime.pollCatalogSession();
+      });
       const [providerReview, setProviderReview] = createSignal<ChatProviderReviewOwner>();
       const sessionFrame = createParkedProjection(
         () => {
@@ -468,10 +471,10 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             }
             if (next.presented) {
               minutePoll.start();
-              catalogPoll.start();
+              historyPoll.start();
             } else {
               minutePoll.stop();
-              catalogPoll.stop();
+              historyPoll.stop();
             }
           },
         );

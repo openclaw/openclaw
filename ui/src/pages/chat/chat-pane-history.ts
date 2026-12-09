@@ -62,6 +62,13 @@ import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
+  private quietRun?: {
+    runId: string;
+    historyVersion: number;
+    streamLength: number;
+    startup: ChatState["chatRunStartup"];
+    readAfter: number;
+  };
   private activeOlderLoad: Promise<boolean> | null = null;
   private activeOlderRead: AbortController | null = null;
   private historyViewportFillAttempted = false;
@@ -135,6 +142,39 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     ) {
       // Visibility interruptions keep the route; real errors still require manual Retry.
       void this.openReplyMessage(this.routeMessageId, new URL(window.location.href));
+    }
+  }
+
+  checkQuietRunHistory(): void {
+    const state = this.state;
+    if (
+      !state?.chatRunId ||
+      !this.secondarySessionReadsReady() ||
+      parseCatalogSessionKey(state.sessionKey)
+    ) {
+      this.quietRun = undefined;
+      return;
+    }
+    const load = getChatHistoryLoadState(state);
+    if (load.phase !== "committed" && !(load.phase === "failed" && load.retryable)) {
+      this.quietRun = undefined;
+      return;
+    }
+    const { chatRunId: runId, chatRunStartup: startup } = state;
+    const { historyVersion } = chatHistoryRequests(state);
+    const streamLength = state.chatStream?.length ?? 0;
+    const previous = this.quietRun;
+    const now = performance.now();
+    if (
+      previous?.runId !== runId ||
+      previous.historyVersion !== historyVersion ||
+      previous.streamLength !== streamLength ||
+      previous.startup !== startup
+    ) {
+      this.quietRun = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
+    } else if (now >= previous.readAfter) {
+      this.quietRun = undefined;
+      void loadChatHistory(state, { deferBranches: true });
     }
   }
 
