@@ -327,8 +327,6 @@ const systemReply = [
   },
   { ...turn("a3", "assistant", "Report", { replyToId: "p1" }), runId: "run-b" },
 ];
-// A confirmed send recorded in the destination chat after another conversation (or a CLI send
-// with no conversation) delivered it. It answers no prompt in this chat.
 const deliveredSend = (automation?: object) => ({
   role: "assistant",
   api: "openclaw-transcript",

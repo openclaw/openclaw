@@ -59,8 +59,6 @@ export function assistantMessageIsAutomationResult(message: unknown): boolean {
   );
 }
 
-// A confirmed send recorded here after another conversation, or a send with no conversation,
-// delivered it. It answers no prompt in this chat, whatever sits above it.
 function assistantMessageIsDeliveredSend(message: unknown): boolean {
   const record = asRecord(message);
   if (
