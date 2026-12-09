@@ -107,8 +107,6 @@ export function defineNativeModuleBoundaryTests(
           page.evaluate(() => {
             window.dispatchEvent(new CustomEvent("openclaw:native-toggle-sidebar"));
           });
-        // Use native events in both directions so outside pointer dismissal
-        // cannot hide a stale Inbox intent or introduce a hover tooltip.
         await toggleNativeSidebar();
         await expect.poll(() => page.locator(".sidebar-shell").isVisible()).toBe(false);
         await toggleNativeSidebar();
