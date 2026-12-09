@@ -156,7 +156,14 @@ async function readLaunchAgentEnvironmentFile(
   if (!content) {
     return {};
   }
-  const environment: Record<string, string> = {};
+  return Object.fromEntries(parseLaunchAgentEnvironmentFile(content, options));
+}
+
+export function parseLaunchAgentEnvironmentFile(
+  content: string,
+  options?: Pick<ReadLaunchAgentProgramArgumentsOptions, "requireEffective">,
+): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
   const lines = content.split("\n");
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index] ?? "";
@@ -188,9 +195,9 @@ async function readLaunchAgentEnvironmentFile(
     ) {
       throw new Error("Unsupported LaunchAgent environment value");
     }
-    environment[key] = parsedValue;
+    entries.push([key, parsedValue]);
   }
-  return environment;
+  return entries;
 }
 
 const renderEnvDict = (env: Record<string, string | undefined> | undefined): string => {
