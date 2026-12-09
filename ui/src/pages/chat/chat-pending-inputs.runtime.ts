@@ -9,6 +9,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
+import { UserFacingError } from "../../lib/format-error.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import {
@@ -93,7 +94,9 @@ export async function executePendingInputAction(
   if (action.kind === "steer-queued") {
     const { registerChatCommandResultsEnglish } = await retryControlUiImport(
       () => import("../../i18n/locales/en-chat-command-results.ts"),
-    );
+    ).catch((cause: unknown) => {
+      throw new UserFacingError(t("chat.queue.steerLoadFailed"), { cause });
+    });
     if (!current()) {
       return;
     }

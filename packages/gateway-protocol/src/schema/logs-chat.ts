@@ -308,20 +308,14 @@ export const ChatSteerNowParamsSchema = closedObject({
   retryQueued: Type.Optional(Type.Literal(true)),
 });
 
-const ChatSteerResultSchema = Type.Union([
-  closedObject({ status: Type.Enum(["accepted", "settled"]) }),
-  closedObject({
-    status: Type.Literal("queued"),
-    reason: Type.Enum(["no_active_run", "unavailable", "incompatible", "busy"]),
-  }),
-]);
-
 export const ChatSteerNowResultSchema = closedObject({
   status: Type.Enum(["interrupted", "idle", "blocked", "settled", "unavailable"]),
   tools: Type.Array(NonEmptyString),
 });
 
-export type ChatSteerResult = Static<typeof ChatSteerResultSchema>;
+export type ChatSteerResult =
+  | { status: "accepted" | "settled" }
+  | { status: "queued"; reason: "no_active_run" | "unavailable" | "incompatible" | "busy" };
 export type ChatSteerNowParams = Static<typeof ChatSteerNowParamsSchema>;
 export type ChatSteerNowResult = Static<typeof ChatSteerNowResultSchema>;
 export type ChatPendingInputsDismissParams = Static<typeof ChatPendingInputsDismissParamsSchema>;

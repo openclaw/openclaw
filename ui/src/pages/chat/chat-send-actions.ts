@@ -1,4 +1,5 @@
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
 import {
   chatQueueMovableSegments,
   compareChatQueueOrder,
@@ -8,7 +9,7 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { formatUiError } from "../../lib/format-error.ts";
+import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
@@ -82,7 +83,9 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   try {
     const { steerQueuedChatMessage: steer } = await retryControlUiImport(
       () => import("./chat-pending-inputs.runtime.ts"),
-    );
+    ).catch((cause: unknown) => {
+      throw new UserFacingError(t("chat.queue.steerLoadFailed"), { cause });
+    });
     if (current()) {
       await steer(host, id);
     }

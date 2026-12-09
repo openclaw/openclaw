@@ -216,27 +216,67 @@ describe("chat composer steering queue", () => {
     },
   );
 
-  it.for([false, true])(
-    "keeps handler-load failure scoped after navigation=%s",
-    async (navigated) => {
-      const load = createDeferred<never>();
-      vi.spyOn(chunkImports, "retryControlUiImport").mockImplementationOnce(() => load.promise);
+  it.for([
+    { loading: "handler", navigated: false },
+    { loading: "handler", navigated: true },
+    { loading: "result catalog", navigated: false },
+    { loading: "result catalog", navigated: true },
+  ] as const)(
+    "keeps $loading failure scoped after navigation=$navigated",
+    async ({ loading, navigated }) => {
+      const loaded = createDeferred();
+      const failure = createDeferred<never>();
+      vi.spyOn(chunkImports, "retryControlUiImport").mockImplementation(async (load) => {
+        const module = await load();
+        if (
+          module &&
+          typeof module === "object" &&
+          (loading === "handler"
+            ? "steerQueuedChatMessage" in module
+            : "registerChatCommandResultsEnglish" in module)
+        ) {
+          loaded.resolve();
+          return failure.promise;
+        }
+        return module;
+      });
       const { queued, host, view } = pendingSteerFixture();
       const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
+      await loaded.promise;
       if (navigated) {
         host.sessionKey = "agent:main:other";
         host.chatError = "Other conversation error";
       }
-      load.reject(new Error("Queued message controls could not load"));
-      await retry;
-      expect(host.chatError).toBe(
-        navigated ? "Other conversation error" : "Queued message controls could not load",
+      failure.reject(
+        new TypeError(
+          "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
+        ),
       );
+      await retry;
+      if (navigated) {
+        expect(host.chatError).toBe("Other conversation error");
+        expect(view.error).toBeUndefined();
+      } else {
+        const error = loading === "handler" ? host.chatError : view.error;
+        expect(error).toContain("still queued");
+        expect(error).not.toMatch(/https?:|assets\/|module|TypeError/);
+      }
       expect(view.queuedInputs).toEqual([queued]);
       expect(host.chatMessage).toBe("Unsent draft");
       expect(host.request).not.toHaveBeenCalled();
     },
   );
+
+  it("does not label an execution failure as an action-load failure", async () => {
+    const { host } = pendingSteerFixture();
+    const runtime = await import("./chat-pending-inputs.runtime.ts");
+    const action = vi
+      .spyOn(runtime, "steerQueuedChatMessage")
+      .mockRejectedValueOnce(new Error("Execution failed after admission"));
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(action).toHaveBeenCalledOnce();
+    expect(host.chatError).toBe("Execution failed after admission");
+  });
 
   it("steers the original server input and preserves its queue on refusal", async () => {
     const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
