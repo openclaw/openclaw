@@ -5,7 +5,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
 import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
 import { resolveSlackMessageText } from "./block-text.js";
@@ -538,9 +538,8 @@ describe("createSlackMessageHandler", () => {
         return { messages: [{ ts: messageId, text: "GREEN <@UCONTEXT>" }], hasMore: false };
       });
       const prepared = {
-        ctxPayload: { agentText: "BLUE" },
+        ctxPayload: { agentText: "BLUE", rawText: "BLUE" },
         isDirectMessage: true,
-        renderMessageBody: async (text: string) => text,
       };
       prepareMock.mockResolvedValueOnce(prepared);
       await testHandler({ ctx })(
@@ -572,6 +571,75 @@ describe("createSlackMessageHandler", () => {
         mention.resolve({ name: "Synthetic sender" });
         await pending.catch(() => undefined);
       }
+    },
+  );
+
+  it.each(["audio", "mention"])(
+    "refreshes primary text while preserving prepared %s context",
+    async (scenario) => {
+      const actions = await import("../actions.js");
+      const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
+      const { formatSlackAudioTranscriptForAgent } =
+        await import("./message-handler/preflight-audio.js");
+      const originalText = scenario === "mention" ? "attachment <@UCONTEXT>" : "attachment";
+      const latestText = scenario === "mention" ? "GREEN <@UCONTEXT>" : "GREEN";
+      const expectedPrimary = scenario === "mention" ? "GREEN <@UCONTEXT> (Fresh name)" : "GREEN";
+      const message = makeMessage(
+        scenario === "audio" ? "9903.000001" : "9904.000001",
+        originalText,
+        {
+          channel: "D111",
+          channel_type: "im",
+          files: [{ name: "attachment.txt" }],
+          attachments: [{ is_share: true, text: "Retained attachment context." }],
+        },
+      );
+      const content = await resolveSlackMessageContent({
+        message,
+        isThreadReply: false,
+        threadStarter: null,
+        isBotMessage: false,
+        botToken: "xoxb-test",
+        mediaMaxBytes: 1024,
+        resolveUserName: async () => ({}),
+      });
+      assert(content, "prepared content missing");
+      const transcript = scenario === "audio" ? "Keep attachment unchanged" : undefined;
+      const prefix = transcript
+        ? formatSlackAudioTranscriptForAgent({ transcript, rawBody: "" }) + "\n"
+        : "";
+      const body = prefix + content.rawBody;
+      const prepared = {
+        ctxPayload: {
+          agentText: body,
+          rawText: content.rawBody,
+          Transcript: transcript,
+          ChannelContext: { chat: { mentionStripPatterns: content.mentionStripPatterns } },
+        },
+        isDirectMessage: true,
+      };
+      prepareMock.mockResolvedValueOnce(prepared);
+      vi.spyOn(actions, "readSlackMessages").mockResolvedValueOnce({
+        messages: [{ ts: message.ts, text: latestText }],
+        hasMore: false,
+      });
+      const ctx = createContext();
+      ctx.resolveUserName = async () => ({ name: "Fresh name" });
+      await testHandler({ ctx })(message);
+      await runOnFlush();
+      const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
+      assert(refresh, "queued refresh missing");
+      const refreshed = await refresh({
+        prompt: body,
+        transcriptPrompt: body,
+        abortSignal: new AbortController().signal,
+      });
+      expect(refreshed?.prompt).toBe(refreshed?.transcriptPrompt);
+      expect(refreshed?.prompt?.startsWith(prefix + expectedPrimary + "\n")).toBe(true);
+      expect(refreshed?.prompt).toContain("Retained attachment context.");
+      expect(refreshed?.prompt).toContain("attachment.txt");
+      expect(refreshed?.prompt).toContain("[slack attachment unavailable]");
+      expect(refreshed?.prompt).not.toMatch(/(?:^|\n)attachment(?:\n|$)/);
     },
   );
 

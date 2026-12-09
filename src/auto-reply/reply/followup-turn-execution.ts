@@ -372,6 +372,9 @@ export async function executeFollowupTurn(params: {
     // same durable source id; reject it before admission records that source claim.
     turn.queued.run.internalEventExecution?.assertCurrent?.();
     await inputAdmission.admitUserTurn(recorder);
+    if (turn.preflightFailurePayload && !channelAdmissionFailure) {
+      await recorder?.persistHandledReply?.();
+    }
     accepted = true;
     await admitFollowupRunLifecycle(turn.queued);
     turn.operation.abortSignal.throwIfAborted();

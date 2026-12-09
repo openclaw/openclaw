@@ -332,6 +332,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         delete run.preparedModelProfile;
       }
       let refreshedInput: { prompt: string; transcriptPrompt?: string } | undefined;
+      let inputPreparationError: Error | undefined;
       const queuedSource = sources.length === 1 ? sources[0] : undefined;
       const prepareInput = queuedSource?.turnAdoptionLifecycle?.prepareQueuedInput;
       const recorder = queuedSource?.userTurnTranscriptRecorder;
@@ -348,17 +349,18 @@ export async function prepareReplyAgentTurn<TConfigured>(
             prompt: queuedSource.prompt,
             transcriptPrompt: queuedSource.transcriptPrompt,
           });
-          assertAdmissionCurrent();
         } catch (error) {
+          if (!operation.abortSignal.aborted) {
+            inputPreparationError = toErrorObject(error, "Queued input preparation failed");
+          }
+        }
+        if (operation.abortSignal.aborted) {
           const cause = readAgentRunAbortCause(operation.abortSignal.reason);
-          if (
-            operation.abortSignal.aborted &&
-            (cause === "user-stop" || cause === "rpc" || cause === "stop")
-          ) {
+          if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
             await admitFollowupRunLifecycle(queuedSource);
           }
-          throw error;
         }
+        assertAdmissionCurrent();
         if (refreshedInput) {
           queuedSource.prompt = refreshedInput.prompt;
           queuedSource.transcriptPrompt = refreshedInput.transcriptPrompt;
@@ -475,6 +477,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const preflightEntry = session.current();
       let participation: Awaited<ReturnType<typeof prepareGroupParticipation>> = undefined;
       try {
+        if (inputPreparationError) {
+          throw inputPreparationError;
+        }
         // This same once-only preparation also guards runtime admission below.
         // Check before maintenance can invoke a model for the queued request.
         await prepareChildSessionPublication(turn.queued.run);
@@ -511,13 +516,17 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.queued.run.verboseLevelOverride ??
           session.current()?.verboseLevel ??
           turn.queued.run.verboseLevel;
-        const text =
-          renderAgentHarnessPreflightUserMessage(error) ??
-          buildPreflightCompactionFailureText(formatErrorMessage(error), {
-            includeDetails: admittedVerboseLevel === "on" || admittedVerboseLevel === "full",
-          });
+        const text = inputPreparationError
+          ? "I couldn't read the latest version of your queued message, so I didn't answer it. Please send it again."
+          : (renderAgentHarnessPreflightUserMessage(error) ??
+            buildPreflightCompactionFailureText(formatErrorMessage(error), {
+              includeDetails: admittedVerboseLevel === "on" || admittedVerboseLevel === "full",
+            }));
         if (text) {
-          turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
+          turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({
+            text,
+            ...(inputPreparationError ? { isError: true } : {}),
+          });
         }
       }
       if (participation?.reply && turn.queued.currentInboundContext?.participationAssessed) {

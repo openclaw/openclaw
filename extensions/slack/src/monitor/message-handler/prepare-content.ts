@@ -105,7 +105,7 @@ async function resolveSlackMessageMentions(
 
 export async function renderSlackMessageText(
   text: string,
-  resolveUserName?: (userId: string) => Promise<{ name?: string }>,
+  resolveUserName: (userId: string) => Promise<{ name?: string }>,
 ): Promise<string> {
   const renderedMentions = await resolveSlackMessageMentions([text], resolveUserName);
   return renderSlackUserMentions(text, renderedMentions) ?? "";
@@ -171,41 +171,21 @@ export async function resolveSlackMessageContent(params: {
   );
   const commandSourceText = commandSource.text;
 
-  const supplementalText = [attachmentContent?.text, botAttachmentText].map((text) =>
-    renderSlackUserMentions(text, renderedMentions),
-  );
-  const composeBody = (text: string | undefined) =>
-    formatSlackUnavailableMedia({
-      body: [text, ...supplementalText, mediaPlaceholder].filter(Boolean).join("\n"),
-      files: attachmentContent?.files,
-      unavailableMediaCount: attachmentContent?.unavailableMediaCount ?? 0,
-    });
-  const rawBody = composeBody(renderSlackUserMentions(primaryText, renderedMentions));
-  const renderRawBody = async (text: string, abortSignal: AbortSignal) => {
-    abortSignal.throwIfAborted();
-    const resolveUserName = params.resolveUserName;
-    const rendered = await renderSlackMessageText(
-      text,
-      resolveUserName
-        ? (userId) => {
-            abortSignal.throwIfAborted();
-            return resolveUserName(userId);
-          }
-        : undefined,
-    );
-    return composeBody(rendered);
-  };
+  const body = [
+    ...textParts.map((text) => renderSlackUserMentions(text, renderedMentions)),
+    mediaPlaceholder,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const rawBody = formatSlackUnavailableMedia({
+    body,
+    files: attachmentContent?.files,
+    unavailableMediaCount: attachmentContent?.unavailableMediaCount ?? 0,
+  });
   const mentionStripPatterns = [...renderedMentions.values()].flatMap((rendered) =>
     rendered ? [rendered] : [],
   );
   return rawBody
-    ? {
-        rawBody,
-        renderRawBody,
-        effectiveDirectMedia,
-        commandSourceText,
-        commandSource,
-        mentionStripPatterns,
-      }
+    ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
     : null;
 }

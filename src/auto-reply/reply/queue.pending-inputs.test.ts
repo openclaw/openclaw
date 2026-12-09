@@ -21,6 +21,11 @@ import * as pendingInputs from "../../config/sessions/session-accessor.pending-i
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
@@ -33,6 +38,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   closeOpenClawAgentDatabasesAsync,
 } from "../../state/openclaw-agent-db.js";
+import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
@@ -60,6 +66,13 @@ const fault = useSqliteWorkerFault([
       WHEN instr(NEW.event_json, 'second:user') > 0
       BEGIN SELECT RAISE(ABORT, 'injected second source failure'); END;`,
   },
+  {
+    name: "fail_handled_source",
+    match: /^insert into transcript_events\b/u,
+    sql: `CREATE TEMP TRIGGER fail_handled_source BEFORE INSERT ON main.transcript_events
+      WHEN instr(NEW.event_json, 'edited:user') > 0
+      BEGIN SELECT RAISE(ABORT, 'handled persistence unavailable'); END;`,
+  },
 ]);
 
 describe("followup queue durable input consumption", () => {
@@ -81,6 +94,7 @@ describe("followup queue durable input consumption", () => {
   });
 
   afterEach(async () => {
+    resetGlobalHookRunner();
     clearFollowupQueue(sessionKey, "reset");
     for (const recorder of recorders.splice(0)) {
       recorder.finishPendingInput?.("interrupted", "failed");
@@ -315,109 +329,220 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it.for(["execute", "stop", "restart"])(
-    "settles refreshed queued input on %s",
-    async (mode, { signal }) => {
-      const { createFollowupRunner } = await import("./followup-runner.js");
-      const text = "BLUE\n[retained attachment]";
-      const recorder = createUserTurnTranscriptRecorder({
-        input: { text, idempotencyKey: "edited:user" },
+  it.for([
+    "execute",
+    "stop",
+    "stop-after-refresh",
+    "restart",
+    "read-failure",
+    "staging-failure",
+    "handled-persistence-failure",
+  ])("settles refreshed queued input on %s", async (mode, { signal }) => {
+    const { createFollowupRunner } = await import("./followup-runner.js");
+    const text = "BLUE\n[retained attachment]";
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text, idempotencyKey: "edited:user" },
+      target: { ...scope(), sessionEntry: undefined, config },
+      updateMode: "none",
+    });
+    recorders.push(recorder);
+    const preparing = createDeferred();
+    const release = createDeferred();
+    const adopted = vi.fn();
+    const abandoned = vi.fn();
+    const deliver = vi.fn<QueuedFollowupReplyDelivery>(async () => {});
+    const retryableFailure = mode === "staging-failure" || mode === "handled-persistence-failure";
+    const readFailed = mode === "read-failure" || retryableFailure;
+    if (mode === "read-failure" || mode === "handled-persistence-failure") {
+      const registry = createEmptyPluginRegistry();
+      registry.typedHooks.push({
+        pluginId: "policy-gate",
+        hookName: "before_agent_run",
+        handler: async () => ({ outcome: "pass" }),
+        source: "test",
+      });
+      initializeGlobalHookRunner(registry);
+    }
+    if (mode === "handled-persistence-failure") {
+      fault.enable(1);
+    }
+    const stagingError = new Error("source staging unavailable");
+    if (mode === "staging-failure") {
+      vi.spyOn(recorder, "stageApproved").mockRejectedValue(stagingError);
+    }
+    const run = createQueueTestRun(
+      {
+        prompt: text,
+        transcriptPrompt: text,
+        userTurnTranscriptRecorder: recorder,
+        queuedFollowupReplyDisposition: { kind: "deliver", deliver },
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          onAdopted: adopted,
+          onAbandoned: abandoned,
+          prepareQueuedInput: async ({ prompt, transcriptPrompt, abortSignal }) => {
+            preparing.resolve();
+            if (readFailed) {
+              throw new Error("exact source read failed");
+            }
+            if (mode === "stop" || mode === "restart") {
+              await release.promise;
+              abortSignal.throwIfAborted();
+            }
+            if (mode === "stop-after-refresh") {
+              const input = run.controllerInput;
+              assert(input, "queued input owner missing");
+              queueMicrotask(() =>
+                abortSessionControllerInput(input, createAgentRunDirectAbortError("rpc")),
+              );
+            }
+            return {
+              prompt: prompt.replace("BLUE", "GREEN"),
+              transcriptPrompt: transcriptPrompt?.replace("BLUE", "GREEN"),
+            };
+          },
+        },
+      },
+      { agentId: "main", sessionKey, sessionId, config },
+    );
+    const inputs: string[] = [];
+    vi.mocked(executeAgentTurn).mockImplementation(async (params) => {
+      inputs.push(params.commandBody);
+      const message = await params.followupRun.userTurnTranscriptRecorder?.resolveMessage();
+      assert(message, "runtime user message missing");
+      await appendTranscriptMessage(scope(), { message });
+      return { runId: "edited-run", outcome: { kind: "rejected", payload: { text: "done" } } };
+    });
+    enqueue(run);
+    if (mode === "read-failure") {
+      const successorRecorder = createUserTurnTranscriptRecorder({
+        input: { text: "DONE", idempotencyKey: "successor:user" },
         target: { ...scope(), sessionEntry: undefined, config },
         updateMode: "none",
       });
-      recorders.push(recorder);
-      const preparing = createDeferred();
-      const release = createDeferred();
-      const adopted = vi.fn();
-      const abandoned = vi.fn();
-      const run = createQueueTestRun(
-        {
-          prompt: text,
-          transcriptPrompt: text,
-          userTurnTranscriptRecorder: recorder,
-          turnAdoptionLifecycle: {
-            admission: "exclusive",
-            onAdopted: adopted,
-            onAbandoned: abandoned,
-            prepareQueuedInput: async ({ prompt, transcriptPrompt, abortSignal }) => {
-              preparing.resolve();
-              if (mode !== "execute") {
-                await release.promise;
-                abortSignal.throwIfAborted();
-              }
-              return {
-                prompt: prompt.replace("BLUE", "GREEN"),
-                transcriptPrompt: transcriptPrompt?.replace("BLUE", "GREEN"),
-              };
-            },
+      recorders.push(successorRecorder);
+      enqueue(
+        createQueueTestRun(
+          {
+            prompt: "DONE",
+            messageId: "successor",
+            userTurnTranscriptRecorder: successorRecorder,
           },
-        },
-        { agentId: "main", sessionKey, sessionId, config },
+          { agentId: "main", sessionKey, sessionId, config },
+        ),
       );
-      const inputs: string[] = [];
-      vi.mocked(executeAgentTurn).mockImplementation(async (params) => {
-        inputs.push(params.commandBody);
-        const message = await params.followupRun.userTurnTranscriptRecorder?.resolveMessage();
-        assert(message, "runtime user message missing");
-        await appendTranscriptMessage(scope(), { message });
-        return { runId: "edited-run", outcome: { kind: "rejected", payload: { text: "done" } } };
-      });
-      enqueue(run);
-      const runFollowup = createFollowupRunner({
-        storePath: fixture.storePath(),
-        sessionKey,
-        typingMode: "never",
-        defaultModel: "gpt-test",
-      });
-      const completed = createDeferred<"settled" | "reset">();
-      const failures: unknown[] = [];
-      scheduleFollowupDrain(sessionKey, async (queued) => {
-        const observeRelease = captureGatewayRootWorkReleaseObserver();
-        assert(observeRelease, "followup execution must own root admission");
+    }
+    const runFollowup = createFollowupRunner({
+      storePath: fixture.storePath(),
+      sessionKey,
+      typingMode: "never",
+      defaultModel: "gpt-test",
+    });
+    const completed = createDeferred<"settled" | "reset">();
+    const failures: unknown[] = [];
+    scheduleFollowupDrain(sessionKey, async (queued) => {
+      const observeRelease = captureGatewayRootWorkReleaseObserver();
+      assert(observeRelease, "followup execution must own root admission");
+      if (mode !== "read-failure" || queued.messageId === "successor") {
         observeRelease(completed.resolve);
-        try {
-          await runFollowup(queued);
-        } catch (error) {
-          if (mode !== "restart" || !isAgentRunRestartAbortReason(error)) {
-            failures.push(error);
-          }
-          throw error;
+      }
+      try {
+        await runFollowup(queued);
+      } catch (error) {
+        if (
+          (mode !== "restart" || !isAgentRunRestartAbortReason(error)) &&
+          error !== stagingError &&
+          !(
+            mode === "handled-persistence-failure" &&
+            String(error).includes("handled persistence unavailable")
+          )
+        ) {
+          failures.push(error);
         }
-      });
-      if (mode !== "execute") {
-        await withinTest(preparing.promise, signal);
-        assert(run.controllerInput, "queued input owner missing");
-        expect(
-          abortSessionControllerInput(
-            run.controllerInput,
-            mode === "stop"
-              ? createAgentRunDirectAbortError("rpc")
-              : createAgentRunRestartAbortError(),
-          ),
-        ).toBe(true);
-        release.resolve();
+        throw error;
       }
-      await withinTest(completed.promise, signal);
-      expect(failures).toEqual([]);
-      expect(adopted).toHaveBeenCalledTimes(mode === "restart" ? 0 : 1);
-      expect(abandoned).toHaveBeenCalledTimes(mode === "restart" ? 1 : 0);
-      if (mode !== "execute") {
-        expect(inputs).toEqual([]);
-        expect(await loadMessages()).toEqual([]);
-        return;
+    });
+    if (mode === "stop" || mode === "restart") {
+      await withinTest(preparing.promise, signal);
+      assert(run.controllerInput, "queued input owner missing");
+      expect(
+        abortSessionControllerInput(
+          run.controllerInput,
+          mode === "stop"
+            ? createAgentRunDirectAbortError("rpc")
+            : createAgentRunRestartAbortError(),
+        ),
+      ).toBe(true);
+      release.resolve();
+    }
+    await withinTest(completed.promise, signal);
+    expect(failures).toEqual([]);
+    if (retryableFailure) {
+      expect(adopted).not.toHaveBeenCalled();
+      expect(inputs).toEqual([]);
+      expect(await loadMessages()).toEqual([]);
+      if (mode === "handled-persistence-failure") {
+        expect(recorder.hasPersisted()).toBe(false);
+        expect(abandoned).toHaveBeenCalledOnce();
+        expect(getExistingFollowupQueue(sessionKey)).toBeUndefined();
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            payloads: [],
+            completion: expect.objectContaining({ kind: "failed" }),
+          }),
+        );
+      } else {
+        expect(deliver).not.toHaveBeenCalled();
+        expect(getExistingFollowupQueue(sessionKey)?.items).toContain(run);
       }
-      expect(inputs).toEqual(["GREEN\n[retained attachment]"]);
+      return;
+    }
+    expect(adopted).toHaveBeenCalledTimes(mode === "restart" ? 0 : 1);
+    expect(abandoned).toHaveBeenCalledTimes(mode === "restart" ? 1 : 0);
+    if (mode === "read-failure") {
+      expect(inputs).toEqual(["DONE"]);
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          completion: expect.objectContaining({ kind: "failed" }),
+          payloads: [
+            expect.objectContaining({
+              isError: true,
+              text: expect.stringContaining("Please send it again"),
+            }),
+          ],
+        }),
+      );
       expect(await loadMessages()).toMatchObject([
         {
           message: {
             role: "user",
-            content: "GREEN\n[retained attachment]",
+            content: text,
             idempotencyKey: "edited:user",
+            excludeFromContext: true,
           },
         },
+        { message: { role: "user", content: "DONE", idempotencyKey: "successor:user" } },
       ]);
-    },
-  );
+      expect((await pending()).items).toEqual([]);
+      expect(getExistingFollowupQueue(sessionKey)).toBeUndefined();
+      return;
+    }
+    if (mode !== "execute") {
+      expect(inputs).toEqual([]);
+      expect(await loadMessages()).toEqual([]);
+      return;
+    }
+    expect(inputs).toEqual(["GREEN\n[retained attachment]"]);
+    expect(await loadMessages()).toMatchObject([
+      {
+        message: {
+          role: "user",
+          content: "GREEN\n[retained attachment]",
+          idempotencyKey: "edited:user",
+        },
+      },
+    ]);
+  });
 
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");

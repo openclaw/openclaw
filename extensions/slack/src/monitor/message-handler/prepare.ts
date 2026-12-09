@@ -1429,15 +1429,6 @@ export async function prepareSlackMessage(params: {
     channelConfig,
     replyTarget,
     ctxPayload,
-    renderMessageBody: async (text, abortSignal) => {
-      const refreshedBody = await resolvedMessageContent.renderRawBody(text, abortSignal);
-      return preflightAudioTranscript
-        ? formatSlackAudioTranscriptForAgent({
-            transcript: preflightAudioTranscript,
-            rawBody: refreshedBody,
-          })
-        : refreshedBody;
-    },
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
       record: {

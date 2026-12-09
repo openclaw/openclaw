@@ -24,7 +24,14 @@ turn.
 This adds one exact-message Slack history or replies request per queued source
 message, including each message in an inbound batch. Slack's existing client owns
 rate-limit retries. Cancellation stops waiting without admitting a late result.
-Other read failures use the existing handling rather than answering from stale text.
+If the latest message cannot be read, OpenClaw keeps the captured input in history,
+explains that it did not answer, and continues with the next queued message. Send
+the failed message again to retry it. OpenClaw does not run that failed turn from
+stale text.
+
+Without a `before_agent_run` hook, the captured text remains in later model
+context, without the failure notice. It can therefore still influence a later
+answer. Hook-deferred input keeps its existing model-context exclusion.
 
 ## Ack reactions
 
