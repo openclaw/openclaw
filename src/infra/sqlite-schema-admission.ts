@@ -73,7 +73,6 @@ export function captureSqliteSchemaFacts(
   try {
     captured = captureSnapshot();
   } catch (error) {
-    // A newer release's catalog can fail to parse before the pinned check; surface its refusal.
     if (validateUserVersion && !headerChecked && !database.isTransaction) {
       validateUserVersion(readAdmissionUserVersion(database));
     }
