@@ -28,6 +28,7 @@ export function observeTranscript(container: HTMLElement, cleanups: Array<() => 
     hasPrepend: () => false,
     readerMoved() {},
     releaseAnchor() {},
+    motionSettled() {},
     endAnchor: new TranscriptEndAnchor(() => {}),
     canFollowEnd: () => true,
     isProgrammaticScroll: () => false,

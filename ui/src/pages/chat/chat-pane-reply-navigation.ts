@@ -121,7 +121,6 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyNavigationId = messageId;
     const current = () =>
       this.activeReplyNavigation === navigation &&
-      this.transcript.positionGeneration === generation &&
       this.state === state &&
       areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
       state.currentSessionId === currentSessionId;
@@ -129,8 +128,14 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       const { revealOriginalMessage } = await retryControlUiImport(
         () => import("./reveal-original-message.ts"),
       );
-      await revealOriginalMessage(this, state, messageId, route, current, () =>
-        this.loadOlderMessages(),
+      await revealOriginalMessage(
+        this,
+        state,
+        messageId,
+        route,
+        current,
+        () => this.transcript.positionGeneration === generation,
+        () => this.loadOlderMessages(),
       );
     } finally {
       if (this.activeReplyNavigation === navigation) {

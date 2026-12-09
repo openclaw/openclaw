@@ -73,6 +73,7 @@ export class TranscriptEndAnchor {
     }
     if (this.offset !== null && Math.abs(this.offset - before) <= 1) {
       this.offset = after;
+      this.capturedMax = after;
     } else {
       this.clear();
     }
@@ -204,13 +205,12 @@ export class TranscriptEndAnchor {
   }
 
   holdsEnd(element: HTMLDivElement | null): boolean {
-    const end = maxTranscriptScrollOffset(element);
     return (
       element !== null &&
-      end !== null &&
       this.offset !== null &&
+      this.capturedMax !== null &&
       Math.abs(element.scrollTop - this.offset) <= 1 &&
-      Math.abs(end - this.offset) <= 1
+      Math.abs(this.capturedMax - this.offset) <= 1
     );
   }
 

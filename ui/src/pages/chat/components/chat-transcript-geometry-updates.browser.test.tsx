@@ -381,6 +381,38 @@ it("retains the accepted history-header space while a touch holds the older row 
   expect(Math.abs(retained.getBoundingClientRect().top - top)).toBeLessThanOrEqual(2);
 });
 
+it("settles a correction held by a stationary touch when the finger lifts", async () => {
+  const { host, session, viewport } = await mountPane(false, 120, undefined, 600);
+  const rows = [
+    ...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
+  ];
+  const edge = viewport.getBoundingClientRect().top;
+  const above = expectDefined(
+    rows.find((row) => row.getBoundingClientRect().bottom <= edge),
+    "row above",
+  );
+  const reader = expectDefined(
+    rows.find((row) => row.getBoundingClientRect().top >= edge),
+    "reader",
+  );
+  const top = reader.getBoundingClientRect().top;
+  const touch = new Touch({ identifier: 1, target: viewport, clientY: 100 });
+  viewport.dispatchEvent(
+    new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }),
+  );
+  above.style.height = `${above.getBoundingClientRect().height + 45}px`;
+  await settleLayout();
+  expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+
+  viewport.dispatchEvent(
+    new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }),
+  );
+  await settleLayout();
+  expect(session["renderer"].columnElement?.style.marginTop).toBe("");
+  expect(viewport.scrollTop).toBe(645);
+  expect(Math.abs(reader.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1);
+});
+
 it.each([
   // Complete footprints admit one overscan neighbor; a partial cache keeps
   // the initial viewport on its three known rows until reader navigation.

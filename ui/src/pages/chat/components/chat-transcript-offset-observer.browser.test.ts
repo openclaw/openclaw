@@ -49,6 +49,7 @@ it("publishes native scroll policy and row position in one Solid update", async 
           hasPrepend: () => false,
           readerMoved: () => {},
           releaseAnchor: () => {},
+          motionSettled: () => {},
           canFollowEnd: () => false,
           isProgrammaticScroll: () => false,
           cancelScroll: vi.fn(),

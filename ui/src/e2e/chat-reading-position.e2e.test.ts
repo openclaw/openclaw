@@ -80,6 +80,13 @@ async function requestOlder(
     waitForRequest: (method: string, options: { match: { cursor: string } }) => Promise<unknown>;
   },
 ): Promise<void> {
+  await expect
+    .poll(() =>
+      thread.evaluate(
+        (element) => getComputedStyle(element.querySelector(".chat-thread-inner")!).visibility,
+      ),
+    )
+    .toBe("visible");
   await thread.evaluate((element) => {
     element.scrollTop = 0;
   });
@@ -356,9 +363,13 @@ suite.define(() => {
     });
   });
 
-  it.each(engines)(
-    "returns to the same reading position after toggling tool calls (%s)",
-    async (engine) => {
+  it.each(
+    engines.flatMap((engine) =>
+      (["reply", "tool row"] as const).map((anchor) => [engine, anchor] as const),
+    ),
+  )(
+    "returns to the same reading position after toggling tool calls (%s, %s)",
+    async (engine, anchor) => {
       await withEngine(
         engine,
         async (page) => {
@@ -391,7 +402,12 @@ suite.define(() => {
             await scrollUp(page, thread, engine, 400);
             await waitForTranscriptScrollIdle(thread);
           }
-          await placeAt(thread, text, 120);
+          const tool = thread.locator(".chat-tool-row").first();
+          const edge =
+            anchor === "tool row"
+              ? await thread.evaluate((element) => Math.round(element.clientHeight / 3) - 8)
+              : 120;
+          await placeAt(thread, anchor === "tool row" ? tool : text, edge);
           const before = await topIn(thread, text);
           const trigger = page.getByRole("button", { name: /^Actions for / });
           for (const shown of [false, true]) {
@@ -401,7 +417,11 @@ suite.define(() => {
             await trigger.click();
             await expect.poll(() => thread.locator(".chat-tool-row").count()).toBe(Number(shown));
             await waitForTranscriptScrollIdle(thread);
-            expect(Math.abs((await topIn(thread, text)) - before)).toBeLessThanOrEqual(1);
+            if (shown && anchor === "tool row") {
+              expect(Math.abs((await topIn(thread, tool)) - edge)).toBeLessThanOrEqual(1);
+            } else {
+              expect(Math.abs((await topIn(thread, text)) - before)).toBeLessThanOrEqual(1);
+            }
           }
         },
         true,
@@ -416,12 +436,12 @@ suite.define(() => {
         const alice = {
           senderId: "alice",
           senderName: "Alice Chen",
-          senderIdentity: { type: "profile", id: "alice" },
+          senderIdentity: { type: "profile" as const, id: "alice" },
         };
         const jordan = {
           senderId: "jordan",
           senderName: "Jordan Lee",
-          senderIdentity: { type: "profile", id: "jordan" },
+          senderIdentity: { type: "profile" as const, id: "jordan" },
         };
         const people = (index: number) =>
           index === 78
@@ -470,6 +490,7 @@ suite.define(() => {
           expect(top).toBeGreaterThanOrEqual(0);
           expect(top).toBeLessThan(height);
         }
+        expect(new URL(page.url()).searchParams.has("message")).toBe(false);
       });
     },
   );

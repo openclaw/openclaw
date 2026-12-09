@@ -1,0 +1,104 @@
+import { Virtualizer } from "@tanstack/virtual-core";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
+import { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
+import { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
+
+function readingPosition(offset: number, presented = () => true) {
+  const viewport = document.body.appendChild(document.createElement("div"));
+  viewport.style.cssText = "height:400px;width:400px;overflow:auto;overflow-anchor:none";
+  onTestFinished(() => viewport.remove());
+  const content = viewport.appendChild(document.createElement("div"));
+  const column = content.appendChild(document.createElement("div"));
+  const rows = Array.from({ length: 10 }, (_, index) => {
+    const row = column.appendChild(document.createElement("div"));
+    row.className = "chat-virtual-row";
+    row.style.height = "120px";
+    row.dataset.index = row.dataset.virtualRowKey = String(index);
+    return row;
+  });
+  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    count: rows.length,
+    estimateSize: () => 120,
+    getItemKey: String,
+    getScrollElement: () => viewport,
+    initialRect: { width: 400, height: 400 },
+    initialOffset: offset,
+    scrollToFn: vi.fn(),
+    observeElementRect: vi.fn(),
+    observeElementOffset: vi.fn(),
+  });
+  virtualizer.scrollElement = viewport;
+  rows.forEach((row, index) => virtualizer.elementsCache.set(String(index), row));
+  viewport.scrollTop = offset;
+  const queued: (() => void)[] = [];
+  const position = new TranscriptReadingPosition({
+    virtualizer,
+    layout: new TranscriptLayoutOwner(() => {}),
+    offsetState: new TranscriptOffsetState(),
+    renderer: {
+      columnElement: column,
+      queueAfterCommit: (effect) => presented() && queued.push(effect),
+    },
+    initialRange: {
+      pending: false,
+      rowIndexes: new Map(rows.map((_, index) => [String(index), index])),
+    },
+    headerHeight: 0,
+    scrollElement: viewport,
+    contentElement: content,
+    followsEnd: false,
+  });
+  position.capture();
+  const distanceFromEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+  return { viewport, rows, position, queued, distanceFromEnd };
+}
+
+it("queues reconciliation again after a hidden pane dropped the last request", () => {
+  let presented = false;
+  const { position, queued } = readingPosition(200, () => presented);
+  position.queueReconcile();
+  presented = true;
+  position.queueReconcile();
+  expect(queued).toHaveLength(1);
+});
+
+it("keeps native zero when content above the reader grows at the transcript start", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  rows[0]!.style.height = "165px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(0);
+});
+
+it.each(["resize clamp", "native return"] as const)(
+  "keeps a near-end reader through a %s",
+  (movement) => {
+    const { viewport, rows, position, distanceFromEnd } = readingPosition(796);
+    const reader = rows[8]!;
+    const top = reader.getBoundingClientRect().top;
+    if (movement === "resize clamp") {
+      rows[0]!.style.height = "80px";
+      position.reconcile();
+      expect(distanceFromEnd()).toBe(4);
+      expect(reader.getBoundingClientRect().top).toBe(top);
+    } else {
+      viewport.scrollTop = 800;
+      position.reconcile();
+      expect(distanceFromEnd()).toBe(0);
+      expect(reader.getBoundingClientRect().top).toBe(top - 4);
+    }
+  },
+);
+
+it("restores a search return at its viewport point after the filtered viewport clamps", () => {
+  const { viewport, rows, position } = readingPosition(200);
+  const bubble = rows[3]!.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "kept";
+  bubble.style.height = "20px";
+  const edge = viewport.getBoundingClientRect().top;
+  position.pinMessage("kept", "3", bubble.getBoundingClientRect().top - edge);
+  viewport.scrollTop = 0;
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(200);
+  expect(bubble.getBoundingClientRect().top - edge).toBe(160);
+});

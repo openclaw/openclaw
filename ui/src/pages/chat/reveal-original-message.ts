@@ -61,6 +61,7 @@ export async function revealOriginalMessage(
   messageId: string,
   route: URL | undefined,
   ownsNavigation: () => boolean,
+  ownsPosition: () => boolean,
   loadOlder: () => Promise<boolean>,
 ) {
   const current = () =>
@@ -208,6 +209,9 @@ export async function revealOriginalMessage(
       if (route && currentPassage()) {
         return pane.openReplyMessage(messageId, route);
       }
+      return;
+    }
+    if (!ownsPosition()) {
       return;
     }
     if (

@@ -2,12 +2,11 @@ import type { SearchTablePans } from "./chat-search-table-pans.ts";
 import { captureChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type { TranscriptProjectionSource } from "./chat-transcript-session.ts";
 
-type ReaderPlace = { messageKey: string; rowKey: string | null; top: number };
+type ReaderPlace = { messageKey: string; top: number };
 const searchEnd = true;
-type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 
 export class TranscriptSearchReturn {
-  messageKeys: TranscriptMessageKeys = new Set();
+  messageKeys: ReadonlyMap<string, string> = new Map();
   #committedMessageRows: ReadonlyMap<string, string> = new Map();
   #searchReturn: ReaderPlace | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
@@ -18,7 +17,7 @@ export class TranscriptSearchReturn {
 
   constructor(
     private readonly messageElements: ReadonlyMap<string, HTMLElement>,
-    private readonly returnTo: (place: ReaderPlace) => void,
+    private readonly returnTo: (place: ReaderPlace & { rowKey: string | null }) => void,
   ) {}
 
   get returningReader(): boolean {
@@ -39,7 +38,7 @@ export class TranscriptSearchReturn {
 
   /** Track the source history boundary and the reader to restore after filtering. */
   project(
-    messageKeys: TranscriptMessageKeys,
+    messageKeys: ReadonlyMap<string, string>,
     source: TranscriptProjectionSource | undefined,
     element: HTMLDivElement | null,
     following: boolean,
@@ -77,10 +76,7 @@ export class TranscriptSearchReturn {
       if (position === searchEnd) {
         this.#searchPlacement = "end";
       } else if (position && this.messageKeys.has(position.messageKey)) {
-        this.returnTo({
-          ...position,
-          rowKey: this.#committedMessageRows.get(position.messageKey) ?? position.rowKey,
-        });
+        this.returnTo({ ...position, rowKey: this.messageKeys.get(position.messageKey) ?? null });
         this.#searchPlacement = "reader";
       }
     }
@@ -130,14 +126,14 @@ export class TranscriptSearchReturn {
     this.firstMessageKey = undefined;
     this.firstSourceMessage = undefined;
     this.#source = undefined;
-    this.messageKeys = new Set();
+    this.messageKeys = new Map();
     this.#committedMessageRows = new Map();
   }
 
   /** Capture a retained message before history or regrouping changes its row. */
   #capture(
     scrollElement: HTMLDivElement | null,
-    next: TranscriptMessageKeys,
+    next: ReadonlySet<string> | ReadonlyMap<string, string>,
     entryId?: string,
   ): ReaderPlace | null {
     if (!scrollElement) {
@@ -167,11 +163,7 @@ export class TranscriptSearchReturn {
       const rect = bubble.getBoundingClientRect();
       if (rect.bottom > viewport.top && rect.top < viewport.bottom) {
         first = bubble;
-        anchor = {
-          messageKey,
-          rowKey: row?.dataset.virtualRowKey ?? null,
-          top: rect.top - viewport.top,
-        };
+        anchor = { messageKey, top: rect.top - viewport.top };
         if (entryId) {
           break;
         }

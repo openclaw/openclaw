@@ -226,6 +226,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         this.#scheduleEndReconcile(view.getTotalSize() + top - this.layout.rowShift);
         this.#position.syncVirtual();
         this.#position.queueReconcile();
+        if (!view.isScrolling) {
+          this.#position.settle();
+        }
       },
       count: 0,
       getScrollElement: () => this.scrollElement,
@@ -237,8 +240,12 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       // ReaderAnchor owns measurements; end-follow is explicitly managed below.
       anchorTo: "start",
       scrollToFn: (offset, options, instance) =>
-        options.behavior === undefined && this.#position.ownsReader
-          ? this.#position.queueReconcile()
+        options.behavior === undefined &&
+        !this.initialRange.pending &&
+        !this.offsetState.hasPendingCommand
+          ? this.followsEnd
+            ? this.#scheduleEndReconcile()
+            : this.#position.queueReconcile()
           : scrollTranscriptOffset(
               this.offsetState,
               this,
@@ -256,6 +263,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             hasPrepend: () => this.searchReturn.hasPrepend,
             readerMoved: () => this.searchReturn.readerMoved(),
             releaseAnchor: () => this.#position.release(),
+            motionSettled: () => this.#position.settle(),
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
             isProgrammaticScroll: () => this.isProgrammaticScroll,

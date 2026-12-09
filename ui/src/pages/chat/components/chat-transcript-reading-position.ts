@@ -14,7 +14,10 @@ type ReadingPositionHost = {
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
   readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
-  readonly initialRange: { readonly pending: boolean };
+  readonly initialRange: {
+    readonly pending: boolean;
+    readonly rowIndexes: ReadonlyMap<string, number>;
+  };
   readonly headerHeight: number;
   readonly scrollElement: HTMLDivElement | null;
   readonly contentElement: HTMLDivElement | null;
@@ -24,12 +27,15 @@ type ReadingPositionHost = {
 type Anchor = {
   element: Element | null;
   messageKey: string | null;
+  nextKey: string | null;
   rowKey: string | null;
+  index: number | undefined;
   messageOffset: number;
+  nextOffset: number;
   rowOffset: number;
   top: number;
   logical: number;
-  pinned: boolean;
+  pinned: false | "control" | "message";
 };
 
 const LATE_CONTENT =
@@ -83,7 +89,6 @@ export class TranscriptReadingPosition {
   private anchor: Anchor | null = null;
   private columnShift = 0;
   private settleFrame: number | null = null;
-  private reconcileQueued = false;
   private writtenOffset: number | null = null;
   private observer: ResizeObserver | null = null;
 
@@ -214,7 +219,7 @@ export class TranscriptReadingPosition {
     if (!rect.height || rect.bottom <= viewport.top || rect.top >= viewport.bottom) {
       return;
     }
-    this.anchor = { ...this.locate(target, row, viewport.top, element), pinned: true };
+    this.anchor = { ...this.locate(row, row, viewport.top, element), pinned: "control" };
   }
 
   pinMessage(messageKey: string, rowKey: string | null, top: number): void {
@@ -222,12 +227,15 @@ export class TranscriptReadingPosition {
     this.anchor = {
       element: null,
       messageKey,
+      nextKey: null,
       rowKey,
+      index: undefined,
       messageOffset: 0,
+      nextOffset: 0,
       rowOffset: 0,
       top,
       logical: element ? this.logicalOffset(element) : 0,
-      pinned: true,
+      pinned: "message",
     };
     this.queueReconcile();
   }
@@ -241,10 +249,21 @@ export class TranscriptReadingPosition {
   private locate(target: Element, row: HTMLElement, edge: number, element: HTMLDivElement): Anchor {
     const top = target.getBoundingClientRect().top;
     const bubble = target.closest<HTMLElement>("[data-message-id]");
+    const next = [...element.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      (candidate) =>
+        (target.compareDocumentPosition(candidate) &
+          (Node.DOCUMENT_POSITION_FOLLOWING |
+            Node.DOCUMENT_POSITION_CONTAINED_BY |
+            Node.DOCUMENT_POSITION_CONTAINS)) ===
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     return {
       element: target,
       messageKey: bubble && row.contains(bubble) ? (bubble.dataset.messageId ?? null) : null,
+      nextKey: next?.dataset.messageId ?? null,
+      nextOffset: next ? next.getBoundingClientRect().top - top : 0,
       rowKey: row.dataset.virtualRowKey ?? null,
+      index: this.host.initialRange.rowIndexes.get(row.dataset.virtualRowKey ?? ""),
       messageOffset: bubble ? top - bubble.getBoundingClientRect().top : 0,
       rowOffset: top - row.getBoundingClientRect().top,
       top: top - edge,
@@ -258,13 +277,13 @@ export class TranscriptReadingPosition {
     if (live?.isConnected && element.contains(live) && inFlow(live.closest(".chat-virtual-row"))) {
       return live.getBoundingClientRect().top;
     }
-    if (anchor.messageKey) {
-      for (const bubble of element.querySelectorAll<HTMLElement>("[data-message-id]")) {
-        if (
-          bubble.dataset.messageId === anchor.messageKey &&
-          inFlow(bubble.closest(".chat-virtual-row"))
-        ) {
-          return bubble.getBoundingClientRect().top + anchor.messageOffset;
+    for (const [key, offset] of [
+      [anchor.messageKey, anchor.messageOffset],
+      [anchor.nextKey, -anchor.nextOffset],
+    ] as const) {
+      for (const bubble of key ? element.querySelectorAll<HTMLElement>("[data-message-id]") : []) {
+        if (bubble.dataset.messageId === key && inFlow(bubble.closest(".chat-virtual-row"))) {
+          return bubble.getBoundingClientRect().top + offset;
         }
       }
     }
@@ -273,17 +292,10 @@ export class TranscriptReadingPosition {
   }
 
   queueReconcile(): void {
-    if (this.reconcileQueued) {
-      return;
-    }
-    this.reconcileQueued = true;
-    this.host.renderer.queueAfterCommit(() => {
-      this.reconcileQueued = false;
-      this.reconcile();
-    });
+    this.host.renderer.queueAfterCommit(this.reconcile);
   }
 
-  reconcile(): void {
+  readonly reconcile = (): void => {
     const element = this.host.scrollElement;
     if (!element?.clientHeight) {
       return;
@@ -303,15 +315,42 @@ export class TranscriptReadingPosition {
     if (actual === null) {
       return;
     }
-    const expected =
-      element.getBoundingClientRect().top +
-      anchor.top -
-      (this.logicalOffset(element) - anchor.logical);
-    const drift = actual - expected;
-    if (anchor.pinned) {
-      anchor.pinned = false;
+    const pinned = anchor.pinned;
+    if (pinned === "message") {
+      anchor.logical = this.logicalOffset(element);
+      const bubble = [...element.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+        (candidate) => candidate.dataset.messageId === anchor.messageKey,
+      );
+      if (bubble && anchor.top + bubble.getBoundingClientRect().height <= 0) {
+        anchor.top = 0;
+      }
     }
+    anchor.pinned = false;
+    const measure = () =>
+      actual -
+      (element.getBoundingClientRect().top +
+        anchor.top -
+        (this.logicalOffset(element) - anchor.logical));
+    if (Math.abs(measure()) < 0.5) {
+      return;
+    }
+    const max = this.columnShift ? null : maxTranscriptScrollOffset(element);
+    if (max !== null && Math.abs(element.scrollTop - max) <= 1 && anchor.logical > max) {
+      anchor.logical = max;
+    }
+    const drift = measure();
     if (Math.abs(drift) < 0.5) {
+      return;
+    }
+    if (
+      drift > 0 &&
+      !pinned &&
+      element.scrollTop === 0 &&
+      !this.columnShift &&
+      anchor.index !== undefined &&
+      anchor.index === this.host.initialRange.rowIndexes.get(anchor.rowKey ?? "")
+    ) {
+      this.capture();
       return;
     }
     const logical = this.logicalOffset(element);
@@ -324,7 +363,7 @@ export class TranscriptReadingPosition {
       this.scrollBy(drift);
     }
     anchor.logical += this.logicalOffset(element) - logical;
-  }
+  };
 
   syncVirtual(): void {
     const { virtualizer, layout } = this.host;

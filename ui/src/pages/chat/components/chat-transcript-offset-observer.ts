@@ -203,6 +203,7 @@ type OffsetOwner = {
   hasPrepend(): boolean;
   readerMoved(): void;
   releaseAnchor(): void;
+  motionSettled(): void;
   readonly endAnchor: TranscriptEndAnchor;
   canFollowEnd(): boolean;
   isProgrammaticScroll(): boolean;
@@ -443,6 +444,7 @@ export function observeTranscriptOffset(
     if (wasTouchActive !== owner.state.touchActive) {
       owner.invalidate();
     }
+    owner.motionSettled();
   };
   const finishScroll = () => {
     if (!owner.state.inputAwaitingScroll) {
