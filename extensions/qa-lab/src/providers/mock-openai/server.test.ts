@@ -230,6 +230,7 @@ function makeWhatsAppStructuredInput(
   text: string,
   mediaKind?: "sticker" | "image",
   sessionVersion: 3 | 4 = 4,
+  contextFirst = false,
 ) {
   const input = userInputs(text);
   if (mediaKind) {
@@ -256,7 +257,7 @@ function makeWhatsAppStructuredInput(
       ),
     );
   }
-  return input;
+  return contextFirst ? input.toReversed() : input;
 }
 
 const WHATSAPP_STRUCTURED_SETUP_INPUT = makeUserInput(
@@ -1747,45 +1748,55 @@ describe("qa mock openai server", () => {
     ).toBe("ALPHA-OK");
   });
 
-  it("reads only current WhatsApp sticker context", async () => {
-    const server = await startMockServer();
-    const history = userInputs(
-      WHATSAPP_STRUCTURED_SETUP_INPUT,
-      "Reply with only this exact marker: QA_DOCUMENT_OK",
-    );
-    for (const sessionVersion of [3, 4] as const) {
-      const sticker = makeWhatsAppStructuredInput(
-        "[User sent media without caption]",
-        "sticker",
-        sessionVersion,
-      );
-      const cases = [
-        { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
-        {
-          input: [...sticker, ...makeWhatsAppStructuredInput("", "image", sessionVersion)],
-          expected: "QA_DOCUMENT_OK",
-        },
-        {
-          input: [...sticker, makeUserInput("A later ordinary message")],
-          expected: "QA_DOCUMENT_OK",
-        },
-        { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
-        {
-          input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
-          expected: "QA_WHATSAPP_LOCATION_OK",
-        },
-        {
-          input: [
-            makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
-          ],
-          expected: "QA_DOCUMENT_OK",
-        },
+  it.each([false, true])(
+    "reads only current WhatsApp sticker context (first: %s)",
+    async (contextFirst) => {
+      const server = await startMockServer();
+      const history = [
+        ...userInputs(
+          WHATSAPP_STRUCTURED_SETUP_INPUT,
+          "Reply with only this exact marker: QA_DOCUMENT_OK",
+        ),
+        { role: "assistant", content: [{ type: "output_text", text: "QA_DOCUMENT_OK" }] },
       ];
-      for (const { input, expected } of cases) {
-        expect(await reply(server, [...history, ...input])).toBe(expected);
+      for (const sessionVersion of [3, 4] as const) {
+        const sticker = makeWhatsAppStructuredInput(
+          "[User sent media without caption]",
+          "sticker",
+          sessionVersion,
+          contextFirst,
+        );
+        const cases = [
+          { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
+          {
+            input: [
+              ...sticker,
+              ...makeWhatsAppStructuredInput("", "image", sessionVersion, contextFirst),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+          {
+            input: [...sticker, makeUserInput("A later ordinary message")],
+            expected: "QA_DOCUMENT_OK",
+          },
+          { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
+          {
+            input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
+            expected: "QA_WHATSAPP_LOCATION_OK",
+          },
+          {
+            input: [
+              makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+        ];
+        for (const { input, expected } of cases) {
+          expect(await reply(server, [...history, ...input])).toBe(expected);
+        }
       }
-    }
-  });
+    },
+  );
 
   it("detects each WhatsApp structured body after a channel envelope", async () => {
     const server = await startMockServer();
