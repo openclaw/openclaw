@@ -7,6 +7,7 @@ import { isRestartRecoveryPending } from "../config/sessions/session-restart-rec
 import {
   createRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
+  restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
 import type { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
@@ -226,16 +227,17 @@ export function resolveStartupRestartMarker(
   const stale =
     Boolean(selected.resumeAfterRestart || orphanedRun || parked || selected.mainRestartRecovery) &&
     isRestartResumeEntryOutOfScope(selected);
+  const savedMarker = selected.resumeAfterRestart;
   if (
     stale ||
     (selected.status === "done" &&
-      selected.lastRunId !== undefined &&
-      selected.resumeAfterRestart?.sourceRunId === selected.lastRunId)
+      savedMarker?.sourceRunId !== undefined &&
+      restartResumeMarkerMatchesRun(savedMarker, selected.lastRunId))
   ) {
     return { orphanedRun, stale, marker: undefined };
   }
   const marker =
-    selected.resumeAfterRestart ??
+    savedMarker ??
     (parked ||
     (orphanedRun &&
       windows?.some(
