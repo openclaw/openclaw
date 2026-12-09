@@ -51,8 +51,8 @@ it("requires a workspace check and the selected LanceDB pages, and reports the f
     nextCursor: "one",
     lanceDbPageCursor: null,
   });
-  expect(await work.observe({ hashForListedRow: row.path })).toEqual({ sha256: row.sha256 });
-  expect(await work.observe({ hashForListedRow: "lancedb:unlisted" })).toBeUndefined();
+  expect(await work.observe({ listedSource: row.path })).toEqual({ sha256: row.sha256 });
+  expect(await work.observe({ listedSource: "lancedb:unlisted" })).toBeUndefined();
   await work.observe({ files: [], completed: [], lanceDbPageCursor: "wrong" });
   expect(work.report()).toMatch(/needs attention.*More LanceDB memories/);
   await work.observe({ files: [], completed: [], lanceDbPageCursor: "one" });
@@ -66,9 +66,7 @@ it("reports a saved workspace fact when the last batch has no further facts", as
   const listing = { files: [file], completed: [] };
   await work.observe(listing);
   const next = await work.observe({ completed: [], saved: 1 }, file);
-  expect(next).toContain(
-    '"operation":"complete","file":{"path":"MEMORY.md","sha256":"a","passage":',
-  );
+  expect(next).toContain('"operation":"complete","file":{"path":"MEMORY.md","passage":');
   expect(work.formatReport("Scribe status: failed — Couldn’t finish the file.")).toMatch(
     /Couldn’t finish the file.*Saved facts from 1 file.*without a completed checkpoint/i,
   );
@@ -111,9 +109,9 @@ it("advances oversized saved rows one verified passage at a time", async () => {
   const present = (_path: string, _passage: number, text: string) =>
     text.startsWith("first") ? 5 : text.length;
   await work.observe(page, undefined, undefined, undefined, present);
-  expect(await work.observe({ hashForListedRow: other.path })).toBeUndefined();
-  expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toBeUndefined();
-  expect(await work.observe({ hashForListedRow: row.path })).toEqual({
+  expect(await work.observe({ listedSource: other.path })).toBeUndefined();
+  expect(await work.observe({ listedSource: row.path, passage: 2 })).toBeUndefined();
+  expect(await work.observe({ listedSource: row.path })).toEqual({
     sha256: "a",
     range: [0, 5],
   });
@@ -127,7 +125,7 @@ it("advances oversized saved rows one verified passage at a time", async () => {
   expect(await work.observe(page, undefined, undefined, undefined, present)).toContain(
     '"passage":"#2"',
   );
-  expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toEqual({
+  expect(await work.observe({ listedSource: row.path, passage: 2 })).toEqual({
     sha256: "a",
     range: [5, 11],
   });
@@ -138,11 +136,22 @@ it("advances oversized saved rows one verified passage at a time", async () => {
     undefined,
     present,
   );
-  expect(await work.observe({ hashForListedRow: other.path })).toEqual({
+  expect(await work.observe({ listedSource: other.path })).toEqual({
     sha256: "b",
     range: [0, 4],
   });
   expect(work.report()).toContain("Processed 1 source.");
+});
+
+it("offers one read-only correction for a rejected input on the same pending source", async () => {
+  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["daily-notes"] })
+    .completionCheck!.memoryScribe!;
+  await work.observe({ inputRejected: true });
+  const final = "Scribe status: failed — The input was rejected.";
+  expect(work.continueIncomplete(final)).toContain('{"operation":"check"}');
+  await work.observe({ inputRejected: true });
+  expect(work.continueIncomplete(final)).toBeUndefined();
+  expect(work.report()).toContain("needs attention");
 });
 
 it("cannot report a file-only check as a completed saved-memory import", async () => {

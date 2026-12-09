@@ -38,7 +38,8 @@ import {
   listLanceDbImportSources,
   memoryImportReader,
   resolveMemoryImportFile,
-  resolveListedMemoryRow,
+  resolveListedMemorySource,
+  rejectMemoryImportInput,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
 } from "./memory-import-sources.js";
@@ -418,21 +419,15 @@ export function createKnowledgeService(
               : undefined
         )?.trim();
         if ("items" in input) {
-          if (
-            fromRow &&
-            (input.file.sha256 !== undefined || !/^#[1-9][0-9]*$/.test(input.file.passage))
-          ) {
-            throw new Error(
-              "Copy the listed row path and displayed passage number. Knowledge verifies the saved row’s hash.",
-            );
-          }
-          if (!fromRow && input.operation === "complete" && !input.file.sha256) {
-            throw new Error(
-              "Use the workspace hash returned by the source list to complete this file.",
+          if (fromRow && !/^#[1-9][0-9]*$/.test(input.file.passage)) {
+            return rejectMemoryImportInput(
+              tool,
+              "Use the displayed passage number for this saved memory.",
             );
           }
           if (input.noDurableFacts !== undefined && (learning || !reviewReason)) {
-            throw new Error(
+            return rejectMemoryImportInput(
+              tool,
               "Send supported items or an empty list with a specific noDurableFacts reason.",
             );
           }
@@ -442,7 +437,8 @@ export function createKnowledgeService(
               (!fromRow && input.file.passage !== "") ||
               (!reviewReason && sourcePath !== "DREAMS.md"))
           ) {
-            throw new Error(
+            return rejectMemoryImportInput(
+              tool,
               "Complete a reviewed source with an empty items list and its noDurableFacts reason.",
             );
           }
@@ -476,10 +472,21 @@ export function createKnowledgeService(
             if (page && !page.files.length) {
               return { ...page, completed: [] };
             }
-            const listedRow = sourcePath?.startsWith("lancedb:")
-              ? await resolveListedMemoryRow(sourcePath, passage, observe)
-              : undefined;
-            const sourceFile: CheckedMemorySource | undefined = listedRow ?? reference;
+            const listedSource =
+              sourcePath && "items" in input
+                ? await resolveListedMemorySource(sourcePath, passage, observe)
+                : undefined;
+            if (fromRow && !listedSource) {
+              throw new Error(
+                "List this agent’s saved memories and use the indicated row and passage.",
+              );
+            }
+            if ("items" in input && input.operation === "complete" && !listedSource) {
+              throw new Error("List this workspace source again before completing it.");
+            }
+            const sourceFile: CheckedMemorySource | undefined =
+              listedSource ??
+              (reference && { path: reference.path, sha256: reference.sha256 ?? undefined });
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
             let row: LanceDbMemorySource | undefined;
@@ -501,7 +508,7 @@ export function createKnowledgeService(
               observedFile = verified.file;
               row = verified.row;
             }
-            const range = listedRow?.range;
+            const range = listedSource?.range;
             const excerpt = row && range ? row.text.slice(...range) : learning?.excerpt;
             if (row && range && checkpointHash && range[1] < row.text.length) {
               finishedPassage = passage;
@@ -531,7 +538,7 @@ export function createKnowledgeService(
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (listedRow && !range) {
+                if (fromRow && !range) {
                   throw new Error("Check this saved memory again before completing it.");
                 }
                 if (
@@ -629,7 +636,7 @@ export function createKnowledgeService(
           typeof contextWindow === "number" ? contextWindow : undefined,
         );
         const output =
-          input.operation === "lancedb" && "files" in result
+          hasMemorySourceSelection(selection) && "files" in result
             ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
             : result;
         let source: { path: string; passage: string; text: string } | undefined;
@@ -672,13 +679,14 @@ export function createKnowledgeService(
             nextAction:
               "If this was the last batch, call knowledge_memory_import_progress with nextCall exactly as shown. Otherwise save the next batch.",
             nextCall: {
-              operation: "complete" as const,
-              file: {
-                path: observedFile.path,
-                sha256: observedFile.sha256,
-                passage: learning.excerpt,
+              write: {
+                operation: "complete" as const,
+                file: {
+                  path: observedFile.path,
+                  passage: learning.excerpt,
+                },
+                items: learning.items,
               },
-              items: learning.items,
             },
           };
           if (budget && toolResultFitsBudget(JSON.stringify(next), budget)) {

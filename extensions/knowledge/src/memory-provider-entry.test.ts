@@ -64,9 +64,11 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const selected = params({ kind: "memory", sources: ["memory-md", "dreams"] });
   const fileOnly = { operation: "complete", file: { ...bare.file, passage: "" } };
   expect(Check(selected, bare)).toBe(false);
-  expect(Check(selected, fileOnly)).toBe(false);
+  expect(Check(selected, { write: fileOnly })).toBe(false);
   expect(
-    Check(selected, { ...fileOnly, file: { ...fileOnly.file, path: "DREAMS.md" }, items: [] }),
+    Check(selected, {
+      write: { ...fileOnly, file: { path: "DREAMS.md", passage: "" }, items: [] },
+    }),
   ).toBe(true);
   expect(Check(params("memory"), bare)).toBe(true);
   expect(names).not.toContain(memoryTool);
@@ -75,11 +77,8 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   }
   expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
   expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
-  expect(listed({ kind: "memory", sources: ["memory-md"] }).toSorted()).toEqual(
-    [
-      ...listed("memory").filter((name) => name !== "knowledge_remember"),
-      "knowledge_memory_import_sources",
-    ].toSorted(),
+  expect(listed({ kind: "memory", sources: ["memory-md"] })).toEqual(
+    listed("memory").filter((name) => name !== "knowledge_remember"),
   );
   expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
@@ -436,7 +435,9 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await writeFile(path.join(workspace, file.path), text);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
   const checkpoints = importCheckpoints(f);
-  const observe = vi.fn();
+  const observe = vi.fn((event: { listedSource?: string }, _sourceFile?: unknown) =>
+    event.listedSource === file.path ? { sha256: file.sha256 } : undefined,
+  );
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
     toolBindings: {
@@ -448,7 +449,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   const check = { operation: "check" } as const;
   expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
   await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-    files: [file],
+    files: [{ path: file.path }],
     completed: [],
   });
   await expect(
@@ -470,9 +471,11 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
   expect(
     Check(SelectedMemoryImportProgressInput, {
-      operation: "save",
-      file: { path: file.path, sha256: file.sha256 },
-      items: result.items,
+      write: {
+        operation: "save",
+        file: { path: file.path, sha256: file.sha256 },
+        items: result.items,
+      },
     }),
   ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -492,9 +495,11 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     completed: [],
     saved: 1,
     nextCall: {
-      operation: "complete",
-      file: { ...file, passage: result.excerpt },
-      items: result.items,
+      write: {
+        operation: "complete",
+        file: { path: file.path, passage: result.excerpt },
+        items: result.items,
+      },
     },
   });
   expect(observe.mock.lastCall?.[1]).toEqual(file);
@@ -503,7 +508,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   );
   expect(await checkpoints.entries()).toHaveLength(0);
   await expect(
-    f.service.memory_import_progress(savedBatch.nextCall!, f.tool),
+    f.service.memory_import_progress(savedBatch.nextCall!.write, f.tool),
   ).resolves.toMatchObject({ completed: [file.path] });
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,
@@ -542,13 +547,13 @@ it("keeps a saved decision’s original date and category alongside its explicit
       markSourceResult: vi.fn(),
     },
     knowledge_memory_import_progress: (
-      event: { hashForListedRow?: string; files?: { sha256?: string }[]; finishedPassage?: number },
+      event: { listedSource?: string; files?: { sha256?: string }[]; finishedPassage?: number },
       _file: unknown,
       _paths: unknown,
       _daily: unknown,
       present: (path: string, passage: number, text: string, nextAction: string) => number,
     ) => {
-      if (event.hashForListedRow === rowRef) {
+      if (event.listedSource === rowRef) {
         return listedHash ? { sha256: listedHash, range } : undefined;
       }
       if (event.files || event.finishedPassage) {
@@ -574,11 +579,13 @@ it("keeps a saved decision’s original date and category alongside its explicit
     file: { path: rowRef, passage: "#1" },
     items: [{ kind: "fact" as const, text: claim, occurred_at: "2022-03-02" }],
   };
-  expect(Check(SelectedMemoryImportProgressInput, complete)).toBe(true);
+  expect(Check(SelectedMemoryImportProgressInput, { write: complete })).toBe(true);
   expect(
     Check(SelectedMemoryImportProgressInput, {
-      ...complete,
-      file: { ...complete.file, sha256: "a".repeat(64) },
+      write: {
+        ...complete,
+        file: { ...complete.file, sha256: "a".repeat(64) },
+      },
     }),
   ).toBe(false);
   await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
@@ -586,13 +593,13 @@ it("keeps a saved decision’s original date and category alongside its explicit
   );
   const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
   expect(page.files?.[0]).not.toHaveProperty("sha256");
-  expect(
-    Check(SelectedMemoryImportProgressInput, {
-      operation: "complete",
-      file: { path: rowRef, passage: text },
-      items: complete.items,
-    }),
-  ).toBe(false);
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, file: { path: rowRef, passage: text } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/displayed passage number/);
+  expect(await checkpoints.entries()).toHaveLength(0);
   row.category = "other";
   await expect(
     f.service.memory_import_progress({ ...complete, operation: "save" }, f.tool),

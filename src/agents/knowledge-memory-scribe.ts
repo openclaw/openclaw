@@ -77,6 +77,7 @@ export class MemoryScribeWork {
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
   private lastContinuation?: string;
+  private inputRejected = false;
 
   constructor(
     readonly sources?: readonly MemoryScribeSource[],
@@ -95,18 +96,22 @@ export class MemoryScribeWork {
   }
 
   observe = async (
-    progress: ImportProgress | { hashForListedRow: string; passage?: number },
+    progress: ImportProgress | { listedSource: string; passage?: number } | { inputRejected: true },
     sourceFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
     presentRow?: PresentRow,
   ): Promise<string | PresentedRow | undefined> => {
-    if ("hashForListedRow" in progress) {
-      const file = this.files.get(progress.hashForListedRow);
+    if ("inputRejected" in progress) {
+      this.inputRejected = true;
+      return undefined;
+    }
+    if ("listedSource" in progress) {
+      const file = this.files.get(progress.listedSource);
       if (!file?.sha256) {
         return undefined;
       }
-      if (file.state !== "unverified") {
+      if (!progress.listedSource.startsWith("lancedb:") || file.state !== "unverified") {
         return { sha256: file.sha256 };
       }
       const row = file.row;
@@ -114,6 +119,7 @@ export class MemoryScribeWork {
         ? { sha256: file.sha256, range: [row.start, row.end] }
         : undefined;
     }
+    this.inputRejected = false;
     const pageCursor = progress.lanceDbPageCursor;
     if (
       pageCursor === null ||
@@ -217,7 +223,7 @@ export class MemoryScribeWork {
       if (file.row) {
         const row = file.row;
         const rowArg = { path, passage: `#${row.passage}` };
-        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: rowArg, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] })}. If it contains no durable facts, send an empty items array and give the reason in noDurableFacts.`;
+        const action = `Use the accompanying source text. Call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: rowArg, items: [{ kind: "<claim kind>", text: "<claim from this passage>" }] } })}. If it contains no durable facts, send an empty items array and give the reason in noDurableFacts.`;
         if (presentRow) {
           const length = presentRow(path, row.passage, row.text.slice(row.start, row.end), action);
           row.end = row.start + length;
@@ -225,19 +231,18 @@ export class MemoryScribeWork {
         return action;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      const fileArg = { path, sha256: file.sha256 };
       if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "" }, items: [] })}.`;
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "" }, items: [] } })}.`;
       }
-      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, set file.passage to the empty string and send an empty items array and explain why in noDurableFacts.`;
+      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ write: { operation: "complete", file: { path, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] } })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, set file.passage to the empty string and send an empty items array and explain why in noDurableFacts.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
-      return 'Call knowledge_memory_import_sources with {"operation":"check"} to check the workspace sources selected in the import dialog.';
+      return 'Call knowledge_memory_import_progress with {"operation":"check"} to check the workspace sources selected in the import dialog.';
     }
     if (missing && missing !== "memory/") {
       const check = { operation: "check", files: [{ path: missing }] };
-      return `Call knowledge_memory_import_sources with ${JSON.stringify(check)} to check this selected source.`;
+      return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
     }
     if (
       this.sources.includes("memory-md") &&
@@ -245,23 +250,28 @@ export class MemoryScribeWork {
       this.nextLanceDbCursor !== undefined
     ) {
       const page = { operation: "lancedb", cursor: this.nextLanceDbCursor ?? undefined };
-      return `Call knowledge_memory_import_sources with ${JSON.stringify(page)} to check this agent’s saved memories.`;
+      return `Call knowledge_memory_import_progress with ${JSON.stringify(page)} to check this agent’s saved memories.`;
     }
     return undefined;
   }
 
   continueIncomplete(finalText: string): string | undefined {
-    const next = this.nextAction();
+    const correction = this.inputRejected
+      ? 'The previous call saved nothing. Call knowledge_memory_import_progress with {"operation":"check"} and follow its nextAction.'
+      : undefined;
+    const next = this.nextAction() ?? correction;
     if (
       !next ||
       next === this.lastContinuation ||
-      (!/^Scribe status\s*:\s*done\b/i.test(reportedStatus(finalText) ?? "") &&
+      (!correction &&
+        !/^Scribe status\s*:\s*done\b/i.test(reportedStatus(finalText) ?? "") &&
         finalText.trim() !== this.report())
     ) {
       return undefined;
     }
     this.lastContinuation = next;
-    return next;
+    this.inputRejected = false;
+    return correction ?? next;
   }
 
   formatReport = (text: string): string | undefined => {

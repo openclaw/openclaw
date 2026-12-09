@@ -65,7 +65,7 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
 ]);
-export const MemoryImportSourcesInput = Type.Object(
+const MemoryImportSourcesInput = Type.Object(
   {
     operation: Type.Enum(["check", "lancedb"], { type: "string" }),
     files: fileList,
@@ -77,10 +77,9 @@ const retiredRow = Type.Optional(Type.Null());
 const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
 const checkedQuote = Type.Object({
   path: MemoryImportPath,
-  sha256: hash,
   passage: learning.properties.excerpt,
 });
-export const SelectedMemoryImportProgressInput = Type.Object(
+const writeBatch = Type.Object(
   {
     operation: Type.Enum(["save", "complete"], { type: "string" }),
     file: Type.Object(
@@ -90,7 +89,7 @@ export const SelectedMemoryImportProgressInput = Type.Object(
           description:
             "Exact workspace quotation or the displayed #number for a saved database passage.",
         }),
-        sha256: Type.Optional(hash),
+        sha256: Type.Optional(Type.Null()),
         row: retiredRow,
       },
       { additionalProperties: false },
@@ -102,27 +101,26 @@ export const SelectedMemoryImportProgressInput = Type.Object(
   { additionalProperties: false },
 );
 
-export const selectedMemoryImportTools = [
+export const SelectedMemoryImportProgressInput = Type.Object(
   {
-    name: "knowledge_memory_import_progress",
-    label: "Save Memory import progress",
-    description:
-      "Save or complete one displayed source. Supply file.path, file.passage and items. For a reviewed source with no durable facts, send an empty items array and noDurableFacts.",
-    parameters: SelectedMemoryImportProgressInput,
+    operation: Type.Optional(MemoryImportSourcesInput.properties.operation),
+    files: fileList,
+    cursor: Type.Optional(cursor),
+    write: Type.Optional(writeBatch),
+    file: retiredRow,
+    row: retiredRow,
   },
   {
-    name: "knowledge_memory_import_sources",
-    label: "List Memory import sources",
+    additionalProperties: false,
     description:
-      "List the selected workspace files or this agent’s saved database memories. Follow nextAction.",
-    parameters: MemoryImportSourcesInput,
+      "List workspace files with check or saved memories with lancedb. To save or complete one source, send write by itself with its operation, file and items.",
   },
-] as const;
+);
 
 export const DirectMemoryImportProgressInput = Type.Union([
   MemoryImportProgressInput,
   MemoryImportSourcesInput,
-  SelectedMemoryImportProgressInput,
+  writeBatch,
 ]);
 const checkedSource = Type.Object(
   {
@@ -143,9 +141,14 @@ export const MemoryImportProgressOutput = Type.Object({
   nextCall: Type.Optional(
     Type.Object(
       {
-        operation: Type.Literal("complete"),
-        file: checkedQuote,
-        items,
+        write: Type.Object(
+          {
+            operation: Type.Literal("complete"),
+            file: checkedQuote,
+            items,
+          },
+          { additionalProperties: false },
+        ),
       },
       { additionalProperties: false },
     ),

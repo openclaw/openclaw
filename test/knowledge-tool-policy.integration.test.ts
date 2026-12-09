@@ -70,14 +70,13 @@ function savedCap(name: string) {
 it("publishes one source selector for a Memory completion across provider schemas", async () => {
   const f = await register();
   f.context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
-  const tools = f.registeredTools();
+  const tools = applyEmbeddedAttemptToolsAllow(
+    f.registeredTools(),
+    savedCap("knowledge_memory_import_progress"),
+  );
   const tool = expectDefined(
     tools.find((t) => t.name === "knowledge_memory_import_progress"),
     "Memory writer",
-  );
-  const reader = expectDefined(
-    tools.find((t) => t.name === "knowledge_memory_import_sources"),
-    "Memory source list",
   );
   const file = "MEMORY.md",
     row = "lancedb:1756aa6e-723d-475e-9326-8bfd17306fdb";
@@ -96,7 +95,7 @@ it("publishes one source selector for a Memory completion across provider schema
   };
   const workspace = {
     operation: "complete",
-    file: { path: file, sha256, passage: excerpt },
+    file: { path: file, passage: excerpt },
     items,
   };
   const savedRow = { operation: "complete", file: { path: row, passage: "#1" }, items: rowItems };
@@ -108,24 +107,28 @@ it("publishes one source selector for a Memory completion across provider schema
         : {}),
     };
     const schema = normalizeToolParameterSchema(tool.parameters, model);
-    const list = normalizeToolParameterSchema(reader.parameters, model);
-    expect(Check(list, { operation: "check" })).toBe(true);
-    expect(Check(list, { operation: "lancedb" })).toBe(true);
-    expect(Check(list, { operation: "complete" })).toBe(false);
-    expect(Check(schema, { operation: "complete" })).toBe(false);
-    expect(Check(schema, { operation: "complete", items })).toBe(false);
-    expect(Check(schema, mixed)).toBe(false);
-    expect(Check(schema, { ...workspace, row: mixed.row })).toBe(false);
-    expect(Check(schema, { ...workspace, file: { ...workspace.file, row: mixed.row } })).toBe(
-      false,
-    );
-    expect(Check(schema, { ...workspace, file: { path: [file, row], passage: excerpt } })).toBe(
-      false,
-    );
-    expect(Check(schema, { ...workspace, file: { path: file, sha256 } })).toBe(false);
-    expect(Check(schema, { operation: "complete", file, sha256, items })).toBe(false);
-    expect(Check(schema, workspace)).toBe(true);
-    expect(Check(schema, savedRow)).toBe(true);
+    for (const invalid of [
+      { operation: "complete" },
+      { write: { operation: "complete" } },
+      { write: { operation: "complete", items } },
+      mixed,
+      { write: workspace, row: mixed.row },
+      { write: { ...workspace, row: mixed.row } },
+      { write: { ...workspace, file: { ...workspace.file, row: mixed.row } } },
+      { write: { ...workspace, file: { path: [file, row], passage: excerpt } } },
+      { write: { ...workspace, file: { path: file, sha256 } } },
+      { operation: "complete", file, sha256, items },
+    ]) {
+      expect(Check(schema, invalid)).toBe(false);
+    }
+    for (const valid of [
+      { operation: "check" },
+      { operation: "lancedb" },
+      { write: workspace },
+      { write: savedRow },
+    ]) {
+      expect(Check(schema, valid)).toBe(true);
+    }
   }
   const deepseek = buildProviderToolCompatFamilyHooks("deepseek").normalizeToolSchemas({
     provider: "deepseek",
@@ -133,15 +136,18 @@ it("publishes one source selector for a Memory completion across provider schema
     modelApi: "openai-completions",
     tools: [tool],
   })[0]!.parameters;
-  expect(Check(deepseek, { operation: "complete" })).toBe(false);
-  expect(Check(deepseek, savedRow)).toBe(true);
+  expect(Check(deepseek, { write: { operation: "complete", items } })).toBe(false);
+  expect(Check(deepseek, { write: savedRow })).toBe(true);
   await expect(tool.execute("missing-file", { operation: "complete" })).rejects.toThrow(
-    /does not match its schema/,
+    /Nothing was saved/,
   );
-  await expect(reader.execute("write-through-list", savedRow)).rejects.toThrow(
-    /does not match its schema/,
-  );
-  await expect(tool.execute("mixed", mixed)).rejects.toThrow(/does not match its schema/);
+  await expect(
+    tool.execute("missing-write-file", { write: { operation: "complete", items } }),
+  ).rejects.toThrow(/displayed file/);
+  await expect(tool.execute("mixed", mixed)).rejects.toThrow(/Nothing was saved/);
+  await expect(
+    tool.execute("list-and-write", { operation: "lancedb", write: savedRow }),
+  ).rejects.toThrow(/write object by itself/);
 });
 
 it("preserves both directions of a saved job's history/revision cap", async () => {

@@ -158,11 +158,7 @@ export const SCRIBES: readonly ScribeDefinition[] = [
     id: "memory",
     requiredTools: {
       core: ["skills_read"],
-      knowledge: [
-        "knowledge_status",
-        "knowledge_memory_import_progress",
-        "knowledge_memory_import_sources",
-      ],
+      knowledge: ["knowledge_status", "knowledge_memory_import_progress"],
     },
     title: "Learn from Memory",
     skill: "knowledge-ingest",
@@ -399,7 +395,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Start with knowledge_memory_import_sources using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each workspace file with its returned path, hash, verbatim excerpt and the facts from that file. For the full procedure call skills_read with {"name":"knowledge-ingest","relativePath":"references/learning.md"}. Leave the originals unchanged.',
+    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files. Follow its nextAction for each pending source and nextCursor for additional pages. Save each workspace file with its returned path, verbatim excerpt and the facts from that file. For the full procedure call skills_read with {"name":"knowledge-ingest","relativePath":"references/learning.md"}. Leave the originals unchanged.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };

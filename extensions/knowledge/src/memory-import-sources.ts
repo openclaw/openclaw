@@ -22,6 +22,17 @@ import {
 } from "./memory-import-progress-contract.js";
 import { RememberInput, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
+export async function rejectMemoryImportInput(
+  tool: OpenClawPluginToolContext,
+  message: string,
+): Promise<never> {
+  const observe = tool.toolBindings?.knowledge_memory_import_progress;
+  if (typeof observe === "function") {
+    await observe({ inputRejected: true });
+  }
+  throw new Error(`Nothing was saved. ${message}`);
+}
+
 export function hasMemorySourceSelection(
   scope: unknown,
 ): scope is { kind: "memory"; sources: string[] } {
@@ -277,20 +288,24 @@ export function lanceDbImportAttribution(rowPath: string, category: string, date
     : label(ref, `category-sha256:${hash(category)}`);
 }
 
-const PresentedRow = Type.Object({
+const ListedSource = Type.Object({
   sha256: Type.String(),
   range: Type.Optional(Type.Tuple([Type.Integer({ minimum: 0 }), Type.Integer({ minimum: 1 })])),
 });
 
-export async function resolveListedMemoryRow(rowPath: string, passage: number, observe: unknown) {
+export async function resolveListedMemorySource(
+  sourcePath: string,
+  passage: number,
+  observe: unknown,
+) {
   const receipt: unknown =
     typeof observe === "function"
-      ? await observe({ hashForListedRow: rowPath, passage })
+      ? await observe({ listedSource: sourcePath, passage })
       : undefined;
-  if (!Check(PresentedRow, receipt)) {
-    throw new Error("List this agent’s saved memories and use the indicated row and passage.");
+  if (!Check(ListedSource, receipt)) {
+    return undefined;
   }
-  return { path: rowPath, ...receipt };
+  return { path: sourcePath, ...receipt };
 }
 
 export async function verifyMemoryImportSource(

@@ -66,7 +66,7 @@ describe("scribes catalog", () => {
     );
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
-      '1. Start with knowledge_memory_import_sources using {"operation":"check"}',
+      '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
     );
     expect(memory).not.toMatch(/knowledge_status|Run message|automations tool/);
   });
