@@ -18,8 +18,6 @@ import { MockResponseStream } from "./providers/mock-openai/mock-openai-stream.j
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const PLUGIN_ID = "qa-deferred-startup-provider";
 const MODEL_ID = "qa-deferred-startup-model";
-
-// Opt-in Gateway proof keeps the real 120-second deadline. Unit tests own its clock matrix.
 it(
   "admits deferred agents after finite slow preparation and prevents publication after shutdown",
   {
@@ -110,7 +108,6 @@ export default {
         const start = async (
           onListening: (context: QaGatewayChildListeningContext) => Promise<void>,
         ) => {
-          // Seed through the public session owner, then close it before child admission.
           const fixtureRoot = path.join(root, randomUUID());
           const storePath = path.join(
             fixtureRoot,
@@ -128,7 +125,6 @@ export default {
             entry: { sessionId: randomUUID(), updatedAt: Date.now() },
           });
           await closeQaRuntimeStores(fixtureRoot);
-          // A restored byte-for-byte copy must earn its own startup integrity admission.
           await fs.copyFile(storePath, `${storePath}.restored`);
           await fs.rename(`${storePath}.restored`, storePath);
           const owner = createQaGatewayChild();
@@ -286,8 +282,6 @@ export default {
         expect(stopped.process).toBe("confirmed-stopped");
         expect(stopped.errors).toEqual([]);
         owners.splice(owners.indexOf(cancelled.owner), 1);
-        // Unready QA children have a bounded force-stop path. stop() guarantees
-        // process quiescence, not a cooperative callback's abort-log completion.
         expect(cancellationContext.logs()).toContain("received SIGTERM; shutting down");
         expect(cancellationContext.logs()).not.toContain('QA_DEFERRED_STATIC {"phase":"completed"');
         expect(cancellationContext.logs()).not.toContain(

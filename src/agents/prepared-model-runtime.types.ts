@@ -223,9 +223,6 @@ export type PreparedModelRuntimePublicationOptions = {
 
 export type PreparedModelRuntimeRefreshOptions = {
   gatewayLifecycle?: boolean;
-  /**
-   * Startup owns acquisition. `true` bounds the foreground wait; `background` joins publication.
-   */
   startup?: boolean | "background";
   defaultWorkspaceDir?: string;
   catalogMode?: PreparedModelRuntimeCatalogMode;

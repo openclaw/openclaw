@@ -4,8 +4,6 @@ import type {
   PreparedModelRuntimeOwner,
   PreparedModelRuntimeReplacement,
 } from "./prepared-model-runtime.types.js";
-
-/** Startup grace releases queued work; each published agent still owns complete runtime/auth facts. */
 export class PreparedModelRuntimeStartup {
   readonly #foreground = createDeferredCore();
   #stage = "previous generation completion";
@@ -80,7 +78,6 @@ export class PreparedModelRuntimeStartup {
         this.host.warn(`background model runtime publication failed: ${String(error)}`);
       }
     });
-    // Grace still releases the queue; background admission must await the complete publication.
     const completion = this.host.background
       ? publication
       : Promise.race([publication, this.release]);

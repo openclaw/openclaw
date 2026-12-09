@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "../agents/prepared-model-runtime.test-harness.js";
 import path from "node:path";
@@ -172,7 +171,6 @@ it.for(["complete", "shutdown"] as const)(
           expect(readAgentDatabaseAdmissionRefusal(agentId, { env })).toBeUndefined();
           expect(getPreparedModelRuntimeSnapshot(fixture.agentInput(agentId, cfg))).toBeDefined();
         } else {
-          // Gateway shutdown cancels model acquisition before joining the deferred admission owner.
           cancelPreparedModelRuntimeRefresh();
           await withinTest(owner.stop(), signal);
           await withinTest(aborted.promise, signal);
@@ -206,7 +204,6 @@ it("releases the background publication queue after startup grace without publis
     if (options.config.messages?.responsePrefix === "initial") {
       oldSignal = options.signal;
       acquiring.resolve();
-      // An aborted acquisition can still own finite cleanup before its raw work settles.
       await finishRetiredWork.promise;
       retiredWorkFinished = true;
     }
