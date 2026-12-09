@@ -203,6 +203,48 @@ describe("renderMemoryImport", () => {
     expect(onSelectAgent).toHaveBeenCalledWith("writer");
   });
 
+  it.each([
+    {
+      surface: "preview",
+      expectedSummary: "Candidates: 1 · Days: 1",
+      props: {
+        readPreview: () => ({
+          days: 1,
+          candidates: 1,
+          perDay: [{ day: "2026-07-01", candidateCount: 1, sample: ["Bring a notebook."] }],
+          staged: 0,
+          legacyProgress: [{ source: "older-session", firstLine: 3, count: 1 }],
+        }),
+      },
+    },
+    {
+      surface: "progress",
+      expectedSummary: "Added to short-term memory: 1",
+      props: {
+        backfillProgress: {
+          days: 1,
+          candidates: 1,
+          staged: 1,
+          complete: true,
+          hasLegacyMatches: true,
+        },
+      },
+    },
+  ])(
+    "explains legacy omissions alongside the $surface result",
+    ({ surface, expectedSummary, props }) => {
+      const container = renderView(props);
+      const result = expectDefined(
+        container.querySelector(`.memory-import__backfill-${surface}`),
+        `backfill ${surface}`,
+      );
+      expect(result.querySelector("strong")?.textContent).toBe(expectedSummary);
+      expect(result.querySelector(".callout.warn")?.textContent).toBe(
+        "OpenClaw left out some messages to avoid duplicates. It couldn’t tell whether they’d already been imported.",
+      );
+    },
+  );
+
   it("explains the cursor reset before confirming session backfill rollback", () => {
     const onBackfillRollbackConfirm = vi.fn();
     const container = renderView({ backfillRollbackPending: true, onBackfillRollbackConfirm });

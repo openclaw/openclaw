@@ -79,13 +79,13 @@ describe("WorkboardView", () => {
     state.lastRefreshError = "Card refresh unavailable";
     renderView();
     expect(container.querySelector(".workboard-refresh")?.parentElement?.title).toBe(
-      "Refresh failed",
+      "Workboard didn’t refresh fully",
     );
     expect(buttonByLabel(container, "Refresh")?.disabled).toBe(false);
     state.lastRefreshError = null;
     renderView();
     expect(container.querySelector(".workboard-refresh")?.parentElement?.title).not.toBe(
-      "Refresh failed",
+      "Workboard didn’t refresh fully",
     );
   });
 

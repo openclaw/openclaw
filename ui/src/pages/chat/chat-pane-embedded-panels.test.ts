@@ -159,6 +159,11 @@ it("names the pane's agent in Browser and keeps a localized fallback when access
   await expectDescription("the agent");
   expect(mount.querySelector("openclaw-browser-panel")).toBe(panel);
   state.browserPanelAvailable = false;
+  state.browserPanelUnavailableReason = "disconnected";
+  expect(
+    sidebarPanelDefinitions(sidebarPanelFixtureParams(state)).find(({ slot }) => slot === "browser")
+      ?.unavailableReason,
+  ).toBe("This Browser panel needs a Gateway connection to open.");
   await render("writer");
   await expectDescription("the agent");
   expect(mount.querySelector("openclaw-browser-panel")).toBeNull();

@@ -20,7 +20,10 @@ import {
 } from "./session-ancestor-references.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { receivesLegacySessionPins } from "./session-pin-compatibility.js";
-import { createSessionRowDeltaDiffer } from "./session-row-delta-fields.js";
+import {
+  createSessionRowDeltaDiffer,
+  type SessionRowDeltaFields,
+} from "./session-row-delta-fields.js";
 import { sessionRowId } from "./session-row-identity.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
@@ -255,6 +258,10 @@ export function prepareSessionEventProjection(
     >();
     const audiences: Array<typeof contentAudiences | undefined> = [];
     const diff = createSessionRowDeltaDiffer();
+    const deltaFields = {
+      identity: record.materialized.publicationIdentity,
+      rows: new WeakMap<SessionRow, SessionRowDeltaFields>(),
+    };
     const envelopeFields: [string, unknown][] = [];
     let revision = projection.state.revision;
     let accessRevision = readGatewayAccessRevision();
@@ -348,7 +355,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           // Rosters skip recaps, so a full recap row cannot certify a later reference.
           event !== "sessions.changed" || source.reason !== "activity-summary",
-          record.materialized.publicationIdentity,
+          deltaFields,
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],
@@ -419,10 +426,8 @@ export function prepareSessionEventProjection(
           let refs = fieldRefs ? envelope.fieldRefs : undefined;
           if (fieldRefs && !refs) {
             // Names index the immutable full row; values need no per-audience entry tuples.
-            const fields = (audience.rowFields ??= Object.keys(row)
-              .filter((field) => Reflect.get(row, field) !== undefined)
-              // oxlint-disable-next-line unicorn/no-array-sort -- The filtered array is private to this audience.
-              .sort());
+            // oxlint-disable-next-line unicorn/no-array-sort -- Object.keys creates a private array.
+            const fields = (audience.rowFields ??= Object.keys(row).sort());
             if (!audience.rowFieldIndices) {
               audience.rowFieldIndices = new Map();
               for (let index = 0; index < fields.length; index++) {
