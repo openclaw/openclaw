@@ -21,6 +21,7 @@ it.each<[number, Options, string]>([
   [59_999, { secondsDecimalDigits: 2 }, "59.99s"],
   [60_000, {}, "1m"],
   [60_300, {}, "1m 0.3s"],
+  [2_048_200, { secondsDecimalDigits: 1 }, "34m 8.2s"],
   [86_400_100, {}, "1d 0.1s"],
   [31_626_061_100, {}, "1y 1d 1h 1m 1.1s"],
   [31_622_401_000, { showYears: false, unitCount: 2 }, "366d 1s"],
