@@ -1,6 +1,4 @@
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import { t } from "../../i18n/index.ts";
-import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import {
   chatQueueMovableSegments,
   compareChatQueueOrder,
@@ -10,7 +8,8 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -21,10 +20,9 @@ import {
 import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
-import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
-import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -33,12 +31,9 @@ import {
   isQueuedMessageBeingEdited,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
   QUEUED_MESSAGE_REORDER_CONFLICT_ERROR,
-  QUEUED_MESSAGE_STEER_CONFLICT_ERROR,
 } from "./queued-message-edit.ts";
 
 export { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
-
-registerChatGoalsEnglish();
 
 function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
   return Boolean(
@@ -77,29 +72,25 @@ const resetRetryState = (
 };
 
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
-  if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
-    return;
+  const { sessionKey, currentSessionId } = host;
+  const agentId = scopedAgentIdForSession(host, sessionKey);
+  const connectionIsCurrent = captureChatConnectionOwner(host, false);
+  const current = () =>
+    connectionIsCurrent() &&
+    host.currentSessionId === currentSessionId &&
+    visibleSessionMatches(host, sessionKey, agentId);
+  try {
+    const { steerQueuedChatMessage } = await retryControlUiImport(
+      () => import("./chat-pending-inputs.runtime.ts"),
+    );
+    if (current()) {
+      await steerQueuedChatMessage(host, id);
+    }
+  } catch (error) {
+    if (current()) {
+      setChatError(host, formatUiError(error));
+    }
   }
-  if (id.startsWith("pending-input:")) {
-    return mutateChatPendingInput(host, {
-      kind: "steer-queued",
-      inputId: id.slice("pending-input:".length),
-    });
-  }
-  if (readQueuedMessageById(host, id)?.intent) {
-    setChatError(host, t("chat.goals.admissionImmutable"));
-    return;
-  }
-  if (isQueuedMessageBeingEdited(host, id)) {
-    setChatError(host, QUEUED_MESSAGE_STEER_CONFLICT_ERROR);
-    return;
-  }
-  const item = updateQueuedMessage(host, id, (entry) => ({ ...entry, queueMode: "steer" }));
-  if (!item) {
-    setChatError(host, chatOfflineQueueStorageError());
-    return;
-  }
-  await retryQueuedChatMessage(host, id);
 }
 
 /**

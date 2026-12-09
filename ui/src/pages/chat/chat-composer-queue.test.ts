@@ -168,39 +168,78 @@ describe("chat composer steering queue", () => {
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
 
-  it("keeps a queued retry scoped while its result catalog loads", async () => {
-    const loaded = createDeferred();
-    const release = createDeferred();
-    onTestFinished(() => release.resolve());
-    vi.spyOn(chunkImports, "retryControlUiImport").mockImplementation(async (load) => {
-      const module = await load();
-      if (module && typeof module === "object" && "registerChatCommandResultsEnglish" in module) {
-        loaded.resolve();
-        await release.promise;
+  it.for(["handler", "result catalog"] as const)(
+    "keeps a queued retry scoped while its %s loads",
+    async (loading) => {
+      const loaded = createDeferred();
+      const release = createDeferred();
+      onTestFinished(() => release.resolve());
+      vi.spyOn(chunkImports, "retryControlUiImport").mockImplementation(async (load) => {
+        const module = await load();
+        if (
+          module &&
+          typeof module === "object" &&
+          (loading === "handler"
+            ? "steerQueuedChatMessage" in module
+            : "registerChatCommandResultsEnglish" in module)
+        ) {
+          loaded.resolve();
+          await release.promise;
+        }
+        return module;
+      });
+      const queued = { ...input, state: "queued" as const, queued: true as const };
+      const host = makeChatPageHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        chatMessage: "Unsent draft",
+        requestHandlers: {},
+      });
+      applyChatPendingInputs(host, { items: [queued], total: 1, queuedCount: 1 });
+      const view = getChatPendingInputs(host)!;
+      const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
+      await loaded.promise;
+      expect(host.request).not.toHaveBeenCalled();
+      expect(view.queuedInputs).toEqual([queued]);
+      expect(host.chatMessage).toBe("Unsent draft");
+      host.sessionKey = "agent:main:other";
+      release.resolve();
+      await retry;
+      expect(host.request).not.toHaveBeenCalled();
+      expect(view.queuedInputs).toEqual([queued]);
+      expect(host.chatMessage).toBe("Unsent draft");
+    },
+  );
+
+  it.for([false, true])(
+    "keeps handler-load failure scoped after navigation=%s",
+    async (navigated) => {
+      const load = createDeferred<never>();
+      vi.spyOn(chunkImports, "retryControlUiImport").mockImplementationOnce(() => load.promise);
+      const queued = { ...input, state: "queued" as const, queued: true as const };
+      const host = makeChatPageHost({
+        sessionKey,
+        currentSessionId: sessionId,
+        chatMessage: "Unsent draft",
+        requestHandlers: {},
+      });
+      applyChatPendingInputs(host, { items: [queued], total: 1, queuedCount: 1 });
+      const view = getChatPendingInputs(host)!;
+      const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
+      if (navigated) {
+        host.sessionKey = "agent:main:other";
+        host.chatError = "Other conversation error";
       }
-      return module;
-    });
-    const queued = { ...input, state: "queued" as const, queued: true as const };
-    const host = makeChatPageHost({
-      sessionKey,
-      currentSessionId: sessionId,
-      chatMessage: "Unsent draft",
-      requestHandlers: {},
-    });
-    applyChatPendingInputs(host, { items: [queued], total: 1, queuedCount: 1 });
-    const view = getChatPendingInputs(host)!;
-    const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    await loaded.promise;
-    expect(host.request).not.toHaveBeenCalled();
-    expect(view.queuedInputs).toEqual([queued]);
-    expect(host.chatMessage).toBe("Unsent draft");
-    host.sessionKey = "agent:main:other";
-    release.resolve();
-    await retry;
-    expect(host.request).not.toHaveBeenCalled();
-    expect(view.queuedInputs).toEqual([queued]);
-    expect(host.chatMessage).toBe("Unsent draft");
-  });
+      load.reject(new Error("Queued message controls could not load"));
+      await retry;
+      expect(host.chatError).toBe(
+        navigated ? "Other conversation error" : "Queued message controls could not load",
+      );
+      expect(view.queuedInputs).toEqual([queued]);
+      expect(host.chatMessage).toBe("Unsent draft");
+      expect(host.request).not.toHaveBeenCalled();
+    },
+  );
 
   it("steers the original server input and preserves its queue on refusal", async () => {
     const queued = { ...input, state: "queued" as const, queued: true as const };
