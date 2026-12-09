@@ -1,15 +1,9 @@
 const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 
 export function createAbortError(message: string, options?: ErrorOptions): Error {
-  const stackTraceLimit = Error.stackTraceLimit;
-  try {
-    Error.stackTraceLimit = 0;
-    const error = new Error(message, options);
-    error.name = "AbortError";
-    return error;
-  } finally {
-    Error.stackTraceLimit = stackTraceLimit;
-  }
+  const error = new Error(message, options);
+  error.name = "AbortError";
+  return error;
 }
 
 export function racePromiseWithAbortSignal<T>(
