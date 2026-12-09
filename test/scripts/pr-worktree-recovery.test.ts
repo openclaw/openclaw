@@ -319,63 +319,76 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
     releaseLock = false,
     throughAdapter = false,
     selectedWorkflow = head,
+    supervised?: "release" | "retain",
   ) => {
-    const child = spawn(
-      bash,
+    const shellArgs = [
+      "-c",
       [
-        "-c",
-        [
-          "set -eu",
-          'source "${11}"',
-          'source "$1"',
-          'source "${10}"',
-          'fixture_root="$2"',
-          'canonical_repo_root="$fixture_root"',
-          'cd "$fixture_root"',
-          "acquire_pr_operation_lock 42",
-          "trap release_pr_operation_lock EXIT",
-          'lock_ref="$PR_OPERATION_LOCK_REF"',
-          'lock_oid="$PR_OPERATION_LOCK_OWNER_OID"',
-          'native_state=$(pr_worktree_state "$fixture_root/.worktrees/pr-42" "" entry)',
-          ...(releaseLock ? ["release_pr_operation_lock"] : []),
-          ...(throughAdapter
-            ? [
-                'PR_WORKFLOW_SOURCE_REVISION="$7"',
-                'PR_WORKFLOW_BINDING_OID="$8"',
-                'recover_missing_worktree "$4" 42 "$5" "$6"',
-              ]
-            : [
-                'node "$3" "$4" 42 "$5" "$6" "$fixture_root" "$lock_ref" "$lock_oid" "$7" "$8" "$9" "$native_state"',
-              ]),
-        ].join("\n"),
-        "recovery-fixture",
-        operation,
+        "set -eu",
+        'source "${11}"',
+        'source "$1"',
+        'source "${10}"',
+        'fixture_root="$2"',
+        'canonical_repo_root="$fixture_root"',
+        'cd "$fixture_root"',
+        "acquire_pr_operation_lock 42",
+        ...(supervised
+          ? ["begin_pr_operation_validation_phase"]
+          : ["trap release_pr_operation_lock EXIT"]),
+        'lock_ref="$PR_OPERATION_LOCK_REF"',
+        'lock_oid="$PR_OPERATION_LOCK_OWNER_OID"',
+        'native_state=$(pr_worktree_state "$fixture_root/.worktrees/pr-42" "" entry)',
+        ...(releaseLock ? ["release_pr_operation_lock"] : []),
+        ...(throughAdapter
+          ? [
+              'PR_WORKFLOW_SOURCE_REVISION="$7"',
+              'PR_WORKFLOW_BINDING_OID="$8"',
+              'recover_missing_worktree "$4" 42 "$5" "$6"',
+            ]
+          : [
+              'node "$3" "$4" 42 "$5" "$6" "$fixture_root" "$lock_ref" "$lock_oid" "$7" "$8" "$9" "$native_state"',
+            ]),
+      ].join("\n"),
+      "recovery-fixture",
+      operation,
+      root,
+      helper,
+      mode,
+      plan,
+      selectedSeal,
+      selectedWorkflow,
+      binding,
+      outcome,
+      common,
+      worktreeOwner,
+    ];
+    let executable = bash;
+    let args = shellArgs;
+    if (supervised) {
+      const script = path.join(directory, "supervised-recovery.sh");
+      writeFileSync(script, "#!/usr/bin/env bash\n" + shellArgs[1], { mode: 0o755 });
+      executable = node;
+      args = [
+        path.resolve("scripts/pr-lib/process-group-runner.mjs"),
         root,
-        helper,
-        mode,
-        plan,
-        selectedSeal,
-        selectedWorkflow,
-        binding,
-        outcome,
-        common,
-        worktreeOwner,
-      ],
-      {
-        cwd: root,
-        env: {
-          ...env,
-          NODE_OPTIONS: [
-            env.NODE_OPTIONS ?? "",
-            ...[holderScan, preload]
-              .filter(Boolean)
-              .map((file) => `--require=${JSON.stringify(file)}`),
-          ].join(" "),
-        },
-        detached: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        script,
+        ...shellArgs.slice(3),
+      ];
+    }
+    const child = spawn(executable, args, {
+      cwd: root,
+      env: {
+        ...env,
+        NODE_OPTIONS: [
+          env.NODE_OPTIONS ?? "",
+          ...[holderScan, preload]
+            .filter(Boolean)
+            .map((file) => `--require=${JSON.stringify(file)}`),
+        ].join(" "),
       },
-    );
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stdout = "",
       stderr = "";
     child.stdout.on("data", (chunk) => {
@@ -385,7 +398,15 @@ if (JSON.stringify(args) === JSON.stringify(['api', 'user', '--include'])) {
       stderr += String(chunk);
     });
     await once(child, "close");
-    assertOperationReleased(mode, { status: child.exitCode, signal: child.signalCode, stderr });
+    if (supervised === "retain") {
+      expect(
+        git(["for-each-ref", "--format=%(objectname)", "refs/openclaw/pr-operation-locks/42"]),
+        stderr,
+      ).toMatch(/^[a-f0-9]{40}$/);
+      expect(stderr).toContain("Retaining the operation lock");
+    } else {
+      assertOperationReleased(mode, { status: child.exitCode, signal: child.signalCode, stderr });
+    }
     return { status: child.exitCode, stdout, stderr };
   };
   const cleanup = () => {
@@ -482,6 +503,56 @@ function advanceWorkflow(f: Awaited<ReturnType<typeof fixture>>, name: string, c
 }
 
 describe.skipIf(process.platform === "win32")("interrupted PR cleanup recovery", () => {
+  it("releases the supervised lock when planning refuses before staging", async () => {
+    const f = await fixture({ comment: "confirmed" });
+    const before = f.preserved();
+    writeFileSync(f.plan, "preserved plan");
+    const result = await f.run("plan", "", "", false, true, f.head, "release");
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("Plan output already exists");
+    expect(f.preserved()).toEqual(before);
+    expect(readFileSync(f.plan, "utf8")).toBe("preserved plan");
+    expect(existsSync(f.plan + ".files")).toBe(false);
+    expect(result.stderr).not.toContain("Retaining the operation lock");
+  });
+
+  it("releases the supervised lock when apply refuses an invalid seal", async () => {
+    const f = await fixture({ comment: "confirmed" });
+    const before = f.preserved();
+    expect((await f.run("plan")).status).toBe(0);
+    const plan = readFileSync(f.plan);
+    const result = await f.run("apply", "0".repeat(64), "", false, true, f.head, "release");
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("Recovery plan seal differs");
+    expect(f.preserved()).toEqual(before);
+    expect(readFileSync(f.plan)).toEqual(plan);
+    expect(existsSync(path.join(f.worktree, ".local"))).toBe(false);
+    expect(result.stderr).not.toContain("Retaining the operation lock");
+  });
+
+  it("retains the supervised lock when planning is interrupted after staging begins", async () => {
+    const f = await fixture({ comment: "confirmed" });
+    const before = f.preserved();
+    const preload = path.join(f.directory, "fail-after-staging.cjs");
+    writeFileSync(
+      preload,
+      `
+const fs = require("node:fs");
+const mkdir = fs.mkdirSync;
+fs.mkdirSync = function(target, ...args) {
+  const result = mkdir.call(this, target, ...args);
+  if (target === ${JSON.stringify(f.plan + ".files")}) process.kill(process.pid, "SIGKILL");
+  return result;
+};
+`,
+    );
+    const result = await f.run("plan", "", preload, false, true, f.head, "retain");
+    expect(result.status, result.stderr).toBe(137);
+    expect(f.preserved()).toEqual(before);
+    expect(existsSync(f.plan + ".files")).toBe(true);
+    expect(existsSync(f.plan)).toBe(false);
+  });
+
   it("selects authenticated current recovery without replacing the retained binding", async () => {
     const f = await fixture();
     f.git([
