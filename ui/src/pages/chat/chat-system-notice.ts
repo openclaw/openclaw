@@ -116,6 +116,7 @@ export function projectChatSystemNotice(
   showToolCalls = true,
 ): ChatItem[] {
   const raw = asRecord(item.message);
+  const readMessage = () => normalized ?? safeNormalizeMessage(item.message);
   if (
     raw?.role === "assistant" &&
     raw.provider === "openclaw" &&
@@ -140,7 +141,7 @@ export function projectChatSystemNotice(
         key: item.key,
         icon: "gitPullRequest",
         text,
-        timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+        timestamp: readMessage()?.timestamp ?? 0,
       },
     ];
   }
@@ -188,7 +189,7 @@ export function projectChatSystemNotice(
         {
           kind: "notice",
           key: item.key,
-          timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+          timestamp: readMessage()?.timestamp ?? 0,
           icon: "brain",
           label: t("chat.systemNotice.modelChanged", { from: details.from, to: details.to }),
           modelChange: { from: details.from, to: details.to },
@@ -204,7 +205,7 @@ export function projectChatSystemNotice(
         {
           kind: "notice",
           key: item.key,
-          timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+          timestamp: readMessage()?.timestamp ?? 0,
           icon: "folder",
           label: t("chat.systemNotice.movedToProject", { project }),
           sentenceCase: true,
@@ -247,20 +248,14 @@ export function projectChatSystemNotice(
           },
         ]
       : [];
+  const notice = (
+    timestamp: number,
+    fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
+  ): ChatItem[] => [{ kind: "notice", key: item.key, timestamp, ...fields }, ...pendingItems];
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {
-    const message = normalized ?? safeNormalizeMessage(item.message);
-    return [
-      {
-        kind: "notice",
-        key: item.key,
-        text: runError.summary,
-        timestamp: message?.timestamp ?? 0,
-        runError,
-      },
-      ...pendingItems,
-    ];
+    return notice(readMessage()?.timestamp ?? 0, { text: runError.summary, runError });
   }
   // Persisted notices from before structured skill markers still carry the
   // Workshop writer's idempotency key. Keep their original text, not a guessed
@@ -271,36 +266,22 @@ export function projectChatSystemNotice(
     typeof noticeKey === "string" &&
     noticeKey.startsWith("skill-workshop-notice:") &&
     noticeKey.length > "skill-workshop-notice:".length;
-  const skillNoticeMessage =
-    (skillChanges || legacySkillNotice) && (normalized ?? safeNormalizeMessage(item.message));
+  const skillNoticeMessage = (skillChanges || legacySkillNotice) && readMessage();
   if (skillNoticeMessage) {
-    const { timestamp } = skillNoticeMessage;
-    return [
-      {
-        kind: "notice",
-        key: item.key,
-        text: skillChanges ? "" : (extractTextCached(item.message) ?? ""),
-        timestamp,
-        ...(skillChanges ? { skillChanges } : {}),
-      },
-      ...pendingItems,
-    ];
+    return notice(skillNoticeMessage.timestamp, {
+      text: skillChanges ? "" : (extractTextCached(item.message) ?? ""),
+      ...(skillChanges ? { skillChanges } : {}),
+    });
   }
   const pluginNotice = readPluginNoticeView(raw);
   if (pluginNotice) {
     const identity = readChatThreadMessageIdentity(item.message);
     const text = extractTextCached(item.message);
     if (identity?.id && !identity.isImported && text?.trim()) {
-      return [
-        {
-          kind: "notice",
-          key: item.key,
-          text,
-          timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
-          pluginNotice: { ...pluginNotice, messageId: identity.id },
-        },
-        ...pendingItems,
-      ];
+      return notice(readMessage()?.timestamp ?? 0, {
+        text,
+        pluginNotice: { ...pluginNotice, messageId: identity.id },
+      });
     }
   }
   if (
@@ -310,26 +291,16 @@ export function projectChatSystemNotice(
     !isErrorCustomMessage(item.message) &&
     !workspaceResultConflictFromTranscript(item.message)
   ) {
-    const custom = normalized ?? safeNormalizeMessage(item.message);
+    const custom = readMessage();
     const text = extractTextCached(item.message)?.trim();
-    if (text && custom && normalizeRoleForGrouping(custom.role) === "custom") {
-      return [
-        {
-          kind: "notice",
-          key: item.key,
-          icon: "cpu",
-          label: t("common.system"),
-          text,
-          timestamp: custom.timestamp,
-        },
-        ...pendingItems,
-      ];
+    if (text && custom?.role === "custom") {
+      return notice(custom.timestamp, { icon: "cpu", label: t("common.system"), text });
     }
   }
   if (provenance?.kind !== "internal_system") {
     return [item, ...pendingItems];
   }
-  const message = normalized ?? safeNormalizeMessage(item.message);
+  const message = readMessage();
   if (!message || normalizeRoleForGrouping(message.role) !== "user") {
     return [item, ...pendingItems];
   }
@@ -377,20 +348,14 @@ export function projectChatSystemNotice(
     detailed: Boolean(noticeKind?.collapsedBody),
     statusOnly: Boolean(summaryKey),
   });
-  return [
-    {
-      kind: "notice",
-      key: item.key,
-      icon: noticeKind?.icon ?? "cpu",
-      ...(pending ? {} : { systemEvent: "info" as const }),
-      label: summary.label,
-      ...(noticeKind?.startsTurn === false ? {} : { startsTurn: true }),
-      ...(summary.collapsedBody ? { collapsedBody: true } : {}),
-      ...(noticeKind?.showTimestamp ? { showTimestamp: true } : {}),
-      text: summary.text,
-      timestamp: message.timestamp,
-      ...optionalBoundaryIdentity(userTurnRunId(item.message)),
-    },
-    ...pendingItems,
-  ];
+  return notice(message.timestamp, {
+    icon: noticeKind?.icon ?? "cpu",
+    ...(pending ? {} : { systemEvent: "info" as const }),
+    label: summary.label,
+    ...(noticeKind?.startsTurn === false ? {} : { startsTurn: true }),
+    ...(summary.collapsedBody ? { collapsedBody: true } : {}),
+    ...(noticeKind?.showTimestamp ? { showTimestamp: true } : {}),
+    text: summary.text,
+    ...optionalBoundaryIdentity(userTurnRunId(item.message)),
+  });
 }
