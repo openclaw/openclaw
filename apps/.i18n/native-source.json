@@ -1081,6 +1081,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatImageViewer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.8d42a9b935209011","source":"Attachment"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatImageViewer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.50ae97042e9ad1b0","source":"Close"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatImageViewer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7ba6d37a0b82d0e7","source":"Couldn’t load image."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatImageViewer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7c904d10b3fa3bec","source":"Loading image…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatImageViewer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f207bfe572fa02c8","source":"Photo"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatImageViewer.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.695a70628a07a834","source":"Share"},
     {"path":"apps/ios/Sources/Gateway/GatewayConnectionController.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.01864fb8ff875d34","source":"A TLS certificate fingerprint requires a secure gateway URL."},

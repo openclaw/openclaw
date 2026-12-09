@@ -370,6 +370,80 @@ struct ChatMediaImageBoxTests {
         #expect(viewer.chrome.stripIndex == 4)
     }
 
+    @Test func `each gallery page keeps its title and pixels when previews arrive late`() async throws {
+        let colors: [UIColor] = [.red, .purple, .blue, .green, .orange]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        func pictures(size: CGSize) -> [UIImage] {
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            return colors.map { color in
+                renderer.image { context in
+                    color.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                }
+            }
+        }
+        let originalSize = CGSize(width: 240, height: 160)
+        let previews = pictures(size: CGSize(width: 24, height: 16))
+        let originals = pictures(size: originalSize)
+        let items = colors.indices.map { index in
+            ChatImageViewerItem(
+                artifactId: "album-fixture-\(index)",
+                label: "Photo \(index)",
+                title: "photo-\(index).png",
+                pixelSize: originalSize)
+        }
+        let pending = colors.map { _ in AsyncStream<Void>.makeStream() }
+        defer { pending.forEach { $0.continuation.finish() } }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: previews[0],
+            thumbnails: Dictionary(uniqueKeysWithValues: zip(items.prefix(3).map(\.artifactId), previews.prefix(3))),
+            usesReducedThumbnails: true,
+            stripLoad: { id in items.firstIndex { $0.artifactId == id }.map { previews[$0] } },
+            load: { id in
+                guard let index = items.firstIndex(where: { $0.artifactId == id }) else { return nil }
+                var iterator = pending[index].stream.makeAsyncIterator()
+                guard await iterator.next() != nil, let bytes = originals[index].pngData() else { return nil }
+                return .data(.init(data: bytes, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        func page(_ index: Int) throws -> ChatImageViewerPageController {
+            viewer.showPage(index)
+            let page = try #require(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+            page.loadViewIfNeeded()
+            #expect(viewer.chrome.title == items[index].title)
+            return page
+        }
+
+        for index in 0..<3 {
+            let controller = try page(index)
+            #expect(controller.image?.pngData() == previews[index].pngData())
+        }
+        let fourth = try page(3)
+        #expect(fourth.image == nil)
+        await viewer.loadStripThumbnails(visible: Array(items.indices))
+        #expect(fourth.image?.pngData() == previews[3].pngData())
+        let fifth = try page(4)
+        #expect(fifth.image?.pngData() == previews[4].pngData())
+        #expect(viewer.chrome.shareImage == nil)
+
+        pending[3].continuation.yield(())
+        let deadline = ContinuousClock.now + .seconds(2)
+        while fourth.shareImage == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(fourth.shareImage?.pngData() == originals[3].pngData())
+        #expect(viewer.chrome.title == items[4].title)
+        #expect(viewer.chrome.shareImage == nil)
+        pending[4].continuation.yield(())
+        let shown = try await Self.loadedImage(in: viewer)
+        #expect(shown.size == originalSize)
+        #expect(shown.pngData() == originals[4].pngData())
+        #expect(viewer.chrome.strip.map { $0?.pngData() } == previews.map { $0.pngData() })
+    }
+
     @Test func `a draft's photos fill the row from the pictures the composer holds`() throws {
         let picture = try #require(UIImage(data: Self.png))
         let viewer = Self.viewer(count: 3, thumbnails: [
