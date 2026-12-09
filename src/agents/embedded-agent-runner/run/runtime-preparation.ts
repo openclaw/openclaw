@@ -241,20 +241,23 @@ export async function prepareEmbeddedRunTransport(input: {
     if (nativeSessionRuntime?.auth === "native") {
       return undefined;
     }
-    return prepareCandidateModelProfile({
-      config: params.config,
-      agentId: params.agentId,
-      provider,
-      modelId,
-      wireModelId: models.effective.id,
-      modelParams: models.effective.params,
-      runtime: agentHarness.id,
-      policy: resolveProviderModelProfilePolicy({
+    return (
+      input.refreshTransport?.preparedModelProfile ??
+      prepareCandidateModelProfile({
+        config: params.config,
+        agentId: params.agentId,
         provider,
-        runtimeHandle: profileRuntimeHandle,
-      }),
-      previous: input.refreshTransport?.preparedModelProfile ?? previous,
-    });
+        modelId,
+        wireModelId: models.effective.id,
+        modelParams: models.effective.params,
+        runtime: agentHarness.id,
+        policy: resolveProviderModelProfilePolicy({
+          provider,
+          runtimeHandle: profileRuntimeHandle,
+        }),
+        previous,
+      })
+    );
   };
   let preparedModelProfile = prepareModelProfile(params.preparedModelProfile);
   const genericCompactionRecoveryAllowed =

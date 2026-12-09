@@ -477,6 +477,19 @@ it.each([
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
+              runParams: {
+                ...transportInput.runParams,
+                config: {
+                  ...transportInput.runParams.config,
+                  agents: {
+                    ...transportInput.runParams.config?.agents,
+                    defaults: {
+                      ...transportInput.runParams.config?.agents?.defaults,
+                      modelProfile: "fixture/missing",
+                    },
+                  },
+                },
+              },
               refreshTransport: {
                 provider,
                 modelId: model.id,
@@ -488,21 +501,7 @@ it.each([
             expect(refreshedRuntime.snapshot().preparedModelProfile).toBe(
               current.preparedModelProfile,
             );
-            expect(prepareProfile).toHaveBeenCalledTimes(2);
-            for (const [profileInput] of prepareProfile.mock.calls) {
-              expect(profileInput.config).toBe(transportInput.runParams.config);
-              expect(profileInput.agentId).toBe(transportInput.runParams.agentId);
-              expect(profileInput.provider).toBe(provider);
-              expect(profileInput.modelId).toBe(model.id);
-              expect(profileInput.wireModelId).toBe(current.effectiveModel.id);
-              expect(profileInput.modelParams).toBe(current.effectiveModel.params);
-              expect(profileInput.runtime).toBe(current.agentHarness.id);
-              expect(profileInput.previous).toBe(current.preparedModelProfile);
-            }
-            for (const result of prepareProfile.mock.results) {
-              expect(result.type).toBe("return");
-              expect(result.value).toBe(current.preparedModelProfile);
-            }
+            expect(prepareProfile).not.toHaveBeenCalled();
             expect(captures).toHaveLength(0);
             refreshedRuntime.stopRuntimeAuthRefreshTimer();
           }
