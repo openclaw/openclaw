@@ -240,6 +240,24 @@ export async function prepareOpenClawStateRead(
       }),
     });
   }
+  if (command.type === "gateway.pollReady") {
+    const [
+      { readGatewayOwnerLeaseFromDatabase },
+      { readActiveUpdateRun },
+      { runSqliteReadSnapshotSync },
+    ] = await Promise.all([
+      import("../infra/gateway-owner-lease.read.js"),
+      import("../infra/update-run-read.kernel.js"),
+      import("../infra/sqlite-transaction.js"),
+    ]);
+    return (db: EngineConnection) => ({
+      type: command.type,
+      ready: runSqliteReadSnapshotSync(db, () => {
+        const owner = readGatewayOwnerLeaseFromDatabase(db, command.port);
+        return owner?.state === "live" && !owner.expired && !readActiveUpdateRun(db);
+      }),
+    });
+  }
   if (command.type === "updateRuns.get") {
     const { tableExists } = await import("./openclaw-state-db-schema-helpers.js");
     const { readUpdateRunRecord } = await import("../infra/update-run-read.kernel.js");

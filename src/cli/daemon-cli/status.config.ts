@@ -57,11 +57,13 @@ async function resolveInvalidStatusConfig(value: unknown): Promise<OpenClawConfi
 async function readFastStatusConfig(
   configPath: string,
   env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
 ): Promise<StatusConfigRead | null> {
   let raw: string;
   try {
-    raw = await fs.readFile(configPath, "utf8");
+    raw = await fs.readFile(configPath, { encoding: "utf8", signal });
   } catch (error) {
+    signal?.throwIfAborted();
     if (!hasErrnoCode(error, "ENOENT")) {
       return null;
     }
@@ -117,9 +119,11 @@ export async function readDaemonStatusConfig(params: {
   env: NodeJS.ProcessEnv;
   configPath: string;
   deep?: boolean;
+  signal?: AbortSignal;
 }): Promise<StatusConfigRead> {
   if (!params.deep) {
-    const fast = await readFastStatusConfig(params.configPath, params.env);
+    const fast = await readFastStatusConfig(params.configPath, params.env, params.signal);
+    params.signal?.throwIfAborted();
     if (fast) {
       return fast;
     }

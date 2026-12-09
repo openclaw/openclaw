@@ -55,17 +55,46 @@ const statusArgs = (url: string, token: string) => [
   "2000",
 ];
 
-it("prints only not-ready when config preflight cannot verify readiness", async () => {
-  const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-ready-"), {});
-  const malformed = "{ invalid config";
-  await fs.writeFile(fixture.configPath, malformed);
-  const result = await runIsolatedGatewayCli({
+it.each(["gateway", "daemon"])(
+  "%s prints only not-ready when config preflight cannot verify readiness",
+  async (root) => {
+    const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-ready-"), {});
+    const malformed = "{ invalid config";
+    await fs.writeFile(fixture.configPath, malformed);
+    const result = await runIsolatedGatewayCli({
+      ...fixture,
+      args: [root, "status", "--require-ready"],
+    });
+    expect(result).toMatchObject({ code: 1, stdout: "not-ready\n" });
+    expect(result.stderr).not.toContain(fixture.configPath);
+    expect(await fs.readFile(fixture.configPath, "utf8")).toBe(malformed);
+  },
+);
+
+it.each([
+  { root: "gateway", flags: ["--json"] },
+  { root: "daemon", flags: ["--deep"] },
+  { root: "gateway", flags: ["--port", "65536"] },
+  { root: "daemon", flags: ["--timeout"] },
+  { root: "gateway", flags: ["--ssh", "private-host"] },
+])("rejects $root probe usage $flags before config preflight", async ({ root, flags }) => {
+  const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-usage-"), {});
+  await fs.writeFile(fixture.configPath, "{ invalid config");
+  const { code, stdout, stderr } = await runIsolatedGatewayCli({
     ...fixture,
-    args: ["gateway", "status", "--require-ready"],
+    args: [root, "status", "--require-ready", ...flags],
   });
-  expect(result).toMatchObject({ code: 1, stdout: "not-ready\n" });
-  expect(result.stderr).not.toContain(fixture.configPath);
-  expect(await fs.readFile(fixture.configPath, "utf8")).toBe(malformed);
+  expect(code).toBe(2);
+  if (flags.includes("--json")) {
+    expect(JSON.parse(stdout)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("--require-ready") },
+    });
+  } else {
+    expect(stdout).toBe("");
+    expect(stderr).toContain("--require-ready");
+  }
+  expect(stdout + stderr).not.toContain("private-host");
 });
 
 function expectGuidance(stderr: string, message: string) {

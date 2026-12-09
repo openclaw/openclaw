@@ -98,6 +98,7 @@ const registrations = {
   },
   daemon: {
     register: async (program) => (await import("../daemon-cli.js")).registerDaemonCli(program),
+    machineOutput: ({ argv }) => isGatewayMachineOutput(argv),
   },
   logs: { register: async (program) => (await import("../logs-cli.js")).registerLogsCli(program) },
   system: {

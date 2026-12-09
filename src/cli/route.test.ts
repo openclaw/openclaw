@@ -200,6 +200,27 @@ describe("tryRouteCli", () => {
     expectNoBootstrap();
   });
 
+  it.each(["gateway", "daemon"])("forwards the explicit %s readiness port", async (root) => {
+    const argv = [
+      "node",
+      "openclaw",
+      root,
+      "--port",
+      "19084",
+      "status",
+      "--require-ready",
+      "--port",
+      "19085",
+    ];
+    await expect(tryRouteCli(argv)).resolves.toBe(true);
+    expect(runRouteMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        rpc: expect.objectContaining({ port: "19085" }),
+        requireReady: true,
+      }),
+    );
+  });
+
   it.each([
     "sessions --json --unknown",
     "status --timeout",

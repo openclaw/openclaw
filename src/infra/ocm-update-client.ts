@@ -150,7 +150,7 @@ function projectJob(
 }
 
 /** OCM launch metadata selects the manager; an RPC can select only a recorded job ID. */
-export async function resolveOcmUpdateManager() {
+export async function resolveOcmUpdateManager(signal?: AbortSignal) {
   // Config sanitization can remove launch markers, never introduce them.
   if (!process.env.OCM_SELF || (!process.env.OCM_ACTIVE_ENV && !process.env.OCM_ACTIVE_ENV_ROOT)) {
     return null;
@@ -193,6 +193,7 @@ export async function resolveOcmUpdateManager() {
     const { stdout } = await runExec(executable, ["upgrade", "job", ...args, "--json"], {
       baseEnv: env,
       timeoutMs: 30_000,
+      signal,
       maxBuffer: 64 * 1024,
       logOutput: false,
     }).catch((error: unknown) => {

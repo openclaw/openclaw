@@ -281,16 +281,23 @@ status does not bypass the live Gateway's artifact-publication safeguards.
 <ParamField path="--require-ready" type="boolean">
   Check whether an external poller should run now. Use the Gateway service account,
   profile, and update-manager environment. This local-only mode makes one loopback
-  `/readyz` request, verifies the profile owns the listener, and checks for an
+  `/readyz` request, verifies a live, unexpired owner lease for that port, and checks for an
   active update. It does not retry, run full status diagnostics, or start the Gateway.
-  Use it on its own, not with `--json`, `--deep`, `--no-probe`, `--require-rpc`,
-  `--runtime-intent-only`, or a remote URL.
+  `daemon status --require-ready` is an alias. Pass an optional local `--port`
+  (1–65535) and `--timeout` (1–2147483647 milliseconds, default 3000). The timeout
+  is shared across preflight, the HTTP request, update checks, and the owner lookup.
+  Other status options, including `--json`, `--deep`, `--no-probe`, `--require-rpc`,
+  `--runtime-intent-only`, `--url`, and SSH options, are incompatible. Invalid
+  arguments exit **2** with a usage error (JSON when requested), not `not-ready`.
 </ParamField>
 
-For example, in the **poller's** systemd service (not the Gateway unit):
+In the **poller's** systemd service, exit 1 should skip this run. Systemd also
+treats exit codes 2–254 from an `ExecCondition=` as a skip, not a failure. To
+make a misconfigured probe fail the unit so monitoring can alert, map unexpected
+codes to 255:
 
 ```ini
-ExecCondition=/usr/bin/openclaw gateway status --require-ready
+ExecCondition=/bin/sh -c '/usr/bin/openclaw gateway status --require-ready; case $$? in 0) exit 0;; 1) exit 1;; *) exit 255;; esac'
 ```
 
 Use the absolute path of your installed CLI. The following is the complete stdout

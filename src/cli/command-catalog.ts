@@ -205,8 +205,8 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
         commandPath.length === 1 || commandPath[1] === "run" ? "default" : "bypass",
     },
   },
-  {
-    commandPath: ["gateway", "status"],
+  ...["gateway", "daemon"].map((root): CliCommandCatalogEntry => ({
+    commandPath: [root, "status"],
     exact: true,
     policy: {
       configGuard: "skip",
@@ -214,7 +214,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       networkProxy: "bypass",
     },
     route: { id: "gateway-status" },
-  },
+  })),
   {
     commandPath: ["gateway", "auth-token"],
     exact: true,
@@ -381,7 +381,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   { commandPath: ["dashboard"], policy: { networkProxy: "bypass" } },
   { commandPath: ["daemon"], policy: { networkProxy: "bypass" } },
   { commandPath: ["daemon", "install"], exact: true, policy: serviceInstallStartupPolicy },
-  ...["status", "stop", "restart", "uninstall"].map((subcommand): CliCommandCatalogEntry => ({
+  ...["stop", "restart", "uninstall"].map((subcommand): CliCommandCatalogEntry => ({
     commandPath: ["daemon", subcommand],
     exact: true,
     policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },

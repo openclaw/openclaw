@@ -5,31 +5,49 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
+import { POLL_READY_USAGE, validPollReadyNumbers } from "./poll-ready-options.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "./restart-health.constants.js";
 import type { gatherDaemonStatus } from "./status.gather.js";
 import type { DaemonStatusOptions } from "./types.js";
 
-function failDaemonStatus(opts: DaemonStatusOptions, message: string): void {
+export function failDaemonStatus(
+  opts: Pick<DaemonStatusOptions, "json">,
+  message: string,
+  code = 1,
+): void {
   if (opts.json) {
     defaultRuntime.writeJson(formatCliJsonFailure(message));
   } else {
     defaultRuntime.error(colorize(isRich(), theme.error, message));
   }
-  defaultRuntime.exit(1);
+  defaultRuntime.exit(code);
 }
 
 /** Run Gateway status diagnostics and apply --require-rpc exit behavior. */
 export async function runDaemonStatus(opts: DaemonStatusOptions) {
   if (opts.requireReady) {
-    const ready =
-      opts.probe &&
-      !opts.requireRpc &&
-      !opts.runtimeIntentOnly &&
-      !opts.deep &&
-      !opts.json &&
-      (await import("./status.poll-ready.js")
-        .then(({ isGatewayPollReady }) => isGatewayPollReady(opts.rpc, getAsyncWorkSignal()))
-        .catch(() => false));
+    if (
+      !opts.probe ||
+      opts.requireRpc ||
+      opts.runtimeIntentOnly ||
+      opts.deep ||
+      opts.json ||
+      opts.rpc.url !== undefined ||
+      opts.rpc.token !== undefined ||
+      opts.rpc.password !== undefined ||
+      !validPollReadyNumbers(opts.rpc.port, opts.rpc.timeout)
+    ) {
+      failDaemonStatus(opts, POLL_READY_USAGE, 2);
+      return;
+    }
+    const ready = await import("./status.poll-ready.js")
+      .then(({ isGatewayPollReady }) =>
+        isGatewayPollReady(opts.rpc, getAsyncWorkSignal(), async () => {
+          const { prepareCliDatabaseEngine } = await import("../database-engine-selection.js");
+          await prepareCliDatabaseEngine(["node", "openclaw", "gateway", "status"]);
+        }),
+      )
+      .catch(() => false);
     defaultRuntime.writeStdout(ready ? "ready" : "not-ready");
     if (!ready) {
       defaultRuntime.exit(1);
