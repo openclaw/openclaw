@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDocs } from "../../scripts/format-docs.mts";
+import { chunkFormatFilesForCommand } from "../../scripts/lib/format-command-batches.mts";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -72,6 +73,22 @@ describe("format-docs", () => {
     expect(calls.length).toBeGreaterThan(1);
     expect(calls.every((call) => call.command === process.execPath)).toBe(true);
     expect(calls.flatMap((call) => call.args.slice(5))).toEqual(files);
+    const commandBytes = calls.map(({ args }) =>
+      args.slice(1).reduce((bytes, arg) => bytes + Buffer.byteLength(arg) + 3, 0),
+    );
+    expect(Math.max(...commandBytes)).toBeLessThanOrEqual(24 * 1024);
+  });
+
+  it("charges the UTF-8 prefix and paths against each batch's byte budget", () => {
+    const files = ["a.md", "é.md", "猫.md", "b.md", "directory/a-long-path.md", "last.md"];
+
+    expect(chunkFormatFilesForCommand(files, ["--config", "文"], 32)).toEqual([
+      ["a.md", "é.md"],
+      ["猫.md"],
+      ["b.md"],
+      ["directory/a-long-path.md"],
+      ["last.md"],
+    ]);
   });
 
   it("reports git and oxfmt spawn diagnostics", () => {
