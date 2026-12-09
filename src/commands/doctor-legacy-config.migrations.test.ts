@@ -403,6 +403,7 @@ describe("normalizeCompatibilityConfigValues", () => {
         providers: {
           codex: {
             baseUrl: "http://127.0.0.1:9/v1",
+            nativeCodexRouting: true,
             models: [makeModel("broker/vendor/project/model", {})],
           },
           openai: {

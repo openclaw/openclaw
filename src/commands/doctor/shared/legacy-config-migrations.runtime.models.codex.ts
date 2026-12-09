@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalAgentRuntimeId } from "../../../agents/agent-runtime-id.js";
 import { isLegacyCodexProviderId } from "../../../config/legacy-codex-provider.js";
@@ -141,14 +140,8 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
 }
 
 function isExplicitNativeCodexCatalog(providerId: string, provider: unknown): boolean {
-  const models = getRecord(provider)?.models;
   return (
-    normalizeProviderId(providerId) === "codex" &&
-    Array.isArray(models) &&
-    models.some((model) => {
-      const id = getRecord(model)?.id;
-      return typeof id === "string" && parseProviderModelRef(id) !== null;
-    })
+    normalizeProviderId(providerId) === "codex" && getRecord(provider)?.nativeCodexRouting === true
   );
 }
 

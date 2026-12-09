@@ -77,6 +77,7 @@ it("preserves explicit native Codex provider routes across gateway startup", asy
     const provider = {
       baseUrl: "http://127.0.0.1:9/v1",
       api: "openai-responses" as const,
+      nativeCodexRouting: true,
       models: [createTestModelDefinition(primary), createTestModelDefinition(child)],
     };
     const defaults = {

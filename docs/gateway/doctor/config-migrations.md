@@ -349,11 +349,13 @@ contains the retired setting.
 
 ### Provider configuration
 
-Doctor and Gateway startup keep a configured Codex catalog when it contains an
-explicit native provider route such as `codex/broker/vendor/model`. The catalog
-and matching config, session, and automation references stay on `codex` so the
-app server still receives the native provider and the full model ID. This does
-not change the migration for legacy OpenAI/Codex catalogs.
+Set `models.providers.codex.nativeCodexRouting: true` when provisioning a catalog
+for an explicitly configured native Codex app-server provider. Doctor and
+Gateway startup then keep the catalog and its config, session, and automation
+references on `codex`. A reference such as `codex/broker/vendor/model` still
+selects the native provider `broker` and model ID `vendor/model`. The setting
+does not configure the native provider itself. Without it, the legacy
+OpenAI/Codex migration is unchanged, even for model IDs containing slashes.
 
 Runtime config reads require per-model context budgets and current GitHub Copilot
 settings. Doctor migrates retired provider-level `contextTokens` and

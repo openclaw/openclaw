@@ -134,8 +134,8 @@ describe("persisted provider rename", () => {
     { name: "published config", env: {}, expectedProvider: "openai" },
   ])("keeps saved Codex routes aligned with $name", async ({ env, expectedProvider }) => {
     await withOpenClawTestState({ label: "codex-provider-publication", env }, async (state) => {
-      const selectedModel = "selected-model";
-      const defaultModel = "default-model";
+      const selectedModel = "example-provider/selected-model";
+      const defaultModel = "example-provider/default-model";
       const { cfg, context, readConfig, readSession, writeSession } = await fixture(state, {
         plugins: { enabled: false },
         agents: { entries: { main: {} }, defaults: { model: `codex/${defaultModel}` } },
