@@ -27,14 +27,15 @@ afterEach(() => vi.restoreAllMocks());
 it("releases superseded sharing policies while the session viewer stays connected", async () => {
   const cfg = rolePolicyConfig();
   const client = sharingPolicyClient({ scopes: ["operator.read"] });
-  const previous = new WeakRef(prepareSessionRowSharing(cfg, client));
+  const viewer = { cfg, client, owner: {}, isMember: () => false };
+  const previous = new WeakRef(prepareProjectedSessionSharing(viewer));
   client.connect.scopes!.push("operator.admin");
-  const current = prepareSessionRowSharing(cfg, client);
+  const current = prepareProjectedSessionSharing(viewer);
 
   await nextTurn();
   queryObjects(WeakRef);
   expect(previous.deref()).toBeUndefined();
-  expect(prepareSessionRowSharing(cfg, client)).toBe(current);
+  expect(prepareProjectedSessionSharing(viewer)).toBe(current);
 });
 
 it("keeps retained policies isolated across memberships and current across authority changes", async () => {
