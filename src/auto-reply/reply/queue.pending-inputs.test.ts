@@ -3,6 +3,10 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
+import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
@@ -18,6 +22,7 @@ import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   createUserTurnTranscriptRecorder,
@@ -309,64 +314,99 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it("refreshes queued text before canonical input admission", async ({ signal }) => {
-    const { createFollowupRunner } = await import("./followup-runner.js");
-    const text = "BLUE\n[retained attachment]";
-    const recorder = createUserTurnTranscriptRecorder({
-      input: { text, idempotencyKey: "edited:user" },
-      target: { ...scope(), sessionEntry: undefined, config },
-      updateMode: "none",
-    });
-    recorders.push(recorder);
-    const run = createQueueTestRun(
-      {
-        prompt: text,
-        transcriptPrompt: text,
-        userTurnTranscriptRecorder: recorder,
-        turnAdoptionLifecycle: {
-          admission: "exclusive",
-          onAdopted: () => {},
-          prepareQueuedInput: async ({ prompt, transcriptPrompt }) => ({
-            prompt: prompt.replace("BLUE", "GREEN"),
-            transcriptPrompt: transcriptPrompt?.replace("BLUE", "GREEN"),
-          }),
+  it.each(["execute", "stop", "restart"])(
+    "settles refreshed queued input on %s",
+    async (mode, { signal }) => {
+      const { createFollowupRunner } = await import("./followup-runner.js");
+      const text = "BLUE\n[retained attachment]";
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text, idempotencyKey: "edited:user" },
+        target: { ...scope(), sessionEntry: undefined, config },
+        updateMode: "none",
+      });
+      recorders.push(recorder);
+      const preparing = createDeferred();
+      const release = createDeferred();
+      const adopted = vi.fn();
+      const abandoned = vi.fn();
+      const run = createQueueTestRun(
+        {
+          prompt: text,
+          transcriptPrompt: text,
+          userTurnTranscriptRecorder: recorder,
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            onAdopted: adopted,
+            onAbandoned: abandoned,
+            prepareQueuedInput: async ({ prompt, transcriptPrompt, abortSignal }) => {
+              preparing.resolve();
+              if (mode !== "execute") {
+                await release.promise;
+                abortSignal.throwIfAborted();
+              }
+              return {
+                prompt: prompt.replace("BLUE", "GREEN"),
+                transcriptPrompt: transcriptPrompt?.replace("BLUE", "GREEN"),
+              };
+            },
+          },
         },
-      },
-      { agentId: "main", sessionKey, sessionId, config },
-    );
-    const inputs: string[] = [];
-    vi.mocked(executeAgentTurn).mockImplementation(async (params) => {
-      inputs.push(params.commandBody);
-      const message = await params.followupRun.userTurnTranscriptRecorder?.resolveMessage();
-      assert(message, "runtime user message missing");
-      await appendTranscriptMessage(scope(), { message });
-      return { runId: "edited-run", outcome: { kind: "rejected", payload: { text: "done" } } };
-    });
-    enqueue(run);
-    const runFollowup = createFollowupRunner({
-      storePath: fixture.storePath(),
-      sessionKey,
-      typingMode: "never",
-      defaultModel: "gpt-test",
-    });
-    const completed = createDeferred();
-    scheduleFollowupDrain(sessionKey, (queued) => {
-      const execution = runFollowup(queued);
-      void execution.then(completed.resolve, completed.reject);
-      return execution;
-    });
-    await withinTest(completed.promise, signal);
-    expect(inputs).toEqual(["GREEN\n[retained attachment]"]);
-    expect(await loadMessages()).toMatchObject([
-      {
-        message: {
-          role: "user",
-          content: "GREEN\n[retained attachment]",
-          idempotencyKey: "edited:user",
+        { agentId: "main", sessionKey, sessionId, config },
+      );
+      const inputs: string[] = [];
+      vi.mocked(executeAgentTurn).mockImplementation(async (params) => {
+        inputs.push(params.commandBody);
+        const message = await params.followupRun.userTurnTranscriptRecorder?.resolveMessage();
+        assert(message, "runtime user message missing");
+        await appendTranscriptMessage(scope(), { message });
+        return { runId: "edited-run", outcome: { kind: "rejected", payload: { text: "done" } } };
+      });
+      enqueue(run);
+      const runFollowup = createFollowupRunner({
+        storePath: fixture.storePath(),
+        sessionKey,
+        typingMode: "never",
+        defaultModel: "gpt-test",
+      });
+      const completed = createDeferred();
+      scheduleFollowupDrain(sessionKey, (queued) => {
+        const execution = runFollowup(queued);
+        void execution.then(completed.resolve, completed.reject);
+        return execution;
+      });
+      if (mode !== "execute") {
+        await withinTest(preparing.promise, signal);
+        assert(run.controllerInput, "queued input owner missing");
+        expect(
+          abortSessionControllerInput(
+            run.controllerInput,
+            mode === "stop"
+              ? createAgentRunDirectAbortError("rpc")
+              : createAgentRunRestartAbortError(),
+          ),
+        ).toBe(true);
+        release.resolve();
+      }
+      await withinTest(completed.promise, signal);
+      expect(adopted).toHaveBeenCalledTimes(mode === "restart" ? 0 : 1);
+      expect(abandoned).toHaveBeenCalledTimes(mode === "restart" ? 1 : 0);
+      if (mode !== "execute") {
+        expect(inputs).toEqual([]);
+        expect(await loadMessages()).toEqual([]);
+        return;
+      }
+      expect(inputs).toEqual(["GREEN\n[retained attachment]"]);
+      expect(await loadMessages()).toMatchObject([
+        {
+          message: {
+            role: "user",
+            content: "GREEN\n[retained attachment]",
+            idempotencyKey: "edited:user",
+          },
         },
-      },
-    ]);
-  });
+      ]);
+    },
+  );
 
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");

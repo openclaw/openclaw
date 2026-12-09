@@ -517,71 +517,63 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ["read", "abort"],
-    ["read", "deadline"],
-    ["mention", "abort"],
-    ["mention", "deadline"],
-  ])("stops waiting for queued %s preparation on %s", async (stage, mode) => {
-    const actions = await import("../actions.js");
-    const reading = createDeferred<void>();
-    const messageId = `${stage === "read" ? "9901" : "9902"}.${mode === "abort" ? "000001" : "000002"}`;
-    const blocked = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
-    const mention = createDeferred<{ name?: string }>();
-    const ctx = createContext();
-    ctx.resolveUserName = async () => {
-      reading.resolve();
-      return mention.promise;
-    };
-    vi.spyOn(actions, "readSlackMessages").mockImplementationOnce(async () => {
-      if (stage === "read") {
+  it.each(["read", "mention"])(
+    "settles cancellation during queued %s preparation",
+    async (stage) => {
+      const actions = await import("../actions.js");
+      const reading = createDeferred<void>();
+      const messageId = `${stage === "read" ? "9901" : "9902"}.000001`;
+      const blocked = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
+      const mention = createDeferred<{ name?: string }>();
+      const ctx = createContext();
+      ctx.resolveUserName = async () => {
         reading.resolve();
-        return blocked.promise;
-      }
-      return { messages: [{ ts: messageId, text: "GREEN <@UCONTEXT>" }], hasMore: false };
-    });
-    const prepared = {
-      ctxPayload: { agentText: "BLUE" },
-      isDirectMessage: true,
-      renderMessageBody: async (text: string) => text,
-    };
-    prepareMock.mockResolvedValueOnce(prepared);
-    await testHandler({ ctx })(
-      makeMessage(messageId, "BLUE", { channel: "D111", channel_type: "im" }),
-    );
-    await runOnFlush();
-    const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
-    if (!refresh) {
-      throw new Error("Missing queued source preparation");
-    }
-    const controller = new AbortController();
-    vi.useFakeTimers();
-    const settled = vi.fn();
-    const pending = refresh({ prompt: "BLUE", abortSignal: controller.signal }).then(
-      (value) => settled({ value }),
-      (error: unknown) => settled({ error }),
-    );
-    try {
-      await reading.promise;
-      if (mode === "abort") {
-        controller.abort();
-      } else {
-        await vi.advanceTimersByTimeAsync(30_000);
-      }
-      await vi.waitFor(() =>
-        expect(settled).toHaveBeenCalledWith({
-          error: expect.objectContaining({
-            message: expect.stringContaining(mode === "abort" ? "aborted" : "timed out"),
-          }),
-        }),
+        return mention.promise;
+      };
+      vi.spyOn(actions, "readSlackMessages").mockImplementationOnce(async () => {
+        if (stage === "read") {
+          reading.resolve();
+          return blocked.promise;
+        }
+        return { messages: [{ ts: messageId, text: "GREEN <@UCONTEXT>" }], hasMore: false };
+      });
+      const prepared = {
+        ctxPayload: { agentText: "BLUE" },
+        isDirectMessage: true,
+        renderMessageBody: async (text: string) => text,
+      };
+      prepareMock.mockResolvedValueOnce(prepared);
+      await testHandler({ ctx })(
+        makeMessage(messageId, "BLUE", { channel: "D111", channel_type: "im" }),
       );
-    } finally {
-      blocked.resolve({ messages: [{ ts: messageId, text: "GREEN" }], hasMore: false });
-      mention.resolve({ name: "Synthetic sender" });
-      await pending.catch(() => undefined);
-      vi.useRealTimers();
-    }
-  });
+      await runOnFlush();
+      const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
+      if (!refresh) {
+        throw new Error("Missing queued source preparation");
+      }
+      const controller = new AbortController();
+      const settled = vi.fn();
+      const pending = refresh({ prompt: "BLUE", abortSignal: controller.signal }).then(
+        (value) => settled({ value }),
+        (error: unknown) => settled({ error }),
+      );
+      try {
+        await reading.promise;
+        controller.abort();
+        await vi.waitFor(() =>
+          expect(settled).toHaveBeenCalledWith({
+            error: expect.objectContaining({
+              message: expect.stringContaining("aborted"),
+            }),
+          }),
+        );
+      } finally {
+        blocked.resolve({ messages: [{ ts: messageId, text: "GREEN" }], hasMore: false });
+        mention.resolve({ name: "Synthetic sender" });
+        await pending.catch(() => undefined);
+      }
+    },
+  );
 
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });

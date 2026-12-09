@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -36,7 +37,10 @@ import {
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
-import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  prepareFollowupRunOperatorAuthority,
+} from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
@@ -338,12 +342,23 @@ export async function prepareReplyAgentTurn<TConfigured>(
         !recorder?.hasPersisted() &&
         !recorder?.getPendingInputMessage?.()
       ) {
-        refreshedInput = await prepareInput({
-          abortSignal: operation.abortSignal,
-          prompt: queuedSource.prompt,
-          transcriptPrompt: queuedSource.transcriptPrompt,
-        });
-        assertAdmissionCurrent();
+        try {
+          refreshedInput = await prepareInput({
+            abortSignal: operation.abortSignal,
+            prompt: queuedSource.prompt,
+            transcriptPrompt: queuedSource.transcriptPrompt,
+          });
+          assertAdmissionCurrent();
+        } catch (error) {
+          const cause = readAgentRunAbortCause(operation.abortSignal.reason);
+          if (
+            operation.abortSignal.aborted &&
+            (cause === "user-stop" || cause === "rpc" || cause === "stop")
+          ) {
+            await admitFollowupRunLifecycle(queuedSource);
+          }
+          throw error;
+        }
         if (refreshedInput) {
           queuedSource.prompt = refreshedInput.prompt;
           queuedSource.transcriptPrompt = refreshedInput.transcriptPrompt;
