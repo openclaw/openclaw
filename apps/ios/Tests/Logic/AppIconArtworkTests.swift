@@ -14,7 +14,7 @@ struct AppIconArtworkTests {
         let png = try Data(contentsOf: url)
         let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        #expect(try Self.hasDeclaredProfile(png))
+        #expect(try Self.declaresSRGB(png))
         #expect(image.colorSpace?.name == CGColorSpace.sRGB)
 
         let rowBytes = image.width * 4
@@ -32,7 +32,7 @@ struct AppIconArtworkTests {
         #expect(opaque)
     }
 
-    private static func hasDeclaredProfile(_ png: Data) throws -> Bool {
+    private static func declaresSRGB(_ png: Data) throws -> Bool {
         var tagged = Data(png.prefix(8))
         var start = 8
         while start + 12 <= png.count {
@@ -47,6 +47,7 @@ struct AppIconArtworkTests {
         }
         let source = try #require(CGImageSourceCreateWithData(tagged as CFData, nil))
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
-        return properties[kCGImagePropertyProfileName] != nil
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return properties[kCGImagePropertyProfileName] != nil && image.colorSpace?.name == CGColorSpace.sRGB
     }
 }
