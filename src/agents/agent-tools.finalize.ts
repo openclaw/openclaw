@@ -145,7 +145,6 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
         normalizeToolParameterSchema(tool.parameters, {
           modelProvider: options.modelProvider,
           modelId: options.modelId,
-          modelApi: options.modelApi,
           modelCompat: options.modelCompat,
           toolName: tool.name,
         }),

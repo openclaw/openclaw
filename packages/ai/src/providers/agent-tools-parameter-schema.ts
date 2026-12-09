@@ -14,9 +14,8 @@ import {
   uniqueValues,
 } from "@openclaw/normalization-core/string-normalization";
 import type { TSchema } from "typebox";
-import { cleanSchemaForGemini } from "./clean-for-gemini.js";
+import { cleanSchemaForGemini, geminiSchemaOptionsForProfile } from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
-import { findBuiltInApiProvider } from "./register-builtins.js";
 import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import {
   inheritToolSchemaTruncation,
@@ -87,7 +86,6 @@ export type ToolParameterSchemaOptions = {
   toolName?: string;
   modelProvider?: string;
   modelId?: string;
-  modelApi?: string | null;
   modelCompat?: ToolSchemaModelCompat;
 };
 
@@ -253,24 +251,9 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
   return changed ? normalized : schema;
 }
 
-export function resolveGeminiSchemaOptions(params: {
-  provider?: string | null;
-  modelApi?: string | null;
-  toolSchemaProfile?: string;
-}) {
-  const api = normalizeLowercaseStringOrEmpty(params.modelApi);
-  if (api === "google-gemini-cli") {
-    return { preserveAdditionalProperties: false };
-  }
-  const adapter = findBuiltInApiProvider(params.provider, api);
-  const profile = adapter ? adapter.toolSchema?.profile : params.toolSchemaProfile;
-  return profile === "gemini-json-schema" ? { preserveAdditionalProperties: true } : undefined;
-}
-
 export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSchemaOptions) {
   const normalizedProvider = normalizeLowercaseStringOrEmpty(options?.modelProvider);
   const normalizedModelId = normalizeLowercaseStringOrEmpty(options?.modelId);
-  const normalizedModelApi = normalizeLowercaseStringOrEmpty(options?.modelApi);
   const normalizedToolSchemaProfile = normalizeLowercaseStringOrEmpty(
     options?.modelCompat?.toolSchemaProfile,
   );
@@ -279,24 +262,20 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
   const cacheKey = JSON.stringify([
     normalizedProvider,
     normalizedModelId,
-    normalizedModelApi,
     normalizedToolSchemaProfile,
     [...unsupportedToolSchemaKeywords].toSorted(),
     omitEmptyArrayItems,
   ]);
-  const geminiOptions = resolveGeminiSchemaOptions({
-    provider: normalizedProvider,
-    modelApi: normalizedModelApi,
-    toolSchemaProfile: normalizedToolSchemaProfile || undefined,
-  });
+  const geminiSchema = geminiSchemaOptionsForProfile(normalizedToolSchemaProfile);
   const isGeminiProvider =
-    geminiOptions !== undefined ||
-    /google|gemini/.test(normalizedProvider) ||
+    geminiSchema !== undefined ||
+    normalizedProvider.includes("google") ||
+    normalizedProvider.includes("gemini") ||
     /(?:^|[/:])gemini(?:$|[-/:.])/.test(normalizedModelId) ||
     normalizedToolSchemaProfile === "gemini";
   const policy = {
     cacheKey,
-    preserveGeminiAdditionalProperties: geminiOptions?.preserveAdditionalProperties === true,
+    geminiSchema,
     cleanForGemini: isGeminiProvider && !normalizedProvider.includes("anthropic"),
     cleanForLlamacpp: normalizedToolSchemaProfile === "llamacpp",
     preserveRefs:
@@ -318,7 +297,7 @@ export function normalizeToolParameterSchema(
   schema: unknown,
   options?: ToolParameterSchemaOptions,
 ): TSchema {
-  return options?.modelProvider || options?.modelId || options?.modelApi || options?.modelCompat
+  return options?.modelProvider || options?.modelId || options?.modelCompat
     ? prepareToolParameterSchemaNormalizer(options)(schema)
     : defaultToolParameterNormalizer(schema, options?.toolName);
 }
@@ -328,7 +307,7 @@ function normalizeToolParameterSchemaForPolicy(
   toolName: string | undefined,
   policy: {
     cacheKey: string;
-    preserveGeminiAdditionalProperties: boolean;
+    geminiSchema: ReturnType<typeof geminiSchemaOptionsForProfile>;
     cleanForGemini: boolean;
     cleanForLlamacpp: boolean;
     preserveRefs: boolean;
@@ -380,9 +359,11 @@ function normalizeToolParameterSchemaForPolicy(
       arrayItemsCompatibleSchema = cleanSchemaForLlamacppGbnf(arrayItemsCompatibleSchema);
     }
     if (policy.cleanForGemini) {
-      arrayItemsCompatibleSchema = cleanSchemaForGemini(arrayItemsCompatibleSchema, toolName, {
-        preserveAdditionalProperties: policy.preserveGeminiAdditionalProperties,
-      });
+      arrayItemsCompatibleSchema = cleanSchemaForGemini(
+        arrayItemsCompatibleSchema,
+        toolName,
+        policy.geminiSchema,
+      );
     }
     if (unsupportedToolSchemaKeywords.size > 0) {
       arrayItemsCompatibleSchema = stripUnsupportedSchemaKeywords(

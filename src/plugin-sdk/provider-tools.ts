@@ -5,10 +5,10 @@ import {
   findLlamacppGbnfSchemaViolations,
   findOpenAIStrictSchemaViolations,
   GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS,
+  geminiSchemaOptionsForProfile,
+  resolveGeminiUnsupportedSchemaKeywords,
   getPublishedRuntimeToolInputSchema,
   normalizeOpenAIStrictCompatSchema,
-  resolveGeminiUnsupportedSchemaKeywords,
-  resolveGeminiSchemaOptions,
   inheritToolSchemaTruncation,
   SCHEMA_MAP_KEYS,
   SCHEMA_NESTED_KEYS,
@@ -139,13 +139,9 @@ export function normalizeGeminiToolSchemas(
   /** Provider tool-schema normalization context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
-  const options = resolveGeminiSchemaOptions({
-    provider: ctx.model?.provider ?? ctx.provider,
-    modelApi: ctx.model?.api ?? ctx.modelApi,
-    toolSchemaProfile: ctx.model?.compat?.toolSchemaProfile,
-  });
-  return normalizeToolSchemasIfChanged(ctx, (schema, toolName) =>
-    cleanSchemaForGemini(schema, toolName, options),
+  const options = geminiSchemaOptionsForProfile(ctx.model?.compat?.toolSchemaProfile);
+  return normalizeToolSchemasIfChanged(ctx, (schema, name) =>
+    cleanSchemaForGemini(schema, name, options),
   );
 }
 
@@ -156,15 +152,11 @@ export function inspectGeminiToolSchemas(
   /** Provider tool-schema inspection context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaDiagnostic[] {
-  const unsupportedKeywords = resolveGeminiUnsupportedSchemaKeywords(
-    resolveGeminiSchemaOptions({
-      provider: ctx.model?.provider ?? ctx.provider,
-      modelApi: ctx.model?.api ?? ctx.modelApi,
-      toolSchemaProfile: ctx.model?.compat?.toolSchemaProfile,
-    }),
+  const unsupported = resolveGeminiUnsupportedSchemaKeywords(
+    geminiSchemaOptionsForProfile(ctx.model?.compat?.toolSchemaProfile),
   );
   return inspectToolSchemas(ctx, (schema, path) =>
-    inspectSchemaKeywords(schema, path, unsupportedKeywords),
+    inspectSchemaKeywords(schema, path, unsupported),
   );
 }
 

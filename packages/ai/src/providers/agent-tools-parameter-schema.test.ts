@@ -69,38 +69,6 @@ const batch = {
   $defs: { input: detail },
 };
 
-it.each([undefined, "google", "custom"])(
-  "selects and caches schemas by API for provider %s",
-  (modelProvider) => {
-    const source = publishRuntimeToolInputSchema({
-      type: "object",
-      properties: { args: { type: "object", patternProperties: { "^.*$": {} } } },
-    }).schema;
-    const nativeOptions = {
-      modelProvider,
-      modelId: "opaque-model",
-      modelApi: "google-generative-ai",
-    };
-    const native = normalize(source, nativeOptions);
-    const cli = normalize(source, { ...nativeOptions, modelApi: "google-gemini-cli" });
-    expect(native).toHaveProperty("properties.args.additionalProperties", true);
-    expect(cli).toHaveProperty("properties.args", { type: "object" });
-    expect(normalize(source, nativeOptions)).toBe(native);
-    expect(normalize(source, { ...nativeOptions, modelApi: "google-gemini-cli" })).toBe(cli);
-  },
-);
-
-it("uses the Google provider default only when no wire API was selected", () => {
-  const schema = object({ args: { type: "object", additionalProperties: true } });
-  expect(normalize(schema, { modelProvider: "google" })).toHaveProperty(
-    "properties.args.additionalProperties",
-    true,
-  );
-  expect(
-    normalize(schema, { modelProvider: "google", modelApi: "openai-completions" }),
-  ).toHaveProperty("properties.args", { type: "object" });
-});
-
 it("reuses depth admission for cached schemas and admits changed identities and provider profiles", () => {
   using depth = vi.spyOn(schemaDepth, "truncateToolSchemaDepth");
   const source = required({ query: { type: "string" } });

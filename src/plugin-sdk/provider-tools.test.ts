@@ -8,7 +8,6 @@ import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
-import type { ProviderNormalizeToolSchemasContext } from "./plugin-entry.js";
 import {
   buildProviderToolCompatFamilyHooks,
   inspectDeepSeekToolSchemas,
@@ -69,10 +68,7 @@ const stringUnion = (...values: string[]) => ({
 const objectVariant = (properties: Record<string, unknown>, required: string[], overrides = {}) =>
   objectSchema(properties, { required, additionalProperties: false, ...overrides });
 
-function providerContext(
-  tools: ProviderNormalizeToolSchemasContext["tools"],
-  options: ProviderContextOptions = {},
-) {
+function providerContext(tools: never[], options: ProviderContextOptions = {}) {
   const provider = options.provider ?? "openai";
   const modelId = options.modelId ?? "gpt-5.4";
   const modelApi = options.modelApi ?? "openai-responses";
@@ -359,99 +355,6 @@ it("preserves diagnostic paths and tool indices for gemini", () => {
     { toolName: "duplicate", toolIndex: 2, violations: ["duplicate.parameters.pattern"] },
   ]);
   expect(tools).toEqual(originalTools);
-});
-
-it("aligns Gemini tool schema normalization and diagnostics across native and CLI transports", () => {
-  const hooks = buildProviderToolCompatFamilyHooks("gemini");
-  const dispatchTool = tool(
-    objectSchema(
-      {
-        id: string,
-        args: { type: "object", patternProperties: { "^.*$": {} }, description: "Tool input." },
-        closed: objectSchema(
-          { path: { type: "string", pattern: "^src/" } },
-          { additionalProperties: false },
-        ),
-      },
-      { required: ["id"] },
-    ),
-    "dispatch_action",
-  );
-
-  for (const ctxOptions of [
-    { provider: "google", modelApi: "google-generative-ai" },
-    { provider: "google-vertex", modelApi: "google-vertex" },
-    { provider: "google", modelApi: "google-interactions" },
-  ] as const) {
-    const normalized = hooks.normalizeToolSchemas(providerContext([dispatchTool], ctxOptions));
-    expect(normalized[0]?.parameters).toEqual(
-      objectSchema(
-        {
-          id: string,
-          args: { type: "object", description: "Tool input.", additionalProperties: true },
-          closed: objectSchema({ path: string }, { additionalProperties: false }),
-        },
-        { required: ["id"] },
-      ),
-    );
-    expect(hooks.inspectToolSchemas(providerContext(normalized, ctxOptions))).toEqual([]);
-    expect(
-      hooks.inspectToolSchemas(
-        providerContext(
-          [
-            tool(
-              objectSchema({
-                raw: { type: "object", patternProperties: { "^.*$": {} } },
-                nested: {
-                  type: "object",
-                  additionalProperties: { type: "string", pattern: "^x$" },
-                },
-              }),
-              "raw_tool",
-            ),
-          ],
-          ctxOptions,
-        ),
-      ),
-    ).toEqual([
-      {
-        toolName: "raw_tool",
-        toolIndex: 0,
-        violations: [
-          "raw_tool.parameters.properties.raw.patternProperties",
-          "raw_tool.parameters.properties.nested.additionalProperties.pattern",
-        ],
-      },
-    ]);
-  }
-
-  const cliOptions = { provider: "google-gemini-cli", modelApi: "google-gemini-cli" };
-  const normalizedCli = hooks.normalizeToolSchemas(providerContext([dispatchTool], cliOptions));
-  expect(normalizedCli[0]?.parameters).toEqual(
-    objectSchema(
-      {
-        id: string,
-        args: { type: "object", description: "Tool input." },
-        closed: objectSchema({ path: string }),
-      },
-      { required: ["id"] },
-    ),
-  );
-  expect(hooks.inspectToolSchemas(providerContext(normalizedCli, cliOptions))).toEqual([]);
-  expect(
-    hooks.inspectToolSchemas(
-      providerContext(
-        [tool(objectSchema({}, { additionalProperties: true }), "open_tool")],
-        cliOptions,
-      ),
-    ),
-  ).toEqual([
-    {
-      toolName: "open_tool",
-      toolIndex: 0,
-      violations: ["open_tool.parameters.additionalProperties"],
-    },
-  ]);
 });
 
 it.each([

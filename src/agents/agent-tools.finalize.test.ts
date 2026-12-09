@@ -266,27 +266,4 @@ describe("finalized tool descriptor snapshots", () => {
       skills: [],
     });
   });
-
-  it("preserves dispatch_action open-record args for native Gemini while keeping CLI stripping", () => {
-    const catalogRef = createToolSearchCatalogRef();
-    try {
-      const tools = createToolSearchTools({
-        catalogRef,
-        config: { tools: { toolSearch: { enabled: true, mode: "directory" } } },
-      });
-      const dispatch = (modelProvider: string, modelApi: string) =>
-        attempt(tools, { modelProvider, modelApi }).tool(2);
-      const nativeDispatch = dispatch("google", "google-generative-ai");
-      expect(nativeDispatch.name).toBe("dispatch_action");
-      const args = { type: "object", description: "Tool input." };
-      expect(nativeDispatch.parameters).toHaveProperty("properties.args", {
-        ...args,
-        additionalProperties: true,
-      });
-      const cliDispatch = dispatch("google-gemini-cli", "google-gemini-cli");
-      expect(cliDispatch.parameters).toHaveProperty("properties.args", args);
-    } finally {
-      clearToolSearchCatalog({ catalogRef });
-    }
-  });
 });

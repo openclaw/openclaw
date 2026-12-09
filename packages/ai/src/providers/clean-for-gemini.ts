@@ -53,6 +53,10 @@ type CleanSchemaForGeminiOptions = {
   preserveAdditionalProperties?: boolean;
 };
 
+export function geminiSchemaOptionsForProfile(profile?: string) {
+  return profile === "gemini-json-schema" ? { preserveAdditionalProperties: true } : undefined;
+}
+
 export function resolveGeminiUnsupportedSchemaKeywords(
   options?: CleanSchemaForGeminiOptions,
 ): ReadonlySet<string> {

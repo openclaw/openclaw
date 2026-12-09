@@ -9,6 +9,25 @@ const object = (properties: Record<string, unknown>, extra: Record<string, unkno
 const string = { type: "string" };
 
 describe("cleanSchemaForGemini", () => {
+  it("preserves the value contract of open and typed records for native Gemini", () => {
+    const schema = object({
+      args: { type: "object", patternProperties: { "^.*$": {} } },
+      env: { type: "object", patternProperties: { "^.*$": { type: "string" } } },
+      closed: {
+        type: "object",
+        properties: { fixed: { type: "string" } },
+        additionalProperties: false,
+      },
+    });
+    expect(cleanSchemaForGemini(schema, undefined, { preserveAdditionalProperties: true })).toEqual(
+      object({
+        args: { type: "object", additionalProperties: true },
+        env: { type: "object", additionalProperties: { type: "string" } },
+        closed: schema.properties.closed,
+      }),
+    );
+  });
+
   it.each([
     [
       "unmatched required",
@@ -141,92 +160,6 @@ describe("cleanSchemaForGemini", () => {
       cleanSchemaForGemini(object({ head: node }, { $defs: { Node: node }, required: ["head"] })),
     ).toStrictEqual(
       object({ head: object({ next: object({ next: {} }) }) }, { required: ["head"] }),
-    );
-  });
-
-  it("preserves additionalProperties and lowers open-record patternProperties for native Gemini", () => {
-    const dispatchArgs = {
-      type: "object",
-      patternProperties: { "^.*$": {} },
-      description: "Tool input.",
-    };
-    const schema = object(
-      {
-        id: string,
-        args: dispatchArgs,
-        dotStar: {
-          type: "object",
-          patternProperties: { ".*": { type: "string", pattern: "^x$" } },
-        },
-        restrictedPattern: { type: "object", patternProperties: { "^S_": { type: "string" } } },
-        mixedPatterns: {
-          type: "object",
-          patternProperties: { "^.*$": { type: "string" }, "^S_": { enum: ["ok"] } },
-          additionalProperties: false,
-        },
-        unmatchedFallback: {
-          type: "object",
-          patternProperties: { "^S_": { type: "string" } },
-          additionalProperties: { type: "boolean" },
-        },
-        closed: object(
-          { path: { type: "string", pattern: "^src/" } },
-          { additionalProperties: false },
-        ),
-        openEmpty: { type: "object", additionalProperties: {} },
-        openTyped: {
-          type: "object",
-          additionalProperties: { $ref: "#/$defs/Entry" },
-        },
-      },
-      {
-        required: ["id"],
-        $defs: {
-          Entry: object(
-            { value: { type: "string", minLength: 1 } },
-            { additionalProperties: false },
-          ),
-        },
-      },
-    );
-
-    expect(
-      cleanSchemaForGemini(schema, "dispatch_action", { preserveAdditionalProperties: true }),
-    ).toStrictEqual(
-      object(
-        {
-          id: string,
-          args: { type: "object", description: "Tool input.", additionalProperties: true },
-          dotStar: { type: "object", additionalProperties: { type: "string" } },
-          restrictedPattern: { type: "object" },
-          mixedPatterns: { type: "object" },
-          unmatchedFallback: { type: "object" },
-          closed: object({ path: string }, { additionalProperties: false }),
-          openEmpty: { type: "object", additionalProperties: true },
-          openTyped: {
-            type: "object",
-            additionalProperties: object({ value: string }, { additionalProperties: false }),
-          },
-        },
-        { required: ["id"] },
-      ),
-    );
-
-    expect(cleanSchemaForGemini(schema, "dispatch_action")).toStrictEqual(
-      object(
-        {
-          id: string,
-          args: { type: "object", description: "Tool input." },
-          dotStar: { type: "object" },
-          restrictedPattern: { type: "object" },
-          mixedPatterns: { type: "object" },
-          unmatchedFallback: { type: "object" },
-          closed: object({ path: string }),
-          openEmpty: { type: "object" },
-          openTyped: { type: "object" },
-        },
-        { required: ["id"] },
-      ),
     );
   });
 });

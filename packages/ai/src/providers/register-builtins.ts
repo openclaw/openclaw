@@ -16,10 +16,7 @@ type ProviderStreams<TApi extends Api, TOptions extends StreamOptions> = Omit<
   "api"
 >;
 
-type BuiltInRegistration = {
-  provider: Pick<ApiProvider, "api" | "toolSchema">;
-  install: (registry: ApiRegistry) => void;
-};
+type RegisterBuiltIn = (registry: ApiRegistry) => void;
 
 /** Source id used for built-in API provider registrations. */
 export const BUILT_IN_API_PROVIDER_SOURCE_ID = "core:built-in";
@@ -61,8 +58,8 @@ function createLazyRegistration<TApi extends Api, TOptions extends StreamOptions
   api: TApi,
   importModule: () => Promise<TModule>,
   select: (module: TModule) => ProviderStreams<TApi, TOptions>,
-  toolSchema?: ApiProvider["toolSchema"],
-): BuiltInRegistration {
+  toolSchemaProfile?: ApiProvider["toolSchemaProfile"],
+): RegisterBuiltIn {
   let streamsPromise: Promise<ProviderStreams<TApi, TOptions>> | undefined;
   const load = () => (streamsPromise ??= importModule().then(select));
   const stream = createLazyStream(load, (streams) => streams.stream);
@@ -70,14 +67,15 @@ function createLazyRegistration<TApi extends Api, TOptions extends StreamOptions
     load,
     (streams) => streams.streamSimple,
   );
-  const provider = { api, stream, streamSimple, toolSchema };
-  return {
-    provider,
-    install: (registry) => registry.registerApiProvider(provider, BUILT_IN_API_PROVIDER_SOURCE_ID),
+  return (registry) => {
+    registry.registerApiProvider(
+      { api, stream, streamSimple, toolSchemaProfile },
+      BUILT_IN_API_PROVIDER_SOURCE_ID,
+    );
   };
 }
 
-const builtInRegistrations: BuiltInRegistration[] = [
+const registerBuiltIns: RegisterBuiltIn[] = [
   // Registration is transport-free; each lazy adapter owns its fetch or construction unwrap.
   createLazyRegistration(
     "anthropic-messages",
@@ -125,7 +123,7 @@ const builtInRegistrations: BuiltInRegistration[] = [
     "google-generative-ai",
     () => import("./google.js"),
     (module) => ({ stream: module.streamGoogle, streamSimple: module.streamSimpleGoogle }),
-    { defaultProvider: "google", profile: "gemini-json-schema" },
+    "gemini-json-schema",
   ),
   createLazyRegistration(
     "google-interactions",
@@ -134,7 +132,7 @@ const builtInRegistrations: BuiltInRegistration[] = [
       stream: module.streamGoogleInteractions,
       streamSimple: module.streamSimpleGoogleInteractions,
     }),
-    { defaultProvider: "google-interactions", profile: "gemini-json-schema" },
+    "gemini-json-schema",
   ),
   createLazyRegistration(
     "google-vertex",
@@ -143,26 +141,15 @@ const builtInRegistrations: BuiltInRegistration[] = [
       stream: module.streamGoogleVertex,
       streamSimple: module.streamSimpleGoogleVertex,
     }),
-    { defaultProvider: "google-vertex", profile: "gemini-json-schema" },
+    "gemini-json-schema",
   ),
 ];
 
 /** Registers every built-in API provider in one runtime registry. */
 export function registerBuiltInApiProviders(registry: ApiRegistry): void {
-  for (const registration of builtInRegistrations) {
-    registration.install(registry);
+  for (const register of registerBuiltIns) {
+    register(registry);
   }
-}
-
-export function findBuiltInApiProvider(provider?: string | null, modelApi?: string | null) {
-  const api = modelApi?.trim().toLowerCase();
-  const defaultProvider = provider?.trim().toLowerCase();
-  if (!api && !defaultProvider) {
-    return undefined;
-  }
-  return builtInRegistrations.find(({ provider: adapter }) =>
-    api ? adapter.api === api : adapter.toolSchema?.defaultProvider === defaultProvider,
-  )?.provider;
 }
 
 /** Restores the built-in provider registry state for tests. */
