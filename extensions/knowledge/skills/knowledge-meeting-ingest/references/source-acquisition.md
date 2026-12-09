@@ -18,7 +18,8 @@ the first page of a transcript is not a complete original.
 ## Structured transcript originals
 
 When the existing authorized source route provides structured originals, prefer
-them to generated notes: [label-only summaries can lose speaker identity](https://github.com/openclaw/openclaw/blob/89cfd41d0cbd2545d06ffe2fcb18b52f703d9274/src/transcripts/summary.ts#L60-L66).
+them to generated notes: [OpenClaw’s transcript summaries](https://github.com/openclaw/openclaw/blob/main/src/transcripts/summary.ts)
+keep speaker labels, not the original speaker IDs.
 Native transcript JSONL uses nested `speaker.id` and `speaker.label`; reader
 JSONL uses `speakerId` and `speakerLabel`. Preserve supplied IDs, labels, order
 and the provider/account/capture scope from the source metadata. An ID is not a

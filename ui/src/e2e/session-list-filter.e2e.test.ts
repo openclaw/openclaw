@@ -62,6 +62,7 @@ const allAgentsQuery = {
   configuredAgentsOnly: true,
   excludeDock: true,
   ifRowsRevision: "",
+  includeDerivedTitles: true,
   includeGlobal: true,
   includeUnknown: false,
   limit: 50,

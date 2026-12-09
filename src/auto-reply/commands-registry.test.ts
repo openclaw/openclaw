@@ -204,15 +204,15 @@ describe("commands registry", () => {
   );
 
   it.each(["native", "text"] as const)(
-    "lets only authorized ACP cancel run beside an active run (%s)",
+    "lets only ACP cancel and read-only ACP actions run beside an active run (%s)",
     (source) => {
       setActivePluginRegistry(createNativeCommandsRegistry("discord"));
       for (const [body, expected] of [
         ["/acp cancel", true],
         ["/acp CANCEL agent:main:acp:other", true],
-        ["/acp sessions", false],
-        ["/acp", false],
-        ["/acp help", false],
+        ["/acp sessions", true],
+        ["/acp", true],
+        ["/acp help", true],
         ["/acp steer go on", false],
         ["/acp close", false],
         ["/acp spawn codex", false],

@@ -170,6 +170,7 @@ export function createAcpAgentHarness(params: {
   return {
     id,
     label: params.label,
+    modelCatalogProviderIds: [id],
     autoSelection: { providerIds: [id] },
     authBootstrap: "harness",
     executionEnvironment: "host-only",

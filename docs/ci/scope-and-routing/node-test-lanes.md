@@ -133,7 +133,7 @@ six-file smoke inventory, including Gateway serving, config compatibility and
 migration, and message-tool delivery. All six still run on hourly main.
 
 The `PR_EXEMPT_RUNTIME_TEST_FILES` inventory in
-`scripts/lib/ci-proof-test-inventory.mts` keeps measured slow integration tests
+`scripts/lib/ci-test-tier-policy.mts` keeps measured slow integration tests
 out of unrelated upstream PRs and exact-head PR fallback dispatches. Hourly
 `main` and Full Release Validation select these complete files through their
 registered suite owners: normal CI owns core, UI, and tooling tests; Plugin Prerelease
@@ -180,10 +180,14 @@ including package and SDK aliases. A changed module with fewer than 20 direct
 importers also selects tests at depth two; hubs stop at direct consumers.
 Changes under `src/agents/`, `src/auto-reply/reply/agent-runner*`,
 `packages/agent-core/src/harness/compaction/` and `packages/ai/src/transports/`
-select every transitive importer test with no depth or hub limit: their prompt-cache
-and compaction behavior tests sit 3 to 10 imports away (#204252). That closure
-reaches almost the whole runtime suite (about 12,500 files), so these PRs run a
-full-suite-sized Node plan.
+also select every transitive importer test in the changed file's own directory (not
+for a file directly in a package root such as `src/agents/`) and a declared behavior
+set: `*prompt-cache*` and `*compaction*` tests under `src/` and `packages/`, plus the
+required-maintenance and session-context-accounting tests. Those behavior tests sit
+3 to 10 imports away; the full importer closure is nearly the whole suite.
+A change to `src/sessions/owed.ts` selects only its own declared set: the background
+exec completion tests in `src/agents/` that deliver owed rows. Without this watch,
+a change to `owed.ts` passed PR CI while those tests failed on `main`.
 Ordinary `src/` module changes in packages and plugins retain direct package-specifier tests for
 resolved exports affected by the changed source, including re-export chains.
 Unrelated resolved subpaths stay unselected. Unresolved package bindings, package

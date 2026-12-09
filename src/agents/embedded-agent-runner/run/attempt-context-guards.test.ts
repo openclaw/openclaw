@@ -1,5 +1,7 @@
-import { createHash } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import nodePath from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -8,10 +10,13 @@ import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-co
 import type { AssistantMessage } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import { clearBoundaryMaintenance, declineBoundaryMaintenance } from "../../context-pressure.js";
+import { createCoreCodingTools } from "../../core-coding-tools.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import { SessionManager, type AgentSession } from "../../sessions/index.js";
+import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
@@ -259,31 +264,131 @@ describe("installEmbeddedAttemptContextGuards", () => {
     expect(removeLoopHook).toHaveBeenCalledOnce();
   });
 
-  it("bounds the result a prior afterToolCall hook returned and spills it", async () => {
-    const huge = `${"row\n".repeat(30_000)}LAST`;
-    const previous = vi.fn(async () => ({ content: [{ type: "text" as const, text: huge }] }));
+  it("prices tool-loop assembly from the provider-measured request and honors it only after a settled batch", async () => {
+    // Budget pricing reads only the agent's tool list from the session.
+    const result = makeTextToolResult("t1", "read", "ok", false, 2);
+    const activeSession = {
+      agent: {
+        transformContext: undefined,
+        state: { tools: [], messages: [result], pendingToolCalls: new Set() },
+      },
+    } as unknown as AgentSession;
     const input = createInput({
+      activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+      activeSession,
+      getSystemPrompt: () => "system",
+      compactionEnabled: true,
+    });
+    input.attempt = { ...input.attempt, runId: "guards-run", model: cacheModel } as never;
+    const guards = installEmbeddedAttemptContextGuards(input as never);
+    const loop = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    const user = { role: "user" as const, content: "go", timestamp: 1 };
+    const reply = assistant("reply");
+    const measured = {
+      ...reply,
+      usage: {
+        ...reply.usage,
+        input: 900,
+        output: 100,
+        totalTokens: 1_000,
+        contextUsage: { state: "available" as const, promptTokens: 900, totalTokens: 1_000 },
+      },
+    };
+
+    expect(loop.getAssemblyBudget([user])).toMatchObject({
+      contextWindowTokens: 1_024,
+      reserveTokens: 64,
+      source: "transcript_estimate",
+      compactionDeclined: false,
+    });
+    const budget = loop.getAssemblyBudget([
+      user,
+      measured,
+      makeTextToolResult("t1", "read", "ok", false, 2),
+    ]);
+    expect(budget).toMatchObject({ source: "provider_context_usage", measuredTokens: 1_000 });
+    expect(budget.promptTokens).toBeGreaterThan(1_000);
+    declineBoundaryMaintenance("guards-run");
+    try {
+      expect(loop.getAssemblyBudget([user]).compactionDeclined).toBe(true);
+    } finally {
+      clearBoundaryMaintenance("guards-run");
+    }
+
+    // This is the folded provider view. Settlement still uses host execution history.
+    const context = { messages: [user] };
+    loop.onCompactionRequest(true);
+    await expect(
+      guards.checkMidTurnPrecheck({ context, boundarySafe: () => false }),
+    ).resolves.toBeLessThan(1_024);
+    expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
+    await expect(
+      guards.checkMidTurnPrecheck({ context, boundarySafe: () => true }),
+    ).rejects.toThrow(MidTurnPrecheckSignal);
+    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
+      pressure: "maintenance",
+      engineCompactionRequested: true,
+    });
+    declineBoundaryMaintenance("guards-run");
+    try {
+      await expect(
+        guards.checkMidTurnPrecheck({ context, boundarySafe: () => true }),
+      ).resolves.toBeLessThan(1_024);
+      expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
+      await expect(
+        guards.checkMidTurnPrecheck({
+          context: { messages: [{ ...user, content: "word ".repeat(4_000) }] },
+          boundarySafe: () => true,
+        }),
+      ).rejects.toThrow(MidTurnPrecheckSignal);
+      expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({ pressure: "overflow" });
+    } finally {
+      clearBoundaryMaintenance("guards-run");
+    }
+  });
+
+  it("spills bounded results where the attempt's read tool can open them", async () => {
+    const huge = `${"row\n".repeat(30_000)}LAST`;
+    const spillOwner = { agentId: "main", sessionKey: randomUUID() };
+    const input = createInput({
+      spillOwner,
       sessionManager: guardSessionManager(SessionManager.inMemory(), {
         contextWindowTokens: 200_000,
       }),
     });
-    Object.assign(input.activeSession.agent, { afterToolCall: previous });
 
     const guards = installEmbeddedAttemptContextGuards(input as never);
-    const update = await input.activeSession.agent.afterToolCall?.({
-      result: { content: [{ type: "text", text: "small" }], details: {} },
-    } as never);
+    const bounded = await boundSessionToolResult(input.sessionManager, {
+      content: [{ type: "text", text: huge }],
+      details: {},
+    });
     guards.remove();
 
-    const text = update?.content?.[0]?.type === "text" ? update.content[0].text : "";
-    const spill = isRecord(update?.details) ? update.details.spill : undefined;
+    const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
+    const spill = isRecord(bounded.details) ? bounded.details.spill : undefined;
     const path = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
     onTestFinished(() => rm(path, { force: true }));
-    expect(previous).toHaveBeenCalledOnce();
     expect(text.length).toBeLessThan(huge.length);
     expect(text).toMatch(/LAST$/u);
     expect(text).toContain(`Full output: ${path}`);
-    expect(input.activeSession.agent.afterToolCall).toBe(previous);
+    const root = await mkdtemp(nodePath.join(tmpdir(), "spill-hook-workspace-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const read = createCoreCodingTools({
+      codingRoot: root,
+      containmentRoot: root,
+      includeBaseCodingTools: true,
+      shellTools: "disabled",
+      workspaceOnly: true,
+      readOnly: true,
+      applyPatchEnabled: false,
+      applyPatchWorkspaceOnly: true,
+      execDefaults: {},
+      processDefaults: {},
+      spillOwner,
+    }).find((tool) => tool.name === "read")!;
+    const page = await read.execute("read-bounded-spill", { path, offset: 2, limit: 2 });
+    expect(JSON.stringify(page.content)).toContain("row");
+    expect(await boundSessionToolResult(input.sessionManager, page)).toBe(page);
   });
 
   it("does not inspect providers when attempt configuration is absent", () => {

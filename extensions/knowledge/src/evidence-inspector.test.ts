@@ -43,6 +43,11 @@ it("cached evidence failures release their inspector and invalidate when the fil
     assert.throws(() => next.inspect(citation), /Evidence hash or size does not match/);
     writeFileSync(root + "/artifacts/proof.txt", "replacement evidence");
     assert.equal(new EvidenceInspector(root, verified).inspect(citation).sha256, citation.sha256);
+    const passage = (maxBytes) => new EvidenceInspector(root, verified).passageDigest(citation, maxBytes);
+    assert.equal(passage(128), citation.sha256);
+    assert.equal(passage(1), undefined);
+    writeFileSync(root + "/artifacts/proof.txt", "new evidence");
+    assert.throws(() => passage(128), /Evidence hash or size does not match/);
   `),
     ],
     { timeout: 20000 },

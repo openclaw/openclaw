@@ -7,12 +7,13 @@ import {
   releaseChildReuseSha256,
 } from "./lib/full-release-child-request.mjs";
 import { discoverReusableReleaseChild } from "./lib/full-release-child-reuse.mjs";
-import { hasChildRoleWaiver } from "./lib/release-validation-waivers.mjs";
+import { hasChildRoleWaiver, isWaived } from "./lib/release-validation-waivers.mjs";
 
 const [workflow, ...args] = process.argv.slice(2);
 const kind = process.env.CHILD_WORKFLOW_KIND;
 const role = {
   ci: "normalCi",
+  "stable-client": "stableClientCompatibility",
   "plugin-prerelease":
     process.env.PHASE === "candidate" ? "pluginPrereleaseCandidate" : "pluginPrereleaseIndependent",
   "release-checks":
@@ -20,6 +21,21 @@ const role = {
   "npm-telegram": "npmTelegram",
   performance: "productPerformance",
 }[kind];
+
+if (args[0] === "--waiver-only") {
+  if (releaseChildSpec(role).workflow !== workflow) {
+    throw new Error("Child workflow differs from its release role");
+  }
+  const waived = isWaived({
+    childRole: role,
+    targetSha: process.env.TARGET_SHA,
+    targetVersion: process.env.TARGET_VERSION,
+  });
+  if (waived) {
+    console.log(`Waived ${workflow}; no child run is required.`);
+  }
+  process.exit(waived ? 0 : 3);
+}
 
 let selection;
 try {
@@ -42,7 +58,7 @@ try {
     excludeRunId: process.env.GITHUB_RUN_ID,
   });
 } catch (error) {
-  console.error(`Child reuse unavailable: ${error.message}`);
+  console.error(`Child reuse unavailable; dispatching fresh work: ${error.message}`);
 }
 if (selection) {
   const json = JSON.stringify(selection);

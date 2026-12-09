@@ -219,15 +219,7 @@ export function reportCurrentCoreServiceSkip(
 
 /** Shell integration changes follow settled restart and health recovery. */
 export async function completePostUpdateMaintenance(
-  params: Pick<
-    FinishUpdateParams,
-    | "root"
-    | "opts"
-    | "preManagedServiceStop"
-    | "coreAlreadyCurrent"
-    | "installKindChanged"
-    | "previousInstallRoot"
-  >,
+  params: FinishUpdateParams,
   result: UpdateRunResult,
   assertCurrent: () => void,
   context: { root: string },

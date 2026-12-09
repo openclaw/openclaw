@@ -91,6 +91,8 @@ as an optional second argument. Use that captured config for checks such as
 regional endpoint compatibility instead of reloading global runtime config.
 Existing one-argument hooks remain compatible, and direct callers can omit config.
 
+Providers with profile-specific refresh requirements can implement `isOAuthRefreshConfigured(profile, config)` alongside `refreshOAuth`. Return false if the saved token endpoint and effective config rule out refresh. Status and Doctor then keep the sign-in guidance. This check must not refresh or probe the provider; omitting it preserves the existing provider capability check.
+
 ## Hook examples
 
 Use `prepareRuntimeAuthV2` for credential exchange. Its context includes
@@ -225,6 +227,12 @@ OAuth refresh settlement remains owned by the OAuth manager.
     auth but has no usable usage token, and OpenClaw must skip generic
     API-key/OAuth fallback. Return `null` or `undefined` when the provider did
     not handle the request and OpenClaw should continue with generic fallback.
+    `ctx.configuredCliBackends` lists the plugin's CLI backends that config routes
+    agent turns through; a configured backend also admits the hook without an
+    OpenClaw credential, so read a backend's own login only when it is listed.
+    When `ctx.requiredAuthProfileId` is set, the caller wants quota for that saved
+    account. `resolveOAuthToken` considers only that profile. Neither hook should
+    substitute a host-wide credential; return no usage if the account cannot report it.
 
     Declare the provider id in `contracts.usageProviders`. When that manifest
     contract and **both** hooks are present, OpenClaw automatically includes

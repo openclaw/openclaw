@@ -6,6 +6,8 @@ import { resolveCronStaggerMs } from "./stagger.js";
 import type { CronActiveHours } from "./types-shared.js";
 import type { CronSchedule } from "./types.js";
 
+export const OUTSIDE_CRON_ACTIVE_HOURS = "Outside this automation's active hours";
+
 export function assertCronActiveHours(active: CronActiveHours): void {
   if (
     !/^([01]\d|2[0-3]):[0-5]\d$/.test(active.start) ||

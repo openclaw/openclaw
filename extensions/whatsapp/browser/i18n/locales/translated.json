@@ -65,7 +65,7 @@
         "phoneNumber": "電話號碼",
         "logoutConfirmTitle": "要登出 WhatsApp 帳號 {accountId} 嗎？",
         "logoutConfirmMessage": "登出帳號 {accountId} 會停止其監聽程式並刪除已儲存的憑證。",
-        "logoutNamedTitle": "要登出 WhatsApp 上的 {name} 嗎？"
+        "logoutNamedTitle": "要在 WhatsApp 上登出 {name} 嗎？"
       }
     }
   },
@@ -135,7 +135,7 @@
         "phoneNumber": "Telefonnummer",
         "logoutConfirmTitle": "Vom WhatsApp-Konto {accountId} abmelden?",
         "logoutConfirmMessage": "Beim Abmelden vom Konto {accountId} wird dessen Listener gestoppt und die gespeicherten Anmeldedaten werden gelöscht.",
-        "logoutNamedTitle": "Bei {name} auf WhatsApp abmelden?"
+        "logoutNamedTitle": "{name} bei WhatsApp abmelden?"
       }
     }
   },
@@ -205,7 +205,7 @@
         "phoneNumber": "電話番号",
         "logoutConfirmTitle": "WhatsAppアカウント{accountId}からログアウトしますか？",
         "logoutConfirmMessage": "アカウント{accountId}からログアウトすると、リスナーが停止し、保存済みの認証情報が削除されます。",
-        "logoutNamedTitle": "WhatsAppの{name}からログアウトしますか？"
+        "logoutNamedTitle": "WhatsAppで{name}からログアウトしますか？"
       }
     }
   },
@@ -415,7 +415,7 @@
         "phoneNumber": "Telefon numarası",
         "logoutConfirmTitle": "{accountId} WhatsApp hesabının oturumu kapatılsın mı?",
         "logoutConfirmMessage": "{accountId} hesabının oturumunu kapatmak, dinleyicisini durdurur ve kayıtlı kimlik bilgilerini siler.",
-        "logoutNamedTitle": "WhatsApp'ta {name} hesabından çıkış yapılsın mı?"
+        "logoutNamedTitle": "WhatsApp'ta {name} oturumu kapatılsın mı?"
       }
     }
   },

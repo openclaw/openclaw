@@ -91,7 +91,7 @@ it("shows one Google plan notice in the last day without refreshing credential s
         /^Your Google AI Ultra sign-in for alex@example.com ends .+\. Sign in again to keep using it\.$/,
       ),
       severity: "warning",
-      inlineAction: { label: "Sign in", routeId: "model-providers" },
+      inlineAction: { label: "Sign in", routeId: "model-providers", agentId: "main" },
       action: { kind: "navigate", routeId: "model-providers" },
     }),
   ]);

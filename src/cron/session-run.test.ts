@@ -146,8 +146,6 @@ function restoredSource(): RestoredGatewayOperatorAuthority {
       hasAvatar: false,
       updatedAt: 0,
     },
-    automationAdmin: true,
-    controlUiAdmin: false,
     release: vi.fn(),
   };
 }
@@ -381,14 +379,10 @@ describe("scheduled session prompts", () => {
           expect(prompt).not.toContain("Use the message tool");
           expect(prompt).not.toContain("Message delivery destination metadata");
         }
-      } else if (messageToolAvailable) {
-        expect(prompt).toContain("Message-only channel formatting");
-        expect(prompt).toContain(
-          "Your final reply is not sent to anyone. Use the message tool to reach a person.",
-        );
-        expect(prompt).not.toContain("delivered automatically");
       } else {
-        expect(prompt).toBe(`${candidatePrompt}\n\nYour final reply is not sent to anyone.`);
+        expect(prompt).toBe(
+          `${candidatePrompt}\n\nYour final reply appears in this conversation. No separate notification is sent.${messageToolAvailable ? "\n\nMessage-only channel formatting" : ""}`,
+        );
       }
     },
   );
@@ -529,7 +523,6 @@ describe("scheduled session execution custody", () => {
     await accepted.promise;
     expect(source.release).not.toHaveBeenCalled();
     expect(options.scheduledAutomation?.operatorAuthority).toBe(source.authority);
-    expect(options.scheduledAutomation?.automationAdmin).toBe(true);
     expect(options.scheduledAutomation?.admissionSource).toBe("requester-schedule");
     options.scheduledAutomation?.onExecutionStarted?.({
       runId: "scheduled-run",

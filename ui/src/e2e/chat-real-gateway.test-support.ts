@@ -22,8 +22,7 @@ export function createChatGatewayInstance(options: {
   return createOpenClawTestInstance({
     name: options.name,
     entrypoint: options.entrypoint,
-    // Keep the real Gateway's state owner lock enabled for concurrent CLI reads.
-    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined, NODE_ENV: undefined },
+    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
     config: {
       gateway: { controlUi: { enabled: true } },
       cron: { enabled: false },

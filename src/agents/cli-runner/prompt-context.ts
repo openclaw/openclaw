@@ -22,47 +22,21 @@ import {
   buildCurrentInboundPrompt,
   buildRuntimeContextCustomMessage,
 } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skills.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
-import {
-  resolveRuntimeChannelPromptContext,
-  resolveSessionPromptRoute,
-} from "../runtime-capabilities.js";
 import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
-import { appendModelIdentitySystemPrompt, buildModelIdentityPromptLine } from "../system-prompt.js";
+import {
+  appendModelIdentitySystemPrompt,
+  buildModelIdentityPromptLine,
+} from "../system-prompt-model-identity.js";
 import { buildProactiveSubagentOrchestrationSection } from "../ultra-orchestration.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliSkillsPrompt } from "./skills-prompt.js";
 import type { CliReusableSession, RunCliAgentParams } from "./types.js";
-
-export function resolveCliPromptPresentation(
-  params: RunCliAgentParams,
-  chatType: RunCliAgentParams["chatType"],
-  skipsTurnPrefix: boolean,
-) {
-  const route = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
-    channel: params.messageChannel ?? params.messageProvider,
-    accountId: params.agentAccountId,
-    requester: params,
-    chatType,
-  });
-  const { runtimeChannel, runtimeCapabilities, customInlineButtonHint, messageToolHints } =
-    resolveRuntimeChannelPromptContext({
-      ...route,
-      cfg: params.config,
-      channel: skipsTurnPrefix ? undefined : route.channel,
-    });
-  return {
-    runtimeChannel,
-    runtimeChatType: route.chatType,
-    runtimeCapabilities,
-    customInlineButtonHint,
-    messageToolHints,
-  };
-}
 
 export function finalizeCliSystemPrompt(
   systemPrompt: string,
@@ -290,6 +264,7 @@ export async function prepareCliSystemPrompt({
     ...params,
     requesterProfileId,
     prepareSessionProjectGuidance: sessionProjectGuidanceSource({
+      workspaceDir: runtimeCwd,
       config: params.config,
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -360,6 +335,22 @@ export function buildCliCurrentPrompt(
         privateContext ? undefined : { prependContext: notes.sessionGapContext },
       ),
   };
+}
+
+export function prepareCliToolResolvedPrompt(
+  run: RunCliAgentParams,
+  messageToolAvailable: boolean,
+  skills: Awaited<ReturnType<typeof resolveCliSkillsPrompt>>,
+): string {
+  if (run.controlOperation !== undefined) {
+    return run.prompt;
+  }
+  const prompt =
+    run.finalizePromptForResolvedTools?.({ prompt: run.prompt, messageToolAvailable }) ??
+    run.prompt;
+  return run.skillsSnapshot?.librarySelections?.length
+    ? remapSkillReferencePaths(prompt, skills.usagePaths)
+    : prompt;
 }
 
 export async function prepareCliPromptSources(params: {

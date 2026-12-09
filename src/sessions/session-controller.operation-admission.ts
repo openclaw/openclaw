@@ -7,6 +7,10 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
+import {
+  hasNetworkChildResult,
+  markNetworkChildResult,
+} from "./session-controller.child-result.js";
 import type {
   SessionControllerMailboxClaim,
   SessionControllerOperation,
@@ -90,6 +94,9 @@ export function installReplyOperationAdmission(
     bindSessionControllerTarget(operation, owner.target);
   }
   if (mailboxClaim) {
+    if (mailboxClaim.inputs.some(hasNetworkChildResult)) {
+      markNetworkChildResult(operation);
+    }
     mailboxClaim.operation = operation;
   }
   // Cron admits before enqueueing; its message lifecycle must count the active input first.

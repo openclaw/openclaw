@@ -80,6 +80,19 @@
     <string name="phone_unavailable_detail" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Houd de gekoppelde telefoon in de buurt en installeer de bijbehorende OpenClaw-app."</string>
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Selectie niet meer beschikbaar"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Actie niet geaccepteerd"</string>
+    <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Concept"</string>
+    <string name="recovery_maybe" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Je bericht is mogelijk niet aangekomen."</string>
+    <string name="recovery_first_may_arrive" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Je eerste bericht kan nog aankomen."</string>
+    <string name="recovery_send_again" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Opnieuw verzenden"</string>
+    <string name="recovery_send_new" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Nieuw bericht verzenden"</string>
+    <string name="recovery_new_message" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Nieuw bericht"</string>
+    <string name="recovery_edit_copy" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Bewerken als nieuw bericht"</string>
+    <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Bericht verzonden"</string>
+    <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Verzonden naar de chat waarin je bent begonnen."</string>
+    <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Concept opgeslagen"</string>
+    <string name="draft_saved_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Open de oorspronkelijke chat om het concept te bewerken of te verzenden."</string>
+    <string name="draft_delivery_unconfirmed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Bezorging niet bevestigd"</string>
+    <string name="draft_delivery_unconfirmed_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Controleer de oorspronkelijke chat voordat je opnieuw verzendt."</string>
     <string name="something_went_wrong" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Er is iets misgegaan"</string>
     <string name="refresh_and_try_again" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Vernieuw de lijsten en probeer het opnieuw."</string>
     <string name="model_catalog_refresh_failed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Sommige modellen konden niet worden vernieuwd. De weergegeven modellen zijn nog steeds beschikbaar."</string>

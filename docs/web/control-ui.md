@@ -60,7 +60,10 @@ access. The Gateway continues to authorize every request.
 **Settings → Devices** displays the current device inventory while refreshing
 configuration separately. Binding controls keep their own loading and error
 state until configuration is available; a slow configuration read does not
-hold the inventory page open.
+hold the inventory page open. If a pairing request has no name, **Pending approval**
+shows your saved device alias only when the device ID and public key match the
+paired device. Otherwise it shows the device ID. You can copy the full ID from
+the request in either case.
 
 Device and command-approval panels build their contents when first opened, then
 keep them mounted when closed so drafts survive reopening. Summary rows continue
@@ -112,18 +115,14 @@ Agent questions appear above the message box. You can keep writing or queue a
 follow-up while the question is expanded; sending a chat message does not answer
 the question. Use its choices and **Submit**, or **Skip**, to resolve it.
 
-## Edit a failed message
+<a id="edit-a-failed-message" />
 
-If a model rejects a message (for example, because it contains too many images),
-choose **Edit message** on the latest failed reply. Confirm the rewind to return
-that message and its attachments to the composer, remove or change attachments,
-and send again. The rejected turn remains in a saved conversation branch, but is
-excluded from the active model context.
+## Rewind and fork
 
-Send or clear any existing composer draft first; recovery never replaces it.
-Editing requires permission to rewind the conversation and is unavailable while
-a run is active. **Try again** still continues the existing conversation without
-replaying the original message, because earlier actions may already have run.
+To edit a failed message, hover over your original message and choose **Rewind**,
+or right-click it and choose **Rewind to here**. Confirm to load the message and
+its attachments into the composer. Rewind replaces any draft already there.
+
 Rewinding does not undo external actions. Rewinding and switching branches keep
 the existing conversation and move only its active branch, so neither copies the
 transcript. Both still read its history navigation, and a selection far from the
@@ -155,8 +154,9 @@ new background session without changing your current conversation or composer.
 Each newly added attachment switches the palette to **Compose**, including after
 you return to Search with an attachment still in the draft.
 Add optional instructions, then send or press **Cmd/Ctrl+Enter**. The settings
-button at the left of the composer opens **New session settings** for the agent,
-folder, worktree, and **Remember settings**; the model picker sits beside Send.
+button contains the agent and **Remember settings**. The adjacent project field shows
+the current workspace; open it to choose a project or toggle **New worktree**.
+A branch icon marks a new worktree. The model picker sits beside Send.
 Dropping a file does not start the session by itself.
 Files remain visible while preparing. If a file is rejected, an error toast
 explains the failure and only that file is removed. You can manually start a
@@ -303,7 +303,7 @@ In the Inbox, select an approval's session title to open the chat that requested
 
 The Online sidebar loads people's open and running session counts when you open it. Switching to Sessions or Pages stops those count refreshes; opening Online again loads current counts. Restoring a Sessions sidebar does not wait for Online counts.
 
-Message reactions appear in a compact tab on the message bubble. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
+Message reactions appear in a compact tab on the message bubble. The tab shows a number only when at least two people react. Each person counts once, even if they use several emoji, and agent reactions don't add to that number. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
 
 The desktop **Subagents** tab places nested subagents beneath the subagent that started them. Each row keeps its own activity and controls. Floating **Details** and the mobile list remain compact, direct-child views.
 
@@ -313,7 +313,9 @@ Saved desktop Details also restores session attribution, participant counts, and
 
 The saved Details snapshot also retains the running-process preview while reconnecting, so Processes does not appear later and push Automations down. Saved process rows cannot stop processes. Live process reads refresh the preview, remove finished processes, and hide it if access is denied.
 
-A short transcript loads at most one older page automatically when you open or reload a chat. It stops once the visible area is filled, without filling the backscroll buffer. Scroll up or choose **Show earlier** to continue loading older messages, even if the transcript still fits on screen. A reader action checks up to three consecutive pages when entries are empty, overlapping, or hidden by display preferences; longer hidden intervals remain available through another action. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
+A chat without saved history opens with up to 24 messages. Scroll up or choose **Show earlier** to read older messages, even if the transcript fits on screen. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
+
+If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action checks up to three consecutive pages when entries are empty, overlapping, or hidden by display preferences; longer hidden intervals remain available through another action. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
 
 Earlier history is offered only when the Gateway provides a cursor or a loaded transcript entry can anchor the request. Tool activity summaries do not prevent loading older messages. If neither boundary exists, the control stays hidden and automatic loading stops without an error.
 
@@ -468,6 +470,8 @@ In a session’s menu, open **View → Speech bubbles** to switch that conversat
 
 Automation inputs appear as compact, collapsed activity rows instead of message bubbles. Expand a row to read the full prompt and access its message actions. Each automation input stays separate, even when several jobs run in the same conversation. The expanded **From** link opens that automation's History tab and highlights the originating run; open the run's transcript from History when needed.
 
+An automation turn that runs in a conversation is that conversation's run, the same as a turn you started. The chat and its sidebar row show it running, **Stop** ends it, and a message you send steers it. Stop in another conversation does not affect it. The automation records a stopped turn as a cancellation, not a failure.
+
 Thinking, speed, and context-window changes stay synchronized across panes showing the same session. While a change is pending, the latest selection remains visible. A rejected change restores the latest confirmed value. Delayed events from a replaced session leave the current transcript and unsent draft intact.
 
 While an agent works, completed commentary or preambles appear inline in the
@@ -500,6 +504,9 @@ viewers without steer access, tools that cannot be interrupted safely, and
 runtimes without tool interruption, the newest waiting message shows a muted
 **Steering…** label instead; hovering it explains what the steer is waiting for.
 A refused **Send now** returns the row to **Steering…** without a separate error.
+A steer sent while the model is still answering, with no tool running, also shows
+**Steering…**; it reaches the model on its next turn. This includes steers into
+an automation turn that runs in the chat.
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 
@@ -529,7 +536,9 @@ with a reported zero exit code still shows **failed** in its summary and expande
 result. Nonzero exit codes remain visible as diagnostics; captured output and
 reported exit facts are unchanged.
 
-Failed replies show **Try again** at the right of the heading. A compact
+Failed replies show one action at the right of the heading: **Open Models** when
+the provider rejects the saved key or reports a billing problem, **Start a new
+session** when the harness needs an update, and **Try again** otherwise. A compact
 **Copy error** icon beside the title appears on hover or keyboard focus, and
 stays visible on touch devices. **Details** appears only when the diagnostic
 contains more than the visible summary. To change models, use the model picker
@@ -599,7 +608,9 @@ using the current connection.
 Personal sidebar sections have been retired. Their conversations are not deleted
 or moved. If an older conversation is no longer visible in the sidebar, find it
 in **Sessions** and use **Pin session** to keep it in view. **Move to group**
-still changes shared group membership.
+still changes shared group membership. Moving a conversation from **Pinned** to a named
+sidebar group removes your personal pin once the move is confirmed. If the move
+fails, the conversation stays pinned.
 
 Dragging a session between shared sidebar groups updates its placement immediately. A successful
 save keeps that placement even if the subsequent list refresh fails; the UI reports
@@ -697,9 +708,10 @@ Folders are not downloadable. Downloads require the Control UI and its Gateway
 connection to share an origin (including a same-origin Gateway proxy).
 
 Detected PDFs opened from chat file links or the Files panel use the same
-browser-native preview as PDF attachments, up to 16 MiB. Preview failures and
-larger PDFs retain **Download file**. Rendering depends on your browser's PDF
-support; the generic text and image inline-preview limit is unchanged.
+browser-native preview as PDF attachments, up to 16 MiB. In browsers that support
+these settings, the PDF fits the preview pane's width and opens with page
+thumbnails collapsed. Preview failures and larger PDFs retain **Download file**.
+The generic text and image inline-preview limit is unchanged.
 Refreshing unchanged file metadata keeps the PDF reader's page and scroll
 position. The preview still reads fresh bytes and checks file access; changed
 contents reload the document, and selecting a different source replaces it.
@@ -801,10 +813,13 @@ read succeeds. Failed summary reads show **Failed** instead of an unexplained
 with **Refresh** available; previously loaded jobs remain visible while a
 refresh is pending or fails.
 
-Open **Customize → Templates** (find **Customize** in **Pages** if it is not pinned),
-or visit `/templates`, to discover official Templates.
+To discover official Templates, open the agent switcher from the avatar at the top
+of the left rail, choose **New agent**, then select **Browse templates**
+next to the dialog’s Close button. You can also open
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
-`gateway.controlUi.experimental.templates: false` hides the Templates entry and
+`gateway.controlUi.experimental.templates: false` hides the Templates entries and
 direct visits to discovery or details. The former `/agents` overview is removed.
 
 To browse sessions across agents, choose the **Show all** tile in the agent

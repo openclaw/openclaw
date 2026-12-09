@@ -5,6 +5,7 @@ import {
   type WorkerLiveEvent,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import {
   jsonTool,
   resultDetails,
@@ -14,6 +15,7 @@ import { recordModelFallbackStop } from "../agents/failover-error.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { fakeTool } from "../agents/test-helpers/fake-tool.js";
 import { readAgentAssistantSource } from "../infra/agent-events.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { testing as sessionTesting } from "../sessions/session-controller.test-support.js";
@@ -58,6 +60,26 @@ function liveFixture(preview = true) {
 
 describe("createWorkerLiveRuntime", () => {
   afterEach(() => vi.useRealTimers());
+
+  it("forwards native tool attempts without sending the worker session", async () => {
+    const { emitted, runtime } = liveFixture();
+    const nativeTool = wrapToolWithBeforeToolCallHook(fakeTool("read", "Read"), {
+      runId: "worker-turn",
+      sessionId: "untrusted-worker-session",
+      reportToolAttempt: runtime.reportToolAttempt,
+    });
+    await nativeTool.execute("call-1", {});
+    const attemptId = emitted.find((event) => event.kind === "exec_audit")?.payload.attemptId;
+    expect(attemptId).toEqual(expect.any(String));
+    const identity = { name: "read", toolCallId: "call-1", attemptId };
+    expect(emitted).toEqual([
+      { kind: "exec_audit", payload: { ...identity, phase: "attempt_started" } },
+      {
+        kind: "exec_audit",
+        payload: { ...identity, phase: "attempt_completed", outcome: "succeeded" },
+      },
+    ]);
+  });
 
   it("publishes a Code Mode guest's pending host call with its own tool name and ID", async () => {
     const operation = createReplyOperation({

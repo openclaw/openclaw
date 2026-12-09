@@ -700,6 +700,10 @@ describe("redactSecrets", () => {
         expected: { cause: { code: "EAI_AGAIN", cause: { code: "EAI_AGAIN" } } },
       },
       { input: { Cause: { CODE: "EAI_AGAIN" } }, expected: { Cause: { CODE: "EAI_AGAIN" } } },
+      {
+        input: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
+        expected: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
+      },
       { input: { cause: { code: "p4Q6x7J9" } }, expected: { cause: { code: "***" } } },
       {
         input: { cause: { code: "CERT_REVOKED-secret" } },

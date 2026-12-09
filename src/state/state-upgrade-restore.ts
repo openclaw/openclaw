@@ -12,6 +12,12 @@ import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  prepareOpenClawStateDatabaseRemoval,
+} from "./openclaw-state-db-cache.js";
+import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-maintenance-context.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
 
 type RestoreFile = { readonly live: string; readonly preimage: string | null };
@@ -21,7 +27,7 @@ type RestoreManifest = {
   readonly files: readonly RestoreFile[];
 };
 export type StateUpgradeRestore = {
-  file: string;
+  file: string | undefined;
   stateDir: string;
   runId: string;
   generation: string;
@@ -86,7 +92,7 @@ function readManifest(file: string): RestoreManifest | undefined {
 export async function beginStateUpgradeRestore(
   env: NodeJS.ProcessEnv,
   knownTrial?: Trial | null,
-): Promise<StateUpgradeRestore | undefined> {
+): Promise<(StateUpgradeRestore & { file: string }) | undefined> {
   const prefix = resolvePrefix(env);
   const trial = knownTrial === undefined ? await readTrial(prefix) : knownTrial;
   if (trial?.phase !== "trial") {
@@ -132,6 +138,10 @@ function checkpointOriginal(file: string): void {
 }
 
 function writeRestoreManifest(restore: StateUpgradeRestore, manifest: RestoreManifest): void {
+  if (!restore.file) {
+    restore.existing = manifest;
+    return;
+  }
   const temporary = `${restore.file}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify(manifest), { mode: 0o600 });
   fsyncPath(temporary);
@@ -141,6 +151,9 @@ function writeRestoreManifest(restore: StateUpgradeRestore, manifest: RestoreMan
 }
 
 function writeLegacyAdditions(restore: StateUpgradeRestore, files: readonly RestoreFile[]): void {
+  if (!restore.file) {
+    return;
+  }
   const ops: Array<{ kind: "add"; live: string }> = [];
   for (const file of files) {
     if (file.preimage === null) {
@@ -276,7 +289,7 @@ export async function publishStateUpgradeRestore(
       }
       fs.rmSync(temporary, { force: true });
       try {
-        // Reuse #201716's native CoW/byte-copy primitive. A hard link cannot
+        // Reuse the native CoW/byte-copy primitive. A hard link cannot
         // protect an inode that the migration will write in place.
         await copySqliteFile(live, temporary, fs.lstatSync(live, { bigint: true }));
       } catch (error) {
@@ -300,6 +313,65 @@ export async function publishStateUpgradeRestore(
   }
   writeRestoreManifest(restore, manifest);
   return completeProspectiveFiles(restore, manifest, prospective);
+}
+
+/** One post-schema restore set for the complete optional convergence window. */
+export async function captureStateUpgradeConvergenceRestore(params: {
+  stateDir: string;
+  generation: string;
+  targets: readonly { path: string; engine: DatabaseTarget["engine"] | "file" }[];
+  config: OpenClawConfig;
+}): Promise<() => Promise<void>> {
+  const maintenance = getOpenClawDatabaseMaintenanceScope();
+  if (!maintenance?.ownsSchemaMaintenance) {
+    throw new Error("Startup convergence backup requires exclusive maintenance ownership.");
+  }
+  const assertCurrent = () => maintenance.assertAdmission();
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  const restore: StateUpgradeRestore = {
+    file: undefined,
+    stateDir: params.stateDir,
+    runId: "startup-convergence",
+    generation: `${params.generation}.convergence`,
+    existing: undefined,
+  };
+  await publishStateUpgradeRestore(restore, params);
+  return async () => {
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    const exclusions: Array<{ release: () => void }> = [];
+    try {
+      for (const target of params.targets) {
+        if (target.engine !== "file") {
+          exclusions.push(await prepareOpenClawStateDatabaseRemoval(target.path, assertCurrent));
+        }
+      }
+      const files = restore.existing?.files ?? [];
+      for (let index = files.length - 1; index >= 0; index -= 1) {
+        // SAFETY: the reverse loop bounds index to the captured file list.
+        const file = files[index]!;
+        assertCurrent();
+        retireSqliteDatabaseAdmissionForPath(file.live);
+        if (file.preimage === null) {
+          fs.rmSync(file.live, { force: true });
+        } else {
+          const temporary = `${file.live}.restore-${process.pid}`;
+          await copySqliteFile(
+            file.preimage,
+            temporary,
+            fs.lstatSync(file.preimage, { bigint: true }),
+          );
+          fs.renameSync(temporary, file.live);
+          fsyncPath(path.dirname(file.live), true);
+        }
+      }
+    } finally {
+      for (const exclusion of exclusions) {
+        exclusion.release();
+      }
+    }
+  };
 }
 
 function fsyncPath(pathname: string, directory = false): void {

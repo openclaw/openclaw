@@ -15,9 +15,10 @@ import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { getFollowupOriginRouting, hasPreparedCurrentTurnImages } from "./delivery-context.js";
 import type { FollowupRun, InternalFollowupRun } from "./types.js";
 type OriginRoutingMetadata = Pick<
-  FollowupRun,
+  InternalFollowupRun,
   | "originatingChannel"
   | "originatingTo"
+  | "originatingDeliveryTo"
   | "originatingAccountId"
   | "originatingThreadId"
   | "originatingChatId"
@@ -264,6 +265,7 @@ export function requiresIndividualCollectDrain(item: FollowupRun): boolean {
     // Keep its original recorder/event; only unconsumed sources may regroup.
     item.userTurnTranscriptRecorder?.hasPersisted() === true ||
     item.disableCollectBatching === true ||
+    item.operatorAuthority?.participationCeiling !== undefined ||
     item.run.skillLibraryAuthoring !== undefined ||
     item.currentInboundEventKind === "room_event" ||
     item.currentInboundAudio === true

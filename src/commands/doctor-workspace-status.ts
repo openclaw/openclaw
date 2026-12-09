@@ -131,6 +131,7 @@ function pluginDiagnosticToHealthFinding(
       diagnostic.level === "error" ||
       diagnostic.code === "configured-plugin-path-unavailable" ||
       diagnostic.code === "configured-plugin-path-inspection-failed" ||
+      diagnostic.code === "plugin-install-path-missing" ||
       diagnostic.code === "sdk-incompatible"
         ? "fix-now"
         : "recommended",
@@ -141,8 +142,9 @@ function pluginDiagnosticToHealthFinding(
         ? `Run openclaw plugins inspect ${diagnostic.pluginId ?? "--all"} --runtime to inspect the failure. Restore the configured plugin path or update the plugin, then rerun openclaw doctor.`
         : "Run openclaw plugins inspect --all to review the named configuration or compatibility notice; update the affected plugin when a compatible release is available."),
     message,
-    ...(diagnostic.pluginId
-      ? { path: `plugins.entries.${diagnostic.pluginId}`, target: diagnostic.pluginId }
+    ...(diagnostic.pluginId ? { target: diagnostic.pluginId } : {}),
+    ...(diagnostic.pluginId && diagnostic.code !== "plugin-install-path-missing"
+      ? { path: `plugins.entries.${diagnostic.pluginId}` }
       : {}),
     ...(diagnostic.source ? { source: diagnostic.source } : {}),
     ...(diagnostic.errorCode ? { errorCode: diagnostic.errorCode } : {}),

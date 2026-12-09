@@ -40,7 +40,7 @@ Startup's earlier shared-state discovery also waits up to five minutes for live 
 - A dedicated worker renews the lock's mtime while the Gateway is busy. The worker and its parent measure the last successful renewal using the same wall-clock timestamp, including on Bun where worker-relative clocks have different origins. After a long pause or clock adjustment, the owner verifies the held inode and exact acquisition bytes before renewing. A process that retains its physical lock can resume safely; a removed or replaced lock ends ownership. Persistent renewal failures use a 60-second failure deadline. The shared heartbeat never advances beyond the oldest timestamp supplied to its locks.
 - Ordinary reads reuse verified process-owner and compatibility-projection custody while the local Gateway or embedded owner accepts work. Owner loss, release, cleanup, and schema-maintenance transitions invalidate the retained paths; there is no per-read expiry timer. Reads without a serving local process owner retain fresh verification. A failed initial verification refuses the affected read; the next read retries.
 - Writes, schema and maintenance transitions, lease grants, and each generic SQLite worker job retain fresh ownership checks at admission. Repeated read-access checks within that admission reuse process custody. This does not replace physical database identity, caller authorization, native-resource custody, or transaction/commit admission.
-- A missing namespace in a legacy Windows or macOS file lock (written before 2026.10.1) permits reclamation only after its heartbeat is more than 90 seconds old and native PID liveness or a recorded process start-time mismatch proves the owner stopped. It never grants local maintenance authority. On those platforms a PID names one process on the whole host. A missing or unreadable Linux namespace stays unverifiable and does not grant maintenance authority. Ordinary access to an existing compatible database, including restart-intent writes for older Gateways, does not require reclamation. Foreign schema and offline-maintenance owners still defer access; metadata snapshots require verified live or dead ownership before choosing a live backup or offline copy.
+- A missing namespace in a legacy Windows or macOS file lock (written before 2026.10.1) permits reclamation only after its heartbeat is more than 90 seconds old and native PID liveness or a recorded process start-time mismatch proves the owner stopped. It never grants local maintenance authority. On those platforms a PID names one process on the whole host. A missing or unreadable Linux namespace stays unverifiable and does not grant maintenance authority, even when a matching SQLite lease is absent or expired; lease expiry is not proof that a holder in another PID namespace stopped. On Windows, after acquiring the physical lock, maintenance can proceed past an expired legacy SQLite Gateway lease if the recorded hostname matches and process inspection proves that the original process stopped. An expired lease alone is not enough. For an unverifiable holder, use the explicit recovery path below after independently confirming that all Gateways sharing the state have stopped. Ordinary access to an existing compatible database, including restart-intent writes for older Gateways, does not require reclamation. Foreign schema and offline-maintenance owners still defer access; metadata snapshots require verified live or dead ownership before choosing a live backup or offline copy.
 - Schema/bootstrap work borrows retained authority from a live local Gateway or maintenance owner. Without one, it briefly acquires the same process gate and historical projection, so a new CLI cannot migrate state beneath a supported older Gateway. Accepted work retains both until it settles, even after its root stops lending authority.
 - The compatibility projection is `$OPENCLAW_STATE_DIR/tmp/openclaw-<uid>/gateway.state.lock` (`openclaw` on platforms without a user ID). New runtimes do not create the historical per-config lock or any `.sqlite` lock companions. Discovery still reads historical config and state locks for supported older runtimes.
 - A live owner blocks another startup before either process binds its port. If the wait expires, startup reports:
@@ -92,6 +92,39 @@ Do not pause a Gateway for longer than 90 seconds while starting a replacement
 on the same state directory. If the old container resumes after takeover, it can
 briefly run alongside the replacement until its next restart. SQLite's native
 locking still protects the database file.
+
+### Supervisor-verified recovery
+
+Set `OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1` on every process that can take
+ownership of the shared state, including the Gateway and Doctor. With this
+setting, a stale heartbeat or a matching container hostname cannot authorize
+takeover from another Linux PID namespace.
+
+Before starting the Gateway, a supervisor can recover the records of a container
+it has verified stopped. Supply the namespace identity captured in that container:
+
+```sh
+openclaw gateway recover-lock --terminated-namespace "$namespace_json" --json
+```
+
+The JSON object contains `platform` (`linux`), `host` (the hostname), `identity`
+(the kernel boot ID), `pidNsInode` (the decimal PID namespace inode as a string),
+and `pidNsInitStartTicks` (PID 1's start time in kernel clock ticks).
+OpenClaw checks every lock file and the Gateway database lease against that
+identity. When PID numbers overlap with the caller's namespace, it also checks
+that each recorded process stopped. If the supervisor cannot verify the previous
+container, or a foreign record lacks the PID 1 start time, leave recovery to an
+operator.
+
+## Recovering an older legacy record
+
+Records from 2026.9.6 and earlier do not carry the newer Gateway-role process-lock contract. An unverifiable record can name a process that already stopped; stopping that PID again does not repair the record. Independently verify that no Gateway using this state is running on the host or in any container sharing it. Use a current OpenClaw CLI with the same state directory and profile to inspect the record:
+
+```sh
+openclaw gateway recover-lock --json
+```
+
+Then run `openclaw gateway recover-lock --confirm <confirmation> --json` with the returned confirmation and retry Doctor. This diagnostic command is hidden from ordinary help. It refuses a changed record and clears a matching SQLite Gateway lease only while holding physical custody of the state. Do not confirm recovery while a shared-state Gateway may still be alive. An older installed CLI may not have this command.
 
 ## Operational notes
 

@@ -117,6 +117,7 @@ test("compares a Telegram selected quote on idle and queued delivery", async () 
               .toBe(true);
             hold.resolve();
             await expect.poll(() => sent("QUOTE-QUEUED"), { timeout }).toBeTruthy();
+            console.log("SENDS", JSON.stringify(sends()));
             expect(sent("QUOTE-SLOW")).toBeTruthy();
             expect(sent("QUOTE-QUEUED")?.reply_parameters).toMatchObject({
               message_id: 50,

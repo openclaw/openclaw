@@ -147,12 +147,10 @@ describe("chat composer suggestion accessibility", () => {
       const activeOption = container.querySelector(`#${nextActiveId}`);
       const status = menu(container, "slash-active-announcement");
 
-      expect(nextActiveId).not.toBe("");
       expect(nextActiveId).not.toBe(initialActiveId);
       expect(activeOption?.getAttribute("aria-selected")).toBe("true");
       expect(status?.getAttribute("aria-live")).toBe("polite");
       const announcementText = expectDefined(status?.textContent?.trim(), "announcement");
-      expect(announcementText).not.toBe("");
       expect(announcementText).toBe(
         draft === "/tools "
           ? `/tools ${text(activeOption, ".slash-menu-name")}`

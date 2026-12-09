@@ -59,7 +59,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - Docs only: relevant docs/link/format checks + `git diff --check`; no runtime tests.
 
 - Read on demand: [local commands](../../../docs/reference/test.md),
-  [Crabbox](../crabbox/SKILL.md), [OpenClaw remote setup](../../../docs/reference/test/remote-proof.md),
+  [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md), [OpenClaw remote setup](../../../docs/reference/test/remote-proof.md),
   [package/Docker proof](references/package-and-docker.md),
   [release CI](../release-openclaw-ci/SKILL.md),
   [plugin release matrix](../release-openclaw-plugin-testing/SKILL.md),
@@ -108,12 +108,7 @@ decisions only when each entry is verified against source and the PR records its
 reason (for example, tool-owned metadata in an upgrade snapshot while user data
 stays exact). Never mask a real regression or user-data change. Blanket or
 unverified exceptions need approval. Exact shrink-only ratchet updates are
-maintenance. A PR may add up to 400 net test lines without a record. Above
-that, add a `config/test-lines-allocations/<change>.txt` record that covers the
-excess and state the reason in the squash body. Required regression tests no
-longer need ledger records
-([#197519](https://github.com/openclaw/openclaw/pull/197519),
-[#197602](https://github.com/openclaw/openclaw/pull/197602)). See the
+maintenance. For test runtime costs, see the
 [cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
 
 For module mocks, follow the

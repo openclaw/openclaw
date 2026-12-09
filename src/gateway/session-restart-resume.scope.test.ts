@@ -20,7 +20,7 @@ import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
-import * as systemTurnAuthority from "./session-system-turn-authority.js";
+import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 const cfg = { agents: { entries: { main: {} } } };
 const setScope = (scope: string | undefined) =>
@@ -109,8 +109,7 @@ async function crashSession(
 }
 
 function observeAdmission() {
-  // Restart admission starts with the session principal's authority. Stop there: reaching it
-  // is the resume decision under test.
+  // Stop at requester admission: reaching it is the scope decision under test.
   const admission = vi
     .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
     .mockRejectedValue(new Error("Stop after observing crash recovery admission"));

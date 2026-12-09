@@ -113,6 +113,57 @@ function decisionCase(name: string, overrides: Partial<Omit<DecisionCase, "name"
 }
 
 describe("models.list plugin metadata handoff", () => {
+  it("keeps a declared native provider known before discovery publishes rows", async () => {
+    await withState(async (state) => {
+      const provider = "native-cold-fixture";
+      const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+      const loadModelCatalog = vi.fn(async () => []);
+      const registry = harnessRegistry(provider, {
+        modelCatalogProviderIds: [provider],
+        loadModelCatalog,
+      });
+      let snapshot: ModelCatalogSnapshot = {
+        entries: [],
+        routeVariants: [],
+        pendingProviders: [provider, "unowned-pending-id"],
+      };
+      const loadDeferred = vi.fn(() => {
+        throw new Error("Prepared catalog reads must not discover models");
+      });
+      registerGatewayModelCatalogPrivateAccess(loadDeferred, {
+        readPrepared: async () =>
+          preparedCatalog(cfg, snapshot, {
+            agentDir: state.agentDir("main"),
+            workspaceDir: state.workspaceDir,
+            pluginRegistry: registry,
+          }),
+        loadDeferred,
+      });
+      const context = createGatewayRequestContext(
+        makeContextParams({ loadGatewayModelCatalogSnapshot: loadDeferred }),
+      );
+      context.getRuntimeConfig = () => cfg;
+      context.getCommittedRuntimeConfig = () => cfg;
+      const list = (id: string) =>
+        requestModelsList(context, { view: "all", preparedOnly: true, provider: id });
+
+      expectReply(await list(provider), true, { models: [], pendingProviders: [provider] });
+      expectReply(await list("unowned-pending-id"), false, { code: "INVALID_REQUEST" });
+
+      snapshot = {
+        entries: [],
+        routeVariants: [],
+        providerOutcomes: [{ provider, status: "unavailable" }],
+      };
+      expectReply(await list(provider), true, {
+        models: [],
+        providerOutcomes: [{ provider, status: "unavailable" }],
+      });
+      expect(loadDeferred).not.toHaveBeenCalled();
+      expect(loadModelCatalog).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     decisionCase("globally disabled", { plugins: { enabled: false } }),
     decisionCase("disabled decision provider", {

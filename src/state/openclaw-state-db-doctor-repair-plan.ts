@@ -1,9 +1,7 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import {
-  decideDoctorPendingFromLiveStores,
-  type DoctorMaintenancePending,
-} from "../commands/doctor-live-store-pending.js";
+import { decideDoctorPendingFromLiveStores } from "../commands/doctor-live-store-pending.js";
+import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { hasClientCredentialStoreRecoveryWork } from "../infra/client-credential-recovery-plan.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -261,7 +259,6 @@ export async function planOpenClawStateDatabaseDoctorRepair(
 
 async function planRepair(options: {
   env: NodeJS.ProcessEnv;
-  path?: string;
   integrityCheck?: "quick" | "full";
   now?: number;
 }): Promise<OpenClawStateSchemaRepairPlan> {
@@ -269,7 +266,7 @@ async function planRepair(options: {
     return { decision: "undecidable", conditions: {} };
   }
   const env = options.env;
-  const pathname = resolveDatabasePath({ env, path: options.path });
+  const pathname = resolveDatabasePath({ env });
   if (!existsSync(pathname)) {
     return { decision: "none", conditions: {} };
   }

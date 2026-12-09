@@ -243,6 +243,7 @@ it("checks pending-input mutation integrity before crossing from v38 to the curr
         ...[
           "schema_meta",
           "session_conversations",
+          "session_members",
           "session_nodes",
           "session_pending_inputs",
           "session_transcript_active_events",

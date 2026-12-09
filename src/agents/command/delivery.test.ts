@@ -13,7 +13,7 @@ import {
 } from "../embedded-agent-messaging-extraction.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AgentCommandDeliveryResult } from "./delivery-result.js";
-import { deliverAgentCommandResult } from "./delivery.js";
+import { deliverAgentCommandResult, formatAgentCommandJsonEnvelope } from "./delivery.js";
 import { registerAgentCommandReplyPolicyTests } from "./delivery.reply-policy.test-support.js";
 import type { AgentCommandOpts } from "./types.js";
 
@@ -83,15 +83,48 @@ it.each([false, true])("reports a thinking clamp through local output (json=%s)"
   expect(delivered.meta.requestShaping).toEqual({ thinking: "off", thinkingClamp });
   expect(delivered.payloads).toEqual([{ text: "hello", mediaUrl: null }]);
   if (json) {
-    expect(runtime.log).not.toHaveBeenCalledWith(thinkingClamp);
-    expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
-      meta: { requestShaping: { thinking: "off", thinkingClamp } },
-    });
+    // The CLI writes the document once the run's outcome is known; delivery prints nothing.
+    expect(runtime.log).not.toHaveBeenCalled();
   } else {
     expect(runtime.log).toHaveBeenCalledWith(thinkingClamp);
     expect(runtime.log).toHaveBeenCalledWith("hello");
   }
 });
+
+it.each([false, true])(
+  "gives the person an MCP sign-in link without model text (json=%s)",
+  async (json) => {
+    const authorizationUrl = "https://auth.example.test/authorize?state=fixture-state";
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+    const delivered = await deliverForTest({
+      runtime,
+      opts: { deliver: false, json },
+      payloads: [{ text: "Tap the sign-in button for linear." }],
+      result: createResult({
+        latestMcpConnectAction: { serverName: "linear", authorizationUrl },
+      }),
+    });
+
+    expect(delivered.payloads[0]).toMatchObject({
+      text: "Tap the sign-in button for linear.",
+      presentation: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [{ label: "Connect linear", action: { type: "url", url: authorizationUrl } }],
+          },
+        ],
+      },
+    });
+    if (json) {
+      expect(runtime.log).not.toHaveBeenCalled();
+    } else {
+      expect(runtime.log).toHaveBeenCalledWith(
+        `Tap the sign-in button for linear.\nConnect linear: ${authorizationUrl}`,
+      );
+    }
+  },
+);
 
 type MessagingToolSentTarget = NonNullable<RunResult["messagingToolSentTargets"]>[number];
 
@@ -164,7 +197,7 @@ function expectStatus(
 
 type JsonOutput = { payloads: unknown[]; meta?: unknown; deliveryStatus?: DeliveryStatusLike };
 
-function deliverMediaReplyForTest({ opts, ...overrides }: Partial<DeliveryFixture> = {}) {
+function deliverMediaReplyForTest({ opts, ...overrides }: Partial<DeliveryFixture>) {
   return deliverForTest({
     workspace: true,
     opts: { message: "go", replyTo: "#general", ...opts },
@@ -354,23 +387,12 @@ describe("deliverAgentCommandResult payload normalization", () => {
     ]);
   });
 
-  it("emits canonical text and media JSON and isolates the writer's payload array", async () => {
+  it("projects canonical text and media JSON and isolates the document's payload array", async () => {
     const mediaUrl = "https://example.invalid/photo.png";
     const payloads = [{ text: "hello", mediaUrl }];
     const expectedPayloads = [{ text: "hello", mediaUrl, mediaUrls: [mediaUrl] }];
     const result = createResult();
-    let serialized: string | undefined;
-    let emittedPayloads: unknown[] | undefined;
-    const runtime = {
-      ...createRuntime(),
-      writeJson: vi.fn((value: { payloads: unknown[]; meta?: unknown }) => {
-        expect(Object.keys(value)).toEqual(["payloads", "meta"]);
-        expect(value.meta).toBe(result.meta);
-        serialized = JSON.stringify(value);
-        emittedPayloads = value.payloads;
-        value.payloads.splice(0);
-      }),
-    };
+    const runtime = createRuntime();
 
     const delivered = await deliverForTest({
       runtime: runtime as never,
@@ -378,16 +400,18 @@ describe("deliverAgentCommandResult payload normalization", () => {
       payloads,
       result,
     });
+    const document = formatAgentCommandJsonEnvelope(delivered);
 
-    expect(runtime.writeJson).toHaveBeenCalledOnce();
+    expect(runtime.writeJson).not.toHaveBeenCalled();
     expect(runtime.log).not.toHaveBeenCalled();
     expect(outboundMock).not.toHaveBeenCalled();
-    expect(serialized).toBe(
+    expect(Object.keys(document)).toEqual(["payloads", "meta"]);
+    expect(JSON.stringify(document)).toBe(
       JSON.stringify({ payloads: expectedPayloads, meta: { durationMs: 1 } }),
     );
-    expect(emittedPayloads).not.toBe(delivered.payloads);
+    expect(document.meta).toBe(result.meta);
+    expect(document.payloads).not.toBe(delivered.payloads);
     expect(delivered.payloads).toEqual(expectedPayloads);
-    expect(delivered.meta).toBe(result.meta);
     expect(delivered.deliveryStatus).toBeUndefined();
   });
 

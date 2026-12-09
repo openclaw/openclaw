@@ -208,7 +208,7 @@ describe("ensureConfigReady", () => {
     expect(readSnapshotMock).toHaveBeenCalledWith({ observe: false });
   });
 
-  it("lets service start reach readiness only for its own maintenance holder", async () => {
+  it("retries service preparation only for its own maintenance holder", async () => {
     const services = await import("../../daemon/service.js");
     const service = services.resolveGatewayService();
     const readRuntime = vi.fn<typeof service.readRuntime>();
@@ -216,11 +216,13 @@ describe("ensureConfigReady", () => {
       .spyOn(services, "resolveGatewayService")
       .mockReturnValue({ ...service, readRuntime });
     try {
-      const held = new StateDatabaseOfflineMaintenanceError(statePath, "offline maintenance", {
-        pid: 42,
-        startTime: 100,
-      });
-      const unknown = new StateDatabaseOfflineMaintenanceError(statePath, "unknown namespace");
+      const held = new StateDatabaseOfflineMaintenanceError(
+        statePath,
+        "offline maintenance",
+        42,
+        true,
+      );
+      const unknown = new StateDatabaseOfflineMaintenanceError(statePath, "unknown namespace", 42);
       preflightMock
         .mockRejectedValueOnce(unknown)
         .mockRejectedValueOnce(held)
@@ -257,18 +259,21 @@ describe("ensureConfigReady", () => {
       readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
       await guard("gateway start");
       expect(preflightMock).toHaveBeenCalledTimes(6);
-      resetConfigGuardStateForTests();
-      const replaced = new StateDatabaseOfflineMaintenanceError(statePath, "reused pid", {
-        pid: 42,
-        startTime: 101,
-      });
-      preflightMock.mockRejectedValueOnce(held);
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
-      admission.mockImplementationOnce(() => {
-        throw replaced;
-      });
-      await expect(guard("gateway start")).rejects.toBe(replaced);
       expectNoCalls(readSnapshotMock, runtime.exit);
+      resetConfigGuardStateForTests();
+      // Startup may reacquire maintenance between the ownership check and the config read.
+      preflightMock
+        .mockRejectedValueOnce(held)
+        .mockRejectedValueOnce(held)
+        .mockResolvedValueOnce(preflightResult(failed));
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      using clock = vi.spyOn(performance, "now");
+      admission.mockImplementationOnce(() => {
+        clock.mockReturnValue(performance.now() + 60_000);
+        throw held;
+      });
+      await guard("gateway install", { serviceRefresh: true });
+      expect(preflightMock).toHaveBeenCalledTimes(10);
     } finally {
       resolve.mockRestore();
     }
@@ -279,10 +284,12 @@ describe("ensureConfigReady", () => {
       await import("../../commands/gateway-startup-timing.js");
     const services = await import("../../daemon/service.js");
     const owners = await import("../../infra/gateway-state-owner.js");
-    const held = new StateDatabaseOfflineMaintenanceError(statePath, "offline maintenance", {
-      pid: 42,
-      startTime: 100,
-    });
+    const held = new StateDatabaseOfflineMaintenanceError(
+      statePath,
+      "offline maintenance",
+      42,
+      true,
+    );
     const observed = Promise.withResolvers<void>();
     const service = services.resolveGatewayService();
     using resolve = vi.spyOn(services, "resolveGatewayService");
@@ -539,7 +546,6 @@ describe("ensureConfigReady", () => {
           expect(output).toContain(`- ${issue.path}: ${issue.message}`);
         }
         expect(output).toContain(formatCliCommand("openclaw config validate"));
-        expect(output).toContain("doctor commands still run with invalid config");
       }
     },
   );

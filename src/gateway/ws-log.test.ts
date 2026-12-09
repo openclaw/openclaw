@@ -8,8 +8,7 @@ import {
   type DevicePairingWaitObservation,
 } from "../infra/device-pairing-lock.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
-import { resetLogger, setLoggerOverride } from "../logging/logger.js";
-import { testApi } from "../logging/logger.test-support.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -154,7 +153,7 @@ test("keeps failures and one-second responses at info while retaining successful
     respond("failure", 0, false);
     logWs("out", "res", { connId: "log-levels", id: "unmatched", method: "health", ok: true });
     logWs("out", "parse-error", { connId: "log-levels", error: "synthetic invalid frame" });
-    await testApi.flushFileLogQueueForTests();
+    await flushLogger();
     const records = fs
       .readFileSync(file, "utf8")
       .trim()
@@ -368,4 +367,28 @@ test("preserves invalid session keys and unknown-stream reasons", () => {
     data: { reason: "dropped" },
   });
   expect(summary).toEqual({ session: "bogus-session", stream: "other", reason: "dropped" });
+});
+
+test("an Incognito chat.send refusal logs only the agent and session ids its events keep", () => {
+  setLoggerOverride({ level: "silent", consoleLevel: "info" });
+  const output = captureConsole();
+  const sessionKey = "agent:main:dashboard:incognito-refusal";
+  // Incognito event summaries drop the payload and keep exactly these ids.
+  expect(
+    summarizeAgentEventForWsLog({ sessionKey, stream: "assistant", data: { text: "private" } }),
+  ).toEqual({ agent: "main", session: "dashboard:incognito-refusal", stream: "assistant" });
+  logWs("out", "res", {
+    connId: "conn",
+    id: "req",
+    method: "chat.send",
+    ok: false,
+    errorCode: "UNAVAILABLE",
+    errorMessage: "Chat input is being admitted; retry the same request.",
+    sessionKey,
+  });
+  expect(output).toHaveBeenLastCalledWith(
+    expect.stringMatching(
+      /res ✗ chat\.send errorCode=UNAVAILABLE errorMessage=Chat input is being admitted; retry the same request\. sessionKey=agent:main:dashboard:incognito-refusal conn=conn id=req$/,
+    ),
+  );
 });

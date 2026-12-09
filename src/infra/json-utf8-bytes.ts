@@ -1,10 +1,24 @@
+function tryJsonStringify(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    // The caller can still size the value using the string-conversion fallback.
+    return undefined;
+  }
+}
+
 /** Returns the UTF-8 byte length of JSON.stringify(value), falling back to String(value). */
 export function jsonUtf8Bytes(value: unknown): number {
-  try {
-    return Buffer.byteLength(JSON.stringify(value), "utf8");
-  } catch {
-    return Buffer.byteLength(String(value), "utf8");
-  }
+  return Buffer.byteLength(tryJsonStringify(value) ?? String(value), "utf8");
+}
+
+/** Preserve the JSON when the caller needs the same rendering after measuring it. */
+export function stringifyJsonWithUtf8Bytes(value: unknown): {
+  bytes: number;
+  json: string | undefined;
+} {
+  const json = tryJsonStringify(value);
+  return { bytes: Buffer.byteLength(json ?? String(value), "utf8"), json };
 }
 
 /** Best-effort byte count result for bounded JSON traversal. */

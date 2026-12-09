@@ -195,7 +195,7 @@ state, OpenClaw releases its subscription and waits for the app-server to unload
 the failed runtime. Retry your message after OpenClaw confirms the unload to
 continue the saved conversation.
 After the last subscriber leaves an idle thread, the server waits for
-`thread_unload_delay_secs`. Codex 0.174.0 defaults to 60 seconds and 0.164.0 to
+`thread_unload_delay_secs`. Codex 0.172.0 defaults to 60 seconds and 0.164.0 to
 30 minutes. The server can outlast OpenClaw’s check even with no other clients.
 If the thread stays loaded, check for other subscribers and confirm the previous
 turn’s outcome before retrying.

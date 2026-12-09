@@ -343,8 +343,15 @@ setup_lane() {
   printf '123\\n' >"$ARTIFACT_DIR/$1-before.pid"
   baseline_installed=1
 }
+openclaw_e2e_wait_gateway_ready() {
+  test "$1" = 123 && test "$4" = 18792 || exit 1
+  baseline_ready=1
+}
 run_update() {
   test "$baseline_installed" = 1 || exit 1
+  if [ "$CALLER" = run_positive_hops ]; then
+    test "\${baseline_ready:-0}" = 1 || exit 1
+  fi
   test "$NPM_CONFIG_REGISTRY" = "$registry_before" || exit 1
   test "$npm_config_registry" = "$registry_before" || exit 1
   test "$BUN_CONFIG_REGISTRY" = "$registry_before" || exit 1

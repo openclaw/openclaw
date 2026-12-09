@@ -7,24 +7,24 @@ scenario:
   coverage:
     primary:
       - telegram.built-in-commands
-  objective: Verify Telegram context help reaches native command routing.
+  objective: Verify Telegram returns the prompt budget through native command routing.
   successCriteria:
-    - The native context command returns the expected report and supporting detail.
+    - The context command returns the expected budget report and supporting detail.
   codeRefs:
-    - src/auto-reply/reply/commands-context.ts
+    - src/auto-reply/reply/commands-context-report.ts
     - extensions/qa-lab/src/live-transports/telegram/adapter.runtime.ts
   execution:
     kind: flow
     channel: telegram
-    summary: Run the native Telegram context command and verify its reply.
+    summary: Run the native Telegram context command and verify its budget report.
     config:
       commandText: /context
-      replyMarker: /context list
-      expectedDetails: Inline shortcut
+      replyMarker: Prompt budget
+      expectedDetails: /context list
 
 flow:
   steps:
-    - name: context returns shortcut help
+    - name: context returns prompt budget
       actions:
         - resetTransport: true
         - set: startIndex

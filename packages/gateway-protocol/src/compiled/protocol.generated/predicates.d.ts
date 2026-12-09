@@ -777,6 +777,11 @@ export function isChatToolTitlesParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").ChatToolTitlesParamsSchema
 >;
+export function isChatPendingInputsOwnParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").ChatPendingInputsOwnParamsSchema
+>;
 export function isChatPendingInputsDismissParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -1504,6 +1509,11 @@ export function isMcpAuthLogoutParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").McpAuthLogoutParamsSchema
 >;
+export function isMcpAuthStatusParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").McpAuthStatusParamsSchema
+>;
 export function isWizardNextParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -1833,6 +1843,11 @@ export function isSessionsCatalogListParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").SessionsCatalogListParamsSchema
 >;
+export function isSessionsCatalogRouteParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").SessionsCatalogRouteParamsSchema
+>;
 export function isSessionsCatalogReadParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -1967,6 +1982,11 @@ export function isSessionMemberAddParams(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").SessionMemberAddParamsSchema
+>;
+export function isSessionMemberSetAccessParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").SessionMemberSetAccessParamsSchema
 >;
 export function isSessionMemberRemoveParams(
   value: unknown,
@@ -2562,6 +2582,11 @@ export function isTemplatesDraftsSaveParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").TemplatesDraftsSaveParamsSchema
 >;
+export function isTemplatesDraftsSignInParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").TemplatesDraftsSignInParamsSchema
+>;
 export function isTemplatesDraftsReviewParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -2702,6 +2727,11 @@ export function isWorktreesListParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").WorktreesListParamsSchema
 >;
+export function isWorktreesSessionOwnersParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").WorktreesSessionOwnersParamsSchema
+>;
 export function isBoardGetParams(
   value: unknown,
 ): value is import("typebox").Static<typeof import("../../schema-modules.js").BoardGetParamsSchema>;
@@ -2799,6 +2829,11 @@ export function isFsListDirResult(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").FsListDirResultSchema
+>;
+export function isTemplatesAddStatusParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").TemplatesAddStatusParamsSchema
 >;
 export function isWorkerAdmissionResponseFrame(
   value: unknown,

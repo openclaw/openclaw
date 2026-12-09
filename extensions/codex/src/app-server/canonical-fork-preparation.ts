@@ -230,13 +230,19 @@ export async function prepareCanonicalCodexFork(params: {
     await assertCodexNativeHookRelayAllowed(context.client);
     assertCurrent();
   }
-  // The fork's hook matchers follow its configured V2 tool namespace.
+  const reviewerConfig = await assertCodexModelBackedReviewerEffectiveConfig({
+    client: context.client,
+    approvalsReviewer: appServer.approvalsReviewer,
+    cwd,
+  });
+  // Only a spawn-scoped matcher needs to look up the fork's V2 namespace.
+  const needsSpawnNamespace = events.some(
+    (event) =>
+      relay.shouldRelayEvent(event) && relay.toolMatcherForEvent(event)?.includes("spawn_agent"),
+  );
   const effectiveConfig =
-    (await assertCodexModelBackedReviewerEffectiveConfig({
-      client: context.client,
-      approvalsReviewer: appServer.approvalsReviewer,
-      cwd,
-    })) ?? (await readCodexEffectiveConfig(context.client, cwd, {}));
+    reviewerConfig ??
+    (needsSpawnNamespace ? await readCodexEffectiveConfig(context.client, cwd, {}) : undefined);
   assertCurrent();
   const workspaceInstructions = await prepareCodexWorkspaceDeveloperInstructions({
     config,
@@ -276,7 +282,7 @@ export async function prepareCanonicalCodexFork(params: {
       buildCodexNativeHookRelayConfig({
         relay,
         nativeToolNames: buildCodexNativeToolNames(
-          resolveCodexNativeModelInputTools(effectiveConfig.config),
+          effectiveConfig ? resolveCodexNativeModelInputTools(effectiveConfig.config) : undefined,
         ),
         events,
         clearOmittedEvents: true,

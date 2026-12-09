@@ -773,6 +773,8 @@ it("filters skills across groups and restores the catalog when header search clo
 });
 
 it("expands one server at a time and keeps switch and bulk tool actions separate", async () => {
+  const effectiveTools = docsTools(true);
+  effectiveTools.groups[0]!.tools[1]!.label = "find";
   const patch = vi.fn();
   const open = vi.fn();
   const [overrides, setOverrides] = createSignal<SessionToolOverrides | null>(null);
@@ -783,10 +785,21 @@ it("expands one server at a time and keeps switch and bulk tool actions separate
       menu={{
         ...base,
         view: currentView(),
+        onViewChange: setCurrentView,
         toolOverrides: overrides(),
         capabilityMenu: makeCapabilities({
+          webSearchBaseEnabled: false,
+          skills: [
+            {
+              key: "release",
+              name: "Release",
+              enabled: false,
+              baseEnabled: true,
+              missingDeps: true,
+            },
+          ],
           mcpServers: [docsServer(true), { ...docsServer(true), name: "other" }],
-          toolsEffectiveResult: docsTools(true),
+          toolsEffectiveResult: effectiveTools,
           onOpenToolAccess: open,
           onPatchToolOverrides: (value) => {
             patch(value);
@@ -822,19 +835,28 @@ it("expands one server at a time and keeps switch and bulk tool actions separate
     ).toBeNull(),
   );
   expect(open).toHaveBeenLastCalledWith("other");
+  setOverrides((current) => ({
+    ...current,
+    webSearch: true,
+    skills: { release: true },
+    mcpToolsDeny: { docs: ["list", "find", "search"] },
+  }));
   setCurrentView("root");
-  await waitForSolid(() =>
-    expect(
-      view.queryByRole("menuitem", { name: "2 changes in this session", hidden: true }),
-    ).not.toBeNull(),
-  );
-  view.getByRole("menuitem", { name: "2 changes in this session", hidden: true }).click();
+  const tools = { name: "Tools for this session", hidden: true };
+  const restore = { name: "Restore tool defaults", hidden: true };
+  await waitForSolid(() => expect(view.getByRole("menuitem", tools)).not.toBeNull());
+  view.getByRole("menuitem", tools).click();
+  await waitForSolid(() => expect(view.getByText("4 custom settings")).not.toBeNull());
+  expect(view.getByText("Saved as on, but off in Settings")).not.toBeNull();
+  expect(view.getByText("Saved as on, currently unavailable")).not.toBeNull();
+  expect(view.getByText("list, find, and Search documents")).not.toBeNull();
+  const restoreButton = view.getByRole("menuitem", restore);
+  restoreButton.focus();
+  restoreButton.click();
   await waitForSolid(() => {
     expect(patch).toHaveBeenLastCalledWith(null);
-    expect(overrides()).toBeNull();
-    expect(
-      view.queryByRole("menuitem", { name: /changes in this session/, hidden: true }),
-    ).toBeNull();
+    expect(document.activeElement).toBe(view.getByRole("menuitem", { name: "Back", hidden: true }));
+    expect(view.queryByRole("menuitem", restore)).toBeNull();
   });
 });
 

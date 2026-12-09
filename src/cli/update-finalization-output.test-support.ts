@@ -189,7 +189,7 @@ import { readConfigFileSnapshot } from ${JSON.stringify(sourceUrl("../config/con
 export const readUpdateConfigFileSnapshot = readConfigFileSnapshot;
 export const readUpdateChannelConfig = async () => {
   const configSnapshot = await readConfigFileSnapshot();
-  return { configSnapshot, storedChannel: configSnapshot.sourceConfig.update?.channel };
+  return { configSnapshot, storedChannel: configSnapshot.config.update.channel };
 };
 export const capturePreUpdateSourceConfig = ({sourceConfig, parsed}) => ({ sourceConfig, authoredConfig: parsed });
 export const readPostCorePreUpdateSourceConfig = async () => {

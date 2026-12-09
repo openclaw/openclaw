@@ -286,7 +286,7 @@ suite.define(() => {
         expect(await row.getByLabel("API key", { exact: true }).count()).toBe(0);
 
         // Adding a provider checks the key the same way, inside the add dialog.
-        const form = await openTencentTokenHubKeyForm(page, "tencent-tokenhub");
+        const form = await openTencentTokenHubKeyForm(page);
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-revoked");
         const added = await saveAndRead(form, () =>
           form.getByRole("button", { name: "Save provider", exact: true }).click(),

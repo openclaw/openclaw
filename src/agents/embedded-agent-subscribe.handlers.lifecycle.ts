@@ -367,7 +367,7 @@ export function handleAgentEnd(
   // Tool-use terminal guard: when the last assistant message ended with a
   // tool-call stop reason, the turn is incomplete even when pre-tool text
   // exists — mark as abandoned so lifecycle consumers do not see a working
-  // end state for an interrupted tool chain. (#76477)
+  // end state for an interrupted tool chain.
   const derivedWorkingTerminalState = isError
     ? "blocked"
     : replayInvalid &&

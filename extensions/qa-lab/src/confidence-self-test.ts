@@ -130,9 +130,13 @@ function detectHarnessDrift(
 
 function detectTokenEfficiencyRegression(): boolean {
   const openclaw = syntheticRuntimeCell("openclaw", {
+    runtimeSelection: "configured",
+    usageRuntimes: ["openclaw"],
     usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
   });
   const codex = syntheticRuntimeCell("codex", {
+    runtimeSelection: "configured",
+    usageRuntimes: ["codex"],
     usage: { inputTokens: 200, outputTokens: 40, totalTokens: 240 },
   });
   const runtimeParity: RuntimeParityResult = {
@@ -159,7 +163,10 @@ function detectTokenEfficiencyRegression(): boolean {
     },
     generatedAt: "2026-05-12T00:00:00.000Z",
   });
-  return !report.pass && report.failures.length === 1;
+  return (
+    !report.pass &&
+    report.rows.some((row) => row.scenarioId === runtimeParity.scenarioId && row.flagged)
+  );
 }
 
 function detectJsonlReplayDrift(): boolean {

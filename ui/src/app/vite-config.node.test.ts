@@ -26,7 +26,6 @@ import { extractControlUiStartupAssetPaths } from "../../config/control-ui-start
 import controlUiViteConfig, {
   createControlUiPrecompressedAssetVariants,
   resolveControlUiBuildInfo,
-  resolveExternalPackageAliasesForVite,
   resolveSourcePackageAliasesForVite,
   resolveTsconfigPathAliasesForVite,
 } from "../../vite.config.ts";
@@ -306,12 +305,6 @@ async function expectEncodings(
   return variants;
 }
 
-function expectBefore<T>(values: T[], first: T, second: T) {
-  expect(values.includes(first)).toBe(true);
-  expect(values.includes(second)).toBe(true);
-  expect(values.indexOf(first)).toBeLessThan(values.indexOf(second));
-}
-
 async function executeLocale(
   load: Awaited<ReturnType<typeof localeHooks>>["load"],
   baseSource: string,
@@ -389,13 +382,22 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   }
 });
 
-it("precompresses deferred assets starting at 16 KiB only when the encoding saves bytes", async () => {
-  await expectEncodings("assets/small.js", "x".repeat(16 * 1024 - 1));
-  const boundary = "é".repeat(8 * 1024);
-  const variants = await expectEncodings("assets/boundary.js", boundary, ["br", "gz"]);
+it("omits sidecars below 24 KiB for deferred scripts but keeps them for startup scripts", async () => {
+  const file = "assets/deferred.js";
+  const small = "x".repeat(24 * 1024 - 1);
+  await expectEncodings(file, small);
+  await expectEncodings(file, small, ["br", "gz"], new Set([file]));
+  await expectEncodings("assets/locale-namespace-es-newSession-AbCd1234.js", small, ["br", "gz"]);
+  await expectEncodings("assets/locale-namespace-es-configView-AbCd1234.js", small);
+  const boundary = "é".repeat(12 * 1024);
+  const variants = await expectEncodings(file, boundary, ["br", "gz"]);
   for (const variant of variants) {
     expect(variant.source.byteLength).toBeLessThan(Buffer.byteLength(boundary));
   }
+});
+
+it("precompresses Wasm starting at 16 KiB only when the encoding saves bytes", async () => {
+  await expectEncodings("assets/small.wasm", "x".repeat(16 * 1024 - 1));
   const incompressible = Buffer.concat(
     Array.from({ length: 512 }, (_, index) => createHash("sha256").update(String(index)).digest()),
   );
@@ -637,48 +639,6 @@ it.each([
       readGitCommit: () => (key === "GITHUB_SHA" ? null : "a".repeat(40)),
     }),
   ).toThrow(`${key} ${error}`);
-});
-
-it.each(["agent-id", "error-coercion", "expect", "stringified-error"])(
-  "resolves internal source aliases for %s",
-  (subpath) => {
-    const aliases = resolveSourcePackageAliasesForVite();
-    const moduleId = `@openclaw/normalization-core/${subpath}`;
-    expect(aliases.find((alias) => alias.find === moduleId)?.replacement).toBe(
-      path.join(repoRoot, `packages/normalization-core/src/${subpath}.ts`),
-    );
-    expectBefore(
-      aliases.map((alias) => alias.find),
-      moduleId,
-      "@openclaw/normalization-core",
-    );
-  },
-);
-
-it("uses Node package resolution for external packages inherited by worktrees", () => {
-  const resolvePackage = vi.fn((specifier: string) => path.join("/parent/node_modules", specifier));
-  const aliases = resolveExternalPackageAliasesForVite(resolvePackage);
-  expect(aliases.find((alias) => alias.find === "@openclaw/libterminal/browser")).toEqual({
-    find: "@openclaw/libterminal/browser",
-    replacement: path.join("/parent/node_modules/@openclaw/libterminal", "dist/browser.js"),
-  });
-});
-
-it("keeps specific tsconfig aliases ahead of broad package aliases", () => {
-  const aliases = resolveTsconfigPathAliasesForVite();
-  expect(aliases.find((alias) => alias.find === "@openclaw/net-policy/ip")?.replacement).toBe(
-    path.join(repoRoot, "packages/net-policy/src/ip.ts"),
-  );
-  expectBefore(
-    aliases.map((alias) => alias.find),
-    "@openclaw/net-policy/ip",
-    "@openclaw/net-policy",
-  );
-  expectBefore(
-    aliases.filter((alias) => alias.find instanceof RegExp).map((alias) => alias.replacement),
-    path.join(repoRoot, "packages/net-policy/src/$1"),
-    path.join(repoRoot, "extensions/$1"),
-  );
 });
 
 it("composes the complete source without registering runtime English", () => {

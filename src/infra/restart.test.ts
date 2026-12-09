@@ -1,22 +1,45 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestLaunchAgentPlist } from "../daemon/launchd-install.test-support.js";
+import { decodeLaunchAgentPlistFixture } from "../daemon/launchd-plist.test-support.js";
 import {
   isGatewayWorkAdmissionClosed,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { captureFullEnv, withEnv } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { hasPendingGatewayRestart } from "./restart-pending.js";
 
 const spawnSyncMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
 
+type SpawnOptions = { input?: string };
+
 const launchdArgs = ["/usr/bin/node", "/state/git-install/openclaw-launcher.mjs", "gateway"];
+const launchdLabel = "ai.openclaw.gateway";
+const launchdPath = `/Users/test/Library/LaunchAgents/${launchdLabel}.plist`;
+function convertLaunchdFixture(
+  args: string[],
+  input?: string,
+  environment?: Record<string, string>,
+) {
+  const plist =
+    args.at(-1) === launchdPath
+      ? createTestLaunchAgentPlist({
+          label: launchdLabel,
+          programArguments: launchdArgs,
+          environment,
+        })
+      : (input ?? "");
+  return { status: 0, ...decodeLaunchAgentPlistFixture(plist, args[1]) };
+}
 function launchdPrint(args = launchdArgs, ...environment: string[]) {
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
   return {
     status: 0,
     stdout: [
       `gui/${uid}/ai.openclaw.gateway = {`,
+      `\tpath = ${launchdPath}`,
       `\tprogram = ${args[0]}`,
       "\targuments = {",
       ...args.map((arg) => `\t\t${arg}`),
@@ -51,7 +74,6 @@ vi.mock("../config/paths.js", () => ({
 
 const {
   consumeGatewayRestartAuthorization,
-  hasPendingGatewayRestart,
   normalizeGatewayRestartDelayMs,
   requestGatewayRestartWithSignalAdmission,
   resetGatewayRestartStateForInProcessRestart,
@@ -82,9 +104,9 @@ it.each([0, 37])("handles launchctl bootstrap status %s", (bootstrapStatus) => {
     { VITEST: undefined, NODE_ENV: undefined, HOME: "/Users/test", OPENCLAW_PROFILE: "default" },
     () => {
       const failure = { status: 1, stdout: "" };
-      spawnSyncMock.mockImplementation((command: string, args: string[]) => {
+      spawnSyncMock.mockImplementation((command: string, args: string[], opts: SpawnOptions) => {
         if (command === "/usr/bin/plutil") {
-          return { status: 0, stdout: JSON.stringify({ ProgramArguments: launchdArgs }) };
+          return convertLaunchdFixture(args, opts.input);
         }
         if (command === "launchctl" && args[0] === "print") {
           return launchdPrint();
@@ -124,20 +146,14 @@ it.each(["matching", "staged arguments", "staged port", "duplicate key", "spaced
     withEnv(
       { VITEST: undefined, NODE_ENV: undefined, HOME: "/Users/test", OPENCLAW_PROFILE: "default" },
       () => {
-        spawnSyncMock.mockImplementation((command: string, args: string[]) => {
+        spawnSyncMock.mockImplementation((command: string, args: string[], opts: SpawnOptions) => {
           if (command === "/usr/bin/plutil") {
-            return {
-              status: 0,
-              stdout: JSON.stringify({
-                ProgramArguments: launchdArgs,
-                EnvironmentVariables: {
-                  "app.notes": notes,
-                  1: mapping,
-                  ...(definition === "spaced key" ? { "APP MODE": "production" } : {}),
-                  OPENCLAW_GATEWAY_PORT: definition === "staged port" ? "18882" : "18881",
-                },
-              }),
-            };
+            return convertLaunchdFixture(args, opts.input, {
+              "app.notes": notes,
+              1: mapping,
+              ...(definition === "spaced key" ? { "APP MODE": "production" } : {}),
+              OPENCLAW_GATEWAY_PORT: definition === "staged port" ? "18882" : "18881",
+            });
           }
           if (command === "launchctl" && args[0] === "print") {
             return launchdPrint(

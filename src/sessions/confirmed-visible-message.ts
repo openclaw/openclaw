@@ -29,10 +29,7 @@ import type { RoutePeer } from "../routing/resolve-route.js";
 import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey } from "../utils/delivery-context.shared.js";
-import {
-  commitBackgroundPayloadsToSession,
-  type BackgroundPayloadsCommit,
-} from "./background-result-payloads.js";
+import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
 
 /** Inputs describing one payload the channel confirmed as delivered. */
@@ -141,6 +138,9 @@ export async function commitConfirmedVisibleMessage(
       workerGuard: { assertMutationAllowed: () => params.assertCurrent?.() },
     });
   }
+  // Loaded at use: only a confirmed external send needs this commit graph (gateway media
+  // helpers), and a one-shot turn would otherwise load it on its startup path.
+  const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   // The destination is another conversation, so the producer's write claim must not apply.
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
@@ -148,7 +148,10 @@ export async function commitConfirmedVisibleMessage(
       sessionKey: destinationKey,
       payloads: [params.payload],
       idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
-      provenance: params.provenance,
+      // A send without a background producer names the conversation whose turn made it.
+      provenance:
+        params.provenance ??
+        (producerKey ? { kind: "session", sessionKey: producerKey } : undefined),
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,

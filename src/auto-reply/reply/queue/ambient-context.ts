@@ -19,7 +19,7 @@ function roomKey(source: InternalFollowupRun): string {
   ]);
 }
 
-function preview(text: string, limit: number): string {
+export function preview(text: string, limit: number): string {
   const cleaned = text.replace(/\s+/g, " ").trim();
   return cleaned.length <= limit ? cleaned : `${truncateUtf16Safe(cleaned, limit - 1)}…`;
 }

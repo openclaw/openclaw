@@ -1,5 +1,9 @@
 import type { ChatRef } from "../../sessions/chat-ref.js";
-import type { SessionSharingEntry } from "./session-accessor.sqlite-entry-cache.types.js";
+import type {
+  SessionEntryCreationOperation,
+  SessionSharingEntry,
+} from "./session-accessor.sqlite-entry-cache.types.js";
+import type { SessionSourceAssertion } from "./session-source-authority.js";
 
 /** A delivery generation pinned to an exact transcript; fork seams that need the ids carry this. */
 export type SessionDeliveryGeneration = Readonly<{
@@ -48,3 +52,19 @@ export function matchesSessionGeneration(
       (entry.lifecycleRevision ?? null) === (input.lifecycleRevision ?? null))
   );
 }
+
+export type SessionGenerationLease = {
+  assertCurrent: SessionSourceAssertion;
+  assertNativeTransactionCurrent: SessionSourceAssertion;
+  assertDeliveryCurrent: () => void;
+  readSessionSettings: () => Readonly<SessionGenerationEntry> | undefined;
+  prepareRead: () => Promise<void> | undefined;
+  release: () => void;
+  bindCreation: (
+    operation: SessionEntryCreationOperation,
+    publishBinding?: (
+      binding: Pick<SessionGenerationEntry, "sessionId" | "lifecycleRevision">,
+    ) => void,
+  ) => SessionSourceAssertion;
+  isCreationAdopted: () => boolean;
+};

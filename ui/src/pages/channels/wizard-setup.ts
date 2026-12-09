@@ -11,7 +11,7 @@ export function createChannelSetup(deps: {
   clearSelection: () => void;
   presentWizard: (pending: Promise<void>) => Promise<void>;
   retire: () => void;
-  startWhatsApp: (force: boolean, accountId: string) => Promise<void>;
+  presentWhatsApp: (pending: Promise<void>) => Promise<void>;
 }) {
   const [fields, setDraft] = createStore<{
     multiselect: unknown[];
@@ -101,7 +101,7 @@ export function createChannelSetup(deps: {
 
   async function handleCompleted(current: Extract<ChannelWizardState, { phase: "done" }>) {
     const context = deps.getContext();
-    const isCurrent = () => wizard.state === current && deps.getContext() === context;
+    const isCurrent = () => !disposed && wizard.state === current && deps.getContext() === context;
     await context.runtimeConfig.discardDraft({ reloadOnly: true });
     if (!isCurrent()) {
       return;
@@ -114,7 +114,7 @@ export function createChannelSetup(deps: {
     if (whatsapp) {
       whatsappAccountId = whatsapp.accountId;
       publish();
-      await deps.startWhatsApp(false, whatsapp.accountId);
+      await deps.presentWhatsApp(deps.channels.startWhatsApp(false, whatsapp.accountId, isCurrent));
     }
   }
 

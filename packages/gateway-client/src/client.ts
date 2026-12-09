@@ -212,6 +212,7 @@ export class GatewayClient {
   private approvedGrantRetryPending = false;
   // Track last tick to detect silent stalls.
   private lastTick: number | null = null;
+  private requestTimedOutSinceLastActivity = false;
   private tickIntervalMs = 30_000;
   private tickTimer: NodeJS.Timeout | null = null;
   private readonly requestTimeoutMs: number;
@@ -247,8 +248,10 @@ export class GatewayClient {
       createSocket: (handlers) => this.createSocket(handlers),
       createRequestId: randomUUID,
       createRequestError: (error) => new GatewayClientRequestError(error),
-      createRequestTimeoutError: (method, timeoutMs, requestSent) =>
-        new GatewayClientRequestTimeoutError({ method, timeoutMs, requestSent }),
+      createRequestTimeoutError: (method, timeoutMs, requestSent) => {
+        this.requestTimedOutSinceLastActivity = true;
+        return new GatewayClientRequestTimeoutError({ method, timeoutMs, requestSent });
+      },
       createRequestAbortError: (method) =>
         createAbortError(`gateway request aborted for ${method}`),
       buildConnectPlan: ({ nonce, challengeTs, serverCapabilities, generation, ...authority }) => {
@@ -572,6 +575,7 @@ export class GatewayClient {
       onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
       onActivity: () => {
         this.lastTick = Date.now();
+        this.requestTimedOutSinceLastActivity = false;
       },
       onCallbackError: (label, error) =>
         this.logDebug(
@@ -722,22 +726,16 @@ export class GatewayClient {
               Array.isArray(rawLocation) ? (rawLocation[0] ?? "") : rawLocation,
             )
           : undefined;
-        const message = `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"})${body ? `: ${body}` : ""}`;
         upgradeError = new GatewayClientRequestError({
           code: "UNAVAILABLE",
-          message,
+          message: `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"}). Check the gateway or proxy logs.`,
           retryable: true,
           details: {
             reason: "websocket-upgrade-rejected",
             ...(statusCode === undefined ? {} : { httpStatus: statusCode }),
             ...(location ? { location } : {}),
             ...(typeof gatewayError?.type === "string"
-              ? {
-                  gatewayErrorType: gatewayError.type,
-                  ...(typeof gatewayError.message === "string"
-                    ? { gatewayErrorMessage: gatewayError.message }
-                    : {}),
-                }
+              ? { gatewayErrorType: gatewayError.type }
               : {}),
           },
         });
@@ -1172,9 +1170,10 @@ export class GatewayClient {
       }
       const allPendingRequestsHaveTimeouts =
         this.protocol.hasPendingRequests && !this.protocol.hasUnboundedPendingRequests;
-      // Finite requests own their deadline. One unbounded request keeps the
-      // transport watchdog active so a dead socket cannot strand it forever.
-      if (allPendingRequestsHaveTimeouts) {
+      // Finite requests own their deadline until one expires without further
+      // inbound activity. New overlapping requests must not defer a dead socket
+      // forever; unbounded requests never defer the transport watchdog.
+      if (allPendingRequestsHaveTimeouts && !this.requestTimedOutSinceLastActivity) {
         return;
       }
       const gap = Date.now() - this.lastTick;
@@ -1212,5 +1211,3 @@ export class GatewayClient {
     });
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

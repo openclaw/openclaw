@@ -79,7 +79,7 @@ it("splits a probe batch that misses its deadline so slow storage still gets an 
   expect(spawn).toHaveBeenCalledTimes(5);
 });
 
-// Archive-owner regression for the isolated header probe (#148796): when the
+// Archive-owner regression for the isolated header probe: when the
 // probe cannot answer for a retained candidate, backup creation must abort
 // before any archive is published instead of guessing the file is plain bytes.
 describe("createBackupArchive SQLite header probe failure", () => {

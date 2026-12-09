@@ -4,10 +4,13 @@ import {
   type TranscriptLease,
 } from "../../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
+import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { captureSubagentCommands } from "./subagent-control-commands.js";
 import { mutateSubagentRunForKill } from "./subagent-control-kill-runtime.js";
@@ -17,7 +20,7 @@ import {
   type KillSelection,
 } from "./subagent-control-kill-scope.js";
 import {
-  retireAcknowledgedSubagentKillReceipt,
+  isKilledSubagentTarget,
   settleSubagentKillSources,
 } from "./subagent-control-kill-settlement.js";
 import {
@@ -611,7 +614,6 @@ export async function killSubagentRunAdmin(
   }
   const expectedTaskRunId = params.expectedTaskRunId?.trim();
   if (
-    (expectedRunId && entry.runId !== expectedRunId) ||
     (expectedTaskRunId && (entry.taskRunId ?? entry.runId) !== expectedTaskRunId) ||
     (params.expectedGeneration !== undefined && entry.generation !== params.expectedGeneration) ||
     (params.expectedOwnerKey?.trim() &&
@@ -671,16 +673,15 @@ export async function killSubagentRunAdmin(
       // Descendant cleanup can yield long enough for the target run to finish.
       // Return the freshest registry state so task cancellation cannot make a stale kill sticky.
       const targetState = resolveSubagentKillTargetState(tree.entry) ?? stopResult.targetState;
-      const killedTarget =
-        targetState?.state === "terminal" && targetState.task.status === "cancelled";
       const stopResultAlreadyClearedAbort =
-        stopResult.targetState !== undefined &&
-        !(
-          stopResult.targetState.state === "terminal" &&
-          stopResult.targetState.task.status === "cancelled"
-        );
+        stopResult.targetState !== undefined && !isKilledSubagentTarget(stopResult.targetState);
       const resolved = stopped.session;
-      if (targetState && !killedTarget && !stopResultAlreadyClearedAbort && resolved) {
+      if (
+        targetState &&
+        !isKilledSubagentTarget(targetState) &&
+        !stopResultAlreadyClearedAbort &&
+        resolved
+      ) {
         await persistSubagentAbortedLastRun({
           childSessionKey: targetSessionKey,
           session: resolved,
@@ -709,10 +710,26 @@ export async function killSubagentRunAdmin(
         tree.errors.add("Subagent ownership changed during cancellation; retry.");
       }
       const targetState = ownsOutcome ? resolveSubagentKillTargetState(tree.entry) : undefined;
-      const killed = targetState?.state === "terminal" && targetState.task.status === "cancelled";
+      const killed = isKilledSubagentTarget(targetState);
       const { errors } = collectKillErrors([tree], tree);
-      if (killed && errors.length === 0) {
-        retireAcknowledgedSubagentKillReceipt(tree.entry, authority.requesterAgentId);
+      const caller = getGatewayToolCallerIdentity();
+      const instance = caller?.operationalRunInstance;
+      if (
+        errors.length === 0 &&
+        killed &&
+        caller &&
+        instance &&
+        instance.runId === tree.entry.requesterTurnRunId &&
+        caller.sessionKey === tree.entry.requesterSessionKey &&
+        caller.agentId === authority.requesterAgentId &&
+        getActiveAgentRunDelegatedAuthority(instance)?.operationalRunInstance === instance
+      ) {
+        // Reconcile only the final acknowledged cancellation, after native cleanup
+        // and outcome ownership checks, before its registry witness is released.
+        retireAcceptedSessionSpawnCompletionForRun(instance, {
+          runId: tree.entry.taskRunId ?? tree.entry.runId,
+          childSessionKey: tree.entry.childSessionKey,
+        });
       }
       const reason = exactRunning && killed && rootStop?.killed ? rootStop.reason : undefined;
       return {

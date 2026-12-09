@@ -9,13 +9,31 @@ import {
 
 installCronToolTestFixture();
 
+const dottedInputs = ["", "job."].flatMap((prefix) =>
+  ["", "'", '"'].flatMap((quote) =>
+    [false, true].flatMap((explicitKinds) => {
+      const fields: Array<[string, string | number]> = [
+        ["schedule.everyMs", 60_000],
+        ["payload.text", "Stretch"],
+      ];
+      if (explicitKinds) {
+        fields.push(["schedule.kind", "every"], ["payload.kind", "systemEvent"]);
+      }
+      return [fields, fields.toReversed()].map((ordered) =>
+        Object.fromEntries(ordered.map(([key, value]) => [quote + prefix + key + quote, value])),
+      );
+    }),
+  ),
+);
+
 it.each([
   { everyMs: 60_000, text: "Stretch" },
-  { "schedule.everyMs": 60_000, "payload.text": "Stretch" },
   { every: 60_000, text: "Stretch" },
+  ...dottedInputs,
 ])("recovers a malformed job wrapper before validating flat fields %j", async (fields) => {
   const tool = createTestCronTool();
   const input = { action: "add", job: "remind", name: "Break", ...fields };
+  const original = structuredClone(input);
   const args = tool.prepareArguments?.(input) ?? input;
   const validated = validateToolArguments(tool, {
     type: "toolCall",
@@ -25,15 +43,18 @@ it.each([
   });
   await tool.execute("malformed-wrapper", validated);
   expect(callGatewayMock).toHaveBeenCalledOnce();
-  expect(readGatewayCall()).toMatchObject({
+  expect(readGatewayCall()).toEqual({
     method: "cron.add",
     params: {
       name: "Break",
       schedule: { kind: "every", everyMs: 60_000 },
       payload: { kind: "systemEvent", text: "Stretch" },
+      wakeMode: "now",
+      enabled: true,
+      sessionTarget: "main",
     },
   });
-  expect(input.job).toBe("remind");
+  expect(input).toEqual(original);
 });
 
 it("keeps valid nested wrappers authoritative and rejects unusable recovery", () => {

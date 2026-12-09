@@ -194,7 +194,7 @@ async function resetSessionEntryLifecycleForMaintenance(
           const databaseIdentity = runOpenClawAgentWriteTransaction(
             (transactionDb) => {
               params.commitGuard?.();
-              applySessionResetInDatabase(transactionDb, {
+              const { nextEntry: committedEntry } = applySessionResetInDatabase(transactionDb, {
                 agentId: resolved.agentId,
                 target: params.target,
                 prepared: targetSnapshot,
@@ -202,6 +202,7 @@ async function resetSessionEntryLifecycleForMaintenance(
                 creationOperation: params.creationOperation,
                 resetBoundary: params.resetBoundary,
               });
+              mutation.nextEntry = structuredClone(committedEntry);
               recordCommit(transactionDb);
               // Reset only advances the live entry and route. Historical rows stay searchable;
               // disk-budget cleanup owns durable extraction before reclaiming them.
@@ -601,6 +602,18 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   } finally {
     await execution?.release();
   }
+}
+
+/** Finish only committed deletion archive exports; this cannot remove a live entry. */
+export async function recoverSessionDeletionArchives(
+  target: { agentId: string; storePath: string; canonicalKey: string; storeKeys: string[] },
+  assertCurrent: () => void,
+): Promise<SessionLifecycleArchivedTranscript[]> {
+  return withPreparedSqliteScope({ ...target, sessionKey: "" }, (prepared) =>
+    publishSessionStateArchives(captureLifecycleDatabaseScope(prepared), [], assertCurrent, [
+      ...new Set([target.canonicalKey, ...target.storeKeys]),
+    ]),
+  );
 }
 
 export async function deleteSessionEntryLifecycle(

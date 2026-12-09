@@ -472,8 +472,12 @@ async function verifyPreparedReleaseActivation(params: {
 }) {
   const residentRoot = join(params.lane.stateDir, "git-install", "openclaw");
   let lastRun: { runId?: unknown; phase?: unknown; status?: unknown } | undefined;
-  // Poll for up to five minutes.
+  const deadline = performance.now() + 5 * 60_000;
   for (let attempt = 0; attempt < 150; attempt += 1) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) {
+      break;
+    }
     const status = await runCommand(
       process.execPath,
       [join(residentRoot, "openclaw.mjs"), "update", "status", "--json"],
@@ -481,7 +485,7 @@ async function verifyPreparedReleaseActivation(params: {
         cwd: params.lane.homeDir,
         env: params.env,
         logPath: params.logPath,
-        timeoutMs: 2 * 60_000,
+        timeoutMs: Math.min(2 * 60_000, remaining),
         check: false,
       },
     );

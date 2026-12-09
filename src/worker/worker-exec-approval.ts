@@ -30,6 +30,7 @@ export function createWorkerExecApprovalTransport(
   client: Pick<WorkerConnection, "requestExecApproval" | "captureExecApprovalAuthority">,
   toolCallId: string,
   signal?: AbortSignal,
+  observeToolAttempts = false,
 ): ExecApprovalTransport {
   const assertConnection = client.captureExecApprovalAuthority();
   let binding: WorkerExecApprovalBinding | undefined;
@@ -77,6 +78,7 @@ export function createWorkerExecApprovalTransport(
     return binding;
   };
   return {
+    observeToolAttempts,
     bindExecution(input) {
       assertCurrent();
       binding = bindExecution(input);
@@ -93,10 +95,11 @@ export function createWorkerExecApprovalTransport(
         );
       }
     },
-    async review(input) {
+    async review(input, reviewId) {
       const { argv, resolvedPath, envKeys, reason, analysis } = input;
       const result = await request({
         operation: "review",
+        ...(observeToolAttempts ? { reviewId } : {}),
         toolCallId,
         binding: currentBinding(),
         review: {

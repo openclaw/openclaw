@@ -116,9 +116,6 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
   if (input.active) {
     query = query.where("status", "=", "running");
   }
-  if (input.excludeRunIds?.length) {
-    query = query.where("run_id", "not in", input.excludeRunIds);
-  }
   if (input.succeeded) {
     query = query.where("status", "=", "succeeded");
   }
@@ -130,6 +127,9 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
     query = query.where((eb) =>
       eb.or([eb("reason", "is", null), eb("reason", "!=", excludeReason)]),
     );
+  }
+  if (input.excludeRunIds?.length) {
+    query = query.where("run_id", "not in", input.excludeRunIds);
   }
   const completedStep = input.completedStep;
   if (completedStep) {

@@ -125,6 +125,7 @@ it.each([true, false])(
         { baseUrl: `${origin}/v1`, models: [] },
         { remote: { apiKey: "fixture" } },
       );
+      expect(provider.maxInputTokens).toBeUndefined();
       const result = provider.embedBatch(["synthetic note"]);
       if (jitSucceeds) {
         await expect(result).resolves.toEqual([[1, 0]]);

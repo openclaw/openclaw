@@ -32,7 +32,9 @@ import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
 import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
+  brokerNativeResourceBuildEntries,
   getStandaloneRuntimeProcessOutputOptions,
+  sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
   shouldBundleRuntimeSqliteDependency,
   standaloneRuntimeProcessBuildEntries,
@@ -524,10 +526,13 @@ function shouldNeverBundleDeclarationDependency(id: string): boolean {
 
 function shouldAlwaysBundleDependency(id: string): boolean {
   return (
+    // Ship the lazy QR renderer without installing its command-line tool and argument parser.
+    id === "qrcode" ||
     // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
     id === "tar" ||
     id.startsWith("tar/") ||
-    // Keep htmlparser2's decoder version intact instead of binding it to the root major.
+    // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
+    id === "entities" ||
     id === "entities/decode" ||
     id === "openclaw/plugin-sdk/ssrf-runtime-internal" ||
     id === "@openclaw/normalization-core" ||
@@ -547,6 +552,13 @@ function shouldAlwaysBundleDependency(id: string): boolean {
     id.startsWith("zod/")
   );
 }
+
+// Single-file relays keep some external imports after their last binding is removed.
+// These audited subpaths belong to packages that declare sideEffects: false.
+const RELAY_UNUSED_IMPORT_RULES = [
+  /^@openclaw\/fs-safe\/(?:advanced|durability|errors|output|root|secure-file|walk)$/u,
+  /^@openclaw\/proc-safe\/(?:errors|identity|inspect|reaper)$/u,
+].map((test) => ({ test, external: true, sideEffects: false }));
 
 function listBundledPluginEntrySources(
   entries: Array<{
@@ -579,12 +591,16 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "gateway-prewarm": "src/gateway/server-start.ts",
     "infra/package-lifecycle": "src/infra/package-lifecycle.ts",
     "commands/doctor-update-schema-guard": "src/commands/doctor-update-schema-guard.ts",
+    // Preserve the cleanup binding imported after replacement by the 2026.11.11 updater.
+    "commands/doctor-retained-runtime": "src/commands/doctor-retained-runtime.ts",
     "crabbox-wrapper": "scripts/crabbox-wrapper.mts",
     "docker-healthcheck": "src/docker-healthcheck.ts",
     // Ensure this module is bundled as an entry so legacy CLI shims can resolve its exports.
     "cli/daemon-cli": "src/cli/daemon-cli.ts",
     // Keep recorded post-swap imports of this binding out of the shared updater graph.
     "cli/update-cli/node-runner": "src/cli/update-cli/node-runner.ts",
+    // Preserve the staged finalization export imported by shipped updater chunks.
+    "cli/update-cli/update-command-finalize": "src/cli/update-cli/update-command-finalize.ts",
     // Keep long-lived lazy runtime boundaries on stable filenames so rebuilt
     // dist/ trees do not strand already-running gateways on stale hashed chunks.
     "agents/agent-bundle-mcp-runtime": "src/agents/agent-bundle-mcp-runtime.ts",
@@ -990,9 +1006,7 @@ const configs: UserConfig[] = [
         alwaysBundle: (id) =>
           shouldAlwaysBundleDependency(id) || shouldBundleRuntimeSqliteDependency(id),
       },
-      // Explicit ESM chunks avoid repeated package-format parsing in Node;
-      // named entrypoints retain their public .js paths.
-      outputOptions: { chunkFileNames: "[name]-[hash].mjs" },
+      outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
       plugins: [
         createStateSchemaInlinePlugin(),
         createGatewayRunChunkMetadataPlugin(),
@@ -1044,21 +1058,33 @@ const configs: UserConfig[] = [
       ),
     ),
   ).map((entry) => {
-    const bundleFsSafe = Object.keys(entry).some((name) =>
+    const firstEntry = Object.keys(entry)[0]!;
+    const isBrokerNativeResource = Object.hasOwn(brokerNativeResourceBuildEntries, firstEntry);
+    const bundleWorkerHelpers = Object.keys(entry).some((name) =>
       [
+        "config/sessions/disk-budget.worker",
+        "infra/fs-safe-copy.worker",
         "infra/sqlite-readonly-location.worker",
+        "plugins/plugin-generation-preparation.worker",
         "state/openclaw-state-read.worker",
         // Hosts the state reader and must load fs-safe the same way.
         "infra/shared-worker-host.worker",
       ].includes(name),
     );
+    const bundleFsSafe =
+      isBrokerNativeResource ||
+      bundleWorkerHelpers ||
+      firstEntry === "state/openclaw-state-lease-heartbeat.worker";
     const isFsSafe = (id: string) =>
       id === "@openclaw/fs-safe" || id.startsWith("@openclaw/fs-safe/");
     return nodeBuildConfig(
       {
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         entry,
-        minify: { codegen: true, compress: true, mangle: { keepNames: true } },
+        // Attached modules retain ordinary runtime codegen and module ownership labels.
+        ...(isBrokerNativeResource
+          ? {}
+          : { minify: { codegen: true, compress: true, mangle: { keepNames: true } } }),
         deps: {
           ...unifiedDeps,
           neverBundle: bundleFsSafe
@@ -1067,13 +1093,21 @@ const configs: UserConfig[] = [
           alwaysBundle: (id) =>
             shouldAlwaysBundleDependency(id) ||
             shouldBundleRuntimeSqliteDependency(id) ||
-            (bundleFsSafe &&
-              (isFsSafe(id) ||
-                ["semver", "tslog"].some(
-                  (packageName) => id === packageName || id.startsWith(`${packageName}/`),
-                ))),
+            (bundleFsSafe && isFsSafe(id)) ||
+            // Attachments keep runtime-selected companion exports, including tslog's Bun entry.
+            (bundleWorkerHelpers &&
+              ["semver", "tslog"].some(
+                (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+              )),
         },
-        outputOptions: getStandaloneRuntimeProcessOutputOptions(Object.keys(entry)[0]!),
+        outputOptions: getStandaloneRuntimeProcessOutputOptions(firstEntry),
+        ...(Object.keys(entry).length === 1 &&
+        [
+          "process/supervisor/service-child-relay",
+          "agents/harness/native-hook-relay-client.worker",
+        ].includes(firstEntry)
+          ? { treeshake: { moduleSideEffects: RELAY_UNUSED_IMPORT_RULES } }
+          : {}),
         plugins: [
           createStateSchemaInlinePlugin(),
           ...(bundleFsSafe ? [createPackageRuntimeUrlBuildPlugin("@openclaw/fs-safe")] : []),
@@ -1154,42 +1188,55 @@ const configs: UserConfig[] = [
           entry,
           outDir: `dist/${surface}`,
           deps: unifiedDeps,
-          ...(retention && {
-            outputOptions: { codeSplitting: false },
-            plugins: [
-              {
-                name: "openclaw:retained-state-chunks",
-                generateBundle(_options, bundle) {
-                  // Rolldown can retain a disconnected dynamic cycle even with splitting off.
-                  // Keep every facade (including emitted URL targets) and its dependencies.
-                  const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
-                  const live = new Set(
-                    chunks
-                      .filter(
-                        (chunk) => chunk.isEntry || chunk.isDynamicEntry || chunk.facadeModuleId,
-                      )
-                      .map((chunk) => chunk.fileName),
-                  );
-                  for (const name of live) {
-                    const chunk = bundle[name];
-                    if (chunk?.type === "chunk") {
-                      for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
-                        live.add(dep);
-                      }
-                    }
-                  }
-                  for (const chunk of chunks) {
-                    if (!live.has(chunk.fileName)) {
-                      delete bundle[chunk.fileName];
-                      if (chunk.sourcemapFileName) {
-                        delete bundle[chunk.sourcemapFileName];
-                      }
-                    }
-                  }
+          ...(!retention && {
+            // The legacy plan adapter only defines functions. Do not retain its unused
+            // re-export or the dynamic state migration graph in config-only bundles.
+            treeshake: {
+              moduleSideEffects: [
+                {
+                  test: /[\\/]src[\\/]plugin-sdk[\\/]doctor-migration-plan-adapter\.ts$/u,
+                  sideEffects: false,
                 },
-              } satisfies TsdownPlugin,
-            ],
+              ],
+            },
           }),
+          ...(retention && { outputOptions: { codeSplitting: false } }),
+          plugins: [
+            {
+              name: "openclaw:retained-doctor-chunks",
+              generateBundle(_options, bundle) {
+                // Rolldown emits disconnected dynamic cycles after tree-shaking. Config-only
+                // entrypoints keep their reachable graph, not abandoned migration chunks.
+                // State retention preserves its existing facade and URL-target contract.
+                const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                const live = new Set(
+                  chunks
+                    .filter(
+                      (chunk) =>
+                        chunk.isEntry ||
+                        (retention && (chunk.isDynamicEntry || chunk.facadeModuleId)),
+                    )
+                    .map((chunk) => chunk.fileName),
+                );
+                for (const name of live) {
+                  const chunk = bundle[name];
+                  if (chunk?.type === "chunk") {
+                    for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                      live.add(dep);
+                    }
+                  }
+                }
+                for (const chunk of chunks) {
+                  if (!live.has(chunk.fileName)) {
+                    delete bundle[chunk.fileName];
+                    if (chunk.sourcemapFileName) {
+                      delete bundle[chunk.sourcemapFileName];
+                    }
+                  }
+                }
+              },
+            } satisfies TsdownPlugin,
+          ],
         },
         false,
       ),

@@ -164,7 +164,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
         });
         expect(params.onCompactionAccounting).toEqual(expect.any(Function));
         params.onCompactionAccounting?.(fact);
-        throw createAgentRunDirectAbortError();
+        throw createAgentRunDirectAbortError("rpc");
       });
 
       try {

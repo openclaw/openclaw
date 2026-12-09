@@ -14,6 +14,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { resolveOpenClawIdClawOrigin, resolveOpenClawIdLinkOrigin } from "./claw-origin.js";
 import { memoryStore, nowSeconds, TEST_K_SRV } from "./openclaw-id.test-support.js";
 import { PUBLICATION_REFRESH_MS } from "./publication-retry.js";
 import { createOpenClawIdService, type OpenClawIdService } from "./service.js";
@@ -138,15 +139,15 @@ async function commitLink() {
   ).toMatchObject({ ok: true, publication: { state: "published" } });
 }
 
-// Check the public deadline against the scheduling window, not the polling time.
-async function expectArmed(startedAt: number) {
+// Check the caller-visible publication, not private scheduler state.
+async function expectArmed() {
   const publication = (await service.linkStatus()).publication;
   expect(publication?.state).toBe("published");
   if (publication?.state !== "published") {
     throw new Error("not published");
   }
   const refreshAt = "refreshAt" in publication ? publication.refreshAt : undefined;
-  expect(refreshAt).toBeGreaterThanOrEqual(startedAt + PUBLICATION_REFRESH_MS * 0.9);
+  expect(refreshAt).toBeGreaterThanOrEqual(Date.now() + PUBLICATION_REFRESH_MS * 0.9);
   expect(refreshAt).toBeLessThanOrEqual(Date.now() + PUBLICATION_REFRESH_MS);
 }
 
@@ -241,6 +242,68 @@ describe("service publication refresh scheduling", () => {
     stop();
   });
 
+  it("serves notification links from the claw origin while its binding is current", async () => {
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+    await commitLink();
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/snapshot")
+        ? Response.json(
+            { error: { code: "binding_superseded", message: "newer binding" } },
+            { status: 409 },
+          )
+        : answer(input, init),
+    );
+    await expect(service.publish()).resolves.toMatchObject({ code: "binding_superseded" });
+    // The claw still accepts its own origin, but links no longer point at it.
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    // A later transient failure does not forget the known supersession.
+    vi.mocked(fetch).mockRejectedValue(new Error("Discovery unreachable"));
+    await expect(service.publish()).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish()).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    // A Gateway key refused after start withholds the claw origin too.
+    rmSync(path.join(stateDir, "openclaw-id", "gateway.key"));
+    await expect(service.publish()).resolves.toMatchObject({ code: "keys_missing" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+    enabled = false;
+    await service.reconcileRuntimePolicy();
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+  });
+
+  it("withholds notification links until Discovery holds the current binding", async () => {
+    await commitLink();
+    // A binding committed locally whose registration has not reached Discovery yet.
+    await authority.recordDiscovery({
+      owner_account_id: null,
+      published_binding_seq: 0,
+      published_snapshot_seq: 0,
+    });
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/v1/claws")
+        ? Response.json({ error: { code: "unavailable", message: "x" } }, { status: 503 })
+        : answer(input, init),
+    );
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+  });
+
   it("keeps a code given to publish for its retries after a transient failure", async () => {
     await commitLink();
     await authority.recordDiscovery({
@@ -298,9 +361,8 @@ describe("service publication refresh scheduling", () => {
   });
 
   it("arms after a successful fresh commitLink", async () => {
-    const startedAt = Date.now();
     await commitLink();
-    await expectArmed(startedAt);
+    await expectArmed();
   });
 
   it.each(["matching", "wrong root", "wrong binding", "temporary outage"])(
@@ -308,8 +370,6 @@ describe("service publication refresh scheduling", () => {
     async (scenario) => {
       await commitLink();
       await service.stop();
-      // Exercise the earliest legal refresh even if the observer runs later.
-      vi.spyOn(Math, "random").mockReturnValue(0);
       service = startService();
       const committed = authority.current()!;
       await authority.recordDiscovery({
@@ -360,12 +420,11 @@ describe("service publication refresh scheduling", () => {
         writes.push(url);
         return new Response(null, { status: 204 });
       });
-      const startedAt = Date.now();
       await service.reconcileRuntimePolicy();
       // Startup publication runs beside the lifecycle; wait for its public outcome.
       await vi.waitFor(async () => {
         if (scenario === "matching") {
-          await expectArmed(startedAt);
+          await expectArmed();
         } else {
           expect((await service.linkStatus()).publication).toMatchObject({ state: "failed" });
         }
@@ -380,14 +439,13 @@ describe("service publication refresh scheduling", () => {
         // The timer starts async signing/file I/O; wait for the public completion, not timer delivery.
         await vi.waitFor(async () => {
           expect(lookups).toBe(2);
-          await expectArmed(startedAt);
+          await expectArmed();
         });
       }
       if (scenario === "matching" || scenario === "temporary outage") {
         expect(authority.current()?.discovery.owner_account_id).toBe("acct-owner");
         expect(writes.some((url) => url.endsWith("/snapshot"))).toBe(true);
-        await vi.advanceTimersByTimeAsync(1_000);
-        await expectArmed(startedAt);
+        await expectArmed();
       } else {
         expect(authority.current()?.discovery.owner_account_id).toBeNull();
         expect(writes).toEqual([]);
@@ -403,13 +461,11 @@ describe("service publication refresh scheduling", () => {
     await commitLink();
     await service.stop();
     service = startService();
-    const startedAt = Date.now();
     await service.reconcileRuntimePolicy();
-    await vi.waitFor(() => expectArmed(startedAt));
+    await vi.waitFor(expectArmed);
     await vi.advanceTimersByTimeAsync(PUBLICATION_REFRESH_MS / 2);
-    const publishedAt = Date.now();
     expect(await service.publish()).toMatchObject({ state: "published" });
-    await expectArmed(publishedAt);
+    await expectArmed();
   });
 
   it("keeps refreshing after a same-second restart publication is refused as stale", async () => {
@@ -450,12 +506,11 @@ describe("service publication refresh scheduling", () => {
       });
     });
     expect(snapshots).toHaveLength(1);
-    const startedAt = Date.now();
     await vi.advanceTimersByTimeAsync(PUBLICATION_REFRESH_MS);
     await vi.waitFor(async () => {
       expect(snapshots).toHaveLength(2);
       expect(snapshots[1]!.body.issued_at).toBeGreaterThan(issuedAt);
-      await expectArmed(startedAt);
+      await expectArmed();
     });
   });
 });

@@ -17,6 +17,7 @@ import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
+import { preparedAutomationLabel } from "./chat-tool-operation-copy.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
 import {
   formatSessionLaunchLimit,
@@ -95,7 +96,8 @@ export function PreparedActivityRow(props: {
         </span>
         <span class="chat-tool-disclosure__content">
           <span class="chat-tool-row__title">
-            {props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label}
+            {preparedAutomationLabel(props.activity.name, props.activity.title) ??
+              (props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label)}
           </span>
         </span>
         <span
@@ -253,9 +255,9 @@ export function LifecycleOperations(props: {
               </span>
             }
           >
-            <span class="chat-tool-row__title">
+            <>
               <span class="chat-tool-row__verb">{verb()}</span>{" "}
-              <span class="chat-tool-row__subagent-name">
+              <span class="chat-tool-row__title chat-tool-row__subagent-name">
                 <For each={parts()} keyed={(part) => part.type + part.value}>
                   {(part) => (
                     <Show when={part().type === "element"} fallback={part().value}>
@@ -271,15 +273,18 @@ export function LifecycleOperations(props: {
                             entries()[Number(part().value)]?.open
                           }
                           fallback={
-                            <SubagentName
-                              name={entries()[Number(part().value)]?.name ?? ""}
-                              sessionKey={entries()[Number(part().value)]?.key}
-                            />
+                            <span class="chat-tool-msg-summary__label">
+                              <SubagentName
+                                name={entries()[Number(part().value)]?.name ?? ""}
+                                sessionKey={entries()[Number(part().value)]?.key}
+                              />
+                            </span>
                           }
                         >
                           <button
                             type="button"
                             class="chat-tool-row__subagent-link"
+                            title={entries()[Number(part().value)]?.name}
                             onClick={() => {
                               const entry = entries()[Number(part().value)]!;
                               entry.open?.(entry.key!);
@@ -296,7 +301,7 @@ export function LifecycleOperations(props: {
                   )}
                 </For>
               </span>
-            </span>
+            </>
           </Show>
         </span>
         <Show when={operationRunInterrupted(first()) && firstOutcome() === "unrecorded"}>

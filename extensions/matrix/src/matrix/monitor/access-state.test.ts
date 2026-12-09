@@ -42,20 +42,50 @@ describe("resolveMatrixMonitorAccessState", () => {
     expect(state.messageIngress.ingress.decision).toBe("allow");
   });
 
-  it.each([
-    { isRoom: false, allowFrom: ["@\u212A:example.org"], groupAllowFrom: [] },
-    { isRoom: true, allowFrom: [], groupAllowFrom: ["@\u212A:example.org"] },
-  ])("rejects case-folding collisions at ingress and command gates", async (params) => {
-    const state = await resolveAccess({
-      ...params,
-      senderId: "@k:example.org",
-      dmPolicy: "allowlist",
-      groupPolicy: "allowlist",
-    });
+  const identityCases = (
+    [
+      ["@Alice:example.org", "@alice:example.org"],
+      ["@alice:Example.org", "@alice:example.org"],
+      ["@\u212A:example.org", "@k:example.org"],
+      ["@\u0130:example.org", "@i\u0307:example.org"],
+    ] as const
+  ).flatMap(([allowedId, collisionId]) =>
+    ["", "MATRIX:", "USER:"].flatMap((prefix) =>
+      (["allowFrom", "groupAllowFrom", "roomUsers"] as const).map((source) => ({
+        allowedId,
+        collisionId,
+        prefix,
+        source,
+      })),
+    ),
+  );
 
-    expect(state.messageIngress.ingress.decision).toBe("block");
-    await expectBlockedCommand(state);
-  });
+  it.each(identityCases)(
+    "preserves exact $source identity $prefix$allowedId against $collisionId",
+    async ({ allowedId, collisionId, prefix, source }) => {
+      for (const [senderId, authorized] of [
+        [allowedId, true],
+        [collisionId, false],
+      ] as const) {
+        const state = await resolveAccess({
+          [source]: [`${prefix}${allowedId}`],
+          senderId,
+          isRoom: source !== "allowFrom",
+          dmPolicy: "allowlist",
+          groupPolicy: "allowlist",
+        });
+        expect(state.messageIngress.ingress.decision).toBe(authorized ? "allow" : "block");
+        const command = await resolveMatrixMonitorCommandAccess(state, {
+          allowTextCommands: true,
+          hasControlCommand: true,
+        });
+        expect(command).toMatchObject({
+          authorized,
+          shouldBlockControlCommand: !authorized,
+        });
+      }
+    },
+  );
 
   it("does not let pairing-store entries authorize open DMs without wildcard", async () => {
     const state = await resolveAccess({

@@ -408,6 +408,7 @@ describe("login-qr", () => {
     logoutWebMock.mockClear();
     getActiveWebListenerMock.mockReturnValue({} as never);
     await expect(startQr(accountId)).resolves.toEqual({
+      connected: true,
       message: "WhatsApp is already linked (+15551234567). Say “relink” if you want a fresh QR.",
     });
     expect(createWaSocketMock).toHaveBeenCalledOnce();

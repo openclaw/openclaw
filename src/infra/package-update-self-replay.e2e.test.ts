@@ -145,8 +145,7 @@ it.each(["success", "doctor failure", "unchanged", "legacy", "late recovery refu
           },
         },
       ],
-      // Match the installed runtime: native packages stay outside the JS bundle.
-      external: ["@openclaw/fs-safe", "@openclaw/fs-safe/*", "@resvg/resvg-js"],
+      external: ["@openclaw/fs-safe", "@resvg/resvg-js"],
       banner: {
         js: 'import { createRequire as createFixtureRequire } from "node:module"; const require = createFixtureRequire(import.meta.url);',
       },

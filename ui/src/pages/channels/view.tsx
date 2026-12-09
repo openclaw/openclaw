@@ -121,14 +121,13 @@ function ChannelStatusFeedback(props: { channels: ChannelsState }) {
 
 export function ChannelsView(props: ChannelsProps) {
   const snapshot = createMemo(() => props.channels.channelsSnapshot);
-  const channelOrder = createMemo(() => resolveChannelOrder(snapshot()));
-  // Key both lists so status updates cannot retarget an in-flight channel click.
-  const connected = createMemo(() =>
-    channelOrder().filter((key) => channelSnapshotEntryIsActive(snapshot(), key)),
-  );
-  const available = createMemo(() =>
-    channelOrder().filter((key) => !channelSnapshotEntryIsActive(snapshot(), key)),
-  );
+  // Keep channel IDs as row keys so status updates cannot retarget an in-flight click.
+  const groups = createMemo(() => {
+    const current = snapshot();
+    return Object.groupBy(resolveChannelOrder(current), (key) =>
+      channelSnapshotEntryIsActive(current, key) ? "connected" : "available",
+    );
+  });
 
   return (
     <Show
@@ -154,14 +153,16 @@ export function ChannelsView(props: ChannelsProps) {
             />
           }
         >
-          {connected().length === 0 && snapshot() ? (
+          {!groups().connected && snapshot() ? (
             <div class="channels-empty">
               {/* No configured transports is a true empty state, so Clawd rests here. */}
               <openclaw-mascot mood="sleepy" prop:size={80} />
               <SettingsEmpty message={t("channels.hub.noneConnected")} />
             </div>
           ) : (
-            <For each={connected()}>{(key) => <ConnectedRow channelId={key} props={props} />}</For>
+            <For each={groups().connected}>
+              {(key) => <ConnectedRow channelId={key} props={props} />}
+            </For>
           )}
         </SettingsSection>
         <SettingsSection
@@ -174,7 +175,7 @@ export function ChannelsView(props: ChannelsProps) {
             </InlineAlert>
           ) : (
             <>
-              <For each={available()}>
+              <For each={groups().available}>
                 {(key) => <AvailableRow channelId={key} props={props} />}
               </For>
               {renderBrowseAllRow(props)}
@@ -258,6 +259,7 @@ function ConnectedRow(params: { channelId: string; props: ChannelsProps }) {
     <button
       type="button"
       class="settings-row settings-row--nav channels-item"
+      id={`channelsPage.channel.${params.channelId}`}
       onClick={() => params.props.onShowDetail(params.channelId)}
     >
       <ChannelIcon
@@ -291,7 +293,7 @@ function AvailableRow(params: { channelId: string; props: ChannelsProps }) {
         t("channels.hub.guidedSetup")),
   );
   return (
-    <div class="settings-row channels-item">
+    <div class="settings-row channels-item" id={`channelsPage.setup.${params.channelId}`}>
       <button
         type="button"
         class="channels-item__detail"
@@ -329,6 +331,7 @@ function renderBrowseAllRow(props: ChannelsProps) {
     <button
       type="button"
       class="settings-row settings-row--nav channels-item"
+      id="channelsPage.browseAll"
       disabled={!props.channels.connected}
       onClick={() => props.onStartSetup(null)}
     >

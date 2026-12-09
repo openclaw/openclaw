@@ -70,7 +70,7 @@ const outputs = {
   "git --version": "git version 2.50.0.windows.1",
   "npm --version": "11.15.0",
   "npm root -g": path.join(root, "prefix", "node_modules"),
-  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true } }),
+  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true }, gateway: { port: 19437, portSource: "service args" } }),
   "openclaw --version": "2026.9.19",
 };
 if (Object.hasOwn(outputs, command)) {
@@ -83,7 +83,7 @@ if (Object.hasOwn(outputs, command)) {
   fs.mkdirSync(dist, { recursive: true });
   fs.writeFileSync(path.join(dist, "entry.js"), "// installed package\n");
   if (process.env.OPENCLAW_TEST_USABLE_COMMAND !== "1") fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
-} else if (!["openclaw gateway install --force", "openclaw gateway restart", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
+} else if (!["openclaw gateway install --force --port 19437", "openclaw gateway restart", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
   throw new Error("Unexpected fixture command: " + command);
 }
 `,
@@ -1608,7 +1608,7 @@ try {
               expect(output, label).not.toContain("CAUGHT_CANONICAL_INSTALL_FAILURE");
               expect(cliCalls, label).toEqual([
                 "daemon status --json",
-                "gateway install --force",
+                "gateway install --force --port 19437",
                 "gateway restart",
                 "gateway status --json",
                 "doctor --fix --non-interactive",

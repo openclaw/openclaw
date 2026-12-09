@@ -238,6 +238,77 @@ const openSelector = (mobile?: boolean) =>
       ? ".subagents-desktop__open"
       : ".chat-subagents__open";
 
+it.each([false, true])(
+  "shows each child's model in the %s roster without guessing",
+  async (mobile) => {
+    const rows = [
+      {
+        ...child("named"),
+        model: "model-a",
+        modelProvider: "openai",
+        activeModel: "model-a",
+        activeModelProvider: "openai",
+        modelDisplayName: "Model A",
+        runtimeMs: 18_000,
+      },
+      {
+        ...child("fallback"),
+        model: "model-b",
+        modelProvider: "openai",
+        modelDisplayName: "Model B",
+        activeModel: "model-c",
+      },
+      {
+        ...child("done"),
+        model: "model-d",
+        modelProvider: "google",
+        status: "done" as const,
+        hasActiveRun: false,
+        activeRunIds: [],
+      },
+      {
+        ...child("unknown"),
+        activeModel: " ",
+        modelDisplayName: " ",
+        model: " ",
+        runtimeMs: 12_000,
+      },
+      {
+        ...child("rerouted"),
+        model: "shared-id",
+        modelProvider: "openai",
+        modelDisplayName: "First provider's model",
+        activeModel: "shared-id",
+        activeModelProvider: "anthropic",
+      },
+    ] satisfies [GatewaySessionRow, ...GatewaySessionRow[]];
+    const [named, fallback, done, unknown, rerouted] = rows;
+    const f = mountRows(() => rows, mobile);
+    await f.waitForCount(openSelector(mobile), rows.length);
+    const text = (row: GatewaySessionRow) =>
+      f.panel.querySelector('[data-session-key="' + row.key + '"] ' + openSelector(mobile))
+        ?.textContent;
+    const icon = (row: GatewaySessionRow) =>
+      f.panel.querySelector(
+        `[data-session-key="${row.key}"] .chat-subagents__model .provider-brand-icon`,
+      );
+    expect(icon(named)?.getAttribute("data-provider-icon")).toBe("codex");
+    expect(icon(done)?.getAttribute("data-provider-icon")).toBe("gemini");
+    expect(icon(rerouted)?.getAttribute("data-provider-icon")).toBe("claude");
+    expect(icon(fallback)).toBeNull();
+    expect(icon(unknown)).toBeNull();
+    expect(text(named)).toMatch(/18s.*·.*Model A/);
+    expect(text(named)?.includes("Working for")).toBe(!mobile);
+    expect(text(unknown)).toMatch(/Working for.*12s/);
+    expect(text(fallback)).toContain("model-c");
+    expect(text(fallback)).not.toContain("Model B");
+    expect(text(done)).toContain("model-d");
+    expect(text(unknown)).not.toContain("·");
+    expect(text(rerouted)).toContain("shared-id");
+    expect(text(rerouted)).not.toContain("First provider's model");
+  },
+);
+
 it.each([undefined, false, true])(
   "retains the %s list through an observed refresh and recovers a failed read",
   async (mobile) => {

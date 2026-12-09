@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_CRON_FORM } from "../../lib/cron/editor-state.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { cronListResponse, editJob, waitForCronPage } from "./cron-page.test-support.tsx";
+import { editJob, waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
 import { createCronViewJob } from "./view.test-support.ts";
 
@@ -97,7 +97,15 @@ it("shows an unchanged legacy mismatch but allows its unrelated edit to save", a
     },
   });
   const request = cronRpc({
-    "cron.list": () => cronListResponse([job]),
+    "cron.list": () => ({
+      jobs: [job],
+      snapshotRevision: "fixture-revision",
+      total: 1,
+      offset: 0,
+      limit: 200,
+      hasMore: false,
+      nextOffset: null,
+    }),
     "models.list": () => ({ models: [fixtureModel] }),
     "cron.update": () => job,
   });

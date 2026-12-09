@@ -86,8 +86,10 @@ export function createPostgresConformanceEstimator(
         continue;
       }
       owners.forEach((target) => known.add(target));
+      // The CLI process project disables Vitest file parallelism.
+      const workerCount = group === "cli-process" ? 1 : timings.workers;
       const workers =
-        groups.get(group) ?? Array.from({ length: timings.workers }, () => ({ seconds: 0 }));
+        groups.get(group) ?? Array.from({ length: workerCount }, () => ({ seconds: 0 }));
       const lightest = workers.reduce((a, b) => (a.seconds <= b.seconds ? a : b));
       lightest.seconds += seconds;
       groups.set(group, workers);

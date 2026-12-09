@@ -58,6 +58,7 @@ export type GatewayClient = Pick<
   | "pluginNodeCapabilities"
   | "isDeviceTokenAuth"
   | "sharedGatewaySessionGeneration"
+  | "recoveryScope"
 > & {
   usesSharedGatewayAuth?: boolean;
   connId?: string;

@@ -285,7 +285,7 @@ export async function createResponsesStreamWithRecovery(params: {
     stream: AsyncIterable<unknown>;
     response: Response;
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>;
-  }) => AsyncIterable<unknown>;
+  }) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   buildFullHistoryRequest: () =>
     | OpenAIResponsesRequestParams
     | Promise<OpenAIResponsesRequestParams>;
@@ -580,8 +580,10 @@ export async function createResponsesStreamWithRecovery(params: {
             },
           };
           try {
-            for await (const event of params.wrapStream?.({ ...current, stream: providerStream }) ??
-              providerStream) {
+            const preparedStream = params.wrapStream
+              ? await params.wrapStream({ ...current, stream: providerStream })
+              : providerStream;
+            for await (const event of preparedStream) {
               const { failure, hasResponseOutput } = readResponsesRecoveryEvent(event);
               outputObserved ||= hasResponseOutput;
               if (

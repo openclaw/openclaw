@@ -8,6 +8,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatSlackFileReference } from "../../file-reference.js";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
 import { resolveSlackMessageText } from "../block-text.js";
+import { resolveSlackCommandSource } from "../commands.js";
 import type { SlackMediaResult } from "../media-types.js";
 import type { SlackThreadStarter } from "../thread.js";
 
@@ -66,10 +67,7 @@ function renderSlackUserMentions(
   if (!text || renderedMentions.size === 0) {
     return text;
   }
-  return text.replace(SLACK_USER_MENTION_RE, (full, userId: string) => {
-    const rendered = renderedMentions.get(userId);
-    return rendered ?? full;
-  });
+  return resolveSlackCommandSource(text, renderedMentions).text;
 }
 
 export async function resolveSlackMessageContent(params: {
@@ -150,8 +148,11 @@ export async function resolveSlackMessageContent(params: {
     }
   }
 
-  const commandSourceText =
-    renderSlackUserMentions(normalizeOptionalString(params.message.text), renderedMentions) ?? "";
+  const commandSource = resolveSlackCommandSource(
+    normalizeOptionalString(params.message.text) ?? "",
+    renderedMentions,
+  );
+  const commandSourceText = commandSource.text;
 
   const body = [
     ...textParts.map((text) => renderSlackUserMentions(text, renderedMentions)),
@@ -168,6 +169,6 @@ export async function resolveSlackMessageContent(params: {
     rendered ? [rendered] : [],
   );
   return rawBody
-    ? { rawBody, effectiveDirectMedia, commandSourceText, mentionStripPatterns }
+    ? { rawBody, effectiveDirectMedia, commandSourceText, commandSource, mentionStripPatterns }
     : null;
 }

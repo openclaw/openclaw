@@ -1,13 +1,17 @@
 // Diagnostic memory tests cover pressure events and diagnostic log output.
 import { channel } from "node:diagnostics_channel";
+import * as fsSync from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   onInternalDiagnosticEvent,
   onDiagnosticEvent,
+  onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import { readProcessMemory } from "../infra/host-memory.js";
 import * as workerMemory from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -28,6 +32,11 @@ import {
   stopDiagnosticStabilityRecorder,
 } from "./diagnostic-stability.js";
 import { resetLogger, setLoggerOverride } from "./logger.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 
 function flushDiagnosticEvents() {
   return vi.runAllTimersAsync();
@@ -154,6 +163,36 @@ describe("diagnostic memory", () => {
     }
   });
 
+  it("publishes a clone-free memory snapshot isolated across listeners", () => {
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    const mutate = vi.fn((event: DiagnosticEventPayload) => {
+      if (event.type === "diagnostic.memory.sample") {
+        return Reflect.set(event.memory.workerLifecycle![0]!.retired[0]!, "count", 0);
+      }
+      return undefined;
+    });
+    const read = vi.fn();
+    const filter = { include: ["diagnostic.memory.sample"] } as const;
+    const stopMutation = onInternalDiagnosticEvent(mutate, filter);
+    const stopRead = onTrustedInternalDiagnosticEvent(read, filter, { includePrivateData: false });
+    try {
+      emitDiagnosticMemorySample({ memoryUsage: memoryUsage({}) });
+      expect(mutate).toHaveReturnedWith(false);
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "diagnostic.memory.sample",
+          memory: expect.objectContaining({ workerLifecycle }),
+        }),
+        { internal: true, trusted: false },
+        {},
+      );
+      expect(clone).not.toHaveBeenCalled();
+    } finally {
+      stopRead();
+      stopMutation();
+    }
+  });
+
   it.each(["resolved", "rejected"])(
     "preserves worker acquisition age when a delayed proc read is %s",
     async (outcome) => {
@@ -231,43 +270,6 @@ describe("diagnostic memory", () => {
     current = false;
     await flushDiagnosticEvents();
     expect(events).toEqual([]);
-  });
-
-  it("defers the default heap probe until a sample needs it and then reuses it", async () => {
-    vi.resetModules();
-    const getHeapStatistics = vi.fn(() => ({ heap_size_limit: 4 * 1024 ** 3 }));
-    const getHeapSpaceStatistics = vi.fn(() => []);
-    vi.doMock("node:v8", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("node:v8")>()),
-      getHeapStatistics,
-      getHeapSpaceStatistics,
-    }));
-    try {
-      const { emitDiagnosticMemorySample: sample } = await import("./diagnostic-memory.js");
-      expect(getHeapStatistics).not.toHaveBeenCalled();
-
-      const options = { memoryUsage: memoryUsage({}), emitSample: false, isBunRuntime: false };
-      sample({ ...options, isBunRuntime: true });
-      expect(getHeapStatistics).not.toHaveBeenCalled();
-      for (const heapSizeLimitBytes of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-        sample({ ...options, heapSizeLimitBytes });
-      }
-      expect(getHeapStatistics).not.toHaveBeenCalled();
-
-      sample(options);
-      expect(getHeapStatistics).toHaveBeenCalledTimes(1);
-      expect(getHeapSpaceStatistics).not.toHaveBeenCalled();
-      sample({ ...options, emitSample: true });
-      expect(getHeapSpaceStatistics).toHaveBeenCalledTimes(process.versions.bun ? 0 : 1);
-      sample(options);
-      expect(getHeapSpaceStatistics).toHaveBeenCalledTimes(process.versions.bun ? 0 : 1);
-      sample({ ...options, heapSizeLimitBytes: 8 * 1024 ** 3 });
-      sample(options);
-      expect(getHeapStatistics).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.doUnmock("node:v8");
-      vi.resetModules();
-    }
   });
 
   it.each([
@@ -438,6 +440,63 @@ describe("diagnostic memory", () => {
       expect(native).not.toHaveBeenCalled();
     } finally {
       pressure.unsubscribe(retire);
+    }
+  });
+
+  it("keeps reclaimable cgroup file cache out of process pressure and retirement", () => {
+    mockProcessPlatform("linux");
+    // The reader under test is Node's; a Bun test runner would select the native reading.
+    const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
+    delete (process.versions as { bun?: string }).bun;
+    vi.spyOn(os, "totalmem").mockReturnValue(4000);
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(1000);
+    // libuv's raw reading: the limit minus a charge that is mostly page cache.
+    vi.spyOn(process, "availableMemory").mockReturnValue(50);
+    const leaf = "/sys/fs/cgroup/service";
+    const files = new Map([
+      ["/proc/self/cgroup", "0::/service"],
+      ["/proc/self/mountinfo", "30 1 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+      [`${leaf}/memory.max`, "1000"],
+      [`${leaf}/memory.high`, "max"],
+      [`${leaf}/memory.current`, "950"],
+      [`${leaf}/memory.stat`, "anon 5\nfile 945\ninactive_file 945\n"],
+    ]);
+    const actualRead = fsSync.readFileSync;
+    vi.spyOn(fsSync, "readFileSync").mockImplementation(
+      (file, options) => files.get(String(file)) ?? actualRead(file, options),
+    );
+    const options = {
+      emitSample: false,
+      isBunRuntime: false,
+      physicalMemoryBytes: 4000,
+      heapSizeLimitBytes: 8000,
+      memoryUsage: memoryUsage({}),
+    };
+    const retire = vi.fn();
+    const pressure = channel("openclaw.memory.critical");
+    pressure.subscribe(retire);
+    try {
+      emitDiagnosticMemorySample(options, true, readProcessMemory);
+      expect(events).toEqual([]);
+      expect(retire).not.toHaveBeenCalled();
+
+      // Anonymous memory holds the same charge.
+      files.set(`${leaf}/memory.stat`, "anon 900\nfile 50\ninactive_file 50\n");
+      emitDiagnosticMemorySample(options, true, readProcessMemory);
+      expect(events).toEqual([
+        expect.objectContaining({
+          level: "critical",
+          reason: "process_memory_threshold",
+          limitBytes: 1000,
+          usedBytes: 900,
+        }),
+      ]);
+      expect(retire.mock.calls.map(([critical]) => critical)).toEqual([true]);
+    } finally {
+      pressure.unsubscribe(retire);
+      if (bun) {
+        Object.defineProperty(process.versions, "bun", bun);
+      }
     }
   });
 

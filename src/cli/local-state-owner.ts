@@ -9,6 +9,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayRequestFunction } from "../gateway/call.js";
+import { MODEL_RUN_OUTPUT } from "../gateway/events.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { DatabasePortRecoveryIntent } from "../infra/database-port-recovery.js";
@@ -261,6 +262,10 @@ export async function runWithLocalStateOwner<T>(params: {
           ],
           timeoutMs: params.timeoutMs ?? 600_000,
           expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
+          caps:
+            params.method === "infer model run" && gatewayMethod === "agent"
+              ? [MODEL_RUN_OUTPUT]
+              : undefined,
           signal: requestOptions?.signal
             ? AbortSignal.any([controller.signal, requestOptions.signal])
             : controller.signal,

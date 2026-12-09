@@ -252,7 +252,7 @@ export class StorageBase {
       );
       const jobAt = db.prepare("SELECT token,batch,state FROM git_jobs WHERE sequence=?");
       const updateJob = db.prepare(
-        "UPDATE git_jobs SET state=?,commit_id=?,message=? WHERE sequence=? AND state!='committed'",
+        "UPDATE git_jobs SET state=?,commit_id=?,message=?,batch=COALESCE(?,batch) WHERE sequence=? AND state!='committed'",
       );
       const receiptAt = db.prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?");
       const updateReceipt = db.prepare(
@@ -265,8 +265,21 @@ export class StorageBase {
         }
         access.assertCurrent();
         let result: NonNullable<Receipt["git"]>;
+        const request = requests.get(String(job.token));
+        let settledBatch: string | null = null;
         try {
-          const commit = this.git.checkpoint(JSON.parse(String(job.batch)), this.hook);
+          const batch: GitBatch = JSON.parse(String(job.batch));
+          const commit = this.git.checkpoint(batch, this.hook);
+          // The checkpoint owns the exact blob now. Retain its hash in the outbox;
+          // pending jobs must be able to commit even if the vault file changes.
+          const excerpt =
+            typeof request === "string" &&
+            batch.changes.find((c) => c.path === `${scope}/artifacts/${request}/excerpt.txt`);
+          if (excerpt && typeof excerpt.raw === "string") {
+            excerpt.fileHash = digest(excerpt.raw);
+            excerpt.raw = null;
+            settledBatch = JSON.stringify(batch);
+          }
           result = { state: "committed", commit, message: "Local Git history recorded." };
         } catch (e) {
           result = {
@@ -275,14 +288,19 @@ export class StorageBase {
             message: (e as Error).message.slice(0, 500),
           };
         }
-        const request = requests.get(String(job.token));
         access.assertCurrent();
         // The checkpoint ref makes retries idempotent if this acknowledgement fails.
         runSqliteImmediateTransactionSync(
           db,
           () => {
             if (
-              !updateJob.run(result.state, result.commit ?? null, result.message, sequence!).changes
+              !updateJob.run(
+                result.state,
+                result.commit ?? null,
+                result.message,
+                settledBatch,
+                sequence!,
+              ).changes
             ) {
               return;
             }

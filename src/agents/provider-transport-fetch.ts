@@ -1,3 +1,4 @@
+import type { ModelFetchOptions } from "@openclaw/ai";
 import {
   emitModelTransportDebug,
   emitModelTransportError,
@@ -13,6 +14,7 @@ import { withTrustedEnvProxyGuardedFetchMode } from "../infra/net/fetch-guard.js
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { formatModelTransportContext } from "../llm/model-transport-context.js";
+import { claimTargetedProbeFetch } from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
@@ -280,7 +282,7 @@ export function resolveModelRequestTimeoutMs(
 export function buildGuardedModelFetch(
   model: Model,
   timeoutMs?: number,
-  options?: { sanitizeSse?: boolean; onSseComment?: () => void },
+  options?: ModelFetchOptions,
 ): typeof fetch {
   const assertAuthCurrent = getProviderAuthAuthority(model);
   const requestConfig = resolveModelRequestPolicy(model);
@@ -351,7 +353,10 @@ export function buildGuardedModelFetch(
       // replays unsafe request bodies across cross-origin redirects.
       allowCrossOriginUnsafeRedirectReplay: false,
       // Local service preparation, DNS and capture admission may outlive the credential owner.
-      beforeRequest: assertAuthCurrent,
+      beforeRequest: () => {
+        assertAuthCurrent?.();
+        claimTargetedProbeFetch(model, baseInit?.headers);
+      },
       ...(policy ? { policy } : {}),
     };
     let result: Awaited<ReturnType<typeof fetchWithProviderHttpGuard>>;
@@ -472,6 +477,7 @@ export function buildGuardedModelFetch(
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
+      formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
   };

@@ -117,9 +117,7 @@ function composerFallback(attachments: ReturnType<typeof storedAttachment>[]) {
   return { attachments, message: "", sequence: 1, storageFailed: false };
 }
 
-async function toastAction() {
-  // Load the lazy view before starting the assertion's DOM polling window.
-  await import("../../lib/toast-view.tsx");
+function toastAction() {
   const host = document.createElement("openclaw-toast-host");
   document.body.append(host);
   onTestFinished(() => host.remove());
@@ -303,7 +301,7 @@ it("publishes annotation capture, removal, and Undo through the composer owner",
   const published: ChatAttachment[][] = [];
   const unsubscribe = source.subscribe(() => published.push(source.read().attachments));
   onTestFinished(unsubscribe);
-  const undo = await toastAction();
+  const undo = toastAction();
   receive(pane);
   const attachment = state.chatAttachments[0]!;
   expect(published.at(-1)).toEqual([attachment]);
@@ -319,7 +317,7 @@ it("publishes annotation capture, removal, and Undo through the composer owner",
 
 it("invalidates annotation Undo when the logical Gateway client is replaced", async () => {
   const { pane, state, annotation, ordinary } = annotatedPane();
-  const undo = await toastAction();
+  const undo = toastAction();
 
   (pane as AnnotationPane).removeBrowserAnnotation(annotation);
   const button = await undo();

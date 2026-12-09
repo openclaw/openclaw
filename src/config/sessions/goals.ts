@@ -86,7 +86,7 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
     goal.tokenBudget === undefined
       ? ""
       : `Token budget: ${formatTokenCount(goal.tokensUsed)}/${formatTokenCount(goal.tokenBudget)}`;
-  const note = goal.lastStatusNote ? `Note: ${goal.lastStatusNote}` : "";
+  const note = goal.lastStatusNote ? `Last status note: ${goal.lastStatusNote}` : "";
   // Automation can stop at a cap without the executor completing the goal. The
   // status is the durable surface for that stop: the one-shot notice may be
   // lost to a delivery failure, so the marker is also readable here.
@@ -100,6 +100,7 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
     `Objective: ${goal.objective}`,
     `Tokens used: ${formatTokenCount(goal.tokensUsed)}`,
     ...(budget ? [budget] : []),
+    `Settled automatic turns: ${goal.continuationTurns}`,
     ...(note ? [note] : []),
     ...(attention ? [attention] : []),
     "",
@@ -110,7 +111,10 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
 function resolveGoalCommandHint(status: SessionGoalStatus): string {
   switch (status) {
     case "active":
-      return "/goal edit <objective>, /goal pause, /goal complete, /goal clear";
+      return [
+        "/goal edit <objective>, /goal pause, /goal complete, /goal clear",
+        "If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.",
+      ].join("\n");
     case "paused":
     case "blocked":
     case "usage_limited":

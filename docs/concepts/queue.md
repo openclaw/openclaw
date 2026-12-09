@@ -102,7 +102,7 @@ Per-session `/queue` options apply to queued delivery. The `debounce` option als
 - `debounce`: quiet window before draining queued followups or collect batches; in Codex `steer` mode, quiet window before sending batched `turn/steer`. Bare numbers are milliseconds; units `ms`, `s`, `m`, `h`, and `d` are accepted.
 - `cap`: max queued messages per session that run as their own turns. Values below `1` are ignored.
 - `drop: "summarize"` (default): move the oldest queued messages out of the cap and run them together as one combined turn, under the same `[Queued messages while agent was busy]` header that `collect` uses. Each message keeps its full text and its own sender and conversation context. The cap decides how many turns a backlog gets, never which text the model reads. A large flood therefore enters one large turn; compaction bounds the context.
-- `drop: "old"`: drop the oldest queued entries as needed. The model never reads them.
+- `drop: "old"`: drop the oldest queued entries as needed. The model never reads their text. The agent is told instead: OpenClaw queues one system notice per session, such as `Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Ana".` The next turn that runs, including the next queued message, receives it. Later drops before that turn update the count. The notice contains no message text and is lost if the Gateway restarts before the next turn.
 - `drop: "new"`: reject the newest message when the queue is already full.
 
 Messages discarded by `old` or `new` reach a terminal queue-policy outcome.
@@ -187,9 +187,9 @@ the input queue, without adding an agent reply. Other clients and channels retai
 a textual acknowledgment. If the message starts
 immediately, its start notice appears when execution starts, before the answer.
 Rejected outcomes are reported separately, including when `drop:new` refuses a
-`/followup`. Ordinary overflow drops stay silent on durable channels, where the
-ingress ledger records the outcome; surfaces without that ledger retain their
-queue-full feedback. A refused `/followup` reports that it was not queued, without
+`/followup`. Ordinary overflow drops stay silent to the sender on durable channels,
+where the ingress ledger records the outcome; surfaces without that ledger retain
+their queue-full feedback. A refused `/followup` reports that it was not queued, without
 asking the sender to retry. Queue capacity, overflow, and cancellation rules still
 apply. Gateway-backed chat and the local embedded TUI support this
 command. See [Steer](/tools/steer#one-message-as-a-new-turn) for the contrast with
@@ -343,7 +343,7 @@ The Control UI **System busyness** overlay and `diagnostics.lanes` report plugin
 
 - If commands seem stuck, enable verbose logs and look for "queued for ...ms" lines to confirm the queue is draining.
 - In `lane wait exceeded`, `activeAhead` counts active tasks when the entry was queued; `activeNow` counts them immediately before it starts. `activeAhead=1 activeNow=0` can mean the preceding task just finished, even after a long wait. It does not establish a leaked slot. Admission failures and completed tasks release their slots and drain queued successors even when diagnostics throw; `lane task diagnostics failed after settlement` identifies a task whose completion logging failed after its caller settled.
-- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
+- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A tool that settles counts as progress whether it succeeded or failed, so a long command that times out or is killed does not leave the turn past its stall deadline while a context engine prepares the next model request; an aborted tool does not count. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
 - When diagnostics are enabled, sessions that remain in `processing` past the built-in warning threshold with no observed reply, tool, status, block, or ACP progress are classified by current activity:
   - Completing a message dispatch does not make an active run idle. A steer handed to a running tool leaves the session `processing`; the tool remains visible as `activeWorkKind=tool_call` until it finishes.
   - Active work with recent progress logs as `session.long_running`. Owned silent model calls also stay `session.long_running` until the built-in abort threshold so slow or non-streaming providers are not reported as stalled too early.

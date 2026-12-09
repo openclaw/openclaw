@@ -8,12 +8,12 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { button } from "./cloud-worker-snapshots-dom.test-support.ts";
 import {
   buildEnvironmentFixture,
   snapshotListFixture,
 } from "./cloud-worker-snapshots.test-support.ts";
 import {
+  button,
   setupSnapshotTests,
   sheet,
   click,
@@ -49,10 +49,12 @@ describe("Cloud environments", () => {
     async (mode) => {
       const pending = createDeferred<unknown>();
       let hold = true;
-      const { page, request, harness, client } = mountTestPage(methods, {
+      const { page, request, harness, client, runtimeConfig } = mountTestPage(methods, {
         response: (method) => (method === "config.patch" && hold ? pending.promise : undefined),
       });
-      await waitForSolid(() => expect(input(page, "Pool limit").disabled).toBe(false));
+      await runtimeConfig.ensureLoaded();
+      flush();
+      expect(input(page, "Pool limit").disabled).toBe(false);
       change(input(page, "Pool limit"), "6");
       click(page, "Save pool");
       await configPatch(request);

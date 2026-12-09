@@ -1023,7 +1023,7 @@ async function runUnifiedQaSuite(params: {
               fastMode,
               forcedRuntime: scenarioRuntimeRoute?.runtime ?? params.runParams?.forcedRuntime,
               runtimeSelection:
-                scenarioRuntimeRoute?.runtimeSelection ?? params.runParams?.runtimeSelection,
+                params.runParams?.runtimeSelection ?? scenarioRuntimeRoute?.runtimeSelection,
               concurrency: partition.concurrency,
               channelId: channelGroup.channel,
               workerStartStaggerMs: isolatedPartition
@@ -1521,4 +1521,3 @@ export async function runQaFlowSuiteFromRuntime(params?: QaSuiteRunParams): Prom
   const runFlowSuite = await loadQaFlowSuiteRuntime();
   return runFlowSuite(params);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

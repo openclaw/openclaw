@@ -116,7 +116,9 @@ describe("worktree default-base fetch quarantine", () => {
       "-m",
       "killed",
     );
-    const killed = path.join(objects, `tmp_objdir-openclaw-fetch-${spawnSync("true").pid}-abc123`);
+    const exitedChild = spawnSync(process.execPath, ["-e", ""]);
+    expect(exitedChild.status).toBe(0);
+    const killed = path.join(objects, `tmp_objdir-openclaw-fetch-${exitedChild.pid}-abc123`);
     await fs.mkdir(path.join(killed, "pack"), { recursive: true });
     await fs.writeFile(path.join(killed, "pack/tmp_pack_killed"), "partial");
     execFileSync(

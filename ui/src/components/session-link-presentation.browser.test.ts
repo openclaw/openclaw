@@ -1,6 +1,5 @@
 import { afterEach, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import sessionMaskUrl from "../assets/markdown-masks/session.svg?no-inline";
 import "../styles/base.css";
 import "../styles/chat/text.css";
 import "../styles/sidebar-markdown.css";
@@ -68,7 +67,7 @@ it.each([
   }
 });
 
-it.each(["light", "dark"] as const)("aligns and truncates resolved titles in %s", async (theme) => {
+it.each(["light", "dark"] as const)("aligns and truncates resolved titles in %s", (theme) => {
   setTheme(theme);
   const host = createHost("chat-text");
   host.innerHTML = `<p>Open <a class="markdown-session-link markdown-session-link--titled" href="/chat/main/research"><span class="session-label">${title}</span></a> or <a class="markdown-session-link" href="/chat/main/unknown">an untitled session</a>.</p>`;
@@ -93,12 +92,9 @@ it.each(["light", "dark"] as const)("aligns and truncates resolved titles in %s"
   expect(color).toBe(getComputedStyle(untitled).color);
   expect(getComputedStyle(link, "::before")).toMatchObject({
     backgroundColor: color,
-    maskImage: `url("${new URL(sessionMaskUrl, location.href).href}")`,
+    maskImage: expect.stringContaining("data:image/svg+xml"),
     animationName: "none",
   });
-  const response = await fetch(sessionMaskUrl);
-  expect(response.ok).toBe(true);
-  expect(response.headers.get("content-type")).toContain("image/svg+xml");
   outer.remove();
   inner.remove();
   expect(link.textContent).toBe(title);

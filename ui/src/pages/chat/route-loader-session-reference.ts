@@ -1,4 +1,3 @@
-import { SHORT_SESSION_ID_RE } from "@openclaw/session-url-contract";
 import type { SessionsResolveResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
@@ -34,11 +33,14 @@ type PendingSessionReference = {
 
 const resolutionCache = new WeakMap<GatewayBrowserClient, Map<string, PendingSessionReference>>();
 
-export function missingSessionRouteData(
+export async function missingSessionRouteData(
   context: ApplicationContext,
   face: BoardFace,
   agentId: string,
-): MissingSessionRouteData {
+): Promise<MissingSessionRouteData> {
+  const { registerSessionNotFoundEnglish } =
+    await import("../../i18n/locales/en-session-not-found.ts");
+  registerSessionNotFoundEnglish();
   const mainKey = resolveUiConfiguredMainKey({
     agentsList: context.agents.state.agentsList,
     hello: context.gateway.snapshot.hello,
@@ -55,30 +57,6 @@ export function missingSessionRouteData(
     }).href,
     sessionsHref: pathForRoute("sessions", context.basePath),
   };
-}
-
-export function uniqueShortIdPrefix(
-  value: string,
-  candidates: readonly string[],
-  truncated: boolean,
-): string | null {
-  const uuid = value.toLowerCase().replaceAll("-", "");
-  if (!SHORT_SESSION_ID_RE.test(uuid)) {
-    return null;
-  }
-  if (truncated) {
-    return uuid;
-  }
-  const normalizedCandidates = candidates.map((candidate) =>
-    candidate.toLowerCase().replaceAll("-", ""),
-  );
-  for (let length = 8; length <= uuid.length; length += 1) {
-    const prefix = uuid.slice(0, length);
-    if (normalizedCandidates.filter((candidate) => candidate.startsWith(prefix)).length === 1) {
-      return prefix;
-    }
-  }
-  return uuid;
 }
 
 export async function querySessionReference(

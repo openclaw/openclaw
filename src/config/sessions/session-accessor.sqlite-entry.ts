@@ -48,6 +48,7 @@ import {
   mergeSessionEntryPatch,
   projectSessionEntryPatch,
   type SessionEntryPatchOperation,
+  type SessionEntryPatchWriteIntent,
 } from "./session-entry-patch-operation.js";
 import { captureSessionEntryPatchSource } from "./session-entry-patch-source.js";
 import type {
@@ -352,16 +353,16 @@ async function patchSqliteSessionEntrySnapshot(
     }
     let contextEntry = existing;
     let contextEntryBorrowed = true;
-    const writeIntent: { authoringPresentationMutation?: true } = {};
+    const writeIntent: SessionEntryPatchWriteIntent = {};
     const next =
       typeof params.update !== "function"
         ? projectSessionEntryPatch({
             ...options,
             existing,
             writeBase,
+            writeIntent,
             sessionKey,
             operation: params.update,
-            writeIntent,
             onLifecycleProjection: (effects) => {
               lifecycleEffects = effects;
             },
@@ -370,6 +371,7 @@ async function patchSqliteSessionEntrySnapshot(
             ...options,
             existing,
             writeBase,
+            writeIntent,
             sessionKey,
             patch: await params.update(structuredClone(writeBase), {
               get existingEntry() {
@@ -386,6 +388,7 @@ async function patchSqliteSessionEntrySnapshot(
             }),
           });
     return {
+      ...writeIntent,
       selection: params.selection,
       prepared,
       sessionKey,
@@ -395,7 +398,6 @@ async function patchSqliteSessionEntrySnapshot(
       validateCanonicalKeys: params.validateCanonicalKeys,
       consumePendingReset: options.consumePendingReset,
       providerReviewMutation: options.providerReviewMutation,
-      ...writeIntent,
       shouldCommitIf: options.workerGuard?.shouldCommitIf,
       conversation: options.workerGuard?.conversation,
     };
@@ -499,7 +501,6 @@ async function patchSqliteSessionEntrySnapshot(
           if (!input) {
             return null;
           }
-          const { writeBase, next } = input;
           // The updater may dispose the prepared handle; re-admit before waiting for the write lock.
           return withDatabase(async () => {
             let result: SessionEntry | null = null;
@@ -521,16 +522,10 @@ async function patchSqliteSessionEntrySnapshot(
                   return undefined;
                 }
                 const mutation = applySessionEntryPatchInDatabase(writeDatabase, {
-                  operationLabel: params.operationLabel,
-                  validateCanonicalKeys: params.validateCanonicalKeys,
+                  ...input,
                   readSnapshot: (current) => params.readSnapshot(current, true),
-                  prepared,
-                  sessionKey,
-                  writeBase,
-                  next,
                   options: {
                     ...options,
-                    authoringPresentationMutation: input.authoringPresentationMutation,
                     assertCommitAllowed: () => {
                       options.assertCommitAllowed?.();
                       options.workerGuard?.assertMutationAllowed?.();
@@ -572,7 +567,7 @@ async function patchSqliteSessionEntrySnapshot(
               { operationLabel: params.operationLabel },
             );
             try {
-              if (next && result) {
+              if (input.next && result) {
                 if (lifecycleEffects) {
                   options.onCommitted?.(result, transcriptPredicate, lifecycleEffects);
                 } else if (transcriptPredicate) {
@@ -711,7 +706,7 @@ export async function updateSessionLastRouteInScope(
       creation: buildInboundSessionCreationStamp(params.ctx),
     },
     {
-      // Route updates must not refresh activity timestamps (#49515).
+      // Route updates must not refresh activity timestamps.
       preserveActivity: true,
       ...commitGuard,
       workerGuard: { ...routeGuard, ...commitGuard.workerGuard },

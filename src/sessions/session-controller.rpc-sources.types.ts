@@ -1,5 +1,5 @@
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
-import type { ChatAbortDiagnosticReason } from "../gateway/chat-abort-diagnostics.js";
+import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type {
   SessionControllerInput,

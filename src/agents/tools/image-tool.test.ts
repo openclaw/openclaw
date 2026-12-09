@@ -843,11 +843,17 @@ describe("image tool implicit imageModel config", () => {
   });
 
   it.each([
-    { provider: "acme", model: "vision-1", prefixed: false, checkTool: true },
-    { provider: "kimchi", model: "vision-1", prefixed: true, checkTool: false },
+    { provider: "acme", modelId: "vision-1", expectedRequest: "acme/vision-1", checkTool: true },
+    // The proxy expects its literal model ID, including the self-prefix.
+    {
+      provider: "kimchi",
+      modelId: "kimchi/vision-1",
+      expectedRequest: "kimchi/kimchi/vision-1",
+      checkTool: false,
+    },
   ])(
-    "pairs configured image model $provider/$model",
-    async ({ provider, model, prefixed, checkTool }) => {
+    "pairs configured image model $provider/$modelId",
+    async ({ provider, modelId, expectedRequest, checkTool }) => {
       await withTempAgentDir(async (agentDir) => {
         await writeAuthProfiles(
           agentDir,
@@ -862,8 +868,8 @@ describe("image tool implicit imageModel config", () => {
               [provider]: {
                 baseUrl: "https://example.com",
                 models: [
-                  makeModelDefinition(prefixed ? `${provider}/text-1` : "text-1", ["text"]),
-                  makeModelDefinition(prefixed ? `${provider}/${model}` : model, ["text", "image"]),
+                  makeModelDefinition("text-1", ["text"]),
+                  makeModelDefinition(modelId, ["text", "image"]),
                 ],
               },
             },
@@ -876,7 +882,7 @@ describe("image tool implicit imageModel config", () => {
             [`${provider}:default`]: { type: "api_key", provider, key: "sk-test" },
           }),
         });
-        expect(requests).toEqual([`${provider}/${prefixed ? `${provider}/${model}` : model}`]);
+        expect(requests).toEqual([expectedRequest]);
         if (checkTool) {
           // Direct image factories retain their shipped directory-backed auth contract.
           expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");
@@ -1827,5 +1833,3 @@ describe("image compression policy", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

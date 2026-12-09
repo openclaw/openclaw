@@ -86,8 +86,10 @@ Status: active
 Objective: get CI green for PR 87469 and push the fix
 Tokens used: 12k
 Token budget: 12k/50k
+Settled automatic turns: 3
 
 Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
+If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.
 ```
 
 | Command                                             | Effect                                                                   |
@@ -98,12 +100,17 @@ Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
 | `/goal <objective>`                                 | Also creates a new goal (any text that is not a recognized action word). |
 | `/goal edit <objective>`                            | Reword the current objective; status and token accounting stay put.      |
 | `/goal pause [note]`                                | Pause an active goal.                                                    |
-| `/goal resume [note]`                               | Resume a paused, blocked, limited, or completed goal.                    |
+| `/goal resume [note]`                               | Resume a paused, blocked, limited, completed, or stalled active goal.    |
 | `/goal complete [note]`                             | Mark the goal achieved.                                                  |
 | `/goal done [note]`                                 | Alias for `complete`.                                                    |
 | `/goal block [note]`                                | Mark the goal blocked.                                                   |
 | `/goal blocked [note]`                              | Alias for `block`.                                                       |
 | `/goal clear`                                       | Remove the goal from the session.                                        |
+
+The count increases when an automatic turn settles. An unchanged count can mean
+a worker is running or a turn is queued. The last status note can survive
+a resume. If progress stops, check pending turns, worker results, and any
+actions already taken before resuming the same goal.
 
 Only one goal can exist on a session at a time. Starting a new goal after the
 current goal is complete replaces it with a fresh active goal, a new identity,
@@ -140,7 +147,9 @@ clear that goal explicitly; completion allows the next goal to start.
 
 ## Statuses
 
-- `active`: the session is pursuing the goal.
+- `active`: the session is pursuing the goal. If progress stops, check queued inputs
+  and worker results. Once the session is idle, send `/goal resume` once to
+  continue the same goal.
 - `paused`: the operator paused or stopped the goal, or its run ended with an error or
   timeout. `/goal resume` makes it active again. A failed run preserves the
   objective and records the error as a status note; sending an ordinary message
@@ -210,21 +219,29 @@ can replace a completed goal; it must not be used to invent more work after
 achievement.
 
 `update_goal` should mark a goal `complete` only when the objective is
-verified against the full objective with no required work remaining. It should
-mark a goal `blocked` only after the same blocking condition recurs for at least
-three consecutive goal turns, not for ordinary difficulty or missing polish.
-Resuming a blocked goal starts a fresh count of three consecutive turns. Earlier
-blocked turns do not count toward it.
-A nearly exhausted budget does not justify marking unfinished work complete.
-Updating goal status does not send a chat reply. The agent must still provide
-the user's requested final response.
+verified against the full objective with no required work remaining. A nearly
+exhausted budget does not justify marking unfinished work complete.
+
+The agent keeps working while it can make meaningful progress within the
+session's authorization. If a confirmed authorization limit prevents a required
+action and no meaningful authorized work remains, it marks the goal `blocked`
+on that turn. A failed capability check alone leaves authorization for the
+required action unknown. A pending approval follows its normal flow.
+
+For other blockers, the same condition must recur for at least three consecutive
+goal turns, with no meaningful progress possible without user input or an
+external change. Resuming starts a fresh count for these blockers. Keep working
+through ordinary difficulty.
+
+After updating the goal, the agent provides the requested visible final response.
+If the goal is blocked, it explains what would unblock it.
 
 ## Goal context on every turn
 
 Every user/chat turn with an active goal includes this user-role context line:
 
 ```text
-Active goal: <objective> — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.
+Active goal: <objective> — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.
 ```
 
 OpenClaw keeps the line compact by truncating long objectives. Paused,
@@ -409,6 +426,10 @@ The pill carries inline controls:
   Goal when more work is warranted. Resume also starts a continuation
   through normal chat admission. Its internal input stays in model history
   without appearing as a human chat message. The assistant reply remains visible.
+  For a blocked goal, **Resume** opens a confirmation with the last goal note
+  if one is available. Choose **Keep blocked** to leave it there, or choose
+  **Retry goal** to start a new agent turn. You can tell the agent what changed
+  before retrying.
 - **Trash** clears the current Goal.
 - **Chevron** expands the pill to show the full objective, the latest status
   note, token usage, and elapsed time.

@@ -1,4 +1,4 @@
-// #143821: prompt-build hook context must carry the turn's typed input provenance so
+// Prompt-build hook context must carry the turn's typed input provenance so
 // plugins can distinguish inter-session deliveries from human messages.
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {

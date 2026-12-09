@@ -1,7 +1,4 @@
-import type {
-  MessageCreateParams,
-  MessageCreateParamsStreaming,
-} from "@anthropic-ai/sdk/resources/messages.js";
+import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages.js";
 import type { AssistantMessageEvent, Context, MaybePromise, Model } from "@openclaw/llm-core";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
 import {
@@ -49,6 +46,7 @@ import {
 } from "./anthropic-compaction-replay.js";
 import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-messages.js";
 import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-payload-policy.js";
+import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
 import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
@@ -98,31 +96,10 @@ type SentAnthropicRequest = {
   maxTokens: number;
 };
 
-/**
- * Anthropic answers `max_tokens: 0` only without streaming, and refuses it when the request
- * implies output: budget thinking, a forced tool, or structured output. Changing any of those
- * would change the cached prefix, so a prewarm keeps the request and refuses instead.
- */
-function assertAnthropicPrewarmable(body: MessageCreateParamsStreaming): void {
-  const toolChoice = body.tool_choice?.type;
-  if (body.thinking?.type === "enabled") {
-    throw new Error("Anthropic cache prewarm is not available with budget thinking.");
-  }
-  if (toolChoice === "any" || toolChoice === "tool") {
-    throw new Error("Anthropic cache prewarm is not available with a forced tool choice.");
-  }
-  if (body.output_config?.format) {
-    throw new Error("Anthropic cache prewarm is not available with structured output.");
-  }
-}
-
-/** A non-streamed message as the stream events the reducer already reads. */
-function anthropicMessageEvents(message: Record<string, unknown>): object[] {
-  return [
-    { type: "message_start", message: { ...message, content: [] } },
-    { type: "message_delta", delta: { stop_reason: message.stop_reason }, usage: message.usage },
-    { type: "message_stop" },
-  ];
+/** Anthropic names a rejected item `messages.N`; only items before the newest message are history. */
+function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
+  const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
+  return Number.isInteger(index) && index < sentMessages - 1 ? `messages.${index}` : undefined;
 }
 
 /** Entry points retain their SDK/fetch adapters; request and terminal ownership is shared. */
@@ -140,6 +117,7 @@ export async function runAnthropicStreamLifecycle(params: {
     ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
     : undefined;
   let replayedCompaction: AnthropicCompactionBlock | undefined;
+  let sentMessages = 0;
   try {
     const send = async (retry: {
       version: boolean;
@@ -173,6 +151,7 @@ export async function runAnthropicStreamLifecycle(params: {
       const wireBody: MessageCreateParams = prewarm
         ? { ...body, max_tokens: 0, stream: false }
         : { ...body, stream: true };
+      sentMessages = wireBody.messages.length;
       if (!retry.speed) {
         delete wireBody.speed;
       }
@@ -742,6 +721,13 @@ export async function runAnthropicStreamLifecycle(params: {
           isAnthropicReplayRejection(profile === "provider" ? error : output)
         ) {
           suppressAnthropicCompaction(output, model, options, replayedCompaction);
+        }
+        const rejectedEarlierItem =
+          output.stopReason === "error"
+            ? readRejectedEarlierMessage(output.errorMessage, sentMessages)
+            : undefined;
+        if (rejectedEarlierItem) {
+          output.rejectedEarlierItem = rejectedEarlierItem;
         }
       },
     });

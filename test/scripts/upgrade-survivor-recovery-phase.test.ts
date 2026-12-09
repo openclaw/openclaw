@@ -261,7 +261,7 @@ it.skipIf(process.platform === "win32").each([
     const root = dirs.make("survivor-legacy-plugin-maintenance-");
     writeFileSync(join(root, "update.json"), '{"runId":"selected"}');
     const wait = source.slice(
-      source.indexOf("await_update_plugin_maintenance() {"),
+      source.indexOf("await_resident_plugin_maintenance() {"),
       source.indexOf("assert_managed_membership_warning() {"),
     );
     const assertions = source.slice(

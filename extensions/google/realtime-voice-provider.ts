@@ -413,6 +413,9 @@ type GooglePendingToolResponse = {
 
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   readonly outputAudioMode: "continuous" | "response";
+  // Live has no response.created: serverContent or toolCall simply arrives, also after
+  // turnComplete (tool-result scheduling, background reasoning, client-content turns).
+  readonly announcesResponseStart = false;
   readonly supportsToolResultContinuation: boolean;
   readonly supportsToolResultSuppression = false;
 
@@ -1304,4 +1307,3 @@ export function buildGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin 
     createBrowserSession: createGoogleRealtimeBrowserSession,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

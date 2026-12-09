@@ -24,6 +24,7 @@ import {
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import {
   getUserTurnTranscriptAdmissionOwner,
@@ -35,6 +36,7 @@ import { persistUserTurnInput, stageUserTurnPendingInput } from "./user-turn-tra
 import { createUserTurnProcessingCompletion } from "./user-turn-transcript-processing.js";
 import {
   capturePersistedModelPromptProjection,
+  createAudioApiKeyFailureCapture,
   confirmPersistedSteerTargetRunId,
   preparePersistedModelPromptProjection,
 } from "./user-turn-transcript-updates.js";
@@ -101,6 +103,7 @@ export function createUserTurnTranscriptRecorder(
   let resolvedMessagePromise: Promise<PersistedUserTurnMessage | undefined> | undefined;
   let persistedMessageNotified = false;
   let originalInputCommitted = false;
+  let inputAlreadyAccepted = params.inputAlreadyAccepted === true;
   let resolvedSourceMessage: PersistedUserTurnMessage | undefined;
   let runtimePersistedMessage: PersistedUserTurnMessage | undefined;
   let sentToProvider = false;
@@ -228,18 +231,14 @@ export function createUserTurnTranscriptRecorder(
   const notifyOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     const sourceMessage = commit.message;
     const metadata = sourceMessage["__openclaw"];
-    if (
-      originalInputCommitted ||
-      blocked ||
-      sourceMessage.display === false ||
-      sourceMessage.excludeFromContext === true ||
-      (sourceMessage.provenance && sourceMessage.provenance.kind !== "external_user") ||
-      metadata?.lateMedia === true ||
-      metadata?.beforeAgentRunBlocked !== undefined
-    ) {
+    if (originalInputCommitted || blocked || !isOriginalVisibleUserInput(sourceMessage)) {
       return;
     }
     originalInputCommitted = true;
+    // Promotion/replay of custody already accepted at staging isn't a new user input.
+    if (!inputAlreadyAccepted && !acceptedPendingInputId && !params.pendingInputSources?.length) {
+      cancelSelfSnooze(commit.anchor);
+    }
     // Collection commits one framed message, but each source owns its sender and
     // selections. A rewritten aggregate no longer attests those original bytes.
     if (
@@ -273,7 +272,7 @@ export function createUserTurnTranscriptRecorder(
       "logicalTurnId" in receipt ? receipt : { ...receipt, logicalTurnId, role: "user" };
     admissionReceipt = admission;
     admittedMessage = persistedMessage;
-    const run = async () => admissionHandler?.(admission);
+    const run = async () => audioKeyFailures.afterAdmission(admissionHandler?.(admission));
     // Runtime writes must queue behind the transcript writer instead of reentering it.
     admissionWrite = detached ? runInDetachedAsyncContext(run) : run();
     // The turn owner awaits this write; an early rejection must not be unobserved.
@@ -292,6 +291,13 @@ export function createUserTurnTranscriptRecorder(
       persistedResult = { ...persistedResult, admission, message: persistedMessage };
     }
   };
+
+  const audioKeyFailures = createAudioApiKeyFailureCapture({
+    admission: () => (blocked ? undefined : admissionReceipt),
+    admitting: () => admissionWrite,
+    onCommitted: refreshAdmission,
+    onError: handlePersistenceError,
+  });
 
   // Steering resolves its message at enqueue; the target run is stamped on the committed row.
   const stampSteer = async (runId: string, identity?: NativeSteerInputIdentity) =>
@@ -472,7 +478,7 @@ export function createUserTurnTranscriptRecorder(
           : undefined;
       if (lateMediaMessage) {
         // Durable admission fixes the original bytes, including while projection
-        // capture is preparing dispatch. New media belongs to a separate turn (#99495).
+        // capture is preparing dispatch. New media belongs to a separate turn.
         if (!runtimePersisted && !persistedResult && message) {
           const admittedResult = await persistMessage(message, updateMode);
           if (admittedResult) {
@@ -537,6 +543,7 @@ export function createUserTurnTranscriptRecorder(
     get message() {
       return message;
     },
+    recordAudioApiKeyFailures: audioKeyFailures.record,
     // Runtime replay consumes the committed hook decision; persistence still resolves late media.
     resolveMessage: async () =>
       recorder.getPersistedMessage?.() ?? (await resolveMessageForPersistence()),
@@ -581,6 +588,7 @@ export function createUserTurnTranscriptRecorder(
             replaySourceSessionKeys: params.pendingInputReplaySourceSessionKeys,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             onCommitted: adopt,
+            inputAlreadyAccepted,
             prepareMessageAfterIdempotencyCheck: (next) =>
               preparePersistedUserTurnMessageForTranscriptWrite(
                 projectUserTurnRequesterOrigin(next, stagedOrigin),
@@ -713,7 +721,10 @@ export function createUserTurnTranscriptRecorder(
   registerUserTurnInputActor(recorder, (binding) => {
     inputActorBinding = binding;
   });
-  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, {
+  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
+    markInputAccepted: () => {
+      inputAlreadyAccepted = true;
+    },
     onOriginalInputCommitted: (anchor) => {
       const sourceMessage = pendingInput?.message ?? resolvedSourceMessage ?? message;
       if (sourceMessage) {

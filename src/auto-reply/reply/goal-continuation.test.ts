@@ -50,8 +50,8 @@ import {
   revokeGoalContinuationReturn,
 } from "./goal-continuation-return.js";
 import {
-  enqueueGoalContinuation,
-  isGoalContinuationCurrent,
+  enqueueTurnSuccessor,
+  isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
   createGoalContinuationReturn,
 } from "./goal-continuation.js";
@@ -129,7 +129,6 @@ vi.mock("../../agents/harness/registry.js", async (importOriginal) => ({
 
 const cliCompletion = { finishReason: "stop", stopReason: "completed" };
 const cliSuccess = { meta: { durationMs: 0, completion: { ...cliCompletion, refusal: false } } };
-
 beforeEach(() => {
   vi.useFakeTimers();
   children.mockResolvedValue([]);
@@ -192,7 +191,7 @@ describe("Goal continuation eligibility", () => {
     if (mode === "worker-required") {
       f.params.base.run.config = { cloudWorkers: { requiredProfile: "worker" } };
     }
-    expect(await enqueueGoalContinuation(f.params)).toBe(Boolean(marker));
+    expect(await enqueueTurnSuccessor(f.params)).toBe(Boolean(marker));
     expect(enqueueFollowupRun).toHaveBeenCalledTimes(marker ? 1 : 0);
     if (marker) {
       const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
@@ -231,7 +230,7 @@ describe("Goal continuation eligibility", () => {
   );
   it("checks current Goal, stop and runtime facts before continuing", () => {
     const current = entry();
-    expect(isGoalContinuationCurrent(identity, undefined)).toBe(false);
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, undefined)).toBe(false);
     for (const [patch, expected, continuation] of [
       [{}, true],
       [{ goal: undefined }, false],
@@ -250,7 +249,10 @@ describe("Goal continuation eligibility", () => {
       [Partial<SessionEntry>, boolean, ({ localCodexGoal: true } | { nativeReturn: true })?]
     >) {
       expect(
-        isGoalContinuationCurrent({ ...identity, ...continuation }, { ...current, ...patch }),
+        isAutomaticSuccessorCurrent(
+          { goalContinuation: { ...identity, ...continuation } },
+          { ...current, ...patch },
+        ),
         JSON.stringify(patch),
       ).toBe(expected);
     }
@@ -259,7 +261,7 @@ describe("Goal continuation eligibility", () => {
     const f = fixture();
     f.params.base.run.scheduledAutomation = { ...TEST_SCHEDULED_TURN, job: makeCronJob({}) };
     f.params.result = cliSuccess;
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
   });
   it("observes fresh token exhaustion before scheduling another turn", () => {
     const current = entry();
@@ -267,7 +269,7 @@ describe("Goal continuation eligibility", () => {
     current.totalTokens = 50;
     current.totalTokensFresh = true;
     current.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    expect(isGoalContinuationCurrent(identity, current)).toBe(false);
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(false);
     expect(current.goal!.status).toBe("active");
   });
   it.each([
@@ -293,7 +295,7 @@ describe("Goal continuation eligibility", () => {
   ])("preserves an existing continuation, failure or approval owner: %j", async (result) => {
     const f = fixture();
     f.params.result = { ...normal, ...result, meta: { ...normal.meta, ...result.meta } };
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 });
@@ -314,7 +316,7 @@ describe("Goal queue custody", () => {
         });
       }
 
-      expect(await enqueueGoalContinuation(f.params)).toBe(false);
+      expect(await enqueueTurnSuccessor(f.params)).toBe(false);
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
     },
   );
@@ -323,7 +325,7 @@ describe("Goal queue custody", () => {
     const f = fixture();
     f.params.base.sourceTurnId = "accepted-source";
     f.params.base.turnAdoptionLifecycle = { onAdopted: () => {} };
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     expect(queued.prompt).toContain("Advance");
     expect(queued.goalContinuation).toEqual(identity);
@@ -352,7 +354,7 @@ describe("Goal queue custody", () => {
     if (event) {
       base.run.internalEventExecution = { ...event, onStarted: vi.fn(), onTerminal: vi.fn() };
     }
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     const runId = "goal-successor";
     const sessionCtx = { Provider: "discord", To: "channel:123", AccountId: "default" };
@@ -384,7 +386,7 @@ describe("Goal queue custody", () => {
   it("leaves announcing children from earlier turns with their continuation owner", async () => {
     const f = fixture();
     children.mockResolvedValue([{ runId: "earlier-child" }]);
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
   it("allocates each successor before settling the previous one-shot delivery", async () => {
@@ -398,14 +400,14 @@ describe("Goal queue custody", () => {
     const first = fixture();
     first.params.base.originatingChannel = "webchat";
     first.params.base.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source.deliver };
-    await enqueueGoalContinuation(first.params);
+    await enqueueTurnSuccessor(first.params);
     let current = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
     first.operation.complete();
     for (let index = 0; index < 3; index++) {
       const f = fixture();
       f.params.base = current;
       f.params.sourceRunId = "continuation-" + index;
-      expect(await enqueueGoalContinuation(f.params)).toBe(true);
+      expect(await enqueueTurnSuccessor(f.params)).toBe(true);
       const next = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
       if (current.queuedFollowupReplyDisposition?.kind !== "deliver") {
         throw new Error("Missing delivery owner");
@@ -428,7 +430,7 @@ describe("Goal queue custody", () => {
       const f = fixture();
       const read = createDeferred<SessionEntry | undefined>();
       vi.mocked(readSessionEntryReadOnlyInWorker).mockReturnValue(read.promise);
-      const pending = enqueueGoalContinuation(f.params);
+      const pending = enqueueTurnSuccessor(f.params);
       const current = entry();
       if (change === "stop") {
         f.controller.abort();
@@ -445,7 +447,7 @@ describe("Goal queue custody", () => {
     },
   );
   // Post-turn session maintenance waits in the mailbox as a native task. It never evaluates
-  // the Goal, so deferring to it would stall the Goal until the next message (#204319).
+  // the Goal, so deferring to it would stall the Goal until the next message.
   it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
@@ -459,13 +461,13 @@ describe("Goal queue custody", () => {
       start: () => {},
     });
     upkeep.catch(() => {});
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     f.reserveInput();
-    expect(await enqueueGoalContinuation(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
   });
   it("invalidates an enqueued nudge when source delivery subsequently fails", async () => {
     const f = fixture();
-    await enqueueGoalContinuation(f.params);
+    await enqueueTurnSuccessor(f.params);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     f.operation.fail("run_failed", new Error("delivery failed"));
     f.operation.complete();
@@ -477,7 +479,7 @@ describe("Goal queue custody", () => {
     // is queued, nothing is authorized, and no error escapes.
     const f = fixture();
     coordinator.decide.mockRejectedValue(new Error("verification store unavailable"));
-    await expect(enqueueGoalContinuation(f.params)).resolves.toBe(true);
+    await expect(enqueueTurnSuccessor(f.params)).resolves.toBe(true);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     expect(queued.prompt).toContain("Advance");
     expect(queued.goalContinuation).toEqual(identity);
@@ -485,7 +487,7 @@ describe("Goal queue custody", () => {
   it("falls back to today's behavior when only the budget write fails", async () => {
     const f = fixture();
     coordinator.decide.mockRejectedValue(new Error("session store closed"));
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
   });
 });
@@ -565,35 +567,49 @@ describe("Goal return from committed child custody", () => {
     }
   });
 
-  it("resumes the Goal once, on the partition that settles its cohort last", async () => {
-    const f = retainedGoal();
-    const sibling: SubagentRunRecord = {
-      ...f.child,
-      runId: "goal-sibling",
-      childSessionKey: `${f.child.childSessionKey}-sibling`,
-      requesterSettleWake: {
-        ...f.child.requesterSettleWake!,
-        batchRunIds: ["goal-child", "goal-sibling"],
-      },
-    };
-    createGoalContinuationReturn(f.params)(() => {
-      bindGoalContinuationExecution(f.params.sourceRunId, f.params.sessionKey);
-      promoteGoalContinuationYield({
-        requesterTurnRunId: f.params.sourceRunId,
-        entries: [f.child, sibling],
-        rearmGeneration: 1,
+  it.each([false, true])(
+    "resumes the Goal on its last partition (retired peer: %s)",
+    async (retiredPeer) => {
+      const f = retainedGoal();
+      const batchRunIds = ["goal-child", "goal-sibling", ...(retiredPeer ? ["retired-child"] : [])];
+      f.child.requesterSettleWake = { ...f.child.requesterSettleWake!, batchRunIds };
+      const sibling: SubagentRunRecord = {
+        ...f.child,
+        runId: "goal-sibling",
+        childSessionKey: `${f.child.childSessionKey}-sibling`,
+        requesterSettleWake: {
+          ...f.child.requesterSettleWake!,
+          batchRunIds,
+        },
+      };
+      createGoalContinuationReturn(f.params)(() => {
+        bindGoalContinuationExecution(f.params.sourceRunId, f.params.sessionKey);
+        promoteGoalContinuationYield({
+          requesterTurnRunId: f.params.sourceRunId,
+          entries: [f.child, sibling],
+          rearmGeneration: 1,
+        });
       });
-    });
-    f.operation.complete();
-    // The first ready result is an ordinary settle turn while its sibling still works.
-    expect(f.publish()).toBeUndefined();
-    await f.finish();
-    expect(enqueueFollowupRun).not.toHaveBeenCalled();
-    const context = f.publish(true, "settle-run", normal, true, [sibling]);
-    expect(context?.text).toContain("Active goal: Finish the checklist");
-    await finishGoalContinuationSettlement([sibling], true);
-    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
-  });
+      f.operation.complete();
+      // The first ready result is an ordinary settle turn while its sibling still works.
+      // Dispatch records only the ready partition in each member's wake.
+      f.child.requesterSettleWake = {
+        ...f.child.requesterSettleWake!,
+        batchRunIds: [f.child.runId],
+      };
+      expect(f.publish()).toBeUndefined();
+      await f.finish();
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      const context = f.publish(true, "settle-run", normal, true, [sibling]);
+      expect(context?.text).toContain("Active goal: Finish the checklist");
+      sibling.requesterSettleWake = {
+        ...sibling.requesterSettleWake!,
+        batchRunIds: [sibling.runId],
+      };
+      await finishGoalContinuationSettlement([sibling], true);
+      expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     ["openclaw", "settle-run", true],

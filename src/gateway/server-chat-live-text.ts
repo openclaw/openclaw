@@ -202,7 +202,7 @@ export function prepareAgentWirePayload(
     if (notice) {
       // The runtime event still carries the private diagnostic for the failure receipt.
       const facts = projectChatErrorDetail(observation) ?? {};
-      if (notice.source === "host") {
+      if (notice.source !== "provider") {
         delete facts.providerErrorMessagePreview;
       }
       const {

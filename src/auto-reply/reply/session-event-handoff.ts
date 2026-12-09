@@ -59,6 +59,7 @@ import {
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetProducingRunModel,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
@@ -309,6 +310,7 @@ export function enqueueSessionEventForHost(
         occurrenceId,
         ownership: input.claim.ownership,
         retry,
+        privateExec: options.source === "exec" && !delivery.channelRoute,
         waitingProvider,
         facts: () => ({
           source: options.source,
@@ -520,7 +522,9 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
@@ -530,6 +534,11 @@ export function enqueueSessionEventForHost(
           },
           execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          // Restart resume passes a route only when it is the interrupted requester's saved one.
+          restartRequester:
+            options.source === "restart" && options.deliveryContext
+              ? { replyToId: options.restartReplyToId }
+              : undefined,
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {
@@ -605,6 +614,21 @@ export function enqueueSessionEventForHost(
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            if (
+              conversationResultCommitted &&
+              delivery.channelRoute &&
+              !sourceDeliveryOutcome?.satisfiesSourceDelivery
+            ) {
+              options.scheduledAutomation?.onReplyCommitted?.({
+                ...automationResult,
+                status: "ok",
+                executionStarted: started,
+                sessionId: preparedBinding?.sessionId ?? target?.sessionId,
+                sessionKey,
+                summary: delivery.summary,
+                ...(nextCheckMs !== undefined ? { nextCheck: { delayMs: nextCheckMs } } : {}),
+              });
+            }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
           },
         },

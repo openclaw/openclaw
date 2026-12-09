@@ -32,7 +32,7 @@ function hasWorkboardProofEvidence(card: WorkboardCard): boolean {
 export function workboardCardMatchesHealthKey(
   card: WorkboardCard,
   key: WorkboardHealthKey,
-  sessions: readonly GatewaySessionRow[],
+  sessions: ReadonlyMap<string, GatewaySessionRow>,
 ): boolean {
   switch (key) {
     case "stale":
@@ -49,7 +49,7 @@ export function filterWorkboardCards(params: {
     WorkboardUiState,
     "statusFilter" | "priorityFilter" | "attentionFilter" | "labelFilter" | "donePeriod"
   >;
-  sessions: readonly GatewaySessionRow[];
+  sessions: ReadonlyMap<string, GatewaySessionRow>;
   now: number;
   ignore?: "status" | "priority" | "attention" | "label";
 }): WorkboardCard[] {

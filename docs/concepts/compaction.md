@@ -6,7 +6,7 @@ read_when:
 title: "Compaction"
 ---
 
-Every model has a context window: the maximum number of tokens it can process. When a conversation approaches that limit, OpenClaw **compacts** older messages into a summary so the chat can continue.
+As a conversation nears the model’s token limit (its context window), OpenClaw **compacts** older messages so the chat can continue.
 
 ## How it works
 
@@ -14,9 +14,9 @@ Every model has a context window: the maximum number of tokens it can process. W
 2. The summary is saved in the session transcript.
 3. Recent messages are kept intact.
 
-In the Control UI, the **Context compacted** divider shows the tokens saved and the percentage reduction from the pre-compaction token count when both before and after counts are available.
+The Control UI shows **Compacting**, then **Compacted context**, alongside nearby tool activity. Collapsed summaries omit operation counts. Expand **Worked** to find compactions; manual compaction while idle appears on its own. Expand a row for tokens saved and percentage reduction when both counts are available.
 
-OpenClaw keeps assistant tool calls paired with their matching `toolResult` entries when it picks a compaction split point. If the point lands inside a tool block, OpenClaw moves the boundary so the pair stays together and the current unsummarized tail is preserved.
+Compaction moves splits outside tool blocks to keep assistant calls with their matching `toolResult` entries and preserve the recent unsummarized messages.
 
 Compaction and branch summaries omit an edit or write from modified-file metadata when its matching tool result explicitly reports `changed: false`. An earlier change to the same path remains recorded. Missing results and errors without that explicit outcome remain conservative: an error alone does not prove that no file changed.
 
@@ -126,6 +126,14 @@ consume the remaining headroom before a safe boundary, in which case OpenClaw
 keeps the existing client-side fallback rather than dropping pending content.
 Manual `/compact` and overflow recovery keep their existing behavior.
 
+After a tool batch has fully settled, the request boundary can defer soft
+compaction for one ordinary model call so the agent can answer from the intact
+history. This requires the larger of the outgoing and maintenance input estimates
+plus the full output allowance to fit within the effective context window. There
+is at most one such deferral per turn, including retries. If the model requests
+more tools, compaction is reevaluated at the next boundary. Unfinished tool work,
+hard overflow, and insufficient output headroom do not qualify.
+
 If the provider rejects a request after tool calls have completed, the built-in runtime can compact and continue from their recorded results. It keeps the current model and account, preserves the original request, and does not replay completed actions. This recovery requires settled tool results; pending tools, approvals, cancellation, and a tool that intentionally ended the turn retain their normal handling. If a Gateway restart later interrupts that continuing run, recovery preserves the accepted input even when compaction has summarized it.
 
 For OpenAI-compatible Chat Completions, an automatically context-capped response that ends with `length` also enters this recovery. OpenClaw withholds the incomplete candidate and its tool calls until the finish reason is known. This buffering is bounded; an oversized response resumes ordinary streaming and retains its normal `length` result. Explicit output limits retain their normal behavior.
@@ -193,10 +201,9 @@ than a bounded sample. In safeguard mode this summary is the first attempt; the
 quality audit still applies and its corrective attempts use the bounded
 summarizer. The summary is saved with the usual cut point and retained recent
 messages, then the turn continues from the compacted history. A split turn is
-summarized in the same single request. When a later turn restores a text
-checkpoint, the boundary estimates the current request, including its system
-prompt and retained messages, without counting the previous turn's system
-prompt a second time.
+summarized in the same single request. On a later turn that restores a text
+checkpoint, the boundary estimates the current request without counting the
+previous turn’s system prompt a second time.
 
 If the reply calls a tool, stops at the output limit, or has no text, nothing is
 saved and the client compactor runs once instead. Sessions whose compaction
@@ -566,6 +573,8 @@ If the provider fails or returns an empty result, OpenClaw falls back through th
 ## Troubleshooting
 
 **Compacting too often?** The model's context window may be small, or tool outputs may be large. Try enabling [session pruning](/concepts/session-pruning).
+
+**Local server reports a smaller context limit?** OpenClaw uses it to compact history or truncate tool results. The same provider, model, API, and endpoint can reuse the limit for five minutes. A newer discovery can replace it sooner. Config stays unchanged. If a request still won’t fit, set `models.providers.<id>.models[].contextWindow` or `contextTokens` to the server’s limit.
 
 **Context feels stale after compaction?** Use `/compact Focus on <topic>` to guide the summary, or enable the [memory flush](/concepts/memory) so notes survive.
 

@@ -30,6 +30,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
+import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
 import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
@@ -142,6 +143,12 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
+                discordReadAccountFor: bindDashboardDiscordRead(
+                  params.cfg,
+                  params.agentId,
+                  scheduledToolPolicy,
+                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),

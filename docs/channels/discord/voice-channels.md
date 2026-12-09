@@ -110,6 +110,10 @@ Platform-key WebSocket bridge. The model and voice must belong to the same
 route: `cove` is a Codex GPT-Live voice, and selecting it with `gpt-live-1`
 falls back to `marin`. See [OpenAI voice and speech](/providers/openai/voice-and-speech).
 
+Set `channels.discord.voice.realtime.model` to `gpt-live-1.1-codex` to
+request GPT-Live 1.1 with ChatGPT sign-in. Unlike `gpt-live-1-codex`,
+this selector does not fall back to a Platform API key.
+
 GPT-Live owns response timing and interruption. Discord plays its continuous
 audio without waiting for a completed-response event, and does not add local
 speaker-start interruption. Microphone audio remains admitted during playback
@@ -179,7 +183,7 @@ Notes:
 - `voice.captureSilenceGraceMs` controls how long OpenClaw waits after Discord reports a speaker has stopped before finalizing that audio segment for STT. Default: `2000`; raise it if Discord splits normal pauses into choppy partial transcripts.
 - When ElevenLabs is the selected TTS provider, Discord voice playback uses streaming TTS and starts from the provider response stream. Providers without streaming support fall back to the synthesized temp-file path.
 - OpenClaw watches receive decrypt failures and auto-recovers by leaving/rejoining the voice channel after repeated failures in a short window.
-- If receive logs repeatedly show `DecryptionFailed(UnencryptedWhenPassthroughDisabled)` after updating, collect a dependency report and logs. The bundled `@discordjs/voice` line includes the upstream padding fix from discord.js PR #11449, which closed discord.js issue #11419.
+- If receive logs repeatedly show `DecryptionFailed(UnencryptedWhenPassthroughDisabled)` after updating, collect a dependency report and logs. The bundled `@discordjs/voice` line includes the upstream padding fix.
 - `The operation was aborted` receive events are expected when OpenClaw finalizes a captured speaker segment; they are verbose diagnostics, not warnings.
 - Verbose Discord voice logs include a bounded one-line STT transcript preview for each accepted speaker segment, so debugging shows both the user side and the agent reply side without dumping unbounded transcript text.
 - In `agent-proxy` mode, forced consult fallback skips likely incomplete transcript fragments such as text ending in `...` or a trailing connector like "and", plus complete non-actionable closings like "I'll be right back" or "bye". Requests that mention a closing, such as "write a goodbye email", still reach the agent. Closing detection uses a bounded English-language heuristic; unrecognized wording continues to the agent. Logs show `forced agent consult skipped reason=...` when this prevents a stale queued answer.

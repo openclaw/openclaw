@@ -7,7 +7,6 @@ import type {
 import { SessionRunStatusSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
-import { buildGroupDisplayName } from "../config/sessions/group-display.js";
 import {
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
@@ -26,7 +25,6 @@ import {
   normalizeSessionSearchText,
 } from "../shared/session-search-text.js";
 import type { SessionActivityPulse, SessionOwnerFacetIdentity } from "../shared/session-types.js";
-import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
 import {
   projectSessionOwner,
@@ -37,8 +35,11 @@ import {
   projectSessionPeopleFacet,
   resolveSessionListProfileReference,
 } from "./session-identity-projection.js";
-import type { SessionEntryPair } from "./session-list-order.js";
-import { addSessionListSearchModelFields } from "./session-list-search-fields.js";
+import type { SessionEntryPair, SessionPinRank } from "./session-list-order.js";
+import {
+  addSessionListSearchModelFields,
+  resolveSessionListSearchDisplayName,
+} from "./session-list-search-fields.js";
 import type {
   SessionListModelFactsLookup,
   SessionListTargetLookup,
@@ -61,7 +62,6 @@ import {
   projectGatewaySessionActiveRun,
   resolveGatewaySessionGoal,
 } from "./session-utils-display.js";
-import { isGroupOrChannelDisplaySession, parseGroupKey } from "./session-utils-store.js";
 import type { SessionListModelCatalog, SessionsListResult } from "./session-utils.types.js";
 
 export type SessionListFilteredEntries = {
@@ -91,6 +91,8 @@ export type SessionListFilterParams = {
   cfg: OpenClawConfig;
   entries: (archived: SessionsListParams["archived"]) => Iterable<SessionEntryPair>;
   entriesSorted?: boolean;
+  personalPinRank?: SessionPinRank;
+  personalPins?: ReadonlyMap<string, number>;
   getTarget: SessionListTargetLookup;
   getModelFacts?: SessionListModelFactsLookup;
   modelSearchMayMatch?: (search: string) => boolean;
@@ -114,28 +116,6 @@ export type SessionListFilterParams = {
   projectActiveRun?: SessionListActiveRunProjector;
   involvementKeys: (profileId: string, personal: boolean) => ReadonlySet<string>;
 };
-
-function resolveSessionListSearchDisplayName(
-  key: string,
-  entry?: SessionEntry,
-): string | undefined {
-  if (entry?.displayName) {
-    return entry.displayName;
-  }
-  const parsed = parseGroupKey(key);
-  const channel = sessionDeliveryChannel(entry) ?? parsed?.channel;
-  if (isGroupOrChannelDisplaySession(entry, parsed) && channel) {
-    return buildGroupDisplayName({
-      provider: channel,
-      subject: entry?.subject,
-      groupChannel: entry?.groupChannel,
-      space: entry?.space,
-      id: parsed?.id,
-      key,
-    });
-  }
-  return entry?.label ?? sessionDeliveryOrigin(entry)?.label;
-}
 
 function matchesSessionListSearch(fields: Array<string | undefined>, search: string): boolean {
   return fields.some(
@@ -387,7 +367,7 @@ export function filterSessionEntries(
         }
         // Derived model aliases are not agent-key matches.
         if (!search.startsWith("agent:")) {
-          const subagentRun = getRowContext().subagentRuns.getDisplaySubagentRun(storeKey);
+          const subagentRun = getRowContext().subagentRuns.getSessionDisplayFacts(storeKey);
           // These are exactly the persisted inputs consumed by the identity resolver.
           const modelKey = JSON.stringify([
             "resolved",
@@ -446,6 +426,13 @@ export function filterSessionEntries(
       ? params.involvementKeys(profileRelation.profileId, false)
       : undefined;
 
+  // Activity pages run newest first. Partition scans can visit newer rows later.
+  // A snoozed personal pin can set the next refresh even after its session ages out.
+  const canStopAtExpiredActivity =
+    window !== undefined &&
+    params.entriesSorted === true &&
+    opts.sortBy === "activity" &&
+    !params.personalPins?.size;
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
@@ -509,8 +496,17 @@ export function filterSessionEntries(
       }
     }
     if (
+      entry.snoozedUntil !== undefined &&
+      entry.snoozedUntil > now &&
+      params.personalPins?.has(key)
+    ) {
+      activityExpiresAt = Math.min(activityExpiresAt, entry.snoozedUntil - 1);
+    }
+    if (
       opts.pinned !== undefined &&
-      (entry.pinnedAt !== undefined && isPinnableSessionEntry(storeKey, entry)) !== opts.pinned
+      (params.personalPinRank
+        ? params.personalPinRank(pair) > 0
+        : entry.pinnedAt !== undefined && isPinnableSessionEntry(storeKey, entry)) !== opts.pinned
     ) {
       continue;
     }
@@ -522,6 +518,9 @@ export function filterSessionEntries(
         opts.sortBy === "activity" ? sessionActivityTimestamp(entry) : (entry.updatedAt ?? 0);
       const expiresAt = activity + activeMinutes * 60_000;
       if (expiresAt < now) {
+        if (canStopAtExpiredActivity) {
+          break;
+        }
         continue;
       }
       // Facets include candidates absent from the selected person or returned page.
@@ -666,62 +665,4 @@ export function filterSessionEntries(
         }
       : {}),
   };
-}
-
-/** Open membership is metadata; running state is read from the current runtime owners. */
-export function projectSessionOwnerRunningCounts(
-  params: SessionListFilterParams,
-  selection: SessionEntrySelection,
-  activeRunCandidateKeys?: () => ReadonlySet<string> | undefined,
-): SessionEntrySelection {
-  if (!selection.ownerSessionCounts || !selection.ownerSessionProfiles) {
-    return selection;
-  }
-  const counts = new Map(
-    selection.ownerSessionCounts.map((count) => [count.profileId, { ...count, running: 0 }]),
-  );
-  const context = params.getRowContext();
-  const activeRequesters = context.subagentRuns.activeRequesterSessionKeys();
-  const projected = context.projectedSubagentActivity;
-  const increment = (key: string) => {
-    const profileId = selection.ownerSessionProfiles!.get(key);
-    if (profileId !== undefined) {
-      counts.get(profileId)!.running += 1;
-    }
-  };
-  const project = (key: string) => {
-    if (!selection.ownerSessionProfiles!.has(key)) {
-      return;
-    }
-    const target = params.getTarget(key);
-    if (!target) {
-      return;
-    }
-    const storeKey = target.storeKey ?? key;
-    const active = params.projectActiveRun?.(key, target.entry, target.agentId);
-    if (
-      (active?.active === true && active.status !== "queued") ||
-      activeRequesters.has(storeKey) ||
-      projected?.has(storeKey)
-    ) {
-      increment(key);
-    }
-  };
-  if (params.opts.activeOnly) {
-    // Active-only sentinel keys are qualified by agent; the selected rows own that mapping.
-    selection.ownerSessionProfiles.forEach((_, key) => project(key));
-  } else {
-    activeRequesters.forEach(increment);
-    projected?.forEach((key) => {
-      if (!activeRequesters.has(key)) {
-        increment(key);
-      }
-    });
-    activeRunCandidateKeys?.()?.forEach((key) => {
-      if (!activeRequesters.has(key) && !projected?.has(key)) {
-        project(key);
-      }
-    });
-  }
-  return { ...selection, ownerSessionCounts: [...counts.values()] };
 }

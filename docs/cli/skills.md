@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/library/workshop)"
+summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/lint/library/workshop)"
 read_when:
   - You want to see which skills are available and ready to run
   - You want to search ClawHub or install skills from ClawHub, Git, or local directories
@@ -67,6 +67,7 @@ openclaw skills info <name> --agent <id>
 openclaw skills check
 openclaw skills check --agent <id>
 openclaw skills check --json
+openclaw skills lint
 openclaw skills workshop list
 openclaw skills workshop changes --limit 20
 openclaw skills workshop show <name>
@@ -86,18 +87,23 @@ OpenClaw does not download from skills.sh. These entries are shown as
 **Not scanned by ClawHub**, and that trust state is preserved through updates
 and verification. Claimed or ClawHub-scanned skills use `@owner/<slug>`.
 `install git:owner/repo[@ref]` clones an unmanaged Git skill, and `install
-./path` copies a local skill directory. Use `openclaw skills install .` from the
-skill directory, or `openclaw skills install ..` from a child directory. Both
-Git and local installs fail before copying when the root `SKILL.md` is not
+./path` copies a local skill directory. If the path is a directory symlink, the
+installer copies the target directory rather than installing the link. Use
+`openclaw skills install .` from the skill directory, or `openclaw skills install ..`
+from a child directory. The source folder must not contain the destination
+`skills/` directory. If your `SKILL.md` is at the workspace root, put the skill
+in its own folder and install from there.
+Both Git and local installs fail before copying when the root `SKILL.md` is not
 loadable under the same content rules: frontmatter with a description, within
 `skills.limits.maxSkillFileBytes`. A hardlinked source file
 is copied as a new file, so that link does not fail the check. By default, `install`,
 `update`, and `verify` target the active workspace `skills/` directory; with
 `--global`, they target the shared managed skills directory. `list`/`info`/`check`
 and bare `openclaw skills` request the selected Gateway's authoritative skill
-inventory. With a remote Gateway, omit `--agent` to use its default agent, or pass
-`--agent <id>` for an agent configured on that Gateway. A configured remote
-Gateway or an explicit `OPENCLAW_GATEWAY_URL`
+inventory. With a remote Gateway, omit `--agent` to use the Gateway's default
+agent. Use `--agent <id>` to select another agent configured on that Gateway;
+it does not need to be configured on the client.
+A configured remote Gateway or an explicit `OPENCLAW_GATEWAY_URL`
 never falls back to client-local skills: missing URLs, connection failures, and
 authentication errors remain visible. Only an implicitly selected local Gateway
 can fall back to local inventory when it is unavailable. Workspace-backed
@@ -211,6 +217,38 @@ substituted. Older servers may omit `security.scannerReports` entirely. `verify`
 reads the stored scan and does not start another scan. Verification responses
 can be up to 64 MiB; larger responses fail explicitly without printing partial
 reports. Other ClawHub JSON requests retain their 16 MiB limit.
+
+## Check an agent's skill references
+
+Run `openclaw skills lint --agent <id>` on the host that holds the agent's
+skills. With no `--agent`, the command uses the workspace agent or configured
+default. It inspects the local file-backed catalog, including Workshop,
+managed, bundled, plugin, personal, extra and workspace skills, using the
+agent's eligibility rules and source precedence. A directory argument adds that
+execution workspace's skills and source files. Discovery works outside Git.
+
+Each finding includes the skill file, its authored line number and the missing
+target. Use `--json` for the skill name and machine-readable report. Findings
+produce exit code 1. Lint reads local files without refreshing the Gateway,
+publishing plugin links or changing the skills.
+
+The Control UI runs the same check when it loads Skills: a skill that points to
+files that don't exist shows **Broken links** instead of **Ready**, the
+Installed shelf counts them, and Settings > Skills can filter for them. Run the
+command to see which files are missing.
+
+Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
+folder advertised by the loader. For a symlinked skill, `../review/SKILL.md`
+can name a sibling beside the installed link or beside its physical target.
+Markdown links ignore URL fragments; a `#` in a literal path is part of the filename.
+A named reference such as “`review`’s `scripts/check.sh`” uses that catalog skill's folder.
+Bare paths without `./`, such as `referencez/gone.md`, are not checked unless
+they name a known source tree or skill resource directory, or explicitly name the owning skill.
+Unanchored source paths such as
+`src/gateway/server.ts` can also refer to the skill's checkout, the selected project, or the
+OpenClaw installation. A path marked `(repo checkout)` uses those source roots too.
+Fenced examples, external URLs and anchor-only links
+are skipped.
 
 ## Release trust
 
@@ -337,7 +375,8 @@ openclaw skills library refresh --session <session-key> --skill-id <skill-id>
 
 Omitting `--skill-id` refreshes all selected skills and requires current library
 access to each one. It never replaces the selection with the current caller's
-library. Each operation reports its effect on the next turn.
+library. An explicitly empty `--skill-id` or `--revision` is rejected instead of
+being treated as omitted. Each operation reports its effect on the next turn.
 
 Use `list --session <session-key>` to inspect selected revisions and the skills
 you can attach, without changing the session. `read --session <session-key>`
@@ -384,7 +423,8 @@ openclaw skills workshop restore release-notes --version <version-id>
 | `restore <name> [--version <id>]`              | Restores the newest saved version, or the named one. The current live copy is saved first, so restore is undoable.               |
 
 Every Workshop command accepts `--agent <id>` and `--json`. With a remote Gateway,
-`--agent <id>` selects an agent on that Gateway; it does not need to exist on the client.
+omit `--agent` to use that Gateway’s default agent. Pass `--agent <id>` to select
+another agent on the Gateway; it does not need to exist on the client.
 
 `archive` and `restore` act as `user` in the change feed. When an archive returns a saved version,
 its printed Undo command includes `--agent <id>` and `--version <id>`. It restores that snapshot

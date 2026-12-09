@@ -27,6 +27,7 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
@@ -49,10 +50,6 @@ import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget } from "./target.js";
 
 const POLL_MS = 2_000;
-/** Earlier updaters' runtime cleanup is advisory: no new deletion starts after this. */
-const RETAINED_RUNTIME_BUDGET_MS = 2 * 60_000;
-/** Below this `--timeout`, cleanup could take more than a tenth of the update's budget. */
-const RETAINED_RUNTIME_MIN_TIMEOUT_MS = 10 * RETAINED_RUNTIME_BUDGET_MS;
 /** Prepare, plus a trial that includes the boot migration. */
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
 const UPDATE_TIMEOUT_MESSAGE =
@@ -348,10 +345,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  requireUpdateBudget(deadline);
-  if (channel) {
-    await writeUpdateChannel(channel);
-  }
   // The protocol names the tracked upstream with the commit; the install status already reads it.
   const upstreamRef = opts.sha
     ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
@@ -365,32 +358,23 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.sha && upstreamRef
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
-  // Like the releases prepareUpdate collects, an earlier updater's leftover is removed before
-  // this update starts; afterwards the release launcher would count as a possible holder.
-  // A census cannot be interrupted (Windows allows it 15 s), so a short --timeout skips cleanup.
-  if (remainingUpdateBudget(deadline) >= RETAINED_RUNTIME_MIN_TIMEOUT_MS) {
-    for (const line of await reclaimRetainedUpdateRuntimes(opts.runningRoot)) {
-      // The cleanup owner already logs each runtime it keeps.
-      if (line.startsWith("Runtime retained at ")) {
-        continue;
-      }
-      if (opts.json) {
-        defaultRuntime.error(line);
-      } else {
-        defaultRuntime.log(line);
-      }
-    }
+  requireUpdateBudget(deadline);
+  if (channel) {
+    await writeUpdateChannel(channel);
   }
   // Explicit package targets stay local: update.run cannot carry them without a protocol change.
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
   let request =
     opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
   let record: UpdateRunRecord | undefined;
+  let followedActivation = request !== null;
+  let expiredBeforeRestart = false;
   try {
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
     if (opts.tag && opts.restart && record && isPendingActivation(record)) {
+      expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
         // Publication already succeeded; its pending trial remains valid for the
         // launcher's next start even when this client's restart budget expires.
@@ -400,6 +384,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         throw error;
       });
       if (connection) {
+        followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
         record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
         // The local preparer recorded admission; the Gateway follow-up carries only wire fields.
@@ -431,41 +416,34 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
   }
-  report(record, opts.json, request?.runId);
+  if (opts.json) {
+    defaultRuntime.writeJson(
+      record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
+    );
+  } else if (!record || (record.status === "running" && !isPendingActivation(record))) {
+    defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
+  } else if (isPendingActivation(record)) {
+    defaultRuntime.log(
+      !opts.restart
+        ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
+        : followedActivation
+          ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+          : expiredBeforeRestart
+            ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
+            : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+    );
+  } else {
+    const summary = renderUpdateRunSummary(record);
+    if (record.status === "failed" || record.status === "rolled-back") {
+      defaultRuntime.error(summary);
+    } else {
+      defaultRuntime.log(summary);
+    }
+  }
   process.exitCode =
     record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
       ? 0
       : 1;
-}
-
-/**
- * Removes the runtime an earlier in-place updater retained (shipped updaters promise that the
- * next update does). Doctor's owner decides custody from the runtime's owner record and the
- * process census. It runs in this command, not the Gateway: the census is synchronous, and
- * without an owner record it cannot tell the requesting `openclaw update` from an old updater.
- */
-async function reclaimRetainedUpdateRuntimes(runningRoot: string): Promise<string[]> {
-  const deadline = Date.now() + RETAINED_RUNTIME_BUDGET_MS;
-  try {
-    const { prepareRetainedUpdateRuntimeMaintenance } =
-      await import("../commands/doctor-retained-runtime.js");
-    // This command's temp directories and the system one; Doctor also reads the service's.
-    const maintain = await prepareRetainedUpdateRuntimeMaintenance(process.env, {
-      inspectService: false,
-      packageRoots: [runningRoot],
-    });
-    // Doctor also fences its own process's workers; this command never loads code from
-    // another updater's runtime.
-    return await maintain(true, {
-      assertCurrent: () => {
-        if (Date.now() >= deadline) {
-          throw new Error("cleanup ran out of time; the next update retries");
-        }
-      },
-    });
-  } catch (error) {
-    return [`Could not inspect retained updater runtimes: ${formatErrorMessage(error)}`];
-  }
 }
 
 function writeUpdateChannel(channel: UpdateChannel | undefined) {
@@ -624,7 +602,7 @@ async function followRun(
     }
     if (record) {
       const step = record.steps.at(-1)?.step ?? record.phase;
-      const line = `${record.phase}: ${step}`;
+      const line = step.startsWith("notice:") ? record.phase : `${record.phase}: ${step}`;
       if (!json && line !== lastLine) {
         defaultRuntime.log(line);
         lastLine = line;
@@ -647,6 +625,9 @@ async function updateWithoutGateway(
 ): Promise<UpdateRunRecord | undefined> {
   const remaining = requireUpdateBudget(deadline);
   const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+  if (!opts.json) {
+    defaultRuntime.log(`Update run: ${run.runId}`);
+  }
   // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
   const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
   const channel = resolveEffectiveUpdateChannel({
@@ -665,6 +646,9 @@ async function updateWithoutGateway(
     timeoutMs: opts.timeoutMs === undefined ? undefined : remaining,
     acceptCapabilities: opts.acceptCapabilities,
   });
+  if (outcome.status === "failed") {
+    return outcome.record;
+  }
   if (opts.tag && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
@@ -675,61 +659,9 @@ async function updateWithoutGateway(
       throw error;
     });
   }
-  if (outcome.status === "pending" && !opts.json) {
-    defaultRuntime.log(
-      `OpenClaw ${outcome.target.version} is ready and starts the next time the Gateway starts.`,
-    );
-  }
   return await getUpdateRunAsync(run.runId);
 }
 
-/** Prepared and published; the Gateway's next start activates it. */
 function isPendingActivation(record: UpdateRunRecord | undefined) {
   return record?.status === "running" && record.phase === "activating";
-}
-
-function updateFailure(record: UpdateRunRecord | undefined): string | undefined {
-  if (!record || record.status === "running") {
-    return UPDATE_TIMEOUT_MESSAGE;
-  }
-  if (record.status === "succeeded" || record.status === "skipped") {
-    return undefined;
-  }
-  const detail = record.steps.find(({ step }) => step === "outcome")?.detail;
-  const message = record.origin.nextAction ?? record.reason ?? "unknown reason";
-  return `Update failed: ${detail ? `${detail}\n${message}` : message}`;
-}
-
-function report(record: UpdateRunRecord | undefined, json: boolean, runId?: string) {
-  if (json) {
-    defaultRuntime.writeJson(record ?? { status: "unknown", ...(runId ? { runId } : {}) });
-    return;
-  }
-  // The CLI stopped following before the run finished (its --timeout budget); the run goes on.
-  if (!record || (record.status === "running" && !isPendingActivation(record))) {
-    defaultRuntime.error(updateFailure(record));
-    return;
-  }
-  const plugins = record.steps.find(({ step }) => step === "plugins");
-  if (plugins?.status === "failed") {
-    defaultRuntime.error(`Plugins were not all updated: ${plugins.detail ?? "unknown reason"}`);
-  } else if (plugins?.detail) {
-    defaultRuntime.log(`Plugin notes: ${plugins.detail}`);
-  }
-  const forwarding = record.steps.find(({ step }) => step === "forwarding");
-  if (forwarding?.status === "failed") {
-    defaultRuntime.error(forwarding.detail);
-  }
-  if (isPendingActivation(record)) {
-    return;
-  }
-  if (record.status === "succeeded") {
-    defaultRuntime.log(`Updated to ${record.after.version ?? "the new version"}.`);
-  } else if (record.status === "skipped") {
-    defaultRuntime.log(
-      record.reason === "already-current" ? "Already up to date." : `Skipped: ${record.reason}`,
-    );
-  } else {
-    defaultRuntime.error(updateFailure(record));
-  }
 }

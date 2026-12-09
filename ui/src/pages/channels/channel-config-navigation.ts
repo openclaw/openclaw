@@ -1,10 +1,10 @@
 import { showConfirmChoiceDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-/** Closing needs the edit decision; setup still waits for its follow-up reads. */
+/** Setup can replace config. Closing only needs a decision while a Save is unresolved. */
 export function createChannelConfigNavigation(owner: {
   selectedChannel: () => string | null;
-  hasUnsavedConfig: (id: string) => boolean;
+  needsSaveDecision: (id: string) => boolean;
   label: (id: string) => string;
   saveChannelConfig: (id: string, onSaved?: () => void) => Promise<boolean>;
   discardChannelConfig: (id: string, onDiscarded?: () => void) => Promise<void>;
@@ -28,7 +28,7 @@ export function createChannelConfigNavigation(owner: {
 
   function closeChannelDetail() {
     const channelId = owner.selectedChannel();
-    if (channelId && owner.hasUnsavedConfig(channelId)) {
+    if (channelId && owner.needsSaveDecision(channelId)) {
       void resolveUnsavedConfig(channelId, () => {
         if (owner.selectedChannel() === channelId) {
           owner.clearChannelDetail();

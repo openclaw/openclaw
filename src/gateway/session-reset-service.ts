@@ -334,7 +334,7 @@ async function performPreparedGatewaySessionReset({
       preempt: {
         activeRun: "abort",
         waitingInputs: "cancel",
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("reset"),
         shouldPreempt: () => resetPreparationError === undefined,
         stopChildren: async (applyParentStop) => {
           const cleanup = await prepareSessionResetCleanupGuard({
@@ -845,7 +845,7 @@ async function performPreparedGatewaySessionReset({
             };
             // Drop CLI provider bindings so the next turn after reset starts a fresh
             // CLI conversation on the provider side. Preserved only for spawned
-            // subagents (canonical `:subagent:` keys), where Tak Hoffman's fa56682b3ced
+            // subagents (canonical `:subagent:` keys), where Tak Hoffman's
             // regression fix intentionally protects CLI continuity for
             // orchestration-driven resets. Non-subagent sessions that happen to set
             // `parentSessionKey` (e.g. dashboard children) are not exempt.
@@ -1041,4 +1041,3 @@ async function performPreparedGatewaySessionReset({
     throw error;
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

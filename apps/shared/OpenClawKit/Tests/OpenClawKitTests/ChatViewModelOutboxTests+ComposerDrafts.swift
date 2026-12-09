@@ -255,6 +255,82 @@ extension ChatViewModelOutboxTests {
         #expect(rebuilt.input == "stored draft\n\ntyped before load")
     }
 
+    @Test(arguments: [false, true], [("é", "e\u{301}"), ("e\u{301}", "é")])
+    @MainActor
+    func `a draft keeps the latest Unicode spelling across a database reopen`(
+        editBeforeLoad: Bool,
+        spellings: (String, String)) async throws
+    {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (original, replacement) = spellings
+        await saveDraftThroughComposer(original, in: store)
+
+        let routing = "per-sender|main|main"
+        let vm = await composerDraftModel(store, sessionRoutingContract: editBeforeLoad ? nil : routing)
+        await settleComposerDraft(vm)
+        vm.input = replacement
+        if editBeforeLoad {
+            vm.syncSessionRoutingContract(routing)
+            await settleComposerDraft(vm)
+        }
+        await vm.persistComposerDraft()
+        let saved = try #require(await store.loadComposerDraft(key: "agent:main:main"))
+        #expect(Data(saved.text.utf8) == Data(replacement.utf8))
+        vm.detachTransport()
+        await settleComposerDraft(vm)
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let rebuilt = await composerDraftModel(reopened.store(gatewayID: store.gatewayID))
+        defer { rebuilt.detachTransport() }
+        await settleComposerDraft(rebuilt)
+        #expect(Data(rebuilt.input.utf8) == Data(replacement.utf8))
+    }
+
+    @Test(arguments: [
+        ("é", "e\u{301}", true),
+        ("e\u{301}", "é", true),
+        ("é", "é", false),
+        ("é", "x", true),
+    ])
+    @MainActor
+    func editingRecalledSpellingSurvivesSessionSwitch(spellings: (String, String, Bool)) async throws {
+        let (recalled, typed, leavesRecall) = spellings
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = "agent:main:main"
+        let vm = await composerDraftModel(store)
+        await settleComposerDraft(vm)
+        vm.recordSuccessfulInput(recalled, sessionKey: vm.visibleComposerKey)
+        vm.input = "working draft"
+        await vm.persistComposerDraft()
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        #expect(Data(vm.input.utf8) == Data(recalled.utf8))
+
+        vm.input = typed
+        await vm.persistComposerDraft()
+        let expected = Data((leavesRecall ? typed : "working draft").utf8)
+        let saved = try #require(await store.loadComposerDraft(key: key))
+        #expect(Data(saved.text.utf8) == expected)
+        vm.switchSession(to: "agent:main:other")
+        await settleComposerDraft(vm)
+        vm.switchSession(to: key)
+        await settleComposerDraft(vm)
+        #expect(Data(vm.input.utf8) == expected)
+        vm.detachTransport()
+        await settleComposerDraft(vm)
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let restored = await composerDraftModel(reopened.store(gatewayID: store.gatewayID))
+        defer { restored.detachTransport() }
+        await settleComposerDraft(restored)
+        #expect(Data(restored.input.utf8) == expected)
+    }
+
     @Test @MainActor func `cold launch waits for the agent and routing before touching the draft`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -401,7 +477,7 @@ extension ChatViewModelOutboxTests {
         vm.attachments.append(OpenClawPendingAttachment(
             url: nil, data: Data([3]), fileName: "photo.png", mimeType: "image/png", preview: nil))
         await settleComposerDraft(vm)
-        #expect(vm.errorText == "Could not save photo.png with this draft. Send or remove it before switching chats.")
+        #expect(vm.errorText == "Couldn’t save photo.png with this draft. Send or remove it before switching chats.")
 
         vm.switchSession(to: "agent:main:other")
         #expect(vm.sessionKey == "main")

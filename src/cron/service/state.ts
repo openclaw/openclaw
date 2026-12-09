@@ -39,6 +39,7 @@ import type {
   CronRunDeliveryResult,
   CronMessageChannel,
   CronRunOutcome,
+  CronJobExecutionResult,
   CronRunTelemetry,
   CronStoredJob,
   CronStoreFile,
@@ -166,13 +167,11 @@ export type CronServiceDeps = {
   /**
    * Delay in ms between missed job executions on startup.
    * Prevents overwhelming the gateway when many jobs are overdue.
-   * See: https://github.com/openclaw/openclaw/issues/18892
    */
   missedJobStaggerMs?: number;
   /**
    * Maximum number of missed jobs to run immediately on startup.
    * Additional missed jobs will be rescheduled to fire gradually.
-   * See: https://github.com/openclaw/openclaw/issues/18892
    */
   maxMissedJobsPerRestart?: number;
   /**
@@ -267,6 +266,7 @@ export type CronServiceDeps = {
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
   runSessionEvent?: (params: {
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     sessionPreparation?: CronSessionRunPreparation;
@@ -389,6 +389,7 @@ export type CronJobPolicyContext = {
 };
 
 export type CronServiceState = {
+  readAvailableMemoryBytes?: () => number | undefined;
   deps: CronServiceDepsInternal;
   store: CronStoreFile | null;
   /** Revisions of the last published definitions, replaced with each committed snapshot. */
@@ -595,6 +596,7 @@ export function emitCronDefinitionChanges(
   if (!previousJobs || !state.deps.onDefinitionChange) {
     return;
   }
+  let historyChanged = false;
   const previousById = new Map(previousJobs.map((job) => [job.id, job]));
   const publish = (previous: CronJob | undefined, next: CronJob | undefined) => {
     try {
@@ -619,6 +621,7 @@ export function emitCronDefinitionChanges(
         throw nextRevision;
       }
       if (previousRevision === nextRevision) {
+        historyChanged ||= previous.state.oneShotEnded !== next.state.oneShotEnded;
         continue;
       }
     }
@@ -626,6 +629,10 @@ export function emitCronDefinitionChanges(
   }
   for (const previous of previousById.values()) {
     publish(previous, undefined);
+  }
+  // Recovery changes list membership without changing any definition. Refresh the inventory once.
+  if (historyChanged) {
+    publish(undefined, undefined);
   }
 }
 
@@ -701,6 +708,8 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  /** The watcher observed its command exit while the Gateway was draining. */
+  watchedCommandExited?: true;
   /** Parent incarnation recorded by `automations bind`; only fills an absent link. */
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   /** Null forbids policy adoption; undefined retains in-process operator defaults. */

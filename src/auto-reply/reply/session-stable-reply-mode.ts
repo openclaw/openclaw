@@ -29,7 +29,7 @@ import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defa
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { resolveSourceReplyDeliveryMode } from "./source-reply-delivery-mode.js";
 
-/** Synthetic and chat turns must share messageToolPolicyHash to reuse CLI sessions (#121485). */
+/** Synthetic and chat turns must share messageToolPolicyHash to reuse CLI sessions. */
 export async function resolveSessionStableReplyMode(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;

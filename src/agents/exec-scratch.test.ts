@@ -4,20 +4,12 @@ import { FsSafeError } from "@openclaw/fs-safe/errors";
 import * as fsSafe from "@openclaw/fs-safe/root";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { prepareExecScratchDirectory } from "../infra/exec-scratch-filesystem.js";
 import { prepareAgentExecScratch } from "./exec-scratch.js";
 
 vi.mock("@openclaw/fs-safe/root", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@openclaw/fs-safe/root")>();
   return { ...actual, root: vi.fn(actual.root) };
-});
-
-vi.mock("../infra/tmp-openclaw-dir.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../infra/tmp-openclaw-dir.js")>();
-  return {
-    ...actual,
-    resolvePreferredOpenClawTmpDir: () =>
-      actual.resolvePreferredOpenClawTmpDir({ preferredDir: fallback }),
-  };
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -27,9 +19,11 @@ let fallback: string;
 beforeEach(() => {
   workspace = tempDirs.make("exec-scratch-workspace-");
   fallback = path.join(tempDirs.make("exec-scratch-private-"), "tmp");
+  vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", fallback);
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 it("keeps writable workspace scratch on the workspace filesystem", async () => {
@@ -78,6 +72,8 @@ it("preserves root identity failures with a permission cause", async () => {
   });
   vi.spyOn(opened, "mkdir").mockRejectedValue(error);
   vi.mocked(fsSafe.root).mockResolvedValueOnce(opened);
-  await expect(prepareAgentExecScratch(workspace)).rejects.toBe(error);
+  await expect(
+    prepareExecScratchDirectory(workspace, { preferredDir: fallback, stateDir: workspace }),
+  ).rejects.toBe(error);
   await expect(fs.stat(fallback)).rejects.toMatchObject({ code: "ENOENT" });
 });

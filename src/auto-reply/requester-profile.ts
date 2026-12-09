@@ -4,7 +4,6 @@ import type {
 } from "../agents/admitted-run-context.js";
 import type { ChannelOperatorDenial } from "../gateway/channel-operator-authority.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
-import { getCommandOwnerAuthority } from "./command-owner-authority.js";
 import type { MsgContext } from "./templating.js";
 
 const REQUESTER_PROFILE = Symbol("openclaw.requesterProfile");
@@ -116,17 +115,14 @@ export function getRequesterProfile(context: MsgContext): PreparedRequesterProfi
  * traffic. A role-bound link that stopped being current since ingress refuses too.
  */
 export function readChannelOperatorRefusal(context: MsgContext): { text?: string } | undefined {
-  // The release branch captures configured-owner authority in its separate host binding.
-  if (getCommandOwnerAuthority(context)?.configuredChannelOwner) {
-    return undefined;
-  }
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context, false);
   const authority = identity && "id" in identity ? identity.operatorAuthority : undefined;
+  // A configured owner keeps owner authority; only a role-bound link refuses once it changes.
   const refusal = !authority
     ? undefined
     : "refusal" in authority
       ? authority.refusal
-      : identity?.isCurrent()
+      : authority.channelOwner || identity?.isCurrent()
         ? undefined
         : "access-ended";
   if (!refusal) {
@@ -161,6 +157,14 @@ export function bindUnlinkedChannelRequester(context: MsgContext, isCurrent: () 
   Object.assign(context, {
     [REQUESTER_PROFILE]: new RequesterProfile(context, { originallyUnlinked: true, isCurrent }),
   });
+}
+
+/** Ingress verified this exact sender: `profileId` is its linked profile, or null when unlinked. */
+export function readVerifiedChannelRequester(
+  context: MsgContext,
+): { profileId: string | null } | undefined {
+  const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
+  return identity && { profileId: "id" in identity ? identity.id : null };
 }
 
 /** The finding belongs to one admitted run, never its children or later system turns. */

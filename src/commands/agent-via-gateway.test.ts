@@ -1161,4 +1161,3 @@ it("stops dispatch and releases signal listeners when the session module fails t
   expectUncalled(callGateway, agentCommand);
   expect(signals.listenerCount("SIGINT") + signals.listenerCount("SIGTERM")).toBe(0);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

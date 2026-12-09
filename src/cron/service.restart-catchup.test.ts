@@ -339,6 +339,54 @@ describe("CronService restart catch-up", () => {
     expect(stored?.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
 
+  it.each([
+    { kind: "every", everyMs: 300_000, anchorMs: time("2025-12-13T16:54:00Z") },
+    { kind: "cron", expr: "59 16 * * *", tz: "UTC" },
+  ] satisfies CronJob["schedule"][])(
+    "catches up a $kind slot edited during an interrupted run",
+    async (schedule) => {
+      const editedAt = time("2025-12-13T16:54:00Z");
+      await using h = await restartFixture({
+        schedule,
+        sessionTarget: "isolated",
+        payload: { kind: "command", argv: ["echo", "replacement"] },
+        state: {
+          runningAtMs: editedAt - 1_000,
+          runningScheduleChangeId: "schedule-edit",
+          scheduleActivatedAtMs: editedAt,
+          nextRunAtMs: time("2025-12-13T16:59:00Z"),
+        },
+      });
+      expectInterrupted(h.deps, editedAt - 1_000);
+      expect(h.deps.runCommandJob).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { kind: "every", everyMs: 15_000 },
+    { kind: "cron", expr: "15 * * * * *", tz: "UTC" },
+  ] satisfies CronJob["schedule"][])(
+    "launches the advertised slot after a second edit to $kind",
+    async (schedule) => {
+      const now = Date.now();
+      await using h = await restartFixture({
+        schedule: { kind: "every", everyMs: 300_000, anchorMs: now - 1_000 },
+        sessionTarget: "isolated",
+        payload: { kind: "command", argv: ["echo", "edited twice"] },
+        state: {
+          runningAtMs: now - 2_000,
+          runningScheduleChangeId: "first-edit",
+          nextRunAtMs: now + 299_000,
+        },
+      });
+      const edited = await h.cron.update("restart-job", { schedule });
+      expect(edited.state.nextRunAtMs).toBe(now + 15_000);
+      vi.setSystemTime(now + 15_000);
+      await onTimer(h.state);
+      expect(h.deps.runCommandJob).toHaveBeenCalledOnce();
+    },
+  );
+
   it("releases queued reservations and runs due jobs after restart", async () => {
     const dueAt = time("2025-12-13T16:30:00Z");
     const persistedState = { nextRunAtMs: dueAt, queuedAtMs: time("2025-12-13T16:45:00Z") };

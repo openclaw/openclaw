@@ -118,7 +118,9 @@ it("omits SDK notices from plugin details while retaining actionable errors and 
   expect(container.textContent).not.toContain("Uses older OpenClaw APIs");
   expect(container.textContent).toContain("Plugin could not load.");
   expect(container.textContent).toContain("Could not refresh plugins.");
-  expect(container.textContent).toContain("Plugin action needs attention.");
+  expect(container.querySelector('.callout.warn[role="status"]')?.textContent).toContain(
+    "Plugin action needs attention.",
+  );
 });
 
 it("does not offer enablement or Settings for an uninstalled plugin", () => {

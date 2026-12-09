@@ -5,7 +5,11 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import { withPreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
+import {
+  createPreparedModelRuntimeSnapshotBorrow,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "../../agents/prepared-model-runtime-generation-scope.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
@@ -107,6 +111,9 @@ async function executeAgentRun(
   let dispatched = false;
   let executionSettled = false;
   let runtimeDisposed = false;
+  if (params.io.emitModelOutput) {
+    modelRunOutputObservers.set(prepared.operationalRunInstance, params.io.emitModelOutput);
+  }
   try {
     await using runtimeResources = {
       stack: new AsyncDisposableStack(),
@@ -125,6 +132,7 @@ async function executeAgentRun(
     let replyDispatchRuntime = prepared.replyDispatchRuntime;
     let workspaceOverride = prepared.workspaceOverride;
     let leaseActive = true;
+    let snapshotBorrow: ReturnType<typeof createPreparedModelRuntimeSnapshotBorrow> | undefined;
     const { entry: abortEntry, controller: abortController } = prepared.activeRunAbort;
     const operationalRunInstance = prepared.operationalRunInstance;
     const sessionKey = abortEntry && getRpcSourceIdentity(abortEntry).sessionKey;
@@ -186,6 +194,7 @@ async function executeAgentRun(
       prepared.activeRunAbort.cleanup();
       prepared.activeGatewayWorkAdmission?.release();
       leaseActive = false;
+      snapshotBorrow?.close();
       mediaCleanup ??= discardPreparedInboundMedia(refsToDiscard, params.context.logGateway);
       if (prepared.userTurn.recorder && params.resolvedSessionKey) {
         emitSessionsChanged(
@@ -199,7 +208,10 @@ async function executeAgentRun(
         );
       }
     };
-    const dispatchAdmittedAgentRun = (dispatch: Parameters<typeof dispatchAgentRunWithMedia>[0]) =>
+    const dispatchAdmittedAgentRun = (
+      dispatch: Parameters<typeof dispatchAgentRunWithMedia>[0],
+      borrow: ReturnType<typeof createPreparedModelRuntimeSnapshotBorrow>,
+    ) =>
       withCurrentUserTurnInput(prepared.userTurn.recorder, () =>
         withSessionTurn(
           {
@@ -218,7 +230,7 @@ async function executeAgentRun(
                   dispatched = true;
                   return dispatchAgentRunWithMedia(dispatch, params);
                 },
-                () => (leaseActive ? preparedModelRuntimeLease.snapshot : undefined),
+                borrow.read,
               ),
             ),
         ),
@@ -299,6 +311,7 @@ async function executeAgentRun(
         // must leave the paused task's completion lifecycle with its owner.
         if (prepared.reactivateSubagent && params.resolvedSessionKey) {
           await reactivateCompletedSubagentSession({
+            operatorAuthority: prepared.operatorAuthority,
             sessionKey: params.resolvedSessionKey,
             runId: params.runId,
             task: message,
@@ -392,18 +405,12 @@ async function executeAgentRun(
                   sessionMutationCommitGuard: params.assertGatewayLifetimeCurrent,
                 },
                 params.resolvedSessionKey,
-                !params.inputProvenance &&
-                  !params.isOneShotModelRun &&
-                  !params.request.internalEvents &&
-                  !params.request.internalRuntimeHandoffId &&
-                  !params.request.execApprovalFollowupExpectedSessionId &&
-                  params.sessionEffects !== "internal" &&
-                  !params.request.suppressPromptPersistence &&
-                  !params.request.swarmCollector &&
-                  params.request.lane !== "subagent",
+                prepared.operatorAuthority?.grant,
               )
             : undefined;
         finalizePreparedAgentRunUserTurn(prepared.userTurn);
+        const borrow = createPreparedModelRuntimeSnapshotBorrow(preparedModelRuntimeLease.snapshot);
+        snapshotBorrow = borrow;
         await dispatchAdmittedAgentRun(
           withAgentRunDispatchExecutionIdentity(
             {
@@ -551,6 +558,7 @@ async function executeAgentRun(
             },
             executionIdentitySpawnFacts,
           ),
+          borrow,
         );
       } catch (err) {
         executionFailure = err;
@@ -582,6 +590,9 @@ async function executeAgentRun(
     executionSettled = true;
     deliverFinal?.();
   } finally {
+    if (params.io.emitModelOutput) {
+      modelRunOutputObservers.delete(prepared.operationalRunInstance);
+    }
     // Shutdown joins the execution through asynchronous runtime disposal, not just bookkeeping.
     try {
       prepared.releaseCallerAuthority?.();

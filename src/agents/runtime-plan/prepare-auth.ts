@@ -19,15 +19,12 @@ import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/re
 import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
-  getSoonestCooldownExpiry,
+  getStoredRateLimitReset,
   isProfileInCooldown,
   resolveProfilesUnavailableReason,
 } from "../auth-profiles/usage-state.js";
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
-import {
-  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-  AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
-} from "../failover/error.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
 import { renderAuthProfileFailoverCopy } from "../failover/user-copy.js";
 import { resolveProviderDirectAuthPlanningEvidence } from "../model-auth-env.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
@@ -78,6 +75,7 @@ export function createAuthProfileCooldownError(params: {
   provider: string;
   modelId: string;
   profileIds: string[];
+  resetProfileIds?: string[];
 }): FailoverError {
   const { store, profileIds, provider } = params;
   const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
@@ -88,10 +86,9 @@ export function createAuthProfileCooldownError(params: {
       reason,
       status: resolveFailoverStatus(reason),
       code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-      rateLimitResetAt:
-        reason === "rate_limit" && store
-          ? (getSoonestCooldownExpiry(store, profileIds, { forModel: params.modelId }) ?? undefined)
-          : undefined,
+      ...(reason === "rate_limit" && store
+        ? getStoredRateLimitReset(store, params.resetProfileIds ?? profileIds, params.modelId)
+        : {}),
       provider: params.provider,
       model: params.modelId,
       profileId: profileIds[0],
@@ -636,6 +633,7 @@ export function prepareAgentRuntimeAuth(
         provider: params.provider,
         modelId: params.modelId,
         profileIds: [decision.source.profileId],
+        resetProfileIds: decision.cooldownProfiles?.map((profile) => profile.profileId),
       });
     }
     const fenceError = resolveProviderModelRouteFenceError({
@@ -651,13 +649,12 @@ export function prepareAgentRuntimeAuth(
     if (fenceError) {
       return fenceError;
     }
-    if (decision.authModeIncompatible) {
+    if (decision.userMessage) {
       return new FailoverError(decision.message, {
         reason: "auth",
         status: resolveFailoverStatus("auth"),
         provider: params.provider,
         model: params.modelId,
-        code: AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
         userMessage: decision.userMessage,
       });
     }

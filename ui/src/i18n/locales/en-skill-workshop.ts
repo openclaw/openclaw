@@ -20,6 +20,9 @@ const enSkillWorkshop = {
       checkFailed: "Couldn’t check whether Skill Workshop is on.",
     },
     retry: "Retry",
+    missingSkill: "The skill “{name}” is not available in this workshop.",
+    missingDraft: "This draft is not available in this workshop.",
+    backToWorkshop: "Back to workshop",
     mode: {
       label: "Learning",
       aria: "Skill Workshop learning mode",
@@ -144,6 +147,8 @@ const enSkillWorkshop = {
       archive: "Archive",
       archiveTitle: "Hide this skill from the agent. You can restore it any time.",
       restore: "Restore",
+      archiving: "Archiving…",
+      restoring: "Restoring…",
       restoreVersion: "Restore this version",
       loading: "Loading…",
     },

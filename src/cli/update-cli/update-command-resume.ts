@@ -10,7 +10,6 @@ import {
   readControlPlaneUpdateSentinelMeta,
 } from "../../infra/update-control-plane-sentinel.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
-import { writeUpdateRunReportArtifact } from "../../infra/update-failure-report-artifact.js";
 import {
   resolveUpdateInstallRoot,
   updateInstallRootsMatch,
@@ -32,7 +31,7 @@ import {
   resolveManagedUpdateRequester,
 } from "../../infra/update-requester-authority.js";
 import {
-  hasUnrecordedUpdateRunDriver,
+  isUpdateRunContinuationCandidate,
   recordedUpdateRunDrivers,
 } from "../../infra/update-run-activity.js";
 import { recordPostCoreUpdateEvidence } from "../../infra/update-run-interruption.js";
@@ -43,12 +42,12 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { loadInstalledPluginIndexInstallRecords } from "../../plugins/installed-plugin-index-records.js";
 import { readPersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isUnfencedUpdateDriver } from "../../state/openclaw-state-schema-publication.js";
 import { VERSION } from "../../version.js";
-import { formatUpdateReportReadHint } from "./report-path.js";
 import { parseUpdateTimeoutMs, readPackageVersion, type UpdateCommandOptions } from "./shared.js";
 import { createUpdateCommandAuthority } from "./update-command-authority.js";
 import {
@@ -195,8 +194,8 @@ export async function resumePostCoreUpdate(params: ResumePostCoreUpdateParams): 
             ...resumed,
             ...(legacyPackageBridge &&
             current &&
-            !recordedUpdateRunDrivers(current).length &&
-            !hasUnrecordedUpdateRunDriver(current)
+            isUpdateRunContinuationCandidate(current, runId) &&
+            !recordedUpdateRunDrivers(current).length
               ? {
                   legacyPostCore: {
                     createdAtMs: record.createdAtMs,
@@ -508,20 +507,6 @@ async function resumePostCoreUpdateInternal(
         warnings: collectPostCorePluginAdvisories(pluginUpdate),
         doctorLint: pluginUpdate.doctorLint,
       });
-      if (!parentOwnsCompletion && pluginUpdate.doctorLint) {
-        const reportPath = await writeUpdateRunReportArtifact({
-          result,
-          detached: true,
-          report: {
-            markdown:
-              "Post-plugin Doctor diagnostics; update completion is pending with the parent updater.",
-          },
-        });
-        defaultRuntime.error(
-          `Post-plugin Doctor report (update completion pending): ${reportPath}`,
-        );
-        defaultRuntime.error(formatUpdateReportReadHint(reportPath));
-      }
     } catch (error) {
       defaultRuntime.error(
         `Post-core update evidence could not be saved: ${formatErrorMessage(error)} Update completion may require Doctor verification.`,
@@ -565,7 +550,7 @@ export async function convergePostCoreUpdatePlugins(params: {
     );
   }
   return await withUpdatePluginCohortConfigCapture(params.opts, () =>
-    withPluginLifecycleLease({ assertCurrent }, async () => {
+    withPluginLifecycleLease({ assertCurrent, ...pluginIndexWriteLeaseOptions }, async () => {
       // Entry points complete runtime artifacts and any legacy pre-convergence
       // Doctor before capturing config. This phase consumes that committed generation.
       const preparedConfig = await preparePostCorePluginConfig({

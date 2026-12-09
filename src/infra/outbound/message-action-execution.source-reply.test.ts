@@ -20,7 +20,7 @@ vi.mock("../../tts/tts.runtime.js", () => ({
 
 function registerTextPlugin(
   id: string,
-  overrides: Partial<ChannelPlugin> = {},
+  overrides: Partial<ChannelPlugin>,
   accountIds = ["default"],
 ) {
   const plugin: ChannelPlugin = {
@@ -49,7 +49,7 @@ function registerSlackTextPlugin(accountIds = ["default"]) {
 type ActionInput = Parameters<typeof runMessageAction>[0];
 function sourceInput(
   toolContext: ChannelThreadingToolContext,
-  input: Partial<ActionInput> = {},
+  input: Partial<ActionInput>,
 ): ActionInput {
   return {
     cfg: {},
@@ -72,7 +72,7 @@ const slackSourceContext = {
   currentChannelId: "channel:C123",
 };
 
-function runSlackSourceReply(input: Partial<ActionInput> = {}) {
+function runSlackSourceReply(input: Partial<ActionInput>) {
   return runMessageAction(
     sourceInput(slackSourceContext, {
       cfg: { channels: { slack: { enabled: true } } } as OpenClawConfig,
@@ -141,7 +141,7 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
-  // #157277: the transport reports a bare chat ID; the receipt supplies its topic.
+  // The transport reports a bare chat ID; the receipt supplies its topic.
   it("marks a Telegram topic reply as current-source when the receipt reports the topic", async () => {
     const topicTarget = "telegram:-100123:topic:77";
     const normalizeTarget = (target: string) => target.replace(/^telegram:/i, "");

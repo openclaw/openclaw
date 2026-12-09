@@ -14,6 +14,7 @@ import {
   createSolidRenderLifecycle,
   type SolidRenderLifecycle,
 } from "../solid-render-lifecycle.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   TranscriptRowKeyContext,
@@ -158,7 +159,10 @@ function TranscriptRows(props: {
                     ref={[rowRef(String(virtualRow().key))]}
                     class={[
                       "chat-virtual-row",
-                      { "chat-virtual-row--first": virtualRow().index === 0 },
+                      {
+                        "chat-virtual-row--first": virtualRow().index === 0,
+                        "chat-virtual-row--compact-activity": row()?.compactActivity,
+                      },
                     ]}
                     style={{
                       "min-height":
@@ -330,11 +334,7 @@ export class ChatTranscriptRenderer {
     this.lifecycle.afterCommit((done) => {
       // The initial tail ladder can yield between rows. Position restoration
       // and other geometry effects keep their before-paint microtask timing.
-      // SAFETY: scheduler.yield is an optional browser scheduling capability.
-      const browser = globalThis as typeof globalThis & {
-        scheduler?: { yield?: () => Promise<void> };
-      };
-      if (!yieldToBrowser || !browser.scheduler?.yield) {
+      if (!yieldToBrowser) {
         // Nested row islands finish their commits before geometry is read.
         queueMicrotask(() => {
           release();
@@ -345,7 +345,7 @@ export class ChatTranscriptRenderer {
         return undefined;
       }
       let pending = true;
-      void browser.scheduler.yield().then(() => {
+      void yieldChatTask().then(() => {
         if (!pending) {
           return;
         }

@@ -10,7 +10,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.IntegrationInstructions
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mail
-import androidx.compose.material.icons.filled.PendingActions
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
@@ -55,7 +55,8 @@ class ToolActivityIconsTest {
         " WEB_SEARCH " to Icons.Default.Search,
         "web_fetch" to Icons.Default.Language,
         "message" to Icons.Default.Mail,
-        "cron" to Icons.Default.PendingActions,
+        "cron" to Icons.Default.Schedule,
+        "automations" to Icons.Default.Schedule,
         "memory_search" to Icons.Default.Search,
         "image_generate" to Icons.Default.Image,
         "sessions_spawn" to Icons.Default.SmartToy,

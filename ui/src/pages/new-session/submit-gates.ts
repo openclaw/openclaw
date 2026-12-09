@@ -110,6 +110,12 @@ export function readNewSessionSubmissionAccess(options: {
       method: "sessions.create",
       params: createParams,
       sessionScope: true,
+      missingScopeReasonKey:
+        createParams.incognito === true
+          ? "newSession.incognitoPermissionDenied"
+          : createParams.permissionMode === "full"
+            ? "newSession.fullAccessPermissionDenied"
+            : "sessionsView.createPermissionDenied",
     });
     // Creation assigns ownership before its required first-turn handoff has a row.
     if (!createAccess.allowed || !target || (target.kind === "profile" && target.required)) {
@@ -315,11 +321,14 @@ export function resolveNewSessionSubmitBlock(
       : { gate: "placement-recovery", reason: t("newSession.placementNotReady") };
   }
   if (place.folderSubmissionBlocked()) {
+    const checkoutReason = place.currentCheckoutUnavailableReason;
     return {
       gate: "folder",
       reason:
         (place.deviceFolder && place.deviceFolderRuntimeUnsupportedReason) ||
-        place.currentCheckoutUnavailableReason ||
+        (checkoutReason === t("newSession.checkoutProjectUnavailable")
+          ? t("newSession.checkoutProjectUnavailableAction")
+          : checkoutReason) ||
         t(
           place.deviceFolder
             ? place.deviceFolderAvailable
@@ -363,7 +372,9 @@ export function resolveNewSessionSubmitBlock(
   }
   if (
     placementTarget &&
-    (!client.recoveryScope || !client.recoveryScopeReady || gateway.cloudProfilesPending)
+    (!client.recoveryScope ||
+      !client.recoveryScopeReady ||
+      (cloudProfileId !== "" && gateway.cloudProfilesPending))
   ) {
     return { gate: "placement-recovery", reason: t("newSession.placementNotReady") };
   }

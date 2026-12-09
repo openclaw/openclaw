@@ -59,6 +59,8 @@ export type McpLoopbackRequestContext = {
   /** Host-verified completion context; never read from MCP request headers. */
   trustedInternalHandoff?: Omit<TrustedSubagentCompletionHandoff, "settleBatch">;
   inputProvenance?: InputProvenance;
+  /** Factory metadata only; never a requester-policy input. */
+  recordedInputProvenance?: InputProvenance;
   sessionKey: string;
   runtimePolicySessionKey?: string;
   /** Agent whose execution policy applies when it differs from the durable session owner. */
@@ -103,6 +105,8 @@ export type McpLoopbackRequestContext = {
   toolsAllow?: string[];
   /** Host-minted search exclusion; independent of coding-tool authority in toolsAllow. */
   webSearchDisabled?: true;
+  /** Host-bound tool scope, such as a phone consult's active call; never read from headers. */
+  toolBindings?: Readonly<Record<string, unknown>>;
   /** Canonical observed native authority; null awaits this turn's initialization. */
   nativeCronCreatorToolAllowlist?: string[] | null;
   /**
@@ -205,6 +209,8 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   /** Configured MCP tools owned by the minting CLI run; disposed with that run. */
   bundledTools?: readonly AnyAgentTool[];
   activeCaptureKey?: string;
+  /** The local user entry committed for this execution attempt. */
+  userTurnEntryId?: string;
   /** Effective attempt authority, including plugin-owned timeout and cancellation. */
   assertCaptureCurrent?: () => void;
   toolAuth?: McpLoopbackToolAuth;
@@ -402,6 +408,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   token: string;
   runtimeOwnerToken: string;
   captureKey: string;
+  userTurnEntryId?: string;
   assertCurrent?: () => void;
 }): false | { captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean } {
   const captureKey = params.captureKey.trim();
@@ -415,6 +422,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   let activeGrant = {
     ...grant,
     activeCaptureKey: captureKey,
+    userTurnEntryId: params.userTurnEntryId,
     assertCaptureCurrent: params.assertCurrent,
     context: {
       ...grant.context,
@@ -468,6 +476,7 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    userTurnEntryId: _userTurnEntryId,
     assertCaptureCurrent: _assertCaptureCurrent,
     ...inactiveGrant
   } = grant;
@@ -530,6 +539,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       context: McpLoopbackRequestContext;
       toolPolicyConfig: OpenClawConfig;
       captureKey: string;
+      userTurnEntryId?: string;
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
       admittedRunContext: AdmittedRunContext;
       personalToolParticipants?: ReplyTurnParticipants;
@@ -579,6 +589,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     context: structuredClone(grant.context),
     toolPolicyConfig: grant.toolPolicyConfig,
     captureKey: grant.activeCaptureKey,
+    userTurnEntryId: grant.userTurnEntryId,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,

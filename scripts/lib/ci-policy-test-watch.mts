@@ -4,7 +4,7 @@ import { matchesGlob, resolve } from "node:path";
 import { vitestDeclaredInputs } from "../../test/vitest/vitest.declared-inputs.ts";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
 import { resolveUiTypeScriptPath } from "../../test/vitest/vitest.ui-paths.mjs";
-import { isTestFileTarget } from "./changed-path-facts.mjs";
+import { isTestFileTarget, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
   NODE_WORKER_E2E_OWNER_GLOBS,
   NODE_WORKER_E2E_TEST_FILES,
@@ -13,6 +13,7 @@ import { UI_E2E_OWNER_WATCHES } from "./ci-ui-e2e-owner-inventory.mts";
 
 type PolicyTestWatch = {
   addedOnly?: boolean;
+  excludeTestOnly?: boolean;
   includeDotPaths?: boolean;
   missingOnly?: boolean;
   ownerGlobs?: readonly string[];
@@ -44,6 +45,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     // Copilot consumes this shared replay contract through the SDK facade (three hops).
     testFile: "extensions/github-copilot/replay-policy.test.ts",
     watchGlobs: ["src/plugins/provider-replay-helpers.ts"],
+  },
+  {
+    // bash32Sources discovers every .sh helper under these roots via git ls-files.
+    testFile: "test/scripts/build-and-run-mac.test.ts",
+    watchGlobs: ["scripts/{lib,pr-lib,e2e/lib,docker/install-sh-common}/**/*.sh"],
+    includeDotPaths: true,
   },
   {
     // Match the native scanner's source roots, not all Apple/Android build inputs.
@@ -104,7 +111,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   ...NODE_WORKER_E2E_TEST_FILES.map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: NODE_WORKER_E2E_OWNER_GLOBS,
-    sourceOnly: true,
+    // Packaged processes do not consume the unit fixtures under these owners.
+    excludeTestOnly: true,
   })),
   // Busy fixture hubs stop the aggressive import walk at one hop. These
   // consumers enter through the manifest fixture, so retain their second hop.
@@ -201,6 +209,11 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "src/gateway/server.config-patch.test.ts",
     watchGlobs: ["src/gateway/config-reload.ts"],
+  },
+  {
+    // sessions.create reaches fork normalization through four imports, beyond the PR walk.
+    testFile: "src/gateway/server.sessions.create.fork-search.test.ts",
+    watchGlobs: ["src/config/sessions/session-accessor.sqlite-parent-fork.ts"],
   },
   // server.close() reaches these owners through the kernel's lazy shutdown
   // runtime, four or five import hops away; aggressive selection walks two.
@@ -1474,7 +1487,9 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   // Native maintainer fixtures copy and launch their shell owner instead of importing it.
   ...[
+    "test/scripts/pr-baseline-proof.test.ts",
     "test/scripts/pr-correction-preparation.test.ts",
+    "test/scripts/pr-current-workflow-recovery.test.ts",
     "test/scripts/pr-host-tools.test.ts",
     "test/scripts/pr-main-refresh.test.ts",
     "test/scripts/pr-merge-auto-recovery.test.ts",
@@ -1486,6 +1501,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-merge-prior-ci.test.ts",
     "test/scripts/pr-merge-qualified-refusal.test.ts",
     "test/scripts/pr-publication.test.ts",
+    "test/scripts/pr-workflow-successor.test.ts",
     "test/scripts/pr-wrappers.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
@@ -2253,11 +2269,13 @@ export function resolvePolicyTestTargets(
     literal: isPlainRepoRelativePath(changedPath),
   }));
   return policyTestWatches
-    .filter(({ watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly }) => {
+    .filter((watch) => {
+      const { watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly } = watch;
       const matchingPaths = paths.filter(
         ({ changedPath, literal }) =>
           (!addedOnly || literal) &&
           (!sourceOnly || !isTestFileTarget(changedPath)) &&
+          (!watch.excludeTestOnly || !isTestOnlyPath(changedPath)) &&
           watchGlobs.some((watchGlob) =>
             matchesPolicyPattern(changedPath, watchGlob, literal, includeDotPaths),
           ) &&
@@ -2293,14 +2311,4 @@ export function resolvePolicyTestTargets(
       );
     })
     .map(({ testFile }) => testFile);
-}
-
-/** True when the policy tests are the complete bounded owner for this path. */
-export function isPolicyTestOwnedPath(changedPath: string): boolean {
-  const literal = isPlainRepoRelativePath(changedPath);
-  return policyTestWatches.some(({ ownerGlobs, includeDotPaths }) =>
-    ownerGlobs?.some((ownerGlob) =>
-      matchesPolicyPattern(changedPath, ownerGlob, literal, includeDotPaths),
-    ),
-  );
 }

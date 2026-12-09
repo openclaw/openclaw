@@ -19,7 +19,7 @@ const REQUIRED_BOOTSTRAP_WORKSPACE_FILES = WORKSPACE_TEMPLATE_PACK_PATHS.map((fi
   basename(file),
 );
 
-const WORKSPACE_BOOTSTRAP_SMOKE_TIMEOUT_MS = 45_000;
+const WORKSPACE_BOOTSTRAP_SMOKE_TIMEOUT_MS = 15_000;
 const SAFE_UNIX_SMOKE_PATH = "/usr/bin:/bin";
 
 /**
@@ -98,13 +98,14 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
   const tempRoot = mkdtempSync(join(tmpdir(), "openclaw-workspace-bootstrap-smoke-"));
   const homeDir = join(tempRoot, "home");
   const cwd = join(tempRoot, "cwd");
-  const workspaceDir = join(homeDir, ".openclaw", "workspace");
   mkdirSync(homeDir, { recursive: true });
   mkdirSync(cwd, { recursive: true });
 
+  // One-shot `agent --local` runs intentionally do not seed starter files.
+  // Creating a persistent agent still seeds them through the
+  // workspace owner, so it proves the installed template pack is usable.
+  const workspaceDir = join(cwd, "workspace");
   try {
-    // Agent creation seeds the workspace without model credentials. A one-shot
-    // agent turn deliberately skips starter files, even with a model selected.
     try {
       execFileSync(
         process.execPath,
@@ -113,9 +114,9 @@ export function runInstalledWorkspaceBootstrapSmoke(params: { packageRoot: strin
           "agents",
           "add",
           "workspace-bootstrap-smoke",
+          "--non-interactive",
           "--workspace",
           workspaceDir,
-          "--non-interactive",
           "--json",
         ],
         {

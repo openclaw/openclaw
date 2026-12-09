@@ -68,6 +68,25 @@ describe("buildWorkspaceSkillStatus", () => {
     expect(requireReportedSkill(report, "hot-reload-probe")).toMatchObject({ disabled: true });
   });
 
+  it("flags a skill whose file mentions a file that is not there", async () => {
+    const workspaceDir = createTempWorkspaceDir();
+    const body = "Run [the renderer](./scripts/render.py).\n";
+    for (const name of ["broken", "complete"]) {
+      await writeSkill({
+        dir: path.join(workspaceDir, "skills", name),
+        name,
+        description: name,
+        body,
+      });
+    }
+    await fs.mkdir(path.join(workspaceDir, "skills", "complete", "scripts"));
+    await fs.writeFile(path.join(workspaceDir, "skills", "complete", "scripts", "render.py"), "");
+
+    const report = buildWorkspaceSkillStatus(workspaceDir);
+    expect(requireReportedSkill(report, "broken")?.missingFiles).toBe(true);
+    expect(requireReportedSkill(report, "complete")?.missingFiles).toBeUndefined();
+  });
+
   it("requires explicit enablement before exposing bundled coding-agent", async () => {
     const workspaceDir = createTempWorkspaceDir();
     const config = { skills: { allowBundled: ["coding-agent"] } };

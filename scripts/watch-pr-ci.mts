@@ -7,6 +7,7 @@ import { execGhJson, workflowRunsApiArgs } from "./lib/plain-gh.mjs";
 import {
   createPrRollupReader,
   FAILURE_CONCLUSIONS,
+  isOptionalCancelledCheck,
   RollupPageSchema,
   type RollupCheck,
   type RollupPayload,
@@ -128,7 +129,7 @@ export function parseArgs(argv: string[]) {
         repo: { type: "string", default: "openclaw/openclaw" },
         after: { type: "string" },
         "attach-timeout": { type: "string", default: "900" },
-        timeout: { type: "string", default: "3600" },
+        timeout: { type: "string" },
         interval: { type: "string", default: "120" },
         completion: { type: "string", default: "rollup" },
         once: { type: "boolean", default: false },
@@ -153,7 +154,10 @@ export function parseArgs(argv: string[]) {
       ? {}
       : { after: positiveInteger(parsed.values.after, "--after") }),
     attachTimeout: positiveInteger(parsed.values["attach-timeout"], "--attach-timeout"),
-    timeout: positiveInteger(parsed.values.timeout, "--timeout"),
+    timeout:
+      parsed.values.timeout === undefined
+        ? undefined
+        : positiveInteger(parsed.values.timeout, "--timeout"),
     interval: positiveInteger(parsed.values.interval, "--interval"),
     completion,
     once: parsed.values.once,
@@ -209,6 +213,8 @@ export function classifyRollup(
     0,
     (rollup?.contexts?.totalCount ?? rawNodes.length) - rawNodes.length,
   );
+  // An ignored cancellation must not supersede another check with the same name.
+  const relevantNodes = rawNodes.filter((check) => !isOptionalCancelledCheck(check));
   const isReconciledPlaceholder = (check: RollupCheck) =>
     check.databaseId !== undefined &&
     check.name !== undefined &&
@@ -217,7 +223,7 @@ export function classifyRollup(
     check.conclusion === null &&
     reconciledChecks.get(check.databaseId) === check.name;
   const bestByJob = new Map<string, JobIdentity & { reconciled: boolean }>();
-  for (const check of rawNodes) {
+  for (const check of relevantNodes) {
     const identity = checkRunIdentity(check);
     if (!identity) {
       continue;
@@ -236,7 +242,7 @@ export function classifyRollup(
   let reconciledCount = 0;
   // GitHub CLI deduplicates same-name checks within a workflow/event on the shared SHA.
   // Unique jobs, including cancellations, need exact same-PR run/suite replacement proof.
-  const nodes = rawNodes.filter((check) => {
+  const nodes = relevantNodes.filter((check) => {
     const identity = checkRunIdentity(check);
     if (!identity) {
       return true;
@@ -623,7 +629,10 @@ function readPrRollup(
     // Pending evidence belongs only to these exact observations, never a later
     // check state or a different workflow/event sharing its run ID.
     pendingEvidence.clear();
-    for (const check of pr.statusCheckRollup?.contexts?.nodes ?? []) {
+    const checks = (pr.statusCheckRollup?.contexts?.nodes ?? []).filter(
+      (check) => !isOptionalCancelledCheck(check),
+    );
+    for (const check of checks) {
       const identity = checkRunIdentity(check);
       if (
         identity &&
@@ -635,7 +644,7 @@ function readPrRollup(
         // Matrix placeholders have no same-name successor. Require a complete,
         // successful newer run of this workflow, bound to the same PR and head.
         let successor: { runId: number; suiteId: number } | undefined;
-        for (const node of pr.statusCheckRollup?.contexts?.nodes ?? []) {
+        for (const node of checks) {
           const next = checkRunIdentity(node);
           const suiteId = node.checkSuite?.databaseId;
           if (
@@ -739,7 +748,7 @@ export async function pollUntilDeadline<T>({
   now = Date.now,
   wait = sleep,
 }: {
-  deadline: number;
+  deadline: number | (() => number);
   interval: number;
   poll: () => T | undefined | Promise<T | undefined>;
   // One-shot callers keep the deadline as the evidence-read budget, not a wait.
@@ -752,7 +761,7 @@ export async function pollUntilDeadline<T>({
     if (result !== undefined || once) {
       return result;
     }
-    const remaining = deadline - now();
+    const remaining = (typeof deadline === "function" ? deadline() : deadline) - now();
     if (remaining <= 0) {
       return undefined;
     }
@@ -849,14 +858,25 @@ async function main(argv = process.argv.slice(2)) {
   const runId = attached.id;
   console.log(`ATTACHED run=${runId} url=https://github.com/${args.repo}/actions/runs/${runId}`);
 
-  const watchDeadline = Date.now() + args.timeout * 1000;
+  const windowMs = (args.timeout ?? Math.max(3600, args.interval + 60)) * 1000;
+  let watchDeadline = Date.now() + windowMs;
+  const pending = (checksPending: boolean, run?: RunStatus) => {
+    if (
+      args.timeout === undefined &&
+      !args.once &&
+      (checksPending || run?.status === "queued" || run?.status === "in_progress")
+    ) {
+      watchDeadline = Date.now() + windowMs;
+    }
+    return undefined;
+  };
   let lastState = "NONE";
   let lastPending: number | "unknown" = 0;
   let pendingLabel = "pending";
   // Reuse the previous poll's request shape, never its check state.
   let detailedPoll = false;
   const watchResult = await pollUntilDeadline({
-    deadline: watchDeadline,
+    deadline: () => watchDeadline,
     interval: args.interval,
     once: args.once,
     poll: () => {
@@ -878,7 +898,7 @@ async function main(argv = process.argv.slice(2)) {
           if (result.verdict === "GREEN") {
             return emit("GREEN", 0);
           }
-          return undefined;
+          return pending(false, run);
         }
         const initial = readRollup(watchDeadline, detailedPoll);
         const summary = initial.page;
@@ -918,7 +938,7 @@ async function main(argv = process.argv.slice(2)) {
                 return emit("GREEN", 0);
               }
             }
-            return undefined;
+            return pending(lastState === "PENDING", run);
           }
         }
         detailedPoll = true;
@@ -992,6 +1012,7 @@ async function main(argv = process.argv.slice(2)) {
           }
           return emit("GREEN", 0);
         }
+        return pending(result.pendingCount > 0, run);
       } catch (error) {
         retry("watch", error);
       }

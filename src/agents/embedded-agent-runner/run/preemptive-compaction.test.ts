@@ -143,6 +143,7 @@ describe("preemptive-compaction", () => {
       api: "openai-chatgpt-responses",
       baseUrl: "https://chatgpt.com/backend-api/codex",
       input: ["text", "image"],
+      imageTokenProfile: "openai-astra-patches",
     });
     const screenshot = makeToolResultMessage();
     // The PNG IHDR describes 1200 x 745 pixels, independent of compressed byte count.
@@ -160,11 +161,7 @@ describe("preemptive-compaction", () => {
         reserveTokens: 0,
       });
     expect(pressure(model).route).toBe("fits");
-    expect(
-      pressure({ ...model, api: "openai-responses", baseUrl: "https://api.openai.com/v1" }).route,
-    ).toBe("fits");
-    expect(pressure({ ...model, baseUrl: "https://proxy.example/v1" }).route).not.toBe("fits");
-    expect(pressure({ ...model, id: "gpt-6.2-astra" }).route).not.toBe("fits");
+    expect(pressure({ ...model, imageTokenProfile: undefined }).route).not.toBe("fits");
     expect(pressure(model).route).toBe("fits");
   });
 
@@ -268,8 +265,8 @@ describe("preemptive-compaction", () => {
       route: "compact_only",
       toolResultReducibleChars: 0,
     });
-    // The request estimator adds 12 framing tokens to the synthetic usage anchor.
-    expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_012, 1_012]);
+    // The request estimator adds 12 framing tokens with the margin to the measured usage.
+    expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_015, 1_015]);
   });
 
   const verboseHistory =

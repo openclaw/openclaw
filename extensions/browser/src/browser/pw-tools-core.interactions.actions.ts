@@ -290,7 +290,7 @@ export async function evaluateViaPlaywright(
       cdpUrl: opts.cdpUrl,
       page,
       targetId: opts.targetId,
-      ssrfPolicy: opts.ssrfPolicy,
+      cdpPolicy: opts.cdpPolicy,
     }).catch(() => {});
   };
   if (signal?.aborted) {

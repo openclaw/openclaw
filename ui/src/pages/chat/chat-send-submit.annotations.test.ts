@@ -140,7 +140,7 @@ describe("handleSendChat browser annotation context", () => {
       expect(modelPrompt.message).toBe(
         kind === "browser"
           ? "Review the annotated page\n\nExplain the highlighted issue"
-          : "> Review the deployment checklist.\n\nIs this still current?\n\nExplain the highlighted issue",
+          : "> Review the deployment checklist\\.\n\nIs this still current?\n\nExplain the highlighted issue",
       );
       // Selection comments are message text, never an uploaded file.
       expect(modelPrompt.attachments).toEqual(

@@ -8,7 +8,7 @@ import type {
   UsersListResult,
   UsersSetRoleResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareCommandOwnerAuthority } from "../../auto-reply/command-auth.js";
+import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
@@ -261,9 +261,6 @@ export function createGatewayTool(options?: {
         throw new ToolInputError(`Action not available: ${action}`);
       }
       if (action === "users.getRole" || action === "users.setRole") {
-        if (params.gatewayUrl != null || params.gatewayToken != null) {
-          throw new ToolInputError("Profile roles can only be managed on the current Gateway.");
-        }
         if (!readOperatorToolRunAuthority()) {
           throw new ToolInputError("Profile roles require an authenticated Gateway operator.");
         }
@@ -314,7 +311,7 @@ export function createGatewayTool(options?: {
 
       if (action === "config.get") {
         const path = readToolStringParam(params, "path");
-        // Owner turns read the redacted snapshot; a non-admin operator's turn keeps its own tier.
+        // Hosted dispatch narrows the requested owner projection to the admitted scopes.
         const snapshot = await callGatewayTool(
           "config.get",
           gatewayOpts,

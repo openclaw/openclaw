@@ -8,7 +8,11 @@ import {
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { SettingsRow } from "../../components/solid/settings-ui.tsx";
-import { resolveAgentConfig, resolveEffectiveModelFallbacks } from "../../lib/agents/display.ts";
+import {
+  resolveAgentConfig,
+  resolveModelFallbacks,
+  resolveModelPrimary,
+} from "../../lib/agents/display.ts";
 import {
   modelChainEntryFromRef,
   modelChainEntryKey,
@@ -17,7 +21,7 @@ import {
   validateModelChain,
   type ModelChainEntry,
 } from "../../lib/agents/model-chain.ts";
-import { buildModelOptions } from "../../lib/agents/model-options.ts";
+import { createAgentModelOptions } from "../../lib/agents/model-options.ts";
 import { thinkingLevelLabel } from "../../lib/chat/thinking-level-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
@@ -54,8 +58,15 @@ export function ModelChainRows(props: ModelChainRowsProps) {
     const raw = config().entry?.model;
     return Boolean(raw && typeof raw === "object" && Object.hasOwn(raw, "fallbacks"));
   });
+  // An agent-owned primary is strict; only an inherited primary can use the global fallback
+  // chain, matching the Gateway's model routing.
   const inheritedFallbacks = createMemo(
-    () => resolveEffectiveModelFallbacks(config().entry?.model, config().defaults?.model) ?? [],
+    () =>
+      resolveModelFallbacks(config().entry?.model) ??
+      (resolveModelPrimary(config().entry?.model)
+        ? []
+        : resolveModelFallbacks(config().defaults?.model)) ??
+      [],
   );
   const chainFallbacks = createMemo(() =>
     ownsFallbacks() ? ownFallbacks() : inheritedFallbacks().map(modelChainEntryFromRef),
@@ -123,7 +134,7 @@ export function ModelChainRows(props: ModelChainRowsProps) {
     const current = chainFallbacks()[index];
     const currentKey = current ? modelChainEntryKey(current) : null;
     const used = usedChainKeys();
-    return buildModelOptions(props.configForm, null, props.modelCatalog, props.agentId).filter(
+    return createAgentModelOptions(props.configForm, props.modelCatalog, props.agentId).options.filter(
       (option) => {
         const key = modelChainEntryKey(modelChainEntryFromRef(option.value));
         return key === currentKey || !used.has(key);

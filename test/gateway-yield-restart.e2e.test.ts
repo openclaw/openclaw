@@ -583,22 +583,8 @@ it
             { timeout: 15_000 },
           );
           if (mainTool) {
-            // The direct chat.send continuation owns its own restart, while the
-            // stopped delegated run still owes its original parent a terminal notice.
-            await vi.waitFor(
-              async () => {
-                const history = await client!.request<{
-                  messages: unknown[];
-                  sessionInfo: { hasActiveRun: boolean };
-                }>("chat.history", { sessionKey: childKey });
-                expect(JSON.stringify(history.messages)).toContain("CHILD_RECONCILED_RESTART");
-                expect(history.sessionInfo.hasActiveRun).toBe(false);
-              },
-              { timeout: 15_000 },
-            );
-            expect(childRestartRequests).toBe(1);
-            expect(mainToolCalls).toBe(1);
-            expect(childCalls).toBe(callsBeforeRestart + 1);
+            // The stopped delegated run still owes its parent a terminal notice.
+            // The separate chat.send turn can reconcile locally without replaying its tool.
             await vi.waitFor(
               () => {
                 const db = openNodeSqliteDatabase(
@@ -627,9 +613,21 @@ it
               },
               { timeout: 15_000 },
             );
-          } else {
-            expect(childCalls).toBe(callsBeforeRestart);
+            await vi.waitFor(
+              async () => {
+                const history = await client!.request<{
+                  messages: unknown[];
+                  sessionInfo: { hasActiveRun: boolean };
+                }>("chat.history", { sessionKey: childKey });
+                expect(JSON.stringify(history.messages)).toContain("CHILD_RECONCILED_RESTART");
+                expect(history.sessionInfo.hasActiveRun).toBe(false);
+              },
+              { timeout: 15_000 },
+            );
+            expect(childRestartRequests).toBe(1);
+            expect(mainToolCalls).toBe(1);
           }
+          expect(childCalls).toBe(callsBeforeRestart + (mainTool ? 1 : 0));
           return;
         }
         phase = "restored parked child";
@@ -725,7 +723,7 @@ it
           }
         }
         if (action === "policy-unavailable") {
-          // The outage refuses the wake. Since #204178 the child's end state is delivered as
+          // The outage refuses the wake. The child's end state is delivered as
           // model-visible requester history, once, with no retried wake turn.
           await vi.waitFor(
             () => {
@@ -777,7 +775,7 @@ it
         }
         if (action === "policy-unavailable") {
           expect(instance.logs()).toContain("RECOVERY_POLICY_UNAVAILABLE_INJECTED");
-          expect(instance.logs()).not.toContain("Restart recovery could not admit this input");
+          expect(instance.logs()).not.toContain("OperatorRefusalError");
         }
       },
       async () => {

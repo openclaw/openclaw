@@ -36,6 +36,7 @@ import {
   offerUbuntuBwrapProfile,
   ubuntuBwrapRepairCommands,
 } from "./doctor-codex-bwrap-profile.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
 const SANDBOX_REGISTRY_FILES_CHECK_ID = "core/doctor/sandbox/registry-files";
@@ -501,6 +502,30 @@ function resolveSandboxImageTargets(enabled: EnabledSandboxBackend) {
 }
 
 /**
+ * Read-only: whether {@link maybeRepairSandboxImages} would build an image, i.e. a configured
+ * image with a bundled build script is missing from an available container engine. It
+ * inspects images through the engine CLI, as the repair does, and never builds.
+ */
+export async function checkSandboxImageRepairPending(
+  cfg: OpenClawConfig,
+): Promise<DoctorMaintenancePending> {
+  for (const group of groupByContainerEngine(resolveEnabledSandboxBackends(cfg).enabled)) {
+    const engine = group[0]!.containerEngine!;
+    const buildable = resolveDistinctImageTargets(group).filter((target) => target.buildScript);
+    if (buildable.length === 0 || !(await isContainerEngineAvailable(engine.command))) {
+      continue;
+    }
+    await validateSandboxContainerEngineTarget(engine);
+    for (const target of buildable) {
+      if (!(await containerImageExists(target.engineCommand, target.image))) {
+        return "work";
+      }
+    }
+  }
+  return "none";
+}
+
+/**
  * Checks configured sandbox images and optionally runs bundled build scripts for missing defaults.
  *
  * Non-container backends skip image checks.
@@ -639,6 +664,15 @@ export function legacySandboxRegistryInspectionToRepairEffect(
     target: file.path,
     dryRunSafe: false,
   };
+}
+
+/** Read-only: whether {@link maybeRepairSandboxRegistryFiles} would archive a retired file. */
+export async function checkSandboxRegistryFilesPending(
+  prompter: Pick<DoctorPrompter, "shouldRepair">,
+): Promise<DoctorMaintenancePending> {
+  return prompter.shouldRepair && (await detectLegacySandboxRegistryFileIssues()).length > 0
+    ? "work"
+    : "none";
 }
 
 export async function maybeRepairSandboxRegistryFiles(

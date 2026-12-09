@@ -172,7 +172,6 @@ describe("approved OpenClaw ID account menu", () => {
           <OpenClawIdIdentityMenu
             position={{ x: 0, bottom: 400, width: 280 }}
             nativeGatewaySnapshot={null}
-            canPairDevice={false}
             basePath=""
             gatewayVersion={null}
             updateAvailable={false}
@@ -181,7 +180,6 @@ describe("approved OpenClaw ID account menu", () => {
             triggerWidth={280}
             onClose={onClose}
             onNavigate={() => {}}
-            onPairMobile={() => {}}
           />
         ),
         { wrapper: createSolidApplicationContextProvider(context).wrapper },
@@ -315,7 +313,7 @@ describe("approved OpenClaw ID account menu", () => {
     expect(signedIn.labels).toContain("Sign out of OpenClaw ID");
     // Signing in grants nothing: remote access setup and owner tools stay on this computer.
     expect(signedIn.labels).not.toContain("Move to new keys");
-    expect(signedIn.labels).not.toContain("Your devices");
+    expect(signedIn.labels).not.toContain("Signed-in devices");
     vi.useRealTimers();
   });
 
@@ -445,7 +443,7 @@ describe("approved OpenClaw ID account menu", () => {
       name: "Owner",
       detail: "owner@example.test · Owner",
     });
-    expect(menu(current).labels).toEqual(["Your devices"]);
+    expect(menu(current).labels).toEqual(["Signed-in devices"]);
     expect(menu(current).text).toContain("End-to-end encryptedOwner phone · this device");
     expect(menu(current).text).not.toMatch(
       /reachable|crabd|People|\bAccess\b|Sign in|Regenerate|never-display/,
@@ -477,7 +475,7 @@ describe("approved OpenClaw ID account menu", () => {
         name: "member@example.test",
         detail: `${label} on studio`,
       });
-      expect(menu(current).labels).toEqual(["Approve a new device", "Your devices"]);
+      expect(menu(current).labels).toEqual(["Approve a new device", "Signed-in devices"]);
       expect(menu(current).text).toContain("Invited by Owner");
       expect(menu(current).text).not.toMatch(/People|\bAccess\b|Regenerate|Remote access|Sign in/);
     },
@@ -535,7 +533,7 @@ describe("approved OpenClaw ID account menu", () => {
         "Copy claw link",
         "Move to new keys",
         "Unlink from OpenClaw ID",
-        "Your devices",
+        "Signed-in devices",
         "Sign out of OpenClaw ID",
       ]);
       expect(menu(current).text).toContain(`Remote access on${relayOnline ? "Online" : "Offline"}`);

@@ -152,10 +152,9 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
       const { waitForGatewayUpdateRecovery } = await import(pathToFileURL(installedPath(params.recoveryModulePath)).href);
       if (!ownsRecovery()) throw new Error("managed update recovery ownership was lost");
       const health = await waitForGatewayUpdateRecovery(expectedVersion, expectedBuildId, params.recoveryTimeoutMs, requireHealthRpc);
-      // Main-based candidates predating the marker report the authenticated hello's boot ID.
-      // HTTP identity alone has no boot ID; an RPC refused after hello reports why.
-      const legacyAuthenticatedHealth = installedRoot !== params.updateLeaseKey &&
-        health.healthRpcVerified === undefined && Boolean(health.gatewayBootId) &&
+      // Candidates predating the marker can still prove an authenticated health call:
+      // only the RPC hello supplies a boot ID, and any refusal after hello is reported.
+      const legacyAuthenticatedHealth = health.healthRpcVerified === undefined && Boolean(health.gatewayBootId) &&
         !health.probeError && !health.authenticationError && !health.protocolMismatch && !health.operatorScopeWarning;
       restored = ownsRecovery() && health.healthy === true &&
         (!requireHealthRpc || health.healthRpcVerified === true || legacyAuthenticatedHealth) &&

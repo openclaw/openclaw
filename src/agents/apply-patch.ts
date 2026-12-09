@@ -95,6 +95,7 @@ export function createApplyPatchTool(
     workspaceOnly?: boolean;
     /** Per-model path visibility rules; a covered target is refused like a missing file. */
     pathScopePolicy?: ResolvedPathScopePolicy;
+    strictWorkspaceRoot?: boolean;
     containmentSource?: ApplyPatchContainmentSource;
     abortSignal?: AbortSignal;
     memoryWriteProvenance?: MemoryWriteProvenanceObserver;
@@ -133,6 +134,7 @@ export function createApplyPatchTool(
           sandbox,
           workspaceOnly,
           pathScopePolicy: options.pathScopePolicy,
+          strictWorkspaceRoot: options.strictWorkspaceRoot,
           memoryWriteProvenance: options.memoryWriteProvenance,
           prepareHostFileMutation: options.prepareHostFileMutation,
           signal: executionSignal,
@@ -808,7 +810,7 @@ async function resolvePatchPath(
           filePath,
           cwd: options.cwd,
           root: options.root ?? options.cwd,
-          allowLinkedWorktrees: true,
+          allowLinkedWorktrees: !options.strictWorkspaceRoot,
           allowFinalSymlinkForUnlink: aliasPolicy.allowFinalSymlinkForUnlink,
           allowFinalHardlinkForUnlink: aliasPolicy.allowFinalHardlinkForUnlink,
         })

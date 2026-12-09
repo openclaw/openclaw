@@ -1,5 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import { automationAccountUnrecordedRefusalText } from "../gateway/operator-refusal.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
@@ -78,7 +78,7 @@ export function cronFailureDetailLines(
   }
   if (failureNotificationDetail.kind === "inference-account-unrecorded") {
     // The refusal names the stored account; keep it in automation history, not in chat.
-    return [automationAccountUnrecordedRefusalText];
+    return [operatorRefusalText("automation-account-unrecorded", "run this automation")];
   }
   if (failureNotificationDetail.kind === "human-owner-unavailable") {
     return failureNotificationDetail.catalogUnavailable

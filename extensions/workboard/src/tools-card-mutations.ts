@@ -34,8 +34,8 @@ export function createWorkboardCardMutations(
   agentId?: string,
   interaction?: Omit<NonNullable<WorkboardMutationScope["interaction"]>, "at">,
 ) {
-  // An explicit id always wins. Without one, only a bound card that still lives
-  // on the bound board fills it; anything else keeps the plain "id required" error.
+  // An explicit id (or unique id prefix) always wins. Without one, only a bound card that
+  // still lives on the bound board fills it; anything else keeps the plain "id required" error.
   const readCard = async (record: Record<string, unknown>) => {
     const explicitId = readStringParam(record, "id");
     const bound =
@@ -44,11 +44,8 @@ export function createWorkboardCardMutations(
       explicitId ??
       resolveBoundCardId(voiceBoard, bound ? [bound] : []) ??
       readStringParam(record, "id", { required: true });
-    const card = bound?.id === id ? bound : await store.get(id);
-    if (!card) {
-      throw new Error(`card not found: ${id}`);
-    }
-    return { id, card };
+    const card = bound?.id === id ? bound : await store.requireCardByIdOrPrefix(id);
+    return { id: card.id, card };
   };
   const readParams = async (rawParams: unknown, requireClaim = false) => {
     const record = asRecord(rawParams);
@@ -70,6 +67,7 @@ export function createWorkboardCardMutations(
       scope: {
         ownerId,
         token,
+        runId,
         ...(agentId ? { agentId } : {}),
         ...(interaction ? { interaction: { ...interaction, at: Date.now(), runId } } : {}),
       },
@@ -95,7 +93,7 @@ export function createWorkboardCardMutations(
 }
 
 export function cardIdField() {
-  return Type.String({ description: "Workboard card id." });
+  return Type.String({ description: "Workboard card ID or unique prefix." });
 }
 
 /** Card id a turn from a card detail view may omit; the bound card then fills it. */

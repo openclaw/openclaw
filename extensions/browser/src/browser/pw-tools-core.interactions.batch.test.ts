@@ -89,7 +89,7 @@ vi.mock("./pw-session-connection.js", () => ({
 
 const { executeActViaPlaywright } = await import("./pw-tools-core.interactions.execution.js");
 
-const target = { cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
 const click = { kind: "click", ref: "1" } as const;
 const hover = { kind: "hover", ref: "2" } as const;
 const type = { kind: "type", ref: "1", text: "value" } as const;
@@ -106,7 +106,7 @@ function batch(
   {
     stopOnError,
     ...options
-  }: Omit<Parameters<typeof executeActViaPlaywright>[0], "cdpUrl" | "action"> & {
+  }: Omit<Parameters<typeof executeActViaPlaywright>[0], "cdpUrl" | "action" | "cdpPolicy"> & {
     stopOnError?: boolean;
   } = {},
 ) {
@@ -211,7 +211,8 @@ describe("executeActViaPlaywright batches", () => {
         onPolicyDenied: expect.any(Function),
       });
       expect(assertPageNavigationCompletedSafely).toHaveBeenLastCalledWith({
-        ...target,
+        cdpUrl: target.cdpUrl,
+        targetId: target.targetId,
         ...guard,
         response: null,
       });

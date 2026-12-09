@@ -133,7 +133,7 @@ export async function runSummarizationCompletionFromSource(
   } else {
     const windowChars =
       ((contextWindow - completionTokens - SUMMARY_FRAMING_TOKENS) * CHARS_PER_TOKEN_ESTIMATE) /
-      SUMMARY_WINDOW_SAFETY_MARGIN;
+      (SUMMARY_WINDOW_SAFETY_MARGIN * (params.runtime?.internalSummaryInputTokenScale ?? 1));
     const available = Math.floor(
       windowChars -
         estimateStringChars(SUMMARIZATION_SYSTEM_PROMPT) -
@@ -170,8 +170,13 @@ export async function runSummarizationCompletionFromSource(
     }
     const omissionNote =
       conversation.omittedEntries > 0 ? `${OMITTED_ENTRIES_INSTRUCTION}\n\n` : "";
+    const prefix = "<conversation>\n";
     const context = createSummarizationContext(
-      `<conversation>\n${conversation.text}\n</conversation>\n\n${omissionNote}${instructions}`,
+      `${prefix}${conversation.text}\n</conversation>\n\n${omissionNote}${instructions}`,
+      conversation.dataRanges?.map(({ start, end }) => ({
+        start: prefix.length + start,
+        end: prefix.length + end,
+      })),
     );
     response = params.streamFn
       ? await consumeAgentCoreStream(

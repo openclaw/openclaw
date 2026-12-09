@@ -12,6 +12,7 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import {
   pairedOperator,
   persistDevices,
@@ -23,7 +24,6 @@ import {
   resolveEventSessionKeyForPolicy,
   resolveEventSessionRoutingPolicy,
 } from "../../infra/event-session-routing.js";
-import { GatewayOperatorRecoveryAuthorizationError } from "../../infra/restart-recovery-errors.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   getPluginRuntimeGatewayRequestScope,
@@ -68,7 +68,6 @@ describe("CLI preparation for a turn handed off by a scheduled run", () => {
       getActiveMcpLoopbackRuntime: () => ({
         port: 31783,
         ownerToken: "loopback-owner-token",
-        nonOwnerToken: "loopback-non-owner-token",
       }),
       mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
       bindMcpLoopbackClientGrantAdmission: () => true,
@@ -174,7 +173,7 @@ describe("CLI preparation for a turn handed off by a scheduled run", () => {
           if (revocation === "explicit stop") {
             await expect(prepare).rejects.toThrow("agent run aborted");
           } else if (revocation !== "none") {
-            await expect(prepare).rejects.toBeInstanceOf(GatewayOperatorRecoveryAuthorizationError);
+            await expect(prepare).rejects.toBeInstanceOf(OperatorRefusalError);
           } else {
             await prepare;
           }
@@ -207,23 +206,32 @@ describe("CLI preparation for a scheduled account", () => {
   });
 
   it.each([
-    { name: "the delivery channel", configured: true, messageProvider: undefined, refused: false },
+    { name: "the delivery channel", configured: true, messageProvider: undefined },
     {
       name: "cross-channel delivery",
       configured: false,
       messageProvider: undefined,
       messageChannel: "discord",
       sessionKey: "agent:main:telegram:direct:123",
-      refused: false,
     },
-    { name: "a removed account", configured: false, messageProvider: undefined, refused: true },
-    { name: "an explicit provider", configured: true, messageProvider: "slack", refused: true },
+    {
+      name: "a removed account",
+      configured: false,
+      messageProvider: undefined,
+      expectedProcessStatus: "account not listed",
+    },
+    {
+      name: "an explicit provider",
+      configured: true,
+      messageProvider: "slack",
+      expectedProcessStatus: "plugin not loaded",
+    },
   ])(
     "resolves scheduled CLI accounts with $name",
     async ({
       configured,
       messageProvider,
-      refused,
+      expectedProcessStatus,
       messageChannel = "telegram",
       sessionKey = "agent:main:cron:scheduled-account",
     }) => {
@@ -282,8 +290,10 @@ describe("CLI preparation for a scheduled account", () => {
         toolsAllow: ["read"],
         scheduledToolPolicy,
       });
-      if (refused) {
-        await expect(run).rejects.toThrow('Scheduled account "scheduled" is unavailable.');
+      if (expectedProcessStatus !== undefined) {
+        await expect(run).rejects.toThrow(
+          `Scheduled account "scheduled" is unavailable on channel "${messageProvider ?? messageChannel}". Process registry: ${expectedProcessStatus}; scoped registry: no scope.`,
+        );
         return;
       }
       const context = await run;

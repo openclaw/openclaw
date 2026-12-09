@@ -35,6 +35,12 @@
   min-height: 240px;
   gap: 12px;
 }
+.mcp-app-panel > :not(mcp-app-view, .mcp-app-panel__toolbar) {
+  margin-inline: 16px;
+}
+.mcp-app-panel__toolbar {
+  padding: 12px 16px 0;
+}
 .mcp-app-panel__toolbar strong {
   flex: 1;
 }
@@ -126,6 +132,11 @@
   min-height: 0;
   min-width: 0;
   flex: 1;
+}
+
+.mcp-app-conversation
+  .sidebar-region--desktop:not(.sidebar-region--bottom, .sidebar-region--expanded) {
+  --desktop-panel-width: min(var(--side-panel-width), 100%);
 }
 
 /* A direct App workspace already owns its entrypoint; ordinary chats retain theirs. */

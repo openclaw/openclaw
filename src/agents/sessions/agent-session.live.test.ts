@@ -89,8 +89,7 @@ async function createLiveSession(
   const sessionManager = SessionManager.inMemory();
   const settingsManager = SettingsManager.inMemory({
     defaultThinkingLevel: "off",
-    // Turn-prefix summarization gets half the reserve. Leave room for the structured summary
-    // so this fixture tests checkpoint creation, not truncation at a 64-token limit.
+    // A turn-prefix summary gets half the reserve for its three sections.
     compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 0 },
     retry: {
       enabled: false,

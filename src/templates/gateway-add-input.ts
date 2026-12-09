@@ -28,6 +28,8 @@ export type ChatTemplateAddInput = ClawHubFetchOptions & {
   source: ClawHubCoordinate;
   /** Retry the admitted agent; never allocate another identity. */
   resume?: true;
+  /** A saved setup for this exact release was found on its canonical agent. */
+  onSetupResumed?: (agentId: string) => void;
   acknowledgeClawHubRisk?: boolean;
   getPlanningContext: () => Promise<GatewayTemplateAddPlanningContext>;
   assertCurrent: () => void;

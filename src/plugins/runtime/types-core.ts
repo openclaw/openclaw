@@ -154,9 +154,15 @@ export type PluginRuntimeCore = {
     resolveThinkingPolicy: (
       params: PluginRuntimeThinkingPolicyRequest,
     ) => PluginRuntimeThinkingPolicy;
-    /** Admit a turn for this exact trusted channel plugin and its authenticated sender. */
+    /**
+     * Admit a turn for this plugin's own channel and authenticated sender. Named channels derive
+     * owner from `runContext.senderId`. Without `messageChannel`, a bundled or trusted official
+     * plugin may claim owner for its authenticated bridge sender. `toolBindings` may scope only
+     * tools the calling plugin declares.
+     */
     runCommandFromIngress: (
-      opts: import("../../agents/command/types.js").AgentCommandIngressOpts,
+      opts: import("../../agents/command/types.js").AgentCommandIngressOpts &
+        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings">,
       runtime: import("../../runtime.js").RuntimeEnv,
     ) => ReturnType<typeof import("../../agents/agent-command.js").agentCommandFromIngress>;
     runEmbeddedAgent: (
@@ -426,6 +432,8 @@ export type PluginRuntimeCore = {
   };
   events: {
     onAgentEvent: typeof import("../../infra/agent-events.js").onAgentEvent;
+    /** Private, in-process decisions for approvals issued on behalf of an admitted run. */
+    onApprovalDecision?: typeof import("../../infra/approval-decision-events.js").onApprovalDecision;
     onSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onSessionTranscriptUpdate;
   };
   logging: {

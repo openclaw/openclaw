@@ -352,7 +352,9 @@ run_update_smoke() {
   assert_update_smoke_offline
   # The idle container owns no Gateway service; exercise the baseline updater
   # before checking the candidate's already-current idle behavior independently.
+  local resident_update=""
   run_update_candidate "$UPDATE_BASELINE_VERSION" applied --no-restart
+  assert_update_smoke_offline
   echo "==> Verify candidate already-current no-op without a Gateway service"
   run_update_candidate "$UPDATE_EXPECT_VERSION" already-current
   assert_update_smoke_offline
@@ -399,58 +401,55 @@ NODE
   [[ "$fresh_version" == "$UPDATE_EXPECT_VERSION" ]]
 }
 
-# Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
-# candidate; the next Gateway start activates it. Start one foreground Gateway,
-# require the same update run to settle, then return the container to idle.
-activate_prepared_update() {
-  local run_id="$1"
-  local gateway_log gateway_pid gateway_port status_json settled=""
-  gateway_log="$(mktemp)"
-  gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
-  echo "==> Activate prepared release with one Gateway start (run $run_id)"
-  OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
-    >"$gateway_log" 2>&1 &
-  gateway_pid=$!
-  local attempt
-  for attempt in $(seq 1 150); do
-    if ! kill -0 "$gateway_pid" 2>/dev/null; then
-      echo "ERROR: Gateway exited before the prepared update settled" >&2
-      cat "$gateway_log" >&2
-      return 1
-    fi
-    status_json="$(OPENCLAW_ALLOW_ROOT=1 openclaw update status --json 2>/dev/null || true)"
-    settled="$(
-      RUN_ID="$run_id" STATUS_JSON="$status_json" node -e '
-const fs = require("node:fs");
-const path = require("node:path");
-let lastRun;
-try { lastRun = JSON.parse(process.env.STATUS_JSON).lastRun; } catch {}
-if (lastRun?.runId === process.env.RUN_ID && lastRun.phase === "finished") {
-  process.stdout.write(String(lastRun.status));
-  process.exit(0);
-}
-// The launcher restores the baseline before its Gateway records the failure.
-let trial;
-try {
-  trial = JSON.parse(fs.readFileSync(path.join(require("node:os").homedir(), ".openclaw/git-install/releases/.trial"), "utf8"));
-} catch {}
-if (trial?.runId === process.env.RUN_ID && trial.phase === "rolled-back") {
-  process.stdout.write(`trial rolled back: ${trial.outcome?.reason ?? "unknown"}`);
-}'
-    )"
-    [[ -z "$settled" ]] || break
-    sleep 2
-  done
-  kill -TERM "$gateway_pid" 2>/dev/null || true
-  wait "$gateway_pid" 2>/dev/null || true
-  if [[ "$settled" != "succeeded" ]]; then
-    echo "ERROR: prepared update $run_id did not settle as succeeded (got ${settled:-no terminal run})" >&2
-    cat "$gateway_log" >&2
-    return 1
+# A resident updater's --no-restart receipt proves preparation, not an installed update.
+# Start the same PATH entry a user would, then stop it before the idle no-op probe.
+activate_resident_update() (
+  local prepared="$1" log_dir gateway_pid deadline result
+  log_dir="$(mktemp -d)"
+  trap 'if [[ -n "${gateway_pid:-}" ]]; then
+    kill "$gateway_pid" 2>/dev/null || true
+    wait "$gateway_pid" || true
   fi
-  rm -f "$gateway_log"
-  echo "==> Prepared update $run_id activated and settled"
-}
+  rm -rf "$log_dir"' EXIT
+  export OPENCLAW_ALLOW_ROOT=1
+  OPENCLAW_GATEWAY_TOKEN="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
+  export OPENCLAW_GATEWAY_TOKEN
+  echo "==> Start foreground Gateway to activate the prepared release"
+  openclaw gateway run --bind loopback --allow-unconfigured >"$log_dir/gateway.log" 2>&1 &
+  gateway_pid=$!
+  deadline=$((SECONDS + INSTALL_COMMAND_TIMEOUT))
+  while (( SECONDS < deadline )) && kill -0 "$gateway_pid" 2>/dev/null; do
+    if timeout --kill-after=2s 15s openclaw update status --json --timeout 10 \
+      >"$log_dir/status.json" 2>"$log_dir/status.err" && [[ -s "$log_dir/status.json" ]]; then
+      result=0
+      node - "$prepared" "$log_dir/status.json" "$UPDATE_EXPECT_VERSION" <<'NODE' || result=$?
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { runId, buildId } = JSON.parse(process.argv[2]);
+const { activeRun, lastRun, releaseStatus } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const version = process.argv[4];
+if (activeRun?.runId === runId || !lastRun) process.exit(2);
+assert.equal(lastRun.runId, runId, "installer smoke observed a different update run");
+assert.equal(lastRun.phase, "finished");
+assert.equal(lastRun.status, "succeeded", "installer update did not activate successfully");
+assert.equal(releaseStatus?.selectedRelease?.version, version);
+assert.equal(releaseStatus?.selectedRelease?.build, buildId);
+if (releaseStatus.gateway?.kind !== "responding") process.exit(2);
+assert.equal(releaseStatus.gateway.version, version);
+assert.equal(releaseStatus.gateway.buildId, buildId);
+NODE
+      if [[ "$result" == "0" ]]; then
+        echo "==> Verified resident update activation: $UPDATE_EXPECT_VERSION"
+        return 0
+      fi
+      [[ "$result" == "2" ]] || break
+    fi
+    sleep 1
+  done
+  echo "ERROR: resident update did not reach verified activation" >&2
+  cat "$log_dir/gateway.log" "$log_dir/status.json" "$log_dir/status.err" >&2
+  return 1
+)
 
 run_update_candidate() {
   local UPDATE_BASELINE_VERSION="$1"
@@ -461,13 +460,8 @@ run_update_candidate() {
   local update_stderr_file
   local update_stderr
   update_stderr_file="$(mktemp)"
-  local package_root build_info installed_build_before prepared_run_file
-  prepared_run_file="$(mktemp)"
-  package_root="$(quiet_npm root -g)/$PACKAGE_NAME"
-  if [[ -f "$package_root/.openclaw-launcher" ]]; then
-    package_root="$HOME/.openclaw/git-install/openclaw"
-  fi
-  build_info="$package_root/dist/build-info.json"
+  local build_info installed_build_before
+  build_info="$(quiet_npm root -g)/$PACKAGE_NAME/dist/build-info.json"
   installed_build_before="$(node -p 'require(process.argv[1]).buildId' "$build_info" 2>/dev/null || true)"
   set +e
   UPDATE_JSON="$(
@@ -492,14 +486,20 @@ run_update_candidate() {
     fi
   fi
 
-  UPDATE_JSON="$UPDATE_JSON" \
+  local selected_status="" verified_result
+  if [[ "$expected_outcome" == "already-current" && -n "${resident_update:-}" ]]; then
+    selected_status="$(OPENCLAW_ALLOW_ROOT=1 timeout --kill-after=2s 15s openclaw update status --json --timeout 10)"
+  fi
+  verified_result="$(
+    RESIDENT_UPDATE="${resident_update:-}" \
+    SELECTED_STATUS="$selected_status" \
+    UPDATE_JSON="$UPDATE_JSON" \
     UPDATE_EXPECT_VERSION="$UPDATE_EXPECT_VERSION" \
     UPDATE_BASELINE_VERSION="$UPDATE_BASELINE_VERSION" \
     UPDATE_EXPECT_OUTCOME="$expected_outcome" \
     UPDATE_TAG_URL="$UPDATE_TAG_URL" \
     BUILD_INFO="$build_info" \
     INSTALLED_BUILD_BEFORE="$installed_build_before" \
-    PREPARED_RUN_FILE="$prepared_run_file" \
     node - <<'NODE'
 function parseFirstJsonObject(raw) {
   const start = raw.indexOf("{");
@@ -546,7 +546,28 @@ if (!["applied", "already-current"].includes(expectedOutcome)) {
   throw new Error(`unknown expected update outcome ${expectedOutcome}`);
 }
 const noOp = expectedOutcome === "already-current";
-function verifyInstalledBuild(expectedBuild) {
+if (!noOp && payload.status === "running" && payload.phase === "activating") {
+  const { runId, target, before, after, steps } = payload;
+  if (!runId || typeof runId !== "string" || before?.version !== baselineVersion ||
+      target?.kind !== "package" || target.version !== expectedVersion ||
+      after?.version !== expectedVersion || typeof after.buildId !== "string" || !after.buildId ||
+      !Array.isArray(steps) || !["prepare:pack", "prepare:install", "candidate-release-check"].every(
+        (name) => steps.some((step) => step.step === name && step.status === "completed"),
+      )) {
+    throw new Error("invalid preparation receipt for resident installer update");
+  }
+  process.stdout.write(JSON.stringify({ runId, buildId: after.buildId }));
+  process.exit(0);
+}
+function verifyInstalledBuild(expectedBuild = process.env.INSTALLED_BUILD_BEFORE) {
+  if (process.env.RESIDENT_UPDATE) {
+    const { buildId } = JSON.parse(process.env.RESIDENT_UPDATE);
+    const selected = JSON.parse(process.env.SELECTED_STATUS).releaseStatus?.selectedRelease;
+    if (selected?.version !== expectedVersion || selected.build !== buildId) {
+      throw new Error("already-current update changed or omitted installed build identity");
+    }
+    return;
+  }
   const fs = require("node:fs");
   const before = String(process.env.INSTALLED_BUILD_BEFORE || "");
   const after = JSON.parse(fs.readFileSync(String(process.env.BUILD_INFO || ""), "utf8")).buildId;
@@ -598,24 +619,8 @@ if (wrappedRun) {
   if (recordSteps.some((step) => ["validating", "activating"].includes(step?.step))) {
     throw new Error("already-current update record validated or activated a release");
   }
-  verifyInstalledBuild(payload.before?.buildId);
+  verifyInstalledBuild();
   console.log("Verified already-current no-op: artifact staged, installed build unchanged, no activation");
-  process.exit(0);
-}
-if (!noOp && typeof payload.runId === "string" && payload.phase === "activating" &&
-    payload.status === "running") {
-  if ((payload.before?.version ?? null) !== baselineVersion || payload.after?.version !== expectedVersion ||
-      payload.target?.version !== expectedVersion) {
-    throw new Error(`unexpected prepared update versions ${JSON.stringify([payload.before, payload.after, payload.target])}`);
-  }
-  const recordSteps = Array.isArray(payload.steps) ? payload.steps : [];
-  for (const name of ["staging", "validating"]) {
-    if (!recordSteps.some((step) => step?.step === name && step.status === "completed")) {
-      throw new Error(`prepared update did not complete ${name}`);
-    }
-  }
-  require("node:fs").writeFileSync(String(process.env.PREPARED_RUN_FILE || ""), payload.runId);
-  console.log("Verified prepared update: candidate staged and validated, activation pending");
   process.exit(0);
 }
 const legacySameVersionApply = noOp && allowLegacySameVersionApply && payload.status === "ok";
@@ -687,12 +692,14 @@ if (!doctorSucceeded && !doctorWasAdvisory) {
   throw new Error(`openclaw doctor step failed: ${JSON.stringify(doctorStep)}`);
 }
 NODE
-
-  local prepared_run_id
-  prepared_run_id="$(cat "$prepared_run_file")"
-  rm -f "$prepared_run_file"
-  if [[ -n "$prepared_run_id" ]]; then
-    activate_prepared_update "$prepared_run_id"
+  )"
+  if [[ -n "$verified_result" ]]; then
+    if [[ "$expected_outcome" == "applied" ]]; then
+      activate_resident_update "$verified_result"
+      resident_update="$verified_result"
+    else
+      printf '%s\n' "$verified_result"
+    fi
   fi
 
   echo "==> Verify updated version"

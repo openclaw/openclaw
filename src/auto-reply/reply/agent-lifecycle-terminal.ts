@@ -9,7 +9,6 @@ import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
   getFailoverErrorCode,
   isFailoverError,
-  readAuthRouteUserMessage,
 } from "../../agents/failover/error.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
@@ -161,16 +160,8 @@ export function createAgentLifecycleTerminalBackstop(params: {
     if (restartAbort) {
       data.aborted = true;
       data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
-    } else if (workspaceFailure) {
-      // Preparation failure owns the terminal outcome, not its cancellation side effects.
-      data.error = workspaceFailure.message;
     } else if (terminalPhase === "error") {
       const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
-      const authRouteNotice = readAuthRouteUserMessage(terminalValue);
-      if (authRouteNotice) {
-        data.errorNotice = authRouteNotice;
-        data.summaryAsTitle = true;
-      }
       data.error =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??

@@ -64,6 +64,7 @@ export function memoryStore() {
         accountId: string,
         role: string,
         onlyIfUnassigned: boolean,
+        _membership: Parameters<OpenClawIdMemberProfiles["prepareRole"]>[3],
         isCurrent = () => true,
       ): Promise<PreparedMemberRole | undefined> => {
         const profile = profiles.get(accountId);
@@ -77,8 +78,7 @@ export function memoryStore() {
               throw new Error("Member profile changed; retry the role assignment.");
             }
           },
-          onCommitted() {},
-          onRoleChanged() {},
+          onRoleCommitted() {},
           async settle() {},
         };
       },
@@ -95,6 +95,7 @@ export function memoryStore() {
       next: StoredClaw,
       assertCurrent?: () => void,
       roles: readonly PreparedMemberRole[] = [],
+      onCommitted?: () => void,
     ) => {
       assertCurrent?.();
       // Match the durable store's strict JSON contract, including absent optional fields.
@@ -116,6 +117,7 @@ export function memoryStore() {
         }
       }
       record = structuredClone(next);
+      onCommitted?.();
     },
   };
 }
@@ -128,6 +130,7 @@ export async function linkedClaw(
       record: StoredClaw,
       assertCurrent?: () => void,
       roles?: readonly PreparedMemberRole[],
+      onCommitted?: () => void,
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = memoryStore(),
@@ -221,6 +224,7 @@ export function serviceFor(
   authority: LinkedClaw["authority"],
   config: GatewayOpenClawIdConfig = { enabled: true },
   stateDir = clawStateDirs.get(authority) ?? "/nonexistent/openclaw-id-test",
+  options: Pick<Parameters<typeof createOpenClawIdService>[0], "onOwnerAttention"> = {},
 ) {
   const effects: OpenClawIdEffects = {
     captureConnections: vi.fn((keys: readonly string[]) =>
@@ -251,6 +255,7 @@ export function serviceFor(
     getGatewayServer: () => undefined,
     log,
     createAuthority: async () => authority,
+    ...options,
   });
   service.bindEffects(async () => effects);
   // Link-status reads arm local expiry timers. Retire those writers before the

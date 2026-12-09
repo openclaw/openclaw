@@ -198,7 +198,7 @@ export function registerSteeringIntentProducerCases(params: {
             expect(queueMessage).not.toHaveBeenCalled();
             expect(followup).not.toHaveBeenCalled();
           } finally {
-            clearFollowupQueue(produced.queueKey);
+            clearFollowupQueue(produced.queueKey, "reset");
           }
           return undefined;
         });

@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { expect, it, vi, type Mock } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
@@ -11,7 +12,10 @@ import { registerPendingAgentQuestion } from "../../agents/harness/gateway-quest
 import { withPreparedEmbeddedRunToolAuthority } from "../../agents/harness/tool-authority.runtime.js";
 import { listSubagentRunsForRequester } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
+import {
+  createReplyOperation,
+  getSessionControllerOperation,
+} from "../../sessions/session-controller.js";
 import type { TemplateContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import { mockAcceptedWaitingStatusRun } from "./agent-runner.runreplyagent.waiting-status.cases.js";
@@ -19,6 +23,7 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import * as pendingToolTaskDrain from "./pending-tool-task-drain.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import type { FollowupRun } from "./queue.js";
+import { clearSessionQueues } from "./queue/cleanup.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -95,6 +100,44 @@ export function registerFollowupDrainCases({
     expect(children[0]?.requesterTurnRunId).toBeUndefined();
     expect(children[0]?.requesterSettleWake).toBeUndefined();
   });
+
+  it.each(["the active owner clears", "the queued input is cleared"])(
+    "types for a queued input past its dispatch until %s",
+    async (end) => {
+      const active = createReplyOperation({
+        sessionKey: "main",
+        sessionId: "session",
+        resetTriggered: false,
+      });
+      const onReplyStart = vi.fn();
+      const onTypingCleanup = vi.fn();
+      const { run } = createMinimalRun({
+        opts: { onReplyStart, onTypingCleanup },
+        isActive: true,
+        isRunActive: () => true,
+        shouldFollowup: true,
+        resolvedQueueMode: "collect",
+      });
+
+      await expect(run()).resolves.toBeUndefined();
+      expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[5]).toBe(false);
+      expect(vi.mocked(scheduleFollowupDrain)).not.toHaveBeenCalled();
+      expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
+      // The queued input's typing outlives the dispatch that queued it.
+      expect(onReplyStart).toHaveBeenCalledTimes(1);
+      expect(onTypingCleanup).not.toHaveBeenCalled();
+
+      if (end === "the queued input is cleared") {
+        clearSessionQueues(["main"], "reset");
+        await setImmediate();
+        expect(onTypingCleanup).toHaveBeenCalledTimes(1);
+      }
+      active.complete();
+      expect(vi.mocked(scheduleFollowupDrain)).toHaveBeenCalledTimes(1);
+      expect(onTypingCleanup).toHaveBeenCalledTimes(1);
+      expect(onReplyStart).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("defers hooks until an active run's follow-up is admitted", async () => {
     state.beforeAgentReplyHasHooksMock.mockImplementation(

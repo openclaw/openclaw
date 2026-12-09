@@ -71,6 +71,10 @@ const preparationErrors = new Map([
   ["profile_not_found", "invalidProfile"],
 ]);
 
+function isUnreadableEnvironment(environment: EnvironmentSummary) {
+  return environment.type === "worker" && environment.status === "error" && !environment.worker;
+}
+
 export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) {
   const context = useApplication();
   const runtime = projectRuntimeConfig(context.runtimeConfig);
@@ -239,7 +243,8 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
           draft.inventory = {
             ...inventory,
             environments: inventory.environments.filter(
-              (environment) => !dismissed.has(environment.id),
+              (environment) =>
+                isUnreadableEnvironment(environment) || !dismissed.has(environment.id),
             ),
           };
         });
@@ -569,6 +574,9 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         showPreparationRow(environment),
     ),
   );
+  const unreadableEnvironments = createMemo(() =>
+    (view.inventory?.environments ?? []).filter(isUnreadableEnvironment),
+  );
   const current = createMemo(() => {
     const key = selected();
     return key === null ? environments()[0] : environments().find((entry) => entry.key === key);
@@ -600,6 +608,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
               {notice()}
             </div>
           </Show>
+          <For each={unreadableEnvironments()} keyed={(environment) => environment.id}>
+            {(environment) => (
+              <InlineAlert tone="warning" role="alert">
+                {environment().label ?? environment().id}
+              </InlineAlert>
+            )}
+          </For>
           <Show
             when={environments().length}
             fallback={
@@ -661,7 +676,11 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         </Show>
       </SettingsPage>
       <SettingsPage>
-        <SettingsDisclosure sections title={t("cloudWorkersPage.environments.advanced")}>
+        <SettingsDisclosure
+          sections
+          setting="cloudWorkersPage.advanced"
+          title={t("cloudWorkersPage.environments.advanced")}
+        >
           {props.machines()}
           <CloudWorkerMachinePool inventory={view.inventory} />
           <CloudWorkerSnapshotPolicy />
@@ -700,7 +719,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
               </For>
               <For each={view.result?.legacyLeases ?? []} keyed={(lease) => lease.leaseId}>
                 {(lease) => (
-                  <SettingsRow title={lease().leaseId} description={lease().recoveryHint} />
+                  <SettingsRow info title={lease().leaseId} description={lease().recoveryHint} />
                 )}
               </For>
             </SettingsSection>

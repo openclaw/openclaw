@@ -22,6 +22,7 @@ import {
   formatUpdatedTime,
   LifecycleIcon,
   PriorityIcon,
+  workboardLinkedSessionTitle,
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { SessionStatus, type SessionStatusPresentation } from "./view-session-status.tsx";
@@ -65,7 +66,6 @@ export function CardAlertView(input: { alerts: CardAlert[]; descriptionId: strin
         <>
           <div
             class={["workboard-card__alert", `workboard-card__alert--${activeAlert().severity}`]}
-            title={fullText()}
           >
             <span class="workboard-truncate">{alertLabel(activeAlert())}</span>
             <span class="workboard-card__alert-marker" aria-hidden="true">
@@ -95,7 +95,7 @@ export function CardUpdatedTime(input: { updatedAt: number | undefined; now: num
         <time
           class="workboard-card__updated"
           datetime={new Date(timestamp().value).toISOString()}
-          title={t("workboard.detailUpdatedValue", {
+          aria-description={t("workboard.detailUpdatedValue", {
             time: formatUpdatedTime(timestamp().value),
           })}
         >
@@ -236,7 +236,6 @@ function labelOverflowRef(
             });
             overflow.hidden = visible === chips.length;
             overflow.textContent = `+${chips.length - visible}`;
-            overflow.title = labels().slice(visible).join(", ");
             overflow.setAttribute(
               "aria-label",
               t("workboard.cardMoreLabels", {
@@ -452,9 +451,6 @@ export function CardCounts(input: { card: WorkboardCard }) {
         <For each={counts()} keyed={(entry) => entry.label}>
           {(entry) => (
             <span
-              title={t(entry().label, {
-                count: String(entry().count),
-              })}
               aria-label={t(entry().label, {
                 count: String(entry().count),
               })}
@@ -471,12 +467,7 @@ export function CardCounts(input: { card: WorkboardCard }) {
 function AgentChip(input: { workboard: WorkboardProps; card: WorkboardCard }) {
   const label = createMemo(() => cardAgentLabel(input.card, input.workboard.agentsList));
   return (
-    <span
-      class="workboard-agent-chip workboard-agent-avatar"
-      title={label()}
-      role="img"
-      aria-label={label()}
-    >
+    <span class="workboard-agent-chip workboard-agent-avatar" role="img" aria-label={label()}>
       <AgentAvatar
         {...{
           agentId:
@@ -505,9 +496,7 @@ export function CardSession(input: {
   );
   const sessionName = createMemo(() =>
     hasSession()
-      ? (input.lifecycle.session?.displayName ??
-        input.lifecycle.session?.label ??
-        t("workboard.fieldSession"))
+      ? workboardLinkedSessionTitle(input.lifecycle.session)
       : (interaction()?.session.displayName ??
         interaction()?.session.label ??
         cardAgentLabel(input.card, input.workboard.agentsList)),
@@ -515,16 +504,14 @@ export function CardSession(input: {
   return (
     <div class={["workboard-card__session", `workboard-card__session--${input.status.tone}`]}>
       <AgentChip workboard={input.workboard} card={input.card} />
-      <span class="workboard-card__session-name workboard-truncate" title={sessionName()}>
-        {sessionName()}
-      </span>
+      <span class="workboard-card__session-name workboard-truncate">{sessionName()}</span>
       <span class="workboard-card__session-state">
         {hasSession() && !input.status.visible ? (
           <span
             class="workboard-card__session-marker"
             role="img"
             aria-label={input.status.label}
-            title={input.status.detail}
+            aria-description={input.status.detail}
           >
             <LifecycleIcon lifecycle={input.lifecycle} />
           </span>

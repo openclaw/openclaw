@@ -339,7 +339,7 @@ export function startGatewayMaintenanceTimers(params: {
       delayMs,
       run: async () => {
         try {
-          await checkTelemetryUpdate(params.getRuntimeConfig);
+          await checkTelemetryUpdate(params.getRuntimeConfig, scheduler.signal);
         } catch {
           // Telemetry retries on its next jittered maintenance deadline.
         } finally {
@@ -519,7 +519,11 @@ export function startGatewayMaintenanceTimers(params: {
       return entry !== undefined && (entry.adapter.kind === "agent") === key.startsWith("agent:");
     };
     for (const [k, v] of params.dedupe) {
-      if (isActiveRunDedupeKey(k, v) || isPendingAcceptedRunDedupeKey(k, v)) {
+      if (
+        v.retainUntilSettled ||
+        isActiveRunDedupeKey(k, v) ||
+        isPendingAcceptedRunDedupeKey(k, v)
+      ) {
         continue;
       }
       if (now - v.ts > DEDUPE_TTL_MS) {

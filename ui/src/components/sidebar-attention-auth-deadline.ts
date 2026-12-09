@@ -11,6 +11,7 @@ const WARNING_WINDOW_MS = 24 * 60 * 60_000;
 /** Fixed Google plan grants are distinct from ordinary access-token renewal. */
 export function planDeadlineItems(
   status: ModelAuthStatusResult | null,
+  agentId: string | null,
   now: number,
 ): SidebarAttentionItem[] {
   const entries: SidebarAttentionItem[] = [];
@@ -44,7 +45,7 @@ export function planDeadlineItems(
           time: formatRelativeTimestamp(deadline),
         }),
         arrivedAtMs: deadline - WARNING_WINDOW_MS,
-        inlineAction: { label: t("attention.signIn"), routeId: "model-providers" },
+        inlineAction: { label: t("attention.signIn"), routeId: "model-providers", agentId },
         signature,
         action: { kind: "navigate", routeId: "model-providers" },
       });

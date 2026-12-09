@@ -1,5 +1,11 @@
+import fs from "node:fs/promises";
 import { isUpdateDoctorInspectionReportMode } from "../../commands/doctor/shared/update-phase.js";
+import { readConfigFileSnapshot } from "../../config/config.js";
+import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
+import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { sameFsObject } from "../../infra/path-case.js";
 import { buildControlPlaneUpdateRestartHealthPendingResult } from "../../infra/update-control-plane-sentinel.js";
 import { unsafeUpdateRecovery } from "../../infra/update-recovery.js";
 import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
@@ -24,11 +30,6 @@ import {
   settlePostUpdateWindowsAutoStartFailure,
   resumePostUpdateWindowsAutoStart,
 } from "./update-command-post-update-maintenance.js";
-import {
-  canLeaveStopped,
-  readRestartConfig,
-  readRestartContext,
-} from "./update-command-post-update-restart.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import { assertUpdateCommandPackageFinalization } from "./update-command-recovery.js";
 import { prepareUpdateRestart } from "./update-command-restart-context.js";
@@ -38,6 +39,7 @@ import {
   UpdateCommandPendingRecoveryFailure,
   recordUpdateResultNextAction,
   writeControlPlaneUpdateRestartSentinelBestEffort,
+  withUpdateStateRead,
 } from "./update-command-result.js";
 import { rollbackFailedUpdate } from "./update-command-rollback.js";
 import { GatewayRestartHealthError } from "./update-command-service-command.js";
@@ -64,6 +66,15 @@ import {
   recordUpdatePackageCompletion,
 } from "./update-command-terminal.js";
 import { releaseLaunchedState } from "./update-command-verification.js";
+
+async function sameInstalledFile(left: string | undefined, right: string | undefined) {
+  if (!left || !right) {
+    return false;
+  }
+  const stat = (file: string) => fs.stat(file, { bigint: true }).catch(ignoreMissingPath);
+  const [a, b] = await Promise.all([stat(left), stat(right)]);
+  return Boolean(a?.isFile() && b?.isFile() && a.ino !== 0n && sameFsObject(a, b));
+}
 
 export async function finishUpdate(
   params: FinishUpdateParams,
@@ -487,7 +498,7 @@ async function finishSettledUpdate(
         }
         return convergence;
       };
-      let postUpdateConfigSnapshot: Awaited<ReturnType<typeof readRestartConfig>> | undefined;
+      let postUpdateConfigSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshot>> | undefined;
       if (!deferPluginConvergence) {
         ({ resultWithPostUpdate, postUpdateConfigSnapshot } = await convergePlugins());
         if (params.coreAlreadyCurrent) {
@@ -496,12 +507,28 @@ async function finishSettledUpdate(
           return resultWithPostUpdate;
         }
       }
-      const restartConfigSnapshot = postUpdateConfigSnapshot ?? (await readRestartConfig(params));
+      const restartConfigSnapshot =
+        postUpdateConfigSnapshot ??
+        (await withOwnedManagedUpdateEnv(params.ownedManagedUpdateEnv, async () =>
+          withUpdateStateRead(
+            () =>
+              readConfigFileSnapshot({
+                observe: false,
+                skipPluginValidation: true,
+                suppressFutureVersionWarning: true,
+              }),
+            params.opts.run?.deadline?.remainingMs() ?? params.updateStepTimeoutMs,
+          ),
+        ));
       let restartContext: Awaited<ReturnType<typeof prepareUpdateRestart>>;
       try {
-        restartContext = await readRestartContext(
-          { ...params, shouldRestart, result: resultWithPostUpdate, assertCurrent },
-          restartConfigSnapshot,
+        restartContext = await withUpdateStateRead(
+          () =>
+            prepareUpdateRestart(
+              { ...params, shouldRestart, result: resultWithPostUpdate, assertCurrent },
+              restartConfigSnapshot,
+            ),
+          params.opts.run?.deadline?.remainingMs() ?? params.updateStepTimeoutMs,
         );
       } catch (error) {
         const message =
@@ -516,8 +543,23 @@ async function finishSettledUpdate(
         });
         throw createFailure(reported, message, { cause: error });
       }
-      const startup = deferPluginConvergence ? undefined : restartContext.stoppedStartupCommand;
-      if (startup && (await canLeaveStopped(startup, params, postUpdateRoot, currentServiceStop))) {
+      const startup = restartContext.stoppedStartupCommand;
+      if (
+        startup &&
+        !deferPluginConvergence &&
+        // An adopted terminal finalizer still owns the CLI update; only a managed handoff owns restart.
+        !params.controlPlaneUpdateSentinelMeta?.handoffId &&
+        process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
+        !currentServiceStop()?.windowsTaskAutoStartRecovery &&
+        (await sameInstalledFile(
+          startup.programArguments[0],
+          params.packageUpdateNodeRunner ?? process.execPath,
+        )) &&
+        (await sameInstalledFile(
+          resolveServiceEntrypoint(startup),
+          await resolveGatewayInstallEntrypoint(postUpdateRoot),
+        ))
+      ) {
         resultWithPostUpdate.reason = "manual-gateway-start";
         resultWithPostUpdate.verification = { serviceRunning: false };
         await completeMaintenance();

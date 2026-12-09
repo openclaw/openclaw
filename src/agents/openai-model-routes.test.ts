@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   openAIModelCatalogRoutePolicy,
@@ -49,12 +48,10 @@ describe("OpenAI model route adapter", () => {
     if (!resolution || resolution.kind !== "routes") {
       throw new Error("expected OpenAI routes");
     }
-    const configuredAuthMode = resolveMergedModelProviderConfig(config, "openai")?.auth;
-    expect(configuredAuthMode).toBe("oauth");
     expect(
       selectOpenAIModelRouteAuth({
         resolution,
-        configuredAuthMode,
+        configuredAuthMode: "oauth",
         sourcePlan: buildProviderModelAuthSourcePlan({
           profiles: [
             {

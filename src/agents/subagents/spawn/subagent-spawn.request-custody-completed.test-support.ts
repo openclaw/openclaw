@@ -269,6 +269,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
       const stopObserving = subscribeSubagentRunChanges("persistence", inspectTerminal);
       const loop = await import("../../embedded-agent-runner/run-loop.js");
       const native = await import("../../embedded-agent-runner/run-orchestrator.js");
+      let nativeCompletion: ReturnType<typeof native.runEmbeddedAgent> | undefined;
       const model = vi
         .spyOn(loop, "runPreparedEmbeddedLoop")
         .mockImplementationOnce(async (_refresh, input) => {
@@ -309,6 +310,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         });
       options.runEmbeddedAgent.mockImplementationOnce((params) => {
         const result = native.runEmbeddedAgent(params);
+        nativeCompletion = result;
         void result.then(
           (completed) => {
             nativeStatus = "resolved";
@@ -377,6 +379,13 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             completion: { resultText: "Completed child result" },
           });
           await withinTest(waitForExecSession(runningCommand), signal);
+          // Process exit can precede retirement of the native request owner.
+          await withinTest(
+            expectDefined(nativeCompletion, "native child completion"),
+            signal,
+          ).catch(reportNativeFailure);
+          // Native completion can precede its detached requester-settlement wake.
+          await withinTest(options.settleRootWork(true), signal);
           expect(runningCommand.exited).toBe(true);
           expect(
             isPidDefinitelyDead(expectDefined(runningCommand.pid, "completed child command pid")),
@@ -557,9 +566,10 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             },
             true,
           );
+          // The consumed request left nothing to stop, as the channel fast path reports.
           expect(stopped).toMatchObject({
             shouldContinue: false,
-            reply: { text: "⚙️ Agent was aborted." },
+            reply: { text: "⚙️ Nothing was running." },
           });
           expect(readSession(original.sessionKey)).toMatchObject({
             abortedLastRun: true,
@@ -587,9 +597,12 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           const stopped = requireLastRespondCall(
             await stop(original.ownerConnId, mode === "retained-exact"),
           );
+          // An exact Stop cancels the retained commands and names the run they belong to.
           expect(stopped.slice(0, 2)).toEqual([
             true,
-            { ok: true, aborted: mode === "retained-exact", runIds: [] },
+            mode === "retained-exact"
+              ? { ok: true, aborted: true, runIds: [original.runId] }
+              : { ok: true, aborted: false, runIds: [] },
           ]);
         }
         if (mode !== "consumed-generation-replaced") {

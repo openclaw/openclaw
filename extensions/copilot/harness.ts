@@ -13,6 +13,10 @@ import {
   type AgentHarnessCompactResult,
   type AgentHarnessResetParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  isActiveTurnTainted,
+  withAssistantTurnTaint,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { CopilotAttemptParams } from "./src/attempt-types.js";
 import { sessionAuthFields, sessionAuthMatches } from "./src/auth-bridge.js";
@@ -426,9 +430,28 @@ export function createCopilotAgentHarness(
         return await runCopilotSideQuestion(params, getPool);
       }),
 
-    finalizeSettledTurn: async ({ attempt }) => {
-      const result = await runHarnessAttempt(attempt, "settled-tool-finalization");
-      return projectSettledTurnFinalizationAttemptResult(result);
+    modelCatalogProviderIds: [...COPILOT_PROVIDER_IDS],
+    loadModelCatalog: (params) =>
+      trackOperation(async () => {
+        if (disposed) {
+          throw new Error("[copilot] harness has been disposed; cannot discover models");
+        }
+        if (params.providerIds && !params.providerIds.includes("github-copilot")) {
+          return [];
+        }
+        const { loadCopilotModelCatalog } = await import("./src/model-catalog.js");
+        return await loadCopilotModelCatalog(params, await getPool(), options?.id ?? "copilot");
+      }),
+
+    finalizeSettledTurn: async ({ attempt, settledAttempt }) => {
+      const tainted =
+        attempt.isTurnTainted?.() === true || isActiveTurnTainted(settledAttempt.messagesSnapshot);
+      const result = await runHarnessAttempt(
+        { ...attempt, isTurnTainted: () => tainted },
+        "settled-tool-finalization",
+      );
+      const final = projectSettledTurnFinalizationAttemptResult(result);
+      return { ...final, assistant: withAssistantTurnTaint(final.assistant, tainted) };
     },
 
     reset: (params: AgentHarnessResetParams): Promise<void> =>

@@ -42,10 +42,10 @@ export function findSourceImportBackedges(
         const resolved: string[] = [];
         for (const { specifier, resolvedFileName } of graph.dependencies(file)) {
           const assetPath = specifier.split("?", 1)[0]!;
-          // Stylesheets, SVGs, and raw file contents are assets; missing paths still fail.
+          // Stylesheets and raw file contents are assets; missing paths still fail.
           if (
             specifier.startsWith(".") &&
-            (/\.(?:css|svg)$/u.test(assetPath) || rawImportPattern.test(specifier)) &&
+            (assetPath.endsWith(".css") || rawImportPattern.test(specifier)) &&
             fs
               .statSync(path.resolve(path.dirname(file), assetPath), { throwIfNoEntry: false })
               ?.isFile()

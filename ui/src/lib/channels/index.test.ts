@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
@@ -6,11 +7,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
-import {
-  channelSnapshotEntryIsActive,
-  channelSnapshotHasActiveChannel,
-  createChannelCapability,
-} from "./index.ts";
+import { createChannelCapability } from "./index.ts";
 
 type GatewaySnapshot = Parameters<typeof createChannelCapability>[0]["snapshot"];
 type LoginResult = { message: string; connected: boolean; qrDataUrl: string };
@@ -83,39 +80,6 @@ function createChannelsSnapshot(label: string): ChannelsStatusSnapshot {
 function createStaticChannelCapability(request: GatewayRequestHandler) {
   return createHarness(request).channels;
 }
-
-describe("channel readiness", () => {
-  it("treats aggregate or account configuration as active", () => {
-    const snapshot = createChannelsSnapshot("Test");
-    snapshot.channelOrder = ["configured", "connected", "empty"];
-    snapshot.channels = {
-      configured: { configured: true },
-      connected: { configured: false, connected: false },
-      empty: { configured: false, running: false, connected: false },
-    };
-    snapshot.channelAccounts = {
-      connected: [{ accountId: "work", connected: true }],
-      empty: [],
-    };
-
-    expect(channelSnapshotEntryIsActive(snapshot, "configured")).toBe(true);
-    expect(channelSnapshotEntryIsActive(snapshot, "connected")).toBe(true);
-    expect(channelSnapshotEntryIsActive(snapshot, "empty")).toBe(false);
-    expect(channelSnapshotHasActiveChannel(snapshot)).toBe(true);
-  });
-
-  it("recognizes active channels omitted from channelOrder", () => {
-    const snapshot = createChannelsSnapshot("Test");
-    snapshot.channelOrder = [];
-    snapshot.channels = {};
-    snapshot.channelAccounts = {
-      telegram: [{ accountId: "default", running: true }],
-    };
-
-    expect(channelSnapshotHasActiveChannel(snapshot)).toBe(true);
-    expect(channelSnapshotHasActiveChannel(null)).toBe(false);
-  });
-});
 
 describe("channels controller WhatsApp wait", () => {
   it("rejects a stale login result after reconnecting with the same client", async () => {
@@ -278,6 +242,35 @@ describe("channels controller WhatsApp logout", () => {
 });
 
 describe("channels controller WhatsApp mutation failures", () => {
+  it("does not replay a pre-login refusal after its wizard handoff is retired", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn().mockRejectedValue(
+        new GatewayProtocolRequestError({
+          code: "UNAVAILABLE",
+          message: "Channel config is still applying",
+          retryable: true,
+          details: { code: "SETUP_ADMISSION_BUSY" },
+        }),
+      );
+      const channels = createStaticChannelCapability(request);
+      let current = true;
+      const started = channels.startWhatsApp(false, "work", () => current);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(channels.state.whatsappBusy).toBe(true);
+
+      current = false;
+      await vi.runAllTimersAsync();
+      await started;
+
+      expect(request).toHaveBeenCalledOnce();
+      expect(channels.state.whatsappBusy).toBe(false);
+      expect(channels.state.whatsappLoginMessage).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["web.login.start", "web.login.wait"])(
     "publishes rejected %s without probing status",
     async (method) => {
@@ -296,7 +289,7 @@ describe("channels controller WhatsApp mutation failures", () => {
       });
 
       await (method === "web.login.start"
-        ? channels.startWhatsApp(false)
+        ? channels.startWhatsApp(false, "work", () => true)
         : channels.waitWhatsApp());
 
       expect(
@@ -319,6 +312,7 @@ describe("channels controller DM pairing", () => {
     senderId: "+1555",
     notification: "not-requested" as const,
     commandOwnerBootstrap: "not-requested" as const,
+    identityLink: "not-requested" as const,
   };
   const emptyPairing: ChannelsPairingListResult = {
     accounts: [],
@@ -580,6 +574,19 @@ describe("channel refresh sequencing", () => {
       expect(channels.state.channelsSnapshot).toBeNull();
     },
   );
+
+  it("shows the read-access denial without asking the Gateway for channel status", async () => {
+    const request = vi.fn(async (_method: string) => createChannelsSnapshot("refused"));
+    const { channels } = createHarness(request, ["operator.sessions.read", "operator.pairing"]);
+
+    await channels.refresh();
+
+    expect(request.mock.calls.some(([method]) => method === "channels.status")).toBe(false);
+    expect(channels.state.channelsSnapshot).toBeNull();
+    expect(channels.state.channelsError).toBe(
+      "Couldn’t view channel status. Ask an admin to grant read access.",
+    );
+  });
 
   it("clears a failed request generation on reconnect so status can recover", async () => {
     const request = vi

@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CodexNativeSubagentAssignmentInventory } from "./native-subagent-assignment-inventory.js";
 import { fixture } from "./native-subagent-inventory.test-support.js";
 import {
   CodexNativeSubagentMonitor,
@@ -15,7 +14,6 @@ import {
   createRuntime,
   nativeCompletionNotification,
   notifyChildStarted,
-  observeCompletionAttempts,
   registerParent,
 } from "./native-subagent-monitor.test-support.js";
 import { setupRunAttemptTestHooks } from "./run-attempt-test-harness.js";
@@ -79,7 +77,7 @@ describe("native completion durable receipts", () => {
     }
   });
 
-  it("keeps a durable delivery receipt when its next ownership read fails", async () => {
+  it("persists a durable delivery receipt without rereading its owner", async () => {
     const f = await fixture();
     const client = createClient();
     const read = f.store.read.bind(f.store);
@@ -112,7 +110,8 @@ describe("native completion durable receipts", () => {
       await f.spawn(client);
       await parent.unregister();
       await client.notify(completedChild());
-      expect(failedReads).toBe(1);
+      expect(failedReads).toBe(0);
+      failNextRead = false;
       expect(f.deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ result }));
       expect(
         mutations.mock.calls.filter(
@@ -138,50 +137,7 @@ describe("native completion durable receipts", () => {
 });
 
 describe("native completion settlement", () => {
-  it("delivers after the parent detaches while a foreground deferral is settling", async () => {
-    const client = createClient();
-    const runtime = createRuntime();
-    const entered = createDeferred<void>();
-    const lookup = createDeferred<boolean>();
-    const monitor = new CodexNativeSubagentMonitor(client.client, runtime);
-    const completions = observeCompletionAttempts();
-    const nested = vi.spyOn(
-      CodexNativeSubagentAssignmentInventory.prototype,
-      "settleNestedCompletion",
-    );
-    nested.mockImplementationOnce(() => {
-      entered.resolve();
-      return lookup.promise;
-    });
-    const parent = await registerParent(monitor);
-    let completion: Promise<void> | undefined;
-    try {
-      parent.bindTurn("parent-turn");
-      await notifyChildStarted(client);
-      completion = client.notify(completedChild());
-      await entered.promise;
-      lookup.resolve(false);
-      // Let the foreground attempt defer, but detach before its outer promise settles.
-      await lookup.promise;
-      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
-      await parent.unregister();
-      await completion;
-      await completions.settle();
-      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ result }),
-      );
-    } finally {
-      lookup.resolve(false);
-      await completion;
-      await parent.unregister();
-      await monitor.retireParent("parent-thread");
-      await monitor.dispose();
-      nested.mockRestore();
-      client.close();
-    }
-  });
-
-  it.each(["receipt", "pre-admission receipt", "retired-turn-receipt", "retirement"] as const)(
+  it.each(["receipt", "retired-turn-receipt", "retirement"] as const)(
     "rechecks %s while completion delivery is in flight",
     async (change) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -215,9 +171,7 @@ describe("native completion settlement", () => {
         );
         const canAdmit =
           runtime.deliverAgentHarnessCompletion.mock.calls[0]?.[0].isSourceSessionAdmissionAllowed;
-        if (change !== "pre-admission receipt") {
-          expect(canAdmit?.()).toBe(true);
-        }
+        expect(canAdmit?.()).toBe(true);
         if (change === "retirement") {
           retirement = monitor.retireParent("parent-thread");
           expect(canAdmit?.()).toBe(false);
@@ -227,12 +181,12 @@ describe("native completion settlement", () => {
           expect(observer.listPendingChildren()).toMatchObject([{ state: "completing" }]);
           await client.notify(
             nativeCompletionNotification({
-              turnId: change === "retired-turn-receipt" ? "parent-turn" : "observer-turn",
+              turnId: change === "receipt" ? "observer-turn" : "parent-turn",
               result,
             }),
           );
           // A receipt cannot revoke admission while its accepted handoff is in flight.
-          expect(canAdmit?.()).toBe(change !== "pre-admission receipt");
+          expect(canAdmit?.()).toBe(true);
           expect(releasePin).toHaveBeenCalledOnce();
         }
         delivery.resolve({ delivered: false, path: "none" });

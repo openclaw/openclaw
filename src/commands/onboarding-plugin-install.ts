@@ -56,7 +56,6 @@ import { VERSION } from "../version.js";
 import { t } from "../wizard/i18n/index.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
-import { confirmLocalPluginFallback } from "./onboarding-plugin-install-fallback.js";
 import type {
   OnboardingPluginInstallEntry,
   OnboardingPluginInstallOptions,
@@ -917,7 +916,13 @@ export async function ensureOnboardingPluginInstalled(
       params.promptLocalFallback !== false &&
       isUnavailablePluginSource(installedSource.source, result)
     ) {
-      if (await confirmLocalPluginFallback(prompter, localPath)) {
+      const fallback = await prompter.confirm({
+        message: t("wizard.plugins.useLocalPluginPathInstead", {
+          path: sanitizeTerminalText(localPath),
+        }),
+        initialValue: true,
+      });
+      if (fallback) {
         return await installLocal(localPath);
       }
     }
@@ -932,4 +937,3 @@ export async function ensureOnboardingPluginInstalled(
     );
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

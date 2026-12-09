@@ -304,7 +304,7 @@ it.each([
         ? "Explicit auth order for openai has no usable profiles."
         : "No route-compatible authentication source is configured for openai."
     } Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`;
-    // The release reply renderer maps the structured code to fixed public copy.
+    // Chat replies show userMessage; without it the text classifies as a failed sign-in.
     expectAuthError({
       ...codexHarness,
       harnessAuthBootstrap: "harness",
@@ -321,9 +321,7 @@ it.each([
         : {
             observedRoutes: [{}, { api: "openai-responses", baseUrl: "https://api.openai.com/v1" }],
           }),
-    }).toThrow(
-      expect.objectContaining({ message, reason: "auth", code: "auth_route_incompatible" }),
-    );
+    }).toThrow(expect.objectContaining({ message, reason: "auth", userMessage: message }));
   },
 );
 

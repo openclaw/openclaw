@@ -219,7 +219,7 @@ export async function executeCompactionSafeguard(
     turnPrefixMessages,
   } = history;
   if (!history.hasRealConversation) {
-    // Canceling an empty preparation re-triggers compaction on the next response (#41981).
+    // Canceling an empty preparation re-triggers compaction on the next response.
     // A compaction boundary suppresses immediate retries until another assistant turn.
     log.info(
       "Compaction safeguard: no real conversation messages to summarize; writing compaction boundary to suppress re-trigger loop.",

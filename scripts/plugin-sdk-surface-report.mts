@@ -243,7 +243,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: shared Decisions HTTP execution subpath (#195641), captured in the feature cut.
       // +1: read-only host resource-profile subpath (#202478).
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      165,
+      // +1: native embedding codecs shared by provider adapters and ClawRouter (#191874).
+      166,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -340,10 +341,16 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +3: interactive agent control text and stamping helpers (#201764).
       // +4: provider auth failure class, reason, recovery, and OAuth failure converter (#203394).
       // +1: shipped reply session-init conflict classifier (#201363).
-      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      // +1: preserve the shipped Slack catalog loader on command-surface (#208316).
-      3923,
+      // +7: session-catalog adds three route types, the resolve result, and three service export types.
+      // +1: sendToResolvedSession submits to the destination observed by an authenticated handler.
+      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
+      // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
+      // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
+      // +20: shared native embedding codecs expose 15 functions, two constants, and three types (#191874).
+      // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
+      // +7: approved channel command-source types and projection helpers (#214012).
+      3960,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -407,10 +414,14 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +3: interactive agent control text and stamping helpers (#201764).
       // +1: OAuth failure converter; ProviderAuthFailure is construct-only (#203394).
       // +1: shipped reply session-init conflict classifier (#201363).
-      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
-      // +1: preserve the shipped Slack catalog loader on command-surface (#208316).
-      2258,
+      // +1: sendToResolvedSession owns the strict target and correlates native admission.
+      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
+      // +1: hasReplyRestartResume, so channels report a restart-owned reply instead of a failure (#206839).
+      // +1: compactCatalogForSkillRead, the Codex harness's names-only skills catalog (#206995).
+      // +15: shared native embedding codec functions for provider adapters and ClawRouter (#191874).
+      // +5: the same channel command-source projection helpers (#214012).
+      2280,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

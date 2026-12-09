@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readDatabase } from "./observations.mjs";
 
@@ -27,9 +26,12 @@ const packageIdentity = (root) => ({
 
 // Ignore timestamps and inode changes from publication, but inventory every
 // directory, regular-file byte, mode, and symlink target without following links.
-function treeDigest(root) {
+function treeDigest(root, ignoredEntry) {
   const hash = createHash("sha256");
   const visit = (relative) => {
+    if (relative === ignoredEntry) {
+      return;
+    }
     const file = path.join(root, relative);
     const stat = fs.lstatSync(file);
     const kind = stat.isSymbolicLink() ? "link" : stat.isDirectory() ? "directory" : "file";
@@ -50,6 +52,34 @@ function treeDigest(root) {
   };
   visit("");
   return hash.digest("hex");
+}
+
+function assertPreparedUpdate(value) {
+  const next = value.nextUpdate;
+  const run = next.run;
+  assert.equal(next.exitCode, 0);
+  assert.equal(typeof next.repairRunId, "string");
+  assert(next.repairRunId.length > 0, "repair must have a recorded run");
+  assert.equal(typeof run.runId, "string");
+  assert(run.runId.length > 0, "preparation must have a recorded run");
+  assert.notEqual(run.runId, next.repairRunId, "preparation must not reuse the repair run");
+  assert.equal(run.status, "running");
+  assert.equal(run.phase, "activating");
+  assert.equal(run.target.version, next.expected.version);
+  assert.notEqual(next.expected.version, value.candidate.version);
+  assert.equal(run.before.version, value.candidate.version);
+  for (const step of ["prepare:pack", "prepare:install", "candidate-release-check"]) {
+    assert(
+      run.steps.some((entry) => entry.step === step && entry.status === "completed"),
+      `preparation did not complete ${step}`,
+    );
+  }
+  assert(run.steps.some((entry) => entry.step === "activating" && entry.status === "in_progress"));
+  assert.equal(next.serving.version, value.candidate.version);
+  assert.deepEqual(next.serving.build, value.candidate.build);
+  assert.equal(next.servingUnchanged, true);
+  assert.equal(next.retainedBytesPreserved, true);
+  assert.equal(next.settingsPreserved, true);
 }
 
 export function assertPackageRecoveryEvidence(value) {
@@ -81,34 +111,25 @@ export function assertPackageRecoveryEvidence(value) {
   assert.equal(value.repair.settingsPreserved, true);
   assert.equal(value.repeatRepair.exitCode, 0);
   assert.equal(value.repeatRepair.settingsPreserved, true);
-  assert.equal(value.nextUpdate.exitCode, 0);
-  assert.notEqual(value.nextUpdate.installed.version, value.candidate.version);
-  assert.deepEqual(value.nextUpdate.installed, value.nextUpdate.expected);
-  assert.equal(value.nextUpdate.retainedBytesPreserved, true);
-  assert.equal(value.nextUpdate.settingsPreserved, true);
+  assertPreparedUpdate(value);
+  const activation = value.activation;
+  assert.equal(activation.run.runId, value.nextUpdate.run.runId);
+  assert.equal(activation.run.phase, "finished");
+  assert.equal(activation.run.status, "succeeded");
+  assert.equal(activation.run.after.version, value.nextUpdate.expected.version);
+  assert.equal(activation.serving.version, value.nextUpdate.expected.version);
+  assert.equal(activation.serving.buildId, value.nextUpdate.expected.build.buildId);
+  assert.equal(activation.retainedBytesPreserved, true);
+  assert.equal(activation.settingsPreserved, true);
   assert.equal(value.targetSelector, "installed-candidate");
-  for (const version of [value.candidate.version, value.nextUpdate.installed.version]) {
+  for (const version of [value.candidate.version, value.activation.serving.version]) {
     assert.match(version, /^\d{4}\.\d+\.\d+(?:[-+][a-z0-9.-]+)?$/iu);
   }
 }
 
-async function main([command, artifacts, ...args]) {
+function main([command, artifacts, ...args]) {
   const file = path.join(artifacts, "package-activation-recovery.json");
   const faultFile = path.join(artifacts, "package-activation-fault.json");
-  const nextResult = () => {
-    assert.equal(Number(args[0]), 0, "a distinct subsequent update must actually install");
-    const output = fs.readFileSync(path.join(artifacts, "next-update.json"), "utf8");
-    const result = JSON.parse(output.slice(output.indexOf("{")));
-    if (result.status === "running") {
-      assert.equal(result.phase, "activating", "next update did not finish preparation");
-      assert(result.runId, "prepared next update has no run ID");
-    }
-    return result;
-  };
-  if (command === "next-route") {
-    process.stdout.write(nextResult().status === "running" ? "resident" : "in-place");
-    return;
-  }
   if (command === "setup") {
     const [installRoot, candidateTarball, cut, configPath] = args;
     const root = fs.realpathSync(installRoot);
@@ -171,7 +192,7 @@ async function main([command, artifacts, ...args]) {
     assert.deepEqual(actual.build, value.candidate.build);
     if (value.interruption?.candidateTreeDigest) {
       assert.equal(
-        treeDigest(value.root),
+        treeDigest(value.root, ".openclaw-launcher"),
         value.interruption.candidateTreeDigest,
         "candidate package tree changed",
       );
@@ -246,7 +267,7 @@ async function main([command, artifacts, ...args]) {
       helperPreserved: true,
       previousManifest,
       previousTreeDigest: treeDigest(path.join(value.anchor, "previous")),
-      candidateTreeDigest: treeDigest(value.root),
+      candidateTreeDigest: treeDigest(value.root, ".openclaw-launcher"),
       previousIdentity: identity(path.join(value.anchor, "previous")),
       cut: fault.cut,
     };
@@ -295,75 +316,38 @@ async function main([command, artifacts, ...args]) {
     assertCandidate();
     value.repeatRepair = { exitCode: 0, settingsPreserved: assertSettings() };
   } else if (command === "next") {
-    const result = nextResult();
+    assert.equal(Number(args[0]), 0, "a distinct subsequent update must prepare successfully");
     const future = args[1];
-    const resident = result.status === "running";
-    let manifestBytes = execFileSync("tar", ["-xOf", future, "package/package.json"]);
-    const manifest = JSON.parse(manifestBytes.toString("utf8"));
-    if (resident) {
-      // Match src/update/prepare-package.ts. The trusted harness mounts scripts/
-      // only. Delete in place to preserve key order, and don't rewrite a no-op.
-      let changed =
-        Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
-      delete manifest.devDependencies;
-      delete manifest.workspaces;
-      for (const hook of ["prepublish", "preprepare", "prepare", "postprepare"]) {
-        if (manifest.scripts && Object.hasOwn(manifest.scripts, hook)) {
-          delete manifest.scripts[hook];
-          changed = true;
-        }
-      }
-      if (changed) {
-        manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
-      }
-    }
     const expected = {
-      version: manifest.version,
+      version: JSON.parse(
+        execFileSync("tar", ["-xOf", future, "package/package.json"], { encoding: "utf8" }),
+      ).version,
       build: JSON.parse(
         execFileSync("tar", ["-xOf", future, "package/dist/build-info.json"], { encoding: "utf8" }),
       ),
-      manifest: createHash("sha256").update(manifestBytes).digest("hex"),
     };
-    let activeRoot = value.root;
-    let activation;
-    if (resident) {
-      assert.equal(result.after?.version, expected.version, "wrong release prepared");
-      const launcher = fs.readFileSync(path.join(value.root, ".openclaw-launcher"), "utf8").trim();
-      const database = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
-      const activationTimeoutMs = 180_000;
-      const deadline = performance.now() + activationTimeoutMs;
-      let row;
-      do {
-        row = readDatabase(database, (db) =>
-          db
-            .prepare("SELECT status, reason, verification_json FROM update_runs WHERE run_id = ?")
-            .get(result.runId),
-        );
-        if (row && row.status !== "running") {
-          break;
-        }
-        await sleep(500);
-      } while (performance.now() < deadline);
-      const status = row?.status ?? "missing";
-      const detail =
-        !row || status === "running"
-          ? `did not settle within ${activationTimeoutMs}ms (last status: ${status})`
-          : (row.reason ?? "terminal update did not succeed");
-      assert.equal(status, "succeeded", `next Gateway activation ${result.runId}: ${detail}`);
-      const verification = JSON.parse(row.verification_json);
-      assert.equal(verification.runningVersion, expected.version);
-      assert.equal(verification.runningBuildId, expected.build.buildId);
-      assert.equal(verification.booted, true);
-      activeRoot = fs.realpathSync(path.join(path.dirname(launcher), "openclaw"));
-      activation = { runId: result.runId, verification };
-    }
     value.nextUpdate = {
       exitCode: 0,
       expected,
-      installed: packageIdentity(activeRoot),
+      run: read(path.join(artifacts, "next-update.json")),
+      repairRunId: read(path.join(artifacts, "repair-status.json")).lastRun.runId,
+      serving: packageIdentity(value.root),
+      // First conversion adds forwarding metadata, not replacement package bytes.
+      servingUnchanged:
+        treeDigest(value.root, ".openclaw-launcher") === value.interruption.candidateTreeDigest,
       retainedBytesPreserved: preserved(),
       settingsPreserved: assertSettings(),
-      ...(activation ? { activation } : {}),
+    };
+    assertPreparedUpdate(value);
+  } else if (command === "activated") {
+    const probe = read(path.join(artifacts, "activation-probe.json"));
+    const target = probe.targets.find((entry) => entry.url === "ws://127.0.0.1:18789");
+    assert.equal(target?.connect.ok, true, "prepared Gateway must answer authenticated RPC");
+    value.activation = {
+      serving: target.server,
+      run: read(path.join(artifacts, "activation-run.json")).run,
+      retainedBytesPreserved: preserved(),
+      settingsPreserved: assertSettings(),
     };
     value.status = "passed";
     assertPackageRecoveryEvidence(value);
@@ -374,5 +358,5 @@ async function main([command, artifacts, ...args]) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await main(process.argv.slice(2));
+  main(process.argv.slice(2));
 }

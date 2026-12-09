@@ -114,12 +114,3 @@ export function sessionsPage(
     },
   };
 }
-
-export function button(page: ReturnType<typeof mountPage>, label: string) {
-  return expectDefined(
-    [...page.container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
-    ),
-    label,
-  );
-}

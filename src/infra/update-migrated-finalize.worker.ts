@@ -138,10 +138,11 @@ async function finalizeMigratedUpdate(): Promise<void> {
       const { startEarlyGitReleaseRecovery } =
         await import("./update-early-release-recovery-start.js");
       const recovery = await startEarlyGitReleaseRecovery(early);
-      // The early release updater reports this stderr as the failed check before any change.
+      // The early release updater reports this stderr as its failed candidate check and stops
+      // before it switches the release link. A started recovery moved this release out of the
+      // updater's cleanup path; nothing below loads from it, because the check opened no
+      // database through its owners.
       process.stderr.write(`${formatEarlyGitReleaseRefusal(early, recovery)}\n`);
-      // A started recovery moved this release out of the updater's cleanup path. The cleanup
-      // below loads nothing more, because the check opened no database through its owners.
       process.exitCode = 1;
       return;
     }

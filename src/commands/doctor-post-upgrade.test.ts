@@ -10,6 +10,7 @@ import {
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
 import { resetLogger, setLoggerOverride } from "../logging.js";
+import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import {
   readPersistedInstalledPluginIndex,
@@ -62,6 +63,7 @@ async function writePluginFixture(params: {
   includePackageJsonRecord?: boolean;
   manifest?: Record<string, unknown> | false;
   installRecord?: PluginInstallRecord;
+  installOwner?: string;
   record?: Partial<InstalledPluginIndex["plugins"][number]>;
 }) {
   const pluginDir = path.join(root, params.location ?? "user-plugins", params.id);
@@ -99,6 +101,7 @@ async function writePluginFixture(params: {
             : {}),
           manifestPath: params.manifest === false ? "" : manifestPath,
           manifestHash: "",
+          ...recordInstalledPluginIndexInstallOwner({}, params.installOwner),
           ...params.record,
         },
       ],
@@ -263,6 +266,7 @@ describe("runPostUpgradeProbes — plugin.version_drift", () => {
     async ({ channel, expected, lookup }) => {
       await writePluginFixture({
         id: "whatsapp",
+        installOwner: "whatsapp",
         installRecord: {
           source: "clawhub",
           spec: "clawhub:@openclaw/whatsapp",
@@ -283,11 +287,30 @@ describe("runPostUpgradeProbes — plugin.version_drift", () => {
     },
   );
 
+  it.each(["bundled", "config"] as const)(
+    "ignores a retained npm version when the selected %s copy is not package-owned",
+    async (origin) => {
+      await writePluginFixture({
+        id: "brave",
+        record: { origin },
+        installRecord: {
+          source: "npm",
+          spec: "@openclaw/brave-plugin",
+          resolvedVersion: "2026.9.6",
+        },
+      });
+
+      expect((await runPostUpgradeProbes()).findings).toEqual([]);
+    },
+  );
+
   it("checks an outdated official install against the upgraded core", async () => {
     const id = "whatsapp";
     const version = "2026.7.1";
     await writePluginFixture({
       id,
+      installOwner: id,
+      record: { origin: "config" },
       packageJson: { name: `@openclaw/${id}`, version, openclaw: { extensions: ["./index.js"] } },
       files: { "index.js": "export default {};" },
       installRecord: {

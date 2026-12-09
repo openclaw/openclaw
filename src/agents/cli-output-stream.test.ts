@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type * as Cli from "./cli-output-contracts.js";
+import { parseCliOutput } from "./cli-output.js";
 import {
   createClaudeParser,
   createPluginParser,
@@ -34,42 +35,97 @@ function init(sessionId: string) {
 const messageStart = claudeStreamEvent({ type: "message_start" });
 const messageStop = claudeStreamEvent({ type: "message_stop" });
 
-it("keeps the running parent call separate from child usage and whole-turn billing", () => {
-  const parser = createClaudeParser();
-  const parentUsage = { input_tokens: 10, cache_read_input_tokens: 19_288, output_tokens: 4 };
-  parser.push(
-    joinJsonlFrames(
-      claudeStreamEvent({ type: "message_start", message: { id: "parent", usage: parentUsage } }),
-      claudeTextDelta("Working"),
-      "",
+it.each(
+  [0, 1, 3].flatMap((parentCalls) =>
+    ["none", "before", "after"].flatMap((childPlacement) =>
+      [1, 11].flatMap((scale) =>
+        [0, 7].map((chunkSize) => ({ parentCalls, childPlacement, scale, chunkSize })),
+      ),
     ),
-  );
-  expect(parser.hasTerminalResult()).toBe(false);
-  expect.soft(parser.getOutput()?.usage).toMatchObject({ input: 10, cacheRead: 19_288, output: 4 });
-
-  parser.push(
-    joinJsonlFrames(
-      { type: "assistant", message: { id: "parent", usage: parentUsage, content: [] } },
-      {
-        type: "assistant",
-        parent_tool_use_id: "tool-1",
-        message: {
-          id: "child",
-          usage: { input_tokens: 950, output_tokens: 7 },
-          content: [],
+  ),
+)(
+  "keeps current-call usage for $parentCalls parents, $childPlacement child, scale $scale, chunks $chunkSize",
+  ({ parentCalls, childPlacement, scale, chunkSize }) => {
+    const parser = createClaudeParser();
+    const frames: unknown[] = [];
+    const feed = (...next: unknown[]) => {
+      frames.push(...next);
+      const raw = joinJsonlFrames(...next, "");
+      const width = chunkSize || raw.length;
+      for (let offset = 0; offset < raw.length; offset += width) {
+        parser.push(raw.slice(offset, offset + width));
+      }
+    };
+    const child = {
+      type: "assistant",
+      parent_tool_use_id: "tool-child",
+      message: {
+        id: "child",
+        usage: {
+          input_tokens: 700 * scale,
+          cache_read_input_tokens: 70_000 * scale,
+          output_tokens: 70 * scale,
         },
+        content: [],
       },
-      "",
-    ),
-  );
-  expect(parser.hasTerminalResult()).toBe(false);
-  expect.soft(parser.getOutput()?.usage).toMatchObject({ input: 10, cacheRead: 19_288, output: 4 });
-  finishFrames(parser, result("Done", { usage: { input_tokens: 960, output_tokens: 11 } }));
-  expect(parser.getOutput()).toMatchObject({
-    usage: { input: 10, cacheRead: 19_288, output: 4 },
-    diagnosticUsage: { input: 960, output: 11 },
-  });
-});
+    };
+    let current: { input: number; cacheRead: number; output: number } | undefined;
+    if (childPlacement === "before") {
+      feed(child);
+      expect(parser.getOutput()?.usage).toBeUndefined();
+    }
+    for (let index = 1; index <= parentCalls; index++) {
+      current = {
+        input: 10 * scale * index,
+        cacheRead: 100 * scale * index,
+        output: scale * index,
+      };
+      const parentMessage = {
+        id: `parent-${index}`,
+        usage: {
+          input_tokens: current.input,
+          cache_read_input_tokens: current.cacheRead,
+          output_tokens: current.output,
+        },
+      };
+      feed(claudeStreamEvent({ type: "message_start", message: parentMessage }));
+      expect(parser.hasTerminalResult()).toBe(false);
+      expect(parser.getOutput()?.usage).toMatchObject(current);
+      feed({ type: "assistant", message: { ...parentMessage, content: [] } }, messageStop);
+    }
+    if (childPlacement === "after") {
+      feed(child);
+    }
+    expect(parser.hasTerminalResult()).toBe(false);
+    expect(parser.getOutput()?.usage).toEqual(
+      current ? expect.objectContaining(current) : undefined,
+    );
+    const total = { input: 900 * scale, cacheRead: 90_000 * scale, output: 90 * scale };
+    feed(
+      result("Done", {
+        usage: {
+          input_tokens: total.input,
+          cache_read_input_tokens: total.cacheRead,
+          output_tokens: total.output,
+        },
+      }),
+    );
+    parser.finish();
+    expect(parser.hasTerminalResult()).toBe(true);
+    const expected = current ?? total;
+    const diagnostic = current ? expect.objectContaining(total) : undefined;
+    expect(parser.getOutput()?.usage).toMatchObject(expected);
+    expect(parser.getOutput()?.diagnosticUsage).toEqual(diagnostic);
+    const buffered = parseCliOutput({
+      raw: joinJsonlFrames(...frames),
+      backend: localCliBackend,
+      providerId: "local-cli",
+      outputMode: "jsonl",
+    });
+    expect(buffered.usage).toMatchObject(expected);
+    expect(buffered.diagnosticUsage).toEqual(diagnostic);
+  },
+);
 it("refines only the current parent call when Claude reports partial usage", () => {
   const observed: number[] = [];
   const parser = createClaudeParser({ onContextTokens: (tokens) => observed.push(tokens) });
@@ -322,6 +378,18 @@ it.each<
     "reconstruct",
   ],
   [
+    "tool-split tagged reasoning newline",
+    [
+      ...message("Before."),
+      toolStart(),
+      ...message("<reasoning>Thought.</reasoning>\nFinal answer."),
+      result("Final answer."),
+    ],
+    "Before.\n\nFinal answer.",
+    "Final answer.",
+    "reconstruct",
+  ],
+  [
     "toolless closer after tool-using message",
     [...message("Before."), toolStart(), "After.", messageStop, messageStart, ...reply("DONE")],
     "Before.\n\nAfter.\n\nDONE",
@@ -385,6 +453,32 @@ it.each<
     }
   },
 );
+
+it("preserves indentation across streamed and native replies", () => {
+  const answer = "    The file names two colors.";
+  const chunks: string[] = [];
+  const native: string[] = [];
+  const parser = createClaudeParser({
+    onAssistantDelta: ({ delta }) => chunks.push(delta),
+    onNativeReply: ({ text }) => native.push(text),
+  });
+  finishFrames(
+    parser,
+    init("indented-reply"),
+    ...message("Reading the file."),
+    toolStart(),
+    messageStop,
+    ...message(answer),
+    { ...assistant([{ type: "text", text: answer }]), uuid: "native-answer" },
+    result(answer),
+  );
+  expect(chunks.join("")).toBe("Reading the file.\n\n    The file names two colors.");
+  expect(parser.getOutput()).toMatchObject({
+    text: "Reading the file.\n\n    The file names two colors.",
+    rawFinalText: answer,
+  });
+  expect(native).toEqual([answer]);
+});
 
 const checkingMessage = [...message("Checking now."), toolStart("toolu_1", 1), messageStop];
 const finalMessage = [...message("Final answer"), messageStop];

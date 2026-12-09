@@ -72,21 +72,8 @@
   border-color: var(--accent);
 }
 
-/* Short values and pickers share one column so the panel's controls start on the
-   same edge. Long model ids widen a picker rather than truncating. */
-.agent-overview {
-  --agent-overview-control-width: 340px;
-}
-
-.agent-overview .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-input {
-  width: var(--agent-overview-control-width);
-}
-
-.agent-overview .settings-row__control > .model-picker {
-  min-width: min(var(--agent-overview-control-width), 100%);
-}
-
-/* The chain editor stacks one row per model on the control column. */
+/* Fork model-chain editor (#55): the chain editor stacks one row per model on the control
+   column; each row carries model, account profile and reasoning level. */
 .agent-overview .settings-row__control > .model-chain {
   display: flex;
   flex-direction: column;
@@ -138,22 +125,76 @@
   align-self: flex-start;
 }
 
-/* Selects and chips read at the row's value size and stay on one line. Only the real
-   text inputs keep the touch floor that stops iOS zooming on focus. */
-.agent-overview .settings-row__control .settings-select .picker-select__trigger {
-  font-size: var(--field-font-size);
-}
-
 /* The chain rows read at the row's value size and stay on one line. */
 .agent-overview .model-chain .settings-select .picker-select__trigger {
   font-size: var(--field-font-size);
 }
 
-/* Touch has no hover affordance; keep the remove targets reachable. */
+/* Touch has no hover affordance; keep the chain's remove targets reachable. */
 @media (pointer: coarse), (max-width: 640px) {
   .agent-overview .model-chain__actions .btn {
     min-width: 40px;
     min-height: 40px;
+  }
+}
+
+.model-settings__fallback-control .multi-select__input::placeholder {
+  font-size: var(--field-font-size);
+}
+
+.model-settings__fallback-control .multi-select__chip {
+  min-width: 0;
+  padding-block: 1px;
+  font-size: var(--field-font-size);
+}
+
+.model-settings__fallback-control .multi-select__chip-icon {
+  width: 20px;
+  height: 20px;
+  flex-basis: 20px;
+}
+
+/* The add input takes its line only while focused, so a filled chain ends at its last chip. */
+.model-settings__fallback-control
+  .multi-select:has(.multi-select__chip):not(:focus-within)
+  .multi-select__input {
+  position: absolute;
+  width: 1px;
+  min-width: 0;
+  height: 1px;
+  padding: 0;
+  opacity: 0;
+}
+
+/* Touch has no title tooltip and the list leaves out chosen models, so tapping the field
+   shows the chain's full ids until focus leaves it. */
+@media (pointer: coarse), (max-width: 640px) {
+  .model-settings__fallback-control .multi-select__chip {
+    padding-inline: var(--space-2);
+  }
+
+  .model-settings__fallback-control .multi-select:focus-within .multi-select__chip {
+    border-radius: var(--radius-md);
+  }
+
+  .model-settings__fallback-control .multi-select:focus-within .multi-select__chip-label {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  /* The mark stays chip-sized; its touch target reaches past it, up to the next chip. */
+  .model-settings__fallback-control .multi-select__chip .chip-remove {
+    position: relative;
+    width: 24px;
+    min-width: 0;
+    height: 24px;
+    min-height: 0;
+  }
+
+  .model-settings__fallback-control .multi-select__chip .chip-remove::after {
+    position: absolute;
+    inset: -6px -10px;
+    content: "";
   }
 
   /* A save status stays on the heading line, so the group below it does not move. */
@@ -166,11 +207,6 @@
     flex: 0 1 auto;
     width: auto;
     min-width: 0;
-  }
-
-  /* The list wraps long ids inside the select's own width. */
-  .agent-overview .picker-select__menu.oc-overlay {
-    max-width: anchor-size(width);
   }
 }
 
@@ -345,10 +381,6 @@
 }
 
 @media (max-width: 640px) {
-  .agent-overview .settings-row__control > .agent-fallbacks {
-    width: 100%;
-  }
-
   /* The name and emoji stack beside the avatar, so the name keeps its full width. */
   .agent-identity-editor__fields {
     grid-template-columns: minmax(0, 1fr);
@@ -693,6 +725,24 @@
   }
 }
 
+@media (max-width: 640px) {
+  .settings-kv.agent-tool-access-facts {
+    grid-template-columns: fit-content(50%) minmax(0, 1fr);
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .settings-kv.agent-tool-access-facts > dt:not(:first-child) {
+    margin-top: 0;
+  }
+}
+
+.agent-tools-preview-session {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .agent-tools-buttons,
 .agent-tools-runtime {
   display: flex;
@@ -724,7 +774,7 @@
     color var(--duration-fast) var(--ease-in-out);
 }
 
-.agent-tools-runtime-chip:hover {
+a.agent-tools-runtime-chip:hover {
   background: color-mix(in srgb, var(--card) 92%, transparent);
   border-color: color-mix(in srgb, var(--border-strong) 58%, var(--border));
 }
@@ -738,11 +788,6 @@
   color: var(--muted);
   cursor: default;
   background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
-}
-
-.agent-tools-runtime-chip--more:hover {
-  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-  border-color: var(--border);
 }
 
 .agent-tools-runtime-chip__meta {
@@ -950,6 +995,29 @@
   }
 }
 
+/* Keep the switch with the skill it changes, not below its status and requirements. */
+.agent-skill-row {
+  display: block;
+}
+
+.agent-skill-row__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  cursor: var(--cursor-action);
+}
+
+.agent-skill-row__heading .settings-row__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-skill-row__heading:has(input:disabled) {
+  cursor: not-allowed;
+}
+
 .agent-skills-groups {
   display: grid;
   gap: 16px;
@@ -1004,7 +1072,7 @@
 }
 
 .skills-grid {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 @container (min-width: 900px) {

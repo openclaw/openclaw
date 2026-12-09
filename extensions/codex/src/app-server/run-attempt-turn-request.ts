@@ -26,7 +26,6 @@ import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { getCodexInferenceThread } from "./inference-routing.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
 import { listAllCodexAppServerModels } from "./models.js";
-import { assertCodexProtectedContextCarrier } from "./protected-context-carrier.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
@@ -39,6 +38,10 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import {
+  assertCodexNativeContextFallbackAllowed,
+  renderCodexRelayRefreshableFallback,
+} from "./thread-policy.js";
 import {
   buildCodexConversationTurnInstructions,
   splitCodexExtraSystemPrompt,
@@ -181,16 +184,11 @@ export async function prepareCodexAttemptTurnRequest(
       connection.appServer,
     );
     const references = prepareWorkspaceReferences();
-    const inferenceRoute = getCodexInferenceThread(
-      resourceState.client,
-      resourceState.thread.threadId,
-    );
-    assertCodexProtectedContextCarrier(
-      turnClient,
-      threadId,
-      Boolean(inferenceRoute),
-      splitCodexExtraSystemPrompt(runtimeParams).turn,
-    );
+    const inferenceRoute = getCodexInferenceThread(turnClient, threadId);
+    const turnContext = splitCodexExtraSystemPrompt(runtimeParams).turn;
+    if (!inferenceRoute) {
+      assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+    }
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
@@ -305,12 +303,13 @@ export async function prepareCodexAttemptTurnRequest(
       const inferenceInstructions = joinPresentSections(
         usesSupervisionConnection
           ? undefined
-          : (buildCodexParentLocalInstructions(runtimeParams, {
-              personaInstructions: workspaceBootstrapContext.personaInstructions,
-              skillsInstructions: context.skillsInstructions,
-              memoryInstructions: workspaceBootstrapContext.memoryInstructions,
-              sessionProjectGuidance: workspaceBootstrapContext.sessionProjectGuidance,
-            }) ?? undefined),
+          : renderCodexRelayRefreshableFallback(inferenceThread.liveThreadEphemeralPolicy),
+        usesSupervisionConnection
+          ? undefined
+          : (buildCodexParentLocalInstructions(
+              runtimeParams,
+              workspaceBootstrapContext.personalPersonaInstructions,
+            ) ?? undefined),
         turnState.promptBuild.turnDeveloperInstructions,
         buildCodexConversationTurnInstructions(
           runtimeParams,
@@ -420,12 +419,13 @@ export async function prepareCodexAttemptTurnRequest(
           assertCurrent: () => {
             assertTurnCurrent();
             runtime.nativeExecutionPolicy.source?.();
-            assertCodexProtectedContextCarrier(
-              turnClient,
-              threadId,
-              Boolean(getCodexInferenceThread(turnClient, threadId)),
-              splitCodexExtraSystemPrompt(runtimeParams).turn,
-            );
+            // Only the route used to register this turn can carry its continuation.
+            if (
+              turnContext &&
+              (!inferenceRoute || getCodexInferenceThread(turnClient, threadId) !== inferenceRoute)
+            ) {
+              assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+            }
             continuation?.dispatch();
           },
         }),

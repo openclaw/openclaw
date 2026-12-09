@@ -118,7 +118,7 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     environmentId: "worker-environment",
     providerId: "fixture",
     profileId: "fixture",
-    profileSnapshot: {},
+    profileSnapshot: { settings: {} },
     provisionOperationId: "fixture-provision",
   });
   const unexpectedWorkerWork = async (): Promise<never> => {

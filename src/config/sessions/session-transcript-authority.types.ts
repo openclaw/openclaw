@@ -21,6 +21,8 @@ export type SessionTranscriptAuthority = SessionTranscriptContextVersion & {
   lastMessagePreview?: string | null;
   lastAssistantMessage?: SessionRowAssistantMessageUpdate;
   terminalModel?: SessionTranscriptTerminalModel | null;
+  /** This committed rewrite changed only raw rows at or after firstChangedSeq. */
+  unchangedPrefix?: { previousGeneration: string; firstChangedSeq: number };
   actorRewrite?: {
     before: SessionTranscriptContextVersion;
     postimage: SessionActorHotState;

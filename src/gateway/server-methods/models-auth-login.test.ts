@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Compile } from "typebox/compile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/index.js";
-import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
@@ -106,20 +106,14 @@ function postSaveNote() {
   });
 }
 
-function holdAdmission(beforeRun = false) {
-  const entered = gate(),
-    release = gate();
+function holdAdmission() {
+  const release = gate();
   hooks.admission.mockImplementationOnce(async (_stateDir: string, run: () => Promise<unknown>) => {
-    if (beforeRun) {
-      entered.resolve();
-      await release.promise;
-      return run();
-    }
     const runResult = await run();
     await release.promise;
     return runResult;
   });
-  return { entered, release };
+  return { release };
 }
 
 function harness(config: OpenClawConfig = {}) {
@@ -297,6 +291,7 @@ describe("models.authLogin ownership", () => {
             kind: "saved-auth:fixture%3Aowner",
             modelRef: "fixture/best",
             selectModel: true,
+            requireUnconfiguredPrimary: true,
           }),
         );
         expect(terminal.modelActivation).toEqual({ modelRef: "fixture/best", modelName: "Best" });
@@ -334,6 +329,50 @@ describe("models.authLogin ownership", () => {
       expect.objectContaining({ modelRef: "fixture/plan", selectModel: true }),
     );
   });
+
+  it.for(["cancel", "choose another model"] as const)(
+    "does not activate the sign-in model if the operator chooses to %s during discovery",
+    async (action, { signal }) => {
+      const config: OpenClawConfig = {};
+      const h = harness(config);
+      const listingStarted = createDeferred();
+      const releaseListing = gate();
+      void mockLogin(async (options) => {
+        await expectDefined(options.beforePersistentEffect, "credential commit callback")();
+      });
+      hooks.catalog.mockImplementation(async () => {
+        listingStarted.resolve();
+        await releaseListing.promise;
+        return { models: [{ provider: "fixture", id: "first", available: true }] };
+      });
+      hooks.activate.mockResolvedValue({
+        ok: true,
+        modelRef: "fixture/first",
+        latencyMs: 1,
+        lines: [],
+      });
+      await h.invoke("models.authLogin", {
+        sessionId: "login",
+        authChoice: "fixture/fixture-device",
+        selectModel: true,
+      });
+      await withinTest(listingStarted.promise, signal);
+      expect(hooks.catalog).toHaveBeenCalledWith(
+        expect.objectContaining({ waitForCatalogRefresh: true }),
+      );
+      if (action === "cancel") {
+        const session = h.session();
+        expectReply(await h.cancel(), { status: "cancelled" });
+        await withinTest(whenAdmittedWizardSessionSettled(session), signal);
+      } else {
+        config.agents = { defaults: { model: "other/operator-chosen" } };
+        releaseListing.resolve();
+        expect(await withinTest(h.next(), signal)).toMatchObject({ done: true, status: "done" });
+      }
+      releaseListing.resolve();
+      expect(hooks.activate).not.toHaveBeenCalled();
+    },
+  );
 
   it("reports a saved sign-in whose model check failed with the activation's one sentence", async () => {
     const h = harness();

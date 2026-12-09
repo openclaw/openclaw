@@ -273,7 +273,7 @@ export async function stopSlackStream(params: StopSlackStreamParams) {
 // can treat these finalize failures as stopped. Ambiguous errors must propagate.
 const BENIGN_SLACK_FINALIZE_ERROR_CODES = new Set<string>([
   // Slack Connect recipients: finalize fails because the external user id
-  // is not resolvable in the host workspace (#70295).
+  // is not resolvable in the host workspace.
   "user_not_found",
   // Slack Connect team mismatch in shared channels.
   "team_not_found",

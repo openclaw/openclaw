@@ -278,6 +278,19 @@ it("preserves an accepted completion-message child over a hidden CLI acknowledge
   expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
 });
 
+it("hands a tool's sign-in button to the CLI run result for the reply", () => {
+  const latestMcpConnectAction = {
+    serverName: "linear",
+    authorizationUrl: "https://auth.example.test/authorize?state=fixture-state",
+  };
+  const result = testRunResult({
+    context: replyContext("result-required"),
+    output: { text: "Tap Connect to sign in.", latestMcpConnectAction },
+  });
+
+  expect(result.latestMcpConnectAction).toEqual(latestMcpConnectAction);
+});
+
 it.each([
   ["blocked", "s1", "previous-native-session"],
   ["no-native-id", "s1", "previous-native-session"],

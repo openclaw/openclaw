@@ -195,7 +195,7 @@ it.each([1280, 390])(
     setCurrent((previous) => ({
       ...previous,
       groupBy: "category",
-      knownCategories: ["A", "B", "Empty"],
+      categoryCatalog: ["A", "B", "Empty"],
       expandedSessionKey: result.sessions[49]!.key,
     }));
     flush();

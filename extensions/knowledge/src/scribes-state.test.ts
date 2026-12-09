@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { locationParams, readLocation } from "./page-location.js";
 import {
@@ -54,13 +55,12 @@ describe("scribes catalog", () => {
     expect(runMessage, "no JSON in the run message").not.toMatch(/[{}]|```json|SCRIBE_RESULT/);
   });
 
-  it("writes a once prompt that does the work in this turn, and defaults the review to weekly", () => {
+  it("keeps the default conversation scope and selected Memory sources", () => {
     const once = scribeSetup("conversations", "once", defaultOptions("conversations"), "UTC");
     expect(once.options).toEqual({ scope: "active", since: "30d" });
     const memory = setupPrompt(
       scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
     );
-    expect(memory).toContain("- Runs once, now, in this turn. Nothing is scheduled.");
     expect(memory).toContain("- Memory files: MEMORY.md and the Dreaming diary (DREAMS.md).");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).not.toMatch(/Run message|automations tool/);
@@ -121,7 +121,10 @@ describe("scribes catalog", () => {
     expect(runMessage).toContain(
       'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill',
     );
-    expect(checkRunMessage("slack", runMessage)).toEqual({ state: "current" });
+    expect(checkRunMessage("slack", runMessage)).toEqual({
+      state: "current",
+      options: { since: "7d", userToken: false, dms: false },
+    });
     const opted = { since: "30d", userToken: true, dms: true } as const;
     const once = setupPrompt(scribeSetup("slack", "once", opted, "UTC"));
     expect(once).toContain("Runs once, now, in this turn.");
@@ -130,8 +133,86 @@ describe("scribes catalog", () => {
     expect(once).not.toContain("Each run:");
     // Every choice the dialog offers is recognized, and an edited one keeps its settings.
     const optedRun = runPrompt(scribeSetup("slack", "ongoing", opted, "UTC"));
-    expect(checkRunMessage("slack", optedRun)).toEqual({ state: "current" });
+    expect(checkRunMessage("slack", optedRun)).toEqual({ state: "current", options: opted });
     expect(checkRunMessage("slack", `${optedRun}\nSkip #random.`)).toEqual({ state: "custom" });
+  });
+
+  it("writes a Mail prompt that names the account, sent mail, run amounts and the read-only reader", () => {
+    const runMessage = runPrompt(
+      scribeSetup("mail", "ongoing", defaultOptions("mail"), "America/Los_Angeles"),
+    );
+    expect(runMessage).toContain(
+      [
+        "- Gmail threads: the Gmail account linked in Composio, from the last 7 days, leaving out promotions, social and forums mail.",
+        "- Sent mail: also list threads with mail the owner sent, so their own requests and promises are read.",
+        "- Each run: ingest 10 threads, triaging at most 80.",
+      ].join("\n"),
+    );
+    expect(runMessage).toContain(
+      'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill',
+    );
+    expect(runMessage).toContain("Read Gmail only through the skill's gmail-read.mjs script");
+    expect(runMessage).toContain("never send, draft, label, archive or delete mail.");
+    expect(checkRunMessage("mail", runMessage)).toEqual({
+      state: "current",
+      options: { since: "7d", sent: true },
+    });
+    const once = setupPrompt(scribeSetup("mail", "once", { since: "today", sent: false }, "UTC"));
+    expect(once).toContain("Runs once, now, in this turn.");
+    expect(once).toContain("from today on (new mail only)");
+    expect(once).toContain("- Sent mail: list only threads with mail the owner received;");
+    expect(once).not.toContain("Each run:");
+    expect(scribeById("mail")!.plugin).toMatchObject({
+      id: "composio",
+      catalogPath: "composio/composio",
+    });
+  });
+
+  // Every choice of each scribe with editable settings, as the start dialog offers them.
+  const editableChoices = [
+    ...(["active", "all"] as const).flatMap((scope) =>
+      (["30d", "90d", "all", "today"] as const).map((since) => ({
+        id: "conversations" as const,
+        options: { scope, since },
+      })),
+    ),
+    ...(["mine", "all"] as const).flatMap((meetings) =>
+      (["7d", "30d", "today"] as const).map((since) => ({
+        id: "granola" as const,
+        options: { meetings, since },
+      })),
+    ),
+    ...(["7d", "30d", "today"] as const).flatMap((since) =>
+      [true, false].map((sent) => ({ id: "mail" as const, options: { since, sent } })),
+    ),
+    ...(["7d", "30d", "today"] as const).flatMap((since) =>
+      [false, true].flatMap((userToken) =>
+        [false, true].map((dms) => ({ id: "slack" as const, options: { since, userToken, dms } })),
+      ),
+    ),
+  ];
+
+  it("reads back the settings of every run message it generates", () => {
+    for (const { id, options } of editableChoices) {
+      const message = runPrompt(scribeSetup(id, "ongoing", options as never, "America/New_York"));
+      expect(checkRunMessage(id, message)).toEqual({ state: "current", options });
+    }
+  });
+
+  it("changes generated run messages only together with RUN_WORDINGS", () => {
+    const messages = [
+      ...editableChoices.map(({ id, options }) =>
+        runPrompt(scribeSetup(id, "ongoing", options as never, "UTC")),
+      ),
+      ...([REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE] as const).map((schedule) =>
+        runPrompt(scribeSetup("claim-consolidation", "ongoing", { schedule }, "UTC")),
+      ),
+    ];
+    const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
+    // A changed digest means existing scribes' run messages no longer read as generated, so the
+    // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
+    // in scribes-catalog.ts (unless only new choices were added), then update this digest.
+    expect(digest).toBe("99594f4913f9a95a6043db03a03328e51e5dc1de6782b2e27ac8d266370d758c");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -166,39 +247,44 @@ describe("scribes catalog", () => {
     const beforeAmounts = withoutAmounts(current);
     expect(beforeAmounts).not.toContain("Each run:");
     const earlier = claimsOnly(earlierOf(beforeAmounts));
-    expect(checkRunMessage("claim-consolidation", current)).toEqual({ state: "current" });
-    expect(checkRunMessage("claim-consolidation", nightly, cron(REVIEW_NIGHTLY_SCHEDULE))).toEqual({
+    expect(checkRunMessage("claim-consolidation", current)).toEqual({
+      state: "current",
+      options: { schedule: REVIEW_WEEKLY_SCHEDULE },
+    });
+    expect(
+      checkRunMessage("claim-consolidation", nightly, cron(REVIEW_NIGHTLY_SCHEDULE)),
+    ).toMatchObject({
       state: "current",
     });
     // An unedited message from before the amounts takes those of the schedule it runs on.
     expect(
       checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_NIGHTLY_SCHEDULE)),
-    ).toEqual({
+    ).toMatchObject({
       state: "outdated",
       current: nightly,
     });
     expect(
       checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_WEEKLY_SCHEDULE)),
-    ).toEqual({
+    ).toMatchObject({
       state: "outdated",
       current,
     });
     // A custom schedule gets no amounts: its message without them is already current.
-    expect(checkRunMessage("claim-consolidation", beforeAmounts, { kind: "every" })).toEqual({
+    expect(checkRunMessage("claim-consolidation", beforeAmounts, { kind: "every" })).toMatchObject({
       state: "current",
     });
-    expect(checkRunMessage("claim-consolidation", beforeAmounts, cron("5 1 * * 2"))).toEqual({
+    expect(checkRunMessage("claim-consolidation", beforeAmounts, cron("5 1 * * 2"))).toMatchObject({
       state: "current",
     });
     expect(
       checkRunMessage("claim-consolidation", claimsOnly(beforeAmounts), cron("5 1 * * 2")),
-    ).toEqual({
+    ).toMatchObject({
       state: "outdated",
       current: beforeAmounts,
     });
     for (const message of [earlier, claimsOnly(beforeAmounts), beforeAmounts]) {
       expect(message).not.toBe(current);
-      expect(checkRunMessage("claim-consolidation", message)).toEqual({
+      expect(checkRunMessage("claim-consolidation", message)).toMatchObject({
         state: "outdated",
         current,
       });
@@ -242,6 +328,7 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("granola", granolaBeforeAmounts)).toEqual({
       state: "outdated",
       current: granola,
+      options: { meetings: "all", since: "today" },
     });
     const edited = earlierOf(granolaBeforeAmounts).replace(
       "left pending",
@@ -261,6 +348,7 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("granola", beforeAttention)).toEqual({
       state: "outdated",
       current: granola,
+      options: { meetings: "all", since: "today" },
     });
     expect(checkRunMessage("granola", `${granola}\nAlso tag speakers.`)).toEqual({
       state: "custom",
@@ -421,10 +509,14 @@ describe("scribes state", () => {
       ["claim-consolidation", "on", "s-review", "job-review"],
       ["conversations", "available", undefined, undefined],
       ["granola", "available", undefined, undefined],
+      ["mail", "available", undefined, undefined],
       ["memory", "done", "s-memory", undefined],
       ["slack", "available", undefined, undefined],
     ]);
-    expect(snapshots[3]!.result).toEqual({ state: "done", summary: "Saved 4" });
+    expect(snapshots.find((s) => s.scribe.id === "memory")!.result).toEqual({
+      state: "done",
+      summary: "Saved 4",
+    });
     expect(request).toHaveBeenCalledWith("sessions.list", {
       agentId: "main",
       search: scribeLabel(memory),
@@ -539,7 +631,8 @@ describe("scribes state", () => {
     expect(await detectSources({ request } as never, "main")).toEqual({
       activeConversations: 148,
       memoryFile: { size: 4096 },
-      plugins: { granola: "ready" },
+      // Composio declares no sign-in the page can read: installed and on is ready.
+      plugins: { composio: "ready", granola: "ready" },
     });
     const failing = vi.fn(async () => {
       throw new Error("missing scope");
@@ -549,11 +642,12 @@ describe("scribes state", () => {
 });
 
 describe("plugin readiness", () => {
-  // Slack is installed with no readable account state, so only Granola's readiness is known.
+  // Slack is installed with no readable account state, and Composio is installed and on (its
+  // sign-in is checked by runs), so only Granola's readiness varies.
   const read = async (answer: () => unknown) => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "plugins.inspect") {
-        return params?.pluginId === "slack"
+        return params?.pluginId === "slack" || params?.pluginId === "composio"
           ? { plugin: { installed: true, enabled: true } }
           : answer();
       }
@@ -569,7 +663,9 @@ describe("plugin readiness", () => {
     expect(request).toHaveBeenCalledWith("plugins.inspect", {
       pluginId: scribeById("granola")!.plugin!.id,
     });
-    return detection.plugins;
+    const { composio, ...others } = detection.plugins ?? {};
+    expect(composio).toBe("ready");
+    return Object.keys(others).length ? others : undefined;
   };
 
   it("maps plugins.inspect to missing, disabled, needs sign-in and ready", async () => {

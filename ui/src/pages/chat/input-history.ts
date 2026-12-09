@@ -16,6 +16,7 @@ type ChatInputDraft = {
 
 type ChatInputRecall = {
   sessionKey: string;
+  sessionId?: string | null;
   items: string[];
   index: number;
   draft: ChatInputDraft;
@@ -27,12 +28,13 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 };
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
+  currentSessionId?: string | null;
   chatLoading: boolean;
   chatMessages: unknown[];
   chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
 };
 
-function activeRecall(state: ChatDraftWithRecall) {
+export function activeChatInputRecall(state: ChatDraftWithRecall) {
   const recall = state.chatInputRecall;
   return recall?.sessionKey === state.sessionKey && recall.items[recall.index] === state.chatMessage
     ? recall
@@ -40,25 +42,13 @@ function activeRecall(state: ChatDraftWithRecall) {
 }
 
 export function chatDraftForPersistence(state: ChatDraftWithRecall): ChatInputDraft {
-  return activeRecall(state)?.draft ?? state;
+  return activeChatInputRecall(state)?.draft ?? state;
 }
 
 export type ChatInputHistoryKeyInput = {
   key: "ArrowUp" | "ArrowDown";
   selectionStart: number;
   selectionEnd: number;
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  shiftKey: boolean;
-  isComposing: boolean;
-  keyCode: number;
-};
-
-export type ChatInputHistoryKeyResult = {
-  handled: boolean;
-  preventDefault: boolean;
-  restoreCaret: "up" | "down" | null;
 };
 
 export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, text: string) {
@@ -123,30 +113,25 @@ function collectChatInputHistory(state: ChatInputHistoryState): string[] {
 export function handleChatInputHistoryKey(
   state: ChatInputHistoryState,
   input: ChatInputHistoryKeyInput,
-): ChatInputHistoryKeyResult {
+): boolean {
   // Programmatic draft updates can bypass handleChatDraftChange(); if the current
   // draft no longer matches the active recalled item, drop back to editing mode.
-  const recall = activeRecall(state);
+  const recall = activeChatInputRecall(state);
   state.chatInputRecall = recall;
   if (
     state.chatLoading ||
-    input.altKey ||
-    input.ctrlKey ||
-    input.metaKey ||
-    input.shiftKey ||
-    input.isComposing ||
-    input.keyCode === 229 ||
     input.selectionStart !== input.selectionEnd ||
     (input.selectionStart !== 0 &&
       (input.key === "ArrowUp" || input.selectionEnd !== state.chatMessage.length)) ||
     (!recall && input.key === "ArrowDown")
   ) {
-    return { handled: false, preventDefault: false, restoreCaret: null };
+    return false;
   }
 
   const up = input.key === "ArrowUp";
   const round = recall ?? {
     sessionKey: state.sessionKey,
+    sessionId: state.currentSessionId,
     items: collectChatInputHistory(state),
     index: -1,
     draft: { chatMessage: state.chatMessage, chatMentions: state.chatMentions },
@@ -158,12 +143,12 @@ export function handleChatInputHistoryKey(
   } else {
     const text = round.items[index];
     if (text === undefined) {
-      return { handled: false, preventDefault: false, restoreCaret: null };
+      return false;
     }
     round.index = index;
     state.chatInputRecall = round;
     state.chatMessage = text;
     state.chatMentions = [];
   }
-  return { handled: true, preventDefault: true, restoreCaret: up ? "up" : "down" };
+  return true;
 }

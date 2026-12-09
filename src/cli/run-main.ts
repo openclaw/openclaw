@@ -57,6 +57,7 @@ import { getSubCliEntriesCore } from "./program/subcli-descriptors.js";
 import {
   findSubcommand,
   isCommanderParseExit,
+  isOfflineSetupExplanation,
   normalizeRootNoColorArgvForProgram,
   resolveRootOptionRole,
 } from "./run-main-options.js";
@@ -64,7 +65,7 @@ import { withCliPluginInvocation } from "./run-main-plugin-cache.js";
 import {
   isAgentExecInvocation,
   isGatewayRunFastPathArgv,
-  isRemoteAgentDispatchInvocation,
+  loadCliStartupDotEnv,
   resolveBareRootLaunchPolicy,
   resolveMissingPluginCommandMessage,
   shouldHandleBareRoot,
@@ -775,6 +776,7 @@ async function runCliWithPreparedOutputMode(
   const isHelpOrVersionInvocation = normalizedInvocation.hasHelpOrVersion;
   const isGatewayRunInvocation = isGatewayRunInvocationArgv(normalizedArgv);
   const isDatabaseInvocation = normalizedInvocation.commandPath[0] === "database";
+  const offlineSetup = await isOfflineSetupExplanation(normalizedInvocation);
   // Gateway pre-bootstrap owns state/config dotenv selection. This phase only
   // needs the workspace file, so avoid importing the loader when it is absent.
   const loadGlobalEnv = !isGatewayRunInvocation;
@@ -815,32 +817,29 @@ async function runCliWithPreparedOutputMode(
   if (
     !isHelpOrVersionInvocation &&
     !isDatabaseInvocation &&
+    !offlineSetup &&
     !isAgentExecInvocation(normalizedInvocation.commandPath) &&
     shouldLoadCliDotEnv(loadGlobalEnv)
   ) {
-    await startupTrace.measure("dotenv", async () => {
-      if (isRemoteAgentDispatchInvocation(normalizedArgv, normalizedInvocation.primary)) {
-        const { loadGatewayDispatchCliDotEnv } = await import("./gateway-dispatch-dotenv.js");
-        await loadGatewayDispatchCliDotEnv();
-      } else {
-        const { loadCliDotEnv } = await import("./dotenv.js");
-        loadCliDotEnv({ loadGlobalEnv });
-      }
-    });
-  }
-  if (!isHelpOrVersionInvocation) {
-    const { inspectCliGatewayServiceInstallation } =
-      await import("./run-main-service-installation.js");
-    options.serviceInstallation.installation = await inspectCliGatewayServiceInstallation(
-      process.env,
+    await startupTrace.measure("dotenv", () =>
+      loadCliStartupDotEnv(normalizedInvocation, loadGlobalEnv),
     );
   }
-  const { prepareCliDatabaseEngine } = await import("./database-engine-selection.js");
-  const selectionHandled = await startupTrace.measure("database-engine-selection", () =>
-    prepareCliDatabaseEngine(normalizedArgv),
-  );
-  if (selectionHandled) {
-    return;
+  if (!offlineSetup) {
+    if (!isHelpOrVersionInvocation) {
+      const service = await import("./run-main-service-installation.js");
+      options.serviceInstallation.installation = await service.inspectCliGatewayServiceInstallation(
+        process.env,
+      );
+    }
+    const db = await import("./database-engine-selection.js");
+    if (
+      await startupTrace.measure("database-engine-selection", () =>
+        db.prepareCliDatabaseEngine(normalizedArgv),
+      )
+    ) {
+      return;
+    }
   }
   let doctorDatabasePreflight: DoctorDatabasePreflight | undefined;
   if (!isHelpOrVersionInvocation && normalizedInvocation.primary === "doctor") {
@@ -994,7 +993,7 @@ async function runCliWithPreparedOutputMode(
   }
 
   try {
-    if (!isDatabaseInvocation) {
+    if (!isDatabaseInvocation && !offlineSetup) {
       await configureCliStartupDiagnostics(
         [startupTrace, options.additionalStartupTrace],
         isGatewayRunInvocation ? readBestEffortCliConfig : undefined,
@@ -1011,7 +1010,9 @@ async function runCliWithPreparedOutputMode(
         routeLogsToStderr();
       }
     }
-    if (!isHelpOrVersionInvocation && shouldStartProxyForCli(normalizedArgv)) {
+    const shouldUseCliEnvProxy =
+      !offlineSetup && !isHelpOrVersionInvocation && shouldStartProxyForCli(normalizedArgv);
+    if (shouldUseCliEnvProxy) {
       const config = await withConsoleLogsRoutedToStderr(readBestEffortCliConfig);
       if (!bareSessionInvocation) {
         await assertCliPrimaryOwned({
@@ -1082,7 +1083,7 @@ async function runCliWithPreparedOutputMode(
     // `openclaw <typo> --help` surfaces the same Unknown command error as
     // `openclaw <typo>` instead of silently showing generic top-level help.
     // Runs after legitimate precomputed help fast paths so known help commands
-    // still dispatch normally. See #81077.
+    // still dispatch normally.
     if (resolveUnownedCliPrimaryCandidate(normalizedArgv)) {
       const config = await readBestEffortCliConfig();
       await assertCliPrimaryOwned({
@@ -1143,8 +1144,6 @@ async function runCliWithPreparedOutputMode(
       return;
     }
 
-    const shouldUseCliEnvProxy =
-      !isHelpOrVersionInvocation && shouldStartProxyForCli(normalizedArgv);
     const bootstrapProxyBeforeFastPath =
       shouldUseCliEnvProxy && shouldBootstrapCliProxyBeforeFastPath();
     const gatewayFastPath = isGatewayRunFastPathArgv(normalizedArgv);
@@ -1190,14 +1189,11 @@ async function runCliWithPreparedOutputMode(
     }
 
     let parseArgv = normalizeGeneratedHelpCommandArgv(normalizedArgv);
-    const suppressStartupProgress = options.builtInMachineOutput || hasJsonOutputFlag(parseArgv);
-    const { createCliProgress } = await import("./progress.js");
-    const startupProgress = createCliProgress({
-      label: "Loading OpenClaw CLI…",
-      indeterminate: true,
-      delayMs: 0,
-      ...(suppressStartupProgress ? { enabled: false } : {}),
-    });
+    const machineOutput = options.builtInMachineOutput || hasJsonOutputFlag(parseArgv);
+    const startupProgress =
+      process.stderr.isTTY && !machineOutput
+        ? (await import("./progress.js")).createCliProgress({ label: "Loading OpenClaw CLI…" })
+        : undefined;
     try {
       const [
         { buildProgram },
@@ -1251,7 +1247,7 @@ async function runCliWithPreparedOutputMode(
           const startupPolicy = resolveCliStartupPolicyForArgv({
             argv: parseArgv,
             commandPath: invocation.commandPath,
-            jsonOutputMode: suppressStartupProgress,
+            jsonOutputMode: machineOutput,
           });
           return await registerPluginCliCommandsFromValidatedConfig(program, undefined, undefined, {
             mode: "lazy",
@@ -1275,7 +1271,7 @@ async function runCliWithPreparedOutputMode(
             resolveRootOptionRole(program, remainingArgs, logLevelIndex) !== "root",
         },
       );
-      startupProgress.done();
+      startupProgress?.done();
 
       let completedHelpOrVersion = false;
       try {
@@ -1308,7 +1304,7 @@ async function runCliWithPreparedOutputMode(
         requestExitAfterOneShotOutput();
       }
     } finally {
-      startupProgress.done();
+      startupProgress?.done();
     }
   } finally {
     pluginCliSession?.close();
@@ -1319,4 +1315,3 @@ async function runCliWithPreparedOutputMode(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

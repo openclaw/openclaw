@@ -1,22 +1,21 @@
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
-import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
-import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
-import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
+import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
+import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
+import type { UpdateRunStep } from "../infra/update-run-record.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunStepAsync,
   recordUpdateRunVerificationAsync,
 } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { formatUpdatePluginRetryLine } from "../shared/update-plugin-retry-line.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
+  collectReleases,
   readTrial,
   readUpdateLock,
   retireDeadUpdateLock,
@@ -25,212 +24,114 @@ import {
   type Trial,
 } from "./store.js";
 
-/** In-memory handoff from verified readiness to the one post-ready scheduler. */
-type GatewayReadyTrial = { trial: Trial; finished: UpdateRunRecord };
+const log = createSubsystemLogger("gateway/update-run");
 
-async function warnPostReadyWork(detail: string): Promise<void> {
-  // Keep warning logging off the launcher's import-only IPC path.
-  const { createSubsystemLogger } = await import("../logging/subsystem.js");
-  createSubsystemLogger("gateway/update-run").warn(detail);
-}
-
-/** The ready core serves while its own code updates and reloads installed plugins. */
-async function maintainPlugins(trial?: Pick<Trial, "runId" | "acceptCapabilities">): Promise<void> {
-  let pluginIds: string[] = [];
-  let step: UpdateRunStep | undefined;
-  let reloadAdvisory: string | undefined;
-  try {
-    // Updater and plugin-install modules stay off the Gateway's startup path.
-    const [
-      { runPluginMaintenance },
-      { readUpdateChannelConfig },
-      { resolveEffectiveUpdateChannel },
-      { resolveStartupInstallStatus },
-      { resolvePluginBatchReload },
-    ] = await Promise.all([
-      import("./run.js"),
-      import("../cli/update-cli/update-command-config.js"),
-      import("../infra/update-channels.js"),
-      import("../infra/update-install-status.js"),
-      import("../cli/plugins-lifecycle-client.js"),
-    ]);
-    const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-    if (!root) {
-      throw new Error("Running release root not found");
-    }
-    const [{ storedChannel }, { status }, reload] = await Promise.all([
-      readUpdateChannelConfig(false),
-      resolveStartupInstallStatus(false, new AbortController().signal),
-      resolvePluginBatchReload(),
-    ]);
-    const result = await runPluginMaintenance({
-      root,
-      node: process.execPath,
-      env: process.env,
-      channel: resolveEffectiveUpdateChannel({
-        configChannel: storedChannel,
-        currentVersion: VERSION,
-        installKind: status.installKind,
-        git: status.git,
-      }).channel,
-      timeoutMs: 10 * 60_000,
-      acceptCapabilities: trial?.acceptCapabilities === true,
-    });
-    step = result.step;
-    const targets = result.plugins?.reloadTargets ?? [];
-    pluginIds = targets.map((target) => target.pluginId);
-    if (targets.length > 0) {
-      if (!reload) {
-        throw new Error("The serving Gateway was not found for plugin reload");
-      }
-      // The child released its lease; the batch owner verifies its exact published install hashes.
-      const application = await reload(targets);
-      if (application.restartRequired) {
-        throw new Error(
-          application.warnings?.join("\n") || "Gateway restart required to load edited code.",
-        );
-      }
-      if (step.status === "completed" && application.warnings?.length) {
-        reloadAdvisory = redactSensitiveText(application.warnings.join("\n"), { mode: "tools" });
-        step.detail = [step.detail, reloadAdvisory].filter(Boolean).join("\n");
-      }
-    }
-    getAsyncWorkSignal()?.throwIfAborted();
-    step.endedAtMs = Date.now();
-    if (trial) {
-      await recordUpdateRunStepAsync(trial.runId, step);
-    } else {
-      const warning = step.status === "failed" ? step.detail : reloadAdvisory;
-      if (warning) {
-        await warnPostReadyWork(warning);
-      }
-    }
-  } catch (error) {
-    if (getAsyncWorkSignal()?.aborted) {
-      return;
-    }
-    const nextAction =
-      pluginIds.length > 0
-        ? `openclaw plugins reload ${pluginIds.join(" ")}`
-        : "openclaw plugins update --all";
-    const retry = formatUpdatePluginRetryLine(nextAction, true);
-    const diagnostic = sliceUtf16Safe(
-      redactSensitiveText([step?.detail, String(error)].filter(Boolean).join("\n"), {
-        mode: "tools",
-      }),
-      0,
-      Math.max(0, UPDATE_RUN_TEXT_LIMIT - retry.length - 1),
-    );
-    const detail = diagnostic ? `${diagnostic}\n${retry}` : retry;
-    step = {
-      ...step,
-      step: "plugins",
-      status: "failed",
-      endedAtMs: Date.now(),
-      detail,
-    };
-    if (trial) {
-      await recordUpdateRunStepAsync(trial.runId, step);
-    } else {
-      await warnPostReadyWork(detail);
-    }
-  }
-}
-
-async function runPostUpdateInspections(runId: string): Promise<void> {
-  const step = "post-activation doctor inspections";
-  try {
-    const [{ runPostActivationInspections }, { resolvePostActivationInspectionCheckIds }] =
-      await Promise.all([
-        import("../cli/update-cli/update-command-post-activation-inspections.js"),
-        import("../flows/doctor-health-contributions.js"),
-      ]);
-    const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-    if (!root) {
-      throw new Error("Running release root not found");
-    }
-    const result = await runPostActivationInspections({
-      root,
-      gatewayReady: true,
-      checkIds: await resolvePostActivationInspectionCheckIds(),
-      timeoutMs: 120_000,
-      result: { status: "ok", mode: "unknown", steps: [], durationMs: 0 },
-    });
-    getAsyncWorkSignal()?.throwIfAborted();
-    for (const projected of result.steps.flatMap(updateRunStepsFromResultStep)) {
-      await recordUpdateRunStepAsync(runId, projected);
-    }
-    if (result.steps.length === 0) {
-      await recordUpdateRunStepAsync(runId, { step, status: "completed" });
-    }
-  } catch (error) {
-    if (getAsyncWorkSignal()?.aborted) {
-      return;
-    }
-    // Advisory inspections cannot change the settled aggregate result.
-    const detail = redactSensitiveText(
-      `Doctor inspections did not run after the update (${String(error)}). Run \`openclaw doctor --lint --all\` to check this install.`,
-      { mode: "tools" },
-    ).slice(0, 2000);
-    await recordUpdateRunStepAsync(runId, { step, status: "completed", detail });
-    await recordUpdateRunStepAsync(runId, {
-      step: `warning:${step}`,
-      status: "completed",
-      detail,
-    });
-  }
-}
-
-/** Schedule maintenance once before preparing the optional trial result notice. */
-export async function schedulePluginMaintenance(
-  readiness?: GatewayReadyTrial,
-  legacyRunId?: string,
-): Promise<void> {
-  const trial = legacyRunId
-    ? { runId: legacyRunId }
-    : readiness?.trial.outcome?.status === "succeeded"
-      ? readiness.trial
-      : undefined;
-  const accepted = wakeUpdateRunWatcher(trial?.runId, () =>
+/** Every ready boot converges installed plugins without holding core readiness open. */
+export function schedulePluginMaintenance(): void {
+  wakeUpdateRunWatcher(undefined, () =>
     withCommandProcessScope(async () => {
-      const phase = (await readTrial())?.phase;
+      const phase = (await readTrial(resolvePrefix()))?.phase;
       if (phase === "pending" || phase === "trial" || phase === "restoring") {
         return;
       }
-      await maintainPlugins(trial);
-      if (trial && !getAsyncWorkSignal()?.aborted) {
-        await runPostUpdateInspections(trial.runId);
+      let pluginIds: string[] = [];
+      let step: UpdateRunStep | undefined;
+      try {
+        // Updater and plugin-install modules stay off the Gateway's startup path.
+        const [
+          { runPluginMaintenance },
+          { readUpdateChannelConfig },
+          { resolveEffectiveUpdateChannel },
+          { resolveStartupInstallStatus },
+          { resolvePluginBatchReload },
+        ] = await Promise.all([
+          import("./run.js"),
+          import("../cli/update-cli/update-command-config.js"),
+          import("../infra/update-channels.js"),
+          import("../infra/update-install-status.js"),
+          import("../cli/plugins-lifecycle-client.js"),
+        ]);
+        const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+        if (!root) {
+          throw new Error("Running release root not found");
+        }
+        const [{ storedChannel }, { status }, reload] = await Promise.all([
+          readUpdateChannelConfig(false),
+          resolveStartupInstallStatus(false, new AbortController().signal),
+          resolvePluginBatchReload(),
+        ]);
+        const result = await runPluginMaintenance({
+          root,
+          node: process.execPath,
+          env: process.env,
+          windowsBoot: process.platform === "win32",
+          channel: resolveEffectiveUpdateChannel({
+            configChannel: storedChannel,
+            currentVersion: VERSION,
+            installKind: status.installKind,
+            git: status.git,
+          }).channel,
+          timeoutMs: 10 * 60_000,
+        });
+        step = result.step;
+        const targets = result.plugins?.reloadTargets ?? [];
+        pluginIds = targets.map((target) => target.pluginId);
+        if (targets.length > 0) {
+          if (!reload) {
+            throw new Error("The serving Gateway was not found for plugin reload");
+          }
+          // The child released its lease; the batch owner verifies its published install hashes.
+          const application = await reload(targets);
+          if (application.restartRequired) {
+            throw new Error(
+              application.warnings?.join("\n") || "Gateway restart required to load edited code.",
+            );
+          }
+          if (application.warnings?.length) {
+            step.detail = redactSensitiveText(
+              [step.detail, ...application.warnings].filter(Boolean).join("\n"),
+              { mode: "tools" },
+            );
+          }
+        }
+        getAsyncWorkSignal()?.throwIfAborted();
+        step.endedAtMs = Date.now();
+      } catch (error) {
+        if (getAsyncWorkSignal()?.aborted) {
+          return;
+        }
+        const { fact } = createPluginMaintenanceRetry(
+          pluginIds.length ? "reload" : "update",
+          pluginIds,
+        );
+        step = {
+          ...step,
+          step: "plugins",
+          status: "failed",
+          endedAtMs: Date.now(),
+          failureFacts: [fact],
+          detail: redactSensitiveText([step?.detail, String(error)].filter(Boolean).join("\n"), {
+            mode: "tools",
+          }),
+        };
+      }
+      // History is only an output: ordinary boots neither create runs nor send notices.
+      const { lastRun } = await getUpdateRunStatusAsync();
+      const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
+      if (
+        lastRun?.after?.version === VERSION &&
+        (!pluginStep || pluginStep.status === "pending" || pluginStep.status === "in_progress") &&
+        (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
+      ) {
+        await recordUpdateRunStepAsync(lastRun.runId, step);
+        wakeUpdateRunWatcher(lastRun.runId);
+      } else if (step.detail) {
+        // A successful child can defer repair. With no writable history step,
+        // its warning detail is the operator's only recovery guidance.
+        log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
       }
     }, getAsyncWorkSignal()),
   );
-  if (!accepted) {
-    const detail = [
-      "Plugin activation did not run because the Gateway update watcher is unavailable.",
-      formatUpdatePluginRetryLine("openclaw plugins update --all", true),
-    ].join("\n");
-    if (trial) {
-      await recordUpdateRunStepAsync(trial.runId, {
-        step: "plugins",
-        status: "failed",
-        endedAtMs: Date.now(),
-        detail,
-      });
-    } else {
-      await warnPostReadyWork(detail);
-    }
-  }
-  const finished = readiness?.finished;
-  if (finished?.steps.some((step) => step.step === "notice:ack" && step.status === "completed")) {
-    try {
-      const { createUpdateRunNotifier } = await import("../gateway/update-run-notice.runtime.js");
-      await (
-        await createUpdateRunNotifier(finished)
-      )(finished, "finished");
-    } catch (error) {
-      // Notice failure cannot retry this boot's already scheduled plugin work.
-      await warnPostReadyWork(`Update result notice failed: ${String(error)}`);
-    }
-  }
 }
 
 // IPC also reaches Windows, where POSIX signals cannot request a graceful child stop.
@@ -249,18 +150,17 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
   process.channel?.unref();
 }
 
-async function settleRunFromTrial(
-  trial: Trial | null,
-  prefix = resolvePrefix(),
-): Promise<GatewayReadyTrial | undefined> {
-  // App-published trials use a run ID for rollback, but the app reports their outcome.
+async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
+  // Ready releases prune by owned path; stale updater records do not gate preparation.
+  void collectReleases(prefix).catch(() => undefined);
+  // An app-published trial has no ledger run; its app reports the outcome.
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (trial?.outcome && trial.runId && run && (!trial.reported || run.status === "running")) {
     const outcome = trial.outcome;
     const buildId = resolveRuntimeServiceBuildId();
     // Only the release that actually booted may claim successful activation.
     if (outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
-      return undefined;
+      return;
     }
     if (!trial.reported) {
       trial.reported = true;
@@ -295,7 +195,6 @@ async function settleRunFromTrial(
         stderrTail,
       });
     }
-    // Verified core readiness finishes the run before any plugin work or notice preparation.
     const finished = await finishUpdateRunAsync(
       trial.runId,
       outcome.status === "succeeded"
@@ -305,14 +204,21 @@ async function settleRunFromTrial(
             reason: `${outcome.reason ?? "The new version did not start"}; v${VERSION} is still running`,
           },
     );
-    return { trial, finished };
+    wakeUpdateRunWatcher(trial.runId);
+    if (finished.steps.some((step) => step.step === "notice:ack" && step.status === "completed")) {
+      const { createUpdateRunNotifier } = await import("../gateway/update-run-notice.runtime.js");
+      await (
+        await createUpdateRunNotifier(finished)
+      )(finished, "finished");
+    }
+    return;
   }
   // Preparation refuses an active trial after taking its lock.
   switch (trial?.phase) {
     case "pending":
     case "trial":
     case "restoring":
-      return undefined;
+      return;
     case undefined:
     case "committed":
     case "rolled-back":
@@ -325,7 +231,6 @@ async function settleRunFromTrial(
     }
     await retireDeadUpdateLock(lock, prefix);
   }
-  return undefined;
 }
 
 /** Separately retire the legacy rollback trial at core readiness. */
@@ -336,16 +241,11 @@ export async function observeLegacyTrialReadiness(
 ): Promise<(() => Promise<boolean>) | undefined> {
   const { disarmLegacyTrial, recoverLegacyTrialRun } = await import("./legacy-trial.js");
   const receipt = await disarmLegacyTrial(runningRoot, buildId, captured);
-  return (
-    receipt &&
-    (() => recoverLegacyTrialRun(receipt, (runId) => schedulePluginMaintenance(undefined, runId)))
-  );
+  return receipt && (() => recoverLegacyTrialRun(receipt));
 }
 
-/** Called after listen, before post-ready maintenance or result-notice preparation. */
-export async function announceReady(
-  buildId: string | null,
-): Promise<GatewayReadyTrial | undefined> {
+/** Called after the listener is serving, including the old release after a rollback. */
+export async function announceReady(buildId: string | null): Promise<void> {
   if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.send || !process.connected) {
     return await settleRunFromTrial(await readTrial());
   }
@@ -372,7 +272,7 @@ export async function announceReady(
       }
     });
     const confirmed = await promise;
-    return await settleRunFromTrial(confirmed ?? (await readTrial()));
+    await settleRunFromTrial(confirmed ?? (await readTrial()));
   } finally {
     process.off("message", onMessage);
     process.off("disconnect", onDisconnect);

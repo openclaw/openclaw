@@ -104,9 +104,6 @@ const firstInitialize = hangFirstInitializeMarkerPath
   ? await fs.writeFile(hangFirstInitializeMarkerPath, String(process.pid), { flag: "wx" })
       .then(() => true, () => false)
   : false;
-if (firstInitialize) {
-  log("first initialize pid " + process.pid);
-}
 if (databasePath) {
   const { DatabaseSync } = await import("node:sqlite");
   database = new DatabaseSync(databasePath);

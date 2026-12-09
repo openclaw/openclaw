@@ -25,7 +25,7 @@ export function registerBrowserAgentActHookRoutes(
       return jsonError(res, 400, "paths are required");
     }
 
-    return async ({ profileCtx, cdpUrl, tab, signal, assertCurrent }) => {
+    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
       const resolvedResult = await resolveExistingUploadPaths({ requestedPaths: paths });
       if (!resolvedResult.ok) {
         res.status(400).json({ error: resolvedResult.error });
@@ -67,6 +67,7 @@ export function registerBrowserAgentActHookRoutes(
       }
       const target = {
         cdpUrl,
+        cdpPolicy,
         browserFilesystemLocal: capabilities.browserFilesystemLocal,
         // Extension uploads take the byte-payload branch (Store installs cannot read
         // gateway-local paths), but extension browsers run on this machine, so uploads
@@ -99,7 +100,7 @@ export function registerBrowserAgentActHookRoutes(
       return jsonError(res, 400, "accept is required");
     }
 
-    return async ({ profileCtx, cdpUrl, tab, signal, assertCurrent }) => {
+    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
       if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
         if (dialogId) {
           return jsonError(res, 501, EXISTING_SESSION_LIMITS.hooks.dialogId);
@@ -157,6 +158,7 @@ export function registerBrowserAgentActHookRoutes(
       }
       await pw.armDialogViaPlaywright({
         cdpUrl,
+        cdpPolicy,
         targetId: tab.targetId,
         dialogId,
         accept,

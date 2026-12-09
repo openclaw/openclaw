@@ -31,11 +31,7 @@ export function buildRequesterSettleWakeMessage(params: {
   pendingMembers?: readonly SubagentRunRecord[];
   completionChannel?: string;
   requesterOrigin: DeliveryContext | undefined;
-  retainedMessage?: string;
 }): string {
-  if (params.retainedMessage !== undefined) {
-    return params.retainedMessage;
-  }
   const child = params.children.length === 1 ? params.children[0] : undefined;
   const pauseNotice =
     child?.pauseReason === "sessions_yield" ? child.requesterSettleWake?.pauseNotice : undefined;

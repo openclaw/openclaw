@@ -136,8 +136,8 @@ export async function compileNativeProject({
   let view: ReturnType<typeof createDeclarationFileSystem> | undefined;
   try {
     const compiler = await resolveNativeCompiler(compilerRoot);
-    // The toolchain owner admits the normalized path while Windows launches
-    // retain the native executable's extended-length spelling.
+    // The toolchain owner admits the real path; Windows launches use the
+    // resolver's short spelling of a long one.
     const binary = compiler.executable;
     const compilerPackage = admit(compiler.packageJson);
     nativeTypeScriptToolchainFiles(compilerPackage, admit);

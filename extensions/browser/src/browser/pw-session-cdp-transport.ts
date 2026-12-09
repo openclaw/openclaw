@@ -61,7 +61,6 @@ type CdpTransportOptions = {
   timeout: number;
   headers: Record<string, string>;
   lookup?: CdpSocketLookup;
-  resolveWebSocketUrl?: () => Promise<string | undefined>;
   preparedTransport?: ConnectOverCDPTransport;
   engine?: BrowserEngineId;
   /** Leave a user's own browser alone: no default color-scheme or focus emulation. */
@@ -72,13 +71,10 @@ async function openCdpTransportSocket(
   connectionUrl: string,
   opts: CdpTransportOptions,
 ): Promise<ConnectOverCDPTransport> {
-  const resolvedConnectionUrl = isWebSocketUrl(connectionUrl)
-    ? connectionUrl
-    : await opts.resolveWebSocketUrl?.();
-  if (!resolvedConnectionUrl) {
+  if (!isWebSocketUrl(connectionUrl)) {
     throw new Error("CDP endpoint did not expose a usable WebSocket URL.");
   }
-  const ws = openCdpWebSocket(resolvedConnectionUrl, {
+  const ws = openCdpWebSocket(connectionUrl, {
     headers: opts.headers,
     handshakeTimeoutMs: opts.timeout,
     lookup: opts.lookup,

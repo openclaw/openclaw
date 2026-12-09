@@ -129,7 +129,7 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-local-projection-"));
+  root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-local-projection-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
   vi.stubEnv("GIT_CONFIG_GLOBAL", gitNullConfigPath());
   vi.stubEnv("GIT_CONFIG_SYSTEM", gitNullConfigPath());

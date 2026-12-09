@@ -71,7 +71,7 @@ describe("web inbound helpers", () => {
       label: "escaped vCard names and telephone prefixes",
       displayName: undefined,
       card: vcard("Ada\\nLovelace\\, Countess\\; Byron", ["TeL: +15555550123 "]),
-      name: "Ada Lovelace, Countess Byron",
+      name: "Ada Lovelace, Countess; Byron",
     },
   ])("extracts WhatsApp contact cards with $label", ({ displayName, card, name }) => {
     const input = message({
@@ -88,14 +88,16 @@ describe("web inbound helpers", () => {
     });
   });
 
-  it.each([['N;ALTID="a:b":Family;Given;;;', "Family Given"]])(
-    "reads the shared contact name from %s",
-    (field, name) => {
-      const card = ["BEGIN:VCARD", "VERSION:4.0", field, "END:VCARD"].join("\r\n");
-      const input = message({ contactMessage: { displayName: "", vcard: card } });
-      expect(extractContactContext(input)?.contacts).toEqual([{ name, phones: [] }]);
-    },
-  );
+  it.each([
+    [String.raw`FN:Studio\\north\nDesk`, String.raw`Studio\north Desk`],
+    ["FN:A;B", "A;B"],
+    ['N;ALTID="a:b":Family;Given;;;', "Family Given"],
+    [String.raw`N:A\;B;C;;;`, "A;B C"],
+  ])("reads the shared contact name from %s", (field, name) => {
+    const card = ["BEGIN:VCARD", "VERSION:4.0", field, "END:VCARD"].join("\r\n");
+    const input = message({ contactMessage: { displayName: "", vcard: card } });
+    expect(extractContactContext(input)?.contacts).toEqual([{ name, phones: [] }]);
+  });
 
   it.each([
     [

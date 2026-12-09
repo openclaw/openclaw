@@ -43,7 +43,7 @@ import {
   type ZaloMessage,
   type ZaloUpdate,
 } from "./api.js";
-import { normalizeZaloAllowEntry, resolveZaloRuntimeGroupPolicy } from "./group-access.js";
+import { resolveZaloRuntimeGroupPolicy, zaloIngressIdentity } from "./group-access.js";
 import type { ZaloRuntimeEnv, ZaloStatusSink } from "./monitor.types.js";
 import {
   prepareHostedZaloMediaUrl,
@@ -52,6 +52,7 @@ import {
 } from "./outbound-media.js";
 import { resolveZaloProxyFetch } from "./proxy.js";
 import { getZaloRuntime } from "./runtime.js";
+import { formatZaloTarget } from "./target.js";
 import type { ZaloWebhookIngressLifecycle } from "./webhook-spool.js";
 
 const ZALO_MEDIA_READ_IDLE_TIMEOUT_MS = 30_000;
@@ -269,12 +270,7 @@ async function authorizeZaloMessage(
     await core.channel.inbound.ingress.resolveStable({
       channelId: "zalo",
       accountId: account.accountId,
-      identity: {
-        key: "zalo-user-id",
-        normalize: normalizeZaloAllowEntry,
-        sensitivity: "pii",
-        entryIdPrefix: "zalo-entry",
-      },
+      identity: zaloIngressIdentity,
       cfg: config,
       readStoreAllowFrom: async () => await pairing.readAllowFromStore(),
       subject: { stableId: senderId },
@@ -391,15 +387,14 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
   }
   const { isGroup, chatId, senderId, senderName, rawBody } = authorization;
   const agentBody = agentBodyOverride ?? rawBody;
+  const chatKind = isGroup ? "group" : "direct";
+  const replyTo = formatZaloTarget(chatKind, chatId);
 
   const route = resolveAgentRoute({
     cfg: config,
     channel: "zalo",
     accountId: account.accountId,
-    peer: {
-      kind: isGroup ? "group" : "direct",
-      id: chatId,
-    },
+    peer: { kind: chatKind, id: chatId },
   });
   const channelIngress = await authorization.resolveChannelIngress({
     agentId: route.agentId,
@@ -440,13 +435,13 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
     accountId: route.accountId,
     messageId: message_id,
     timestamp,
-    from: isGroup ? `zalo:group:${chatId}` : `zalo:${senderId}`,
+    from: isGroup ? replyTo : formatZaloTarget("direct", senderId),
     sender: {
       id: senderId,
       name: senderName || undefined,
     },
     conversation: {
-      kind: isGroup ? "group" : "direct",
+      kind: chatKind,
       id: chatId,
       label: fromLabel,
     },
@@ -456,9 +451,7 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
       accountId: route.accountId,
       routeSessionKey: route.sessionKey,
     },
-    reply: {
-      to: `zalo:${chatId}`,
-    },
+    reply: { to: replyTo },
     message: {
       body,
       bodyForAgent: agentBody,
@@ -536,7 +529,7 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
         if (reply.hasMedia || !reply.hasText) {
           return false;
         }
-        return { to: chatId };
+        return { to: replyTo };
       },
       deliver: async (payload) => {
         const { webhookUrl, webhookPath, canHostMedia } = params;
@@ -903,5 +896,3 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
     runtime.log?.(`[${account.accountId}] Zalo provider stopped mode=${mode}`);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

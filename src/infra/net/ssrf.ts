@@ -53,7 +53,7 @@ export type SsrFPolicy = {
    * from the SSRF private-IP block. Companion to
    * `allowRfc2544BenchmarkRange` for fake-ip proxy stacks (sing-box, Clash,
    * Surge) that resolve foreign domains to ULA addresses alongside the IPv4
-   * 198.18.0.0/15 range. See #74351.
+   * 198.18.0.0/15 range.
    */
   allowIpv6UniqueLocalRange?: boolean;
   allowedHostnames?: string[];

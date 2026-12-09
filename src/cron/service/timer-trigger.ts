@@ -24,7 +24,7 @@ import {
 } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
-/** Default max retries for cron jobs on transient errors (#24355). */
+/** Default max retries for cron jobs on transient errors. */
 const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {

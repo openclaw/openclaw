@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -9,8 +10,10 @@ import {
   createTranscriptLibraryStoreFixture,
   transcriptLibrarySession as session,
 } from "./library.store.test-support.js";
+import { formatTranscriptTurn } from "./speaker-labels.js";
+import { meetingTranscriptDb } from "./store-sqlite.js";
 import { transcriptSessionSelector } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscriptTurns } from "./summary.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -49,15 +52,11 @@ it("presents overlapping speech by its start time while cursors follow appends",
     "Sam: After the local clock",
   ];
   const live = await store.readSummarySnapshot(target, 10);
-  expect(
-    summarizeTranscripts({ session: target, utterances: live!.utterances }).transcript,
-  ).toEqual(expected);
+  expect(live?.turns.map(formatTranscriptTurn)).toEqual(expected);
   const stopped = { ...target, stoppedAt: "2026-08-20T10:01:00Z" };
   await store.writeSession(stopped);
   const final = await store.readSummarySnapshot(stopped, 10);
-  expect(
-    summarizeTranscripts({ session: stopped, utterances: final!.utterances }).transcript,
-  ).toEqual(expected);
+  expect(final?.turns.map(formatTranscriptTurn)).toEqual(expected);
 
   const download = await exportTranscriptLibrary(store, { selector, format: "markdown" });
   expect(Buffer.from(download.data, "base64").toString()).toContain(
@@ -71,6 +70,82 @@ it("presents overlapping speech by its start time while cursors follow appends",
   expect(
     (await get({ limit: 1, cursor: page.nextCursor! })).utterances?.map((u) => u.sequence),
   ).toEqual([1]);
+});
+
+it("keeps overlapping speech in one order across Markdown export chunks", async () => {
+  const { store } = createTranscriptLibraryStoreFixture(tempDirs.make("chunked-speech-"));
+  const target = session("chunked-speech");
+  await store.writeSession(target);
+  const start = Date.parse(target.startedAt);
+  let seed = 2141;
+  const expected: string[] = [];
+  // The 64-row export boundary splits the last group, with both an inversion and
+  // a start-time tie spanning that boundary. Times within each group overlap.
+  for (let group = 0; group < 8; group++) {
+    const groupStart = start + group * 12_000;
+    const byStart: string[][] = [[], [], []];
+    for (let turn = 0; turn < 9; turn++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const second = seed % byStart.length;
+      const text = `Caption ${group * 9 + turn}`;
+      await store.appendUtteranceForSession(target, {
+        text,
+        startedAt: new Date(groupStart + second * 1_000).toISOString(),
+        endedAt: new Date(groupStart + (3 + turn) * 1_000).toISOString(),
+      });
+      byStart[second]!.push(`- ${text}`);
+    }
+    expected.push(...byStart.flat());
+  }
+  const download = await exportTranscriptLibrary(store, {
+    selector: transcriptSessionSelector(target),
+    format: "markdown",
+  });
+  const lines = Buffer.from(download.data, "base64").toString("utf8").split("\n");
+  expect(lines.filter((line) => line.startsWith("- "))).toEqual(expected);
+});
+
+it("attributes ID-only speech using only names already observed in the recording", async () => {
+  const { database, store } = createTranscriptLibraryStoreFixture(
+    tempDirs.make("speaker-sequence-"),
+  );
+  const target = session("id-only");
+  await store.writeSession(target);
+  for (const [id, label, text] of [
+    ["alice", "Sam", "Opening"],
+    ["bob", "Transient", "Before a name is known"],
+    ["bob", "Sam", "First named reply"],
+    ["alice", "Transient", "I will send the notes"],
+  ] as const) {
+    await store.appendUtteranceForSession(target, { text, speaker: { id, label } });
+  }
+  const db = database();
+  executeSqliteQuerySync(
+    db,
+    meetingTranscriptDb(db)
+      .updateTable("meeting_transcript_utterances")
+      .set({ speaker_label: null })
+      .where("session_id", "=", target.sessionId)
+      .where("session_started_at", "=", target.startedAt)
+      .where("sequence", "in", [1, 3]),
+  );
+  const expected = [
+    "Sam: Opening",
+    "Before a name is known",
+    "Sam (2): First named reply",
+    "Sam: I will send the notes",
+  ];
+  const exported = await exportTranscriptLibrary(store, {
+    selector: transcriptSessionSelector(target),
+    format: "markdown",
+  });
+  expect(Buffer.from(exported.data, "base64").toString()).toContain(
+    expected.map((line) => `- ${line}`).join("\n"),
+  );
+  for (const limit of [4, 3, 1]) {
+    const snapshot = await store.readSummarySnapshot(target, limit);
+    expect(snapshot?.turns.map(formatTranscriptTurn)).toEqual(expected.slice(-limit));
+  }
 });
 
 it("keeps session-first speaker names in capped live and final summary snapshots", async () => {
@@ -88,9 +163,7 @@ it("keeps session-first speaker names in capped live and final summary snapshots
   }
   const live = await store.readSummarySnapshot(target, 1);
   expect(live?.hasSpeakerAliases).toBe(true);
-  expect(live?.utterances).toMatchObject([
-    { speaker: { ...second, label: "Sam (2)" }, text: "We agreed to review." },
-  ]);
+  expect(live?.turns).toEqual([{ speakerLabel: "Sam (2)", text: "We agreed to review." }]);
   await store.appendUtteranceForSession(target, { speaker: first, text: "I will send the draft." });
   await store.appendUtteranceForSession(target, {
     speaker: { label: "Sam" },
@@ -100,7 +173,7 @@ it("keeps session-first speaker names in capped live and final summary snapshots
   await store.writeSession(stopped);
   const final = await store.readSummarySnapshot(stopped, 3);
   expect(final?.stoppedAt).toBe(stopped.stoppedAt);
-  expect(summarizeTranscripts({ session: stopped, utterances: final!.utterances })).toMatchObject({
+  expect(summarizeTranscriptTurns(stopped, final!.turns, final!.utteranceCount)).toMatchObject({
     transcript: [
       "Sam (2): We agreed to review.",
       "Sam: I will send the draft.",
@@ -134,7 +207,7 @@ it("keeps session-first speaker names in capped live and final summary snapshots
   await store.appendUtteranceForSession(nextMeeting, { speaker: second, text: "Next response." });
   const next = await store.readSummarySnapshot(nextMeeting, 1);
   expect(next?.hasSpeakerAliases).toBeUndefined();
-  expect(next?.utterances).toMatchObject([{ speaker: second, text: "Next response." }]);
+  expect(next?.turns).toEqual([{ speakerLabel: "Sam", text: "Next response." }]);
 });
 
 it("primes capped names from the first usable label for each identity", async () => {
@@ -150,8 +223,5 @@ it("primes capped names from the first usable label for each identity", async ()
     await store.appendUtteranceForSession(target, utterance);
   }
   const snapshot = await store.readSummarySnapshot(target, 2);
-  expect(snapshot?.utterances.map((utterance) => utterance.speaker)).toEqual([
-    { id: "second", label: "Sam (2)" },
-    { id: "first", label: "Sam" },
-  ]);
+  expect(snapshot?.turns.map((turn) => turn.speakerLabel)).toEqual(["Sam (2)", "Sam"]);
 });

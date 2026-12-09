@@ -30,7 +30,7 @@ export async function identityFixture(
     updatedAt: original.updatedAt + 1_000,
   };
   const gateway = await installMockGateway(page, {
-    deferredMethods: kind === "group" ? ["sessions.groups.put", method] : [method],
+    deferredMethods: kind === "group" ? ["sessions.groups.create", method] : [method],
     methodResponses: {
       "sessions.list": sessionsListResponse(kind === "group" ? [original, survivor] : [original]),
     },

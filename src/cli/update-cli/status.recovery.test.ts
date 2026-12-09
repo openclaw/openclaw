@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import * as marker from "../../infra/update-capture-privacy-marker.js";
 // Prepare the lazy production graph during collection, not inside the first test timeout.
 import { inspectUpdateRecoveryBackups } from "../../infra/update-recovery-backup-status.js";
@@ -54,7 +55,10 @@ vi.mock("../../infra/deferred-plugin-migrations.js", async (importOriginal) => (
 vi.mock("../../config/config.js", () => ({
   readSourceConfigBestEffort: async () => ({ gateway: { mode: "remote" } }),
 }));
-vi.mock("../../infra/update-run-status.js", () => ({ readUpdateRunStatus: async () => ({}) }));
+vi.mock("../../infra/update-run-status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-status.js")>()),
+  readUpdateRunStatusWithOwedSteps: async () => ({}),
+}));
 vi.mock("../../runtime.js", () => ({ defaultRuntime: mocks }));
 vi.mock("../../gateway/call.js", () => ({ callGateway: async () => ({}) }));
 vi.mock("../../infra/channels-status-issues.js", () => ({ collectChannelStatusIssues: () => [] }));
@@ -133,7 +137,7 @@ async function capture(runId = firstId) {
       { kind: "missing", sourcePath: databasePath, sqlite: true, directory: false },
     ],
   };
-  const directory = `${stateDir}.update-captures/${runId}`;
+  const directory = path.join(`${stateDir}.update-captures`, runId);
   const manifestPath = path.join(directory, "manifest.json");
   await fs.mkdir(directory, { recursive: true });
   await markCapture(directory);
@@ -180,10 +184,14 @@ it.each([
   ["absent", "warning"],
   ["failed", "unresolved"],
   ["unavailable", "unreadable"],
+  ["maintenance", "unreadable"],
 ] as const)("reuses one injected %s ledger observation", async (state, status) => {
   const c = await capture();
   const row = state === "failed" ? await run(c) : undefined;
   const readRun = vi.fn(async () => {
+    if (state === "maintenance") {
+      throw new StateDatabaseOfflineMaintenanceError("state.sqlite", "stop it first", 123);
+    }
     if (state === "unavailable") {
       throw new Error("selected state engine unavailable");
     }
@@ -191,6 +199,13 @@ it.each([
   });
   const [set] = await inspectUpdateRecoveryBackups(readRun);
   expect(set).toMatchObject({ status });
+  if (state === "maintenance") {
+    expect(set).toMatchObject({
+      message: expect.stringContaining("update history is temporarily unavailable"),
+      nextAction: expect.stringMatching(/holder PID 123.*Retry after maintenance finishes/),
+    });
+    expect(JSON.stringify(set)).not.toMatch(/stop it first|openclaw update status/i);
+  }
   expect(readRun).toHaveBeenCalledExactlyOnceWith(c.manifest.runId);
   expect(mocks.readRun).not.toHaveBeenCalled();
   expect(await text(c.manifestPath)).toBe(c.raw);
@@ -325,7 +340,7 @@ it("reuses a capture recorded through an alternate state path identity", async (
   };
   const raw = JSON.stringify(manifest);
   await fs.writeFile(c.manifestPath, raw);
-  const directory = `${aliasStateDir}.update-captures/${manifest.runId}`;
+  const directory = path.join(`${aliasStateDir}.update-captures`, manifest.runId);
   await expect(
     readBaseline({
       manifest,

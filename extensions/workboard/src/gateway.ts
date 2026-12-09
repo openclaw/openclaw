@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   WorkboardCard,
   WorkboardSessionsBoardRead,
@@ -27,6 +28,12 @@ import {
   type WorkboardFileRoot,
 } from "./file-access.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import {
+  presentWorkboardBoard,
+  presentWorkboardBoards,
+  requireReadableSessionReferences,
+  sessionReferenceKeys,
+} from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
@@ -452,14 +459,26 @@ export function registerWorkboardGatewayMethods(params: {
     const { sessionKey, after } = cardsListFilterSchema.parse(input);
     const result = await store.listCards(input.boardId, sessionKey, after);
     const since = input.sinceRevision;
+    const boards = await presentWorkboardBoards(api.runtime.gateway, result.boards);
+    // Session grants can change independently of the card-store revision, so the
+    // revision also includes a hash of the caller's readable board references.
+    const references = boards.some((board) => sessionReferenceKeys(board).length)
+      ? createHash("sha256")
+          .update(JSON.stringify(boards.map(({ id, sessions }) => [id, sessions?.scope])))
+          .digest("base64url")
+      : undefined;
+    const revision = references ? { ...result.revision, references } : result.revision;
     return after === undefined &&
       isRecord(since) &&
-      since.epoch === result.revision.epoch &&
-      since.revision === result.revision.revision &&
-      since.boardId === result.revision.boardId &&
-      since.sessionKey === result.revision.sessionKey
-      ? { unchanged: true, revision: result.revision }
-      : result;
+      since.epoch === revision.epoch &&
+      since.revision === revision.revision &&
+      since.boardId === revision.boardId &&
+      since.sessionKey === revision.sessionKey &&
+      since.references === references
+      ? { unchanged: true, revision }
+      : boards === result.boards
+        ? result
+        : { ...result, boards, revision };
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
@@ -558,10 +577,19 @@ export function registerWorkboardGatewayMethods(params: {
   register("workboard.cards.dispatchWithOptions", WRITE_SCOPE, (request) =>
     dispatchCards(request, { supportsMaxStarts: true }),
   );
-  register("workboard.boards.list", READ_SCOPE, () => store.listBoards());
+  register("workboard.boards.list", READ_SCOPE, async () => ({
+    boards: await presentWorkboardBoards(api.runtime.gateway, (await store.listBoards()).boards),
+  }));
   register("workboard.boards.upsert", WRITE_SCOPE, async (request) => {
     await resolveGatewayWorkspaceMutationAccess(request, request.params);
-    return { board: await store.upsertBoard(request.params) };
+    return {
+      board: await presentWorkboardBoard(
+        api.runtime.gateway,
+        await store.upsertBoard(request.params, (keys) =>
+          requireReadableSessionReferences(api.runtime.gateway, keys),
+        ),
+      ),
+    };
   });
   // The label editor's palette write: replaces the whole list; never rewrites card labels.
   register("workboard.boards.classifications", WRITE_SCOPE, async (request) => {
@@ -624,7 +652,10 @@ export function registerWorkboardGatewayMethods(params: {
     return placement ? { ...page, placement } : page;
   });
   register("workboard.boards.archive", WRITE_SCOPE, async ({ params: input }) => ({
-    board: await store.archiveBoard(input.id, input.archived),
+    board: await presentWorkboardBoard(
+      api.runtime.gateway,
+      await store.archiveBoard(input.id, input.archived),
+    ),
   }));
   register("workboard.boards.delete", WRITE_SCOPE, ({ params: input }) =>
     store.deleteBoard(input.id),

@@ -411,6 +411,11 @@ suite.define(() => {
             sessionId: "context-instance",
             kind: "direct",
             label: "Context breakdown",
+            worktree: {
+              id: "context-breakdown",
+              branch: "feature/context-breakdown",
+              repoRoot: "/workspace/openclaw",
+            },
             model: "demo-model",
             modelProvider: "example",
             contextTokens: 100000,

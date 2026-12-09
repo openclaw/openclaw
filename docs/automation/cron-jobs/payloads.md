@@ -103,13 +103,7 @@ placement. A conflicting current explicit host setting or required sandbox
 isolation blocks the command instead of moving it to another host. Current tool
 and approval policies still apply.
 
-With `message` in the tool cap, scheduled agent turns can read messages and channel
-information on supported channel plugins without an inbound chat. Operator-created
-jobs use the current operator read policy. Agent-created jobs retain their recorded
-creator origin and account, and the channel's delegated read restrictions still
-apply. Delivery settings do not grant read access. Script payloads and condition triggers
-use the same recorded creator origin at message-action admission; the channel
-still enforces its own restrictions on reads and mutations.
+With `message` in the tool cap, scheduled turns can read supported channels. Operator jobs use operator read policy; channel-created jobs keep their creator account. For Discord history, Control UI watches use the selected agent’s bot binding, then Discord’s configured default. No personal Discord link is needed. Delivery settings grant no read access. The channel still enforces its policies for agent turns, scripts and conditions.
 
 Scheduled agent turns can inspect their own job and remove it when finished,
 even without an interactive sender. This self-scoped `automations` tool does not
@@ -153,7 +147,8 @@ owner created it in their direct chat, otherwise only that conversation's
 memory. A recorded requester is checked at each occurrence first. Its board,
 workspace, and sandbox stay its own, and a removed or archived conversation
 leaves it running without that memory instead of pausing it. Binding it is not
-needed for memory.
+needed for memory. This includes the oldest jobs, which record that conversation
+only as the job's top-level `sessionKey`.
 
 An agent-created job cannot use another conversation’s saved workspace or
 worktree, even when the same person owns both conversations. OpenClaw rejects
@@ -270,21 +265,23 @@ while the response is pending.
 
 Main-session system events use the main session’s model, not the scheduled subagent model. New reminders follow the chat’s current inference account on each run. Creating the reminder does not pin an account, and running Doctor later does not change that. For reminders saved by older releases, repairing Doctor adopts an eligible stored account so the original job can continue. An environment SecretRef needs no stored account. If Doctor imports a literal provider key into a stored account, it also adopts that account for the saved event. To record an account explicitly, run `openclaw automations edit <jobId> --model <current-session-model>@<profileId>`. This binds the account without pinning the model or changing the event text, schedule, or ID. Without a configured model, the event cannot complete.
 
-New isolated agent-turn jobs privately retain their selected stored inference account
-and compatible authentication route. OAuth and API keys can remain enabled together:
+New scheduled prompts, including `--session main --message`, privately retain their selected stored inference account and compatible authentication route. Converting an unbound reminder to a scheduled prompt records the account selected for the new prompt. A job created on a configured key has no stored account to record. If its route later requires a stored account, select that account explicitly on the job; changing the conversation alone does not authorize the switch. OAuth and API keys can remain enabled together:
 changing interactive defaults, profile order, or the job’s plain model selection does
 not switch the job’s account or billing route. Automatic ownership remains distinct
 from an explicit user profile pin. Token refresh within the same authorization is
-allowed. Deleting, replacing, or revoking that authorization refuses the job's models on
-that provider instead of switching to another of its accounts. Model and route
-compatibility still apply.
+allowed. Model and route compatibility still apply.
 
-The recorded account governs only its own provider. Configured fallback models on other
-providers select their credentials live, the same way an interactive run does, so a job
-bound to one provider still fails over when that provider is out of quota or down. This
-also applies when the recorded account was replaced or removed: its provider is refused,
-and the rest of the fallback chain still runs. If a job has no model of its own and the
-default model moves to another provider, the job follows it with live credentials.
+The recorded account is used while it exists. If it was removed, signed out, or
+signed in again, each run decides at its start: the job's provider selects its
+account live, the same way a chat turn does. Signing back in to the same account,
+signing in to another account on the same provider, or keeping a second account
+signed in lets the job run again at its next scheduled time, with no command. The
+job never switches to another provider because its account went away.
+
+Configured fallback models on other providers always select their credentials live,
+so a job bound to one provider still fails over when that provider is out of quota or
+down. If a job has no model of its own and the default model moves to another
+provider, the job follows it with live credentials.
 
 At creation, account capture follows scheduled-model selection, including an
 allowed `model@profile` value in per-agent or global `subagents.model`. A disallowed
@@ -294,13 +291,10 @@ To change an account deliberately, update the job with a model/profile selection
 for example `--model "openai/gpt-4.1@work"`. This captures a fresh authorization.
 To list accounts while the Gateway runs, use `openclaw gateway call models.authStatus`.
 
-If the recorded account was removed or signed out, an explicit plain-model edit
-such as `openclaw automations edit <jobId> --model openai/gpt-4.1` can release the
-dead binding when that model selects a key in the environment or provider config.
-The edit preserves the job and its history, and cannot change its recorded runtime
-on the same provider. A remaining stored account still requires an explicit
-`model@profile` selection. Valid bindings, unrelated edits, and
-`--clear-model` keep the recorded account.
+If no account on that provider can run the job, the run fails with the provider's
+sign-in error and the job stays enabled on its normal schedule. The failure alert is
+sent as plain text, without a model turn, and names the sign-in step. The same
+failure is repeated at most once a day. The next run after sign-in runs normally.
 
 For legacy jobs without a recorded inference owner, `openclaw doctor --fix` records
 the account the job's next unbound run would use: an explicit selection, or else the
@@ -418,7 +412,17 @@ automation turn, the `automations` tool exposes self-scoped `scratch_get`,
 `scratch_set`, and `record_result` actions. They do not grant access to another
 job's scratch or settings.
 
-`scratch_get` returns content and the current revision. `scratch_set` replaces
+`scratch_get` returns content and the current revision. When a direct tool read is too
+large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.
+If even a one-character page cannot fit, a complete reply may omit the length field.
+When `totalChars` is present, check that `scratch.content.length` matches
+`(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If the page is unparseable, contains a native
+truncation notice, or has the wrong length, discard it and retry the same offset and revision with a smaller
+`maxChars`. The returned `nextRead` retains that size until `nextOffset` is null. Each page contains whole Unicode code points: a one-unit target can return a two-unit character, but never exceeds the output budget. An explicit Codex
+`tool_output_token_limit` is accounted for before a page is returned. Codex does not
+report every custom model catalog's default history limit. If the
+revision changes, discard the pages and start again. An OpenClaw Code Mode call without
+`offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
 from that read. If the prompt says scratch was shortened, reread the complete
 content before replacing it. On a revision conflict, read again and reconcile

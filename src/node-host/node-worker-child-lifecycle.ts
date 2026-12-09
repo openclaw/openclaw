@@ -1,4 +1,5 @@
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import type {
@@ -6,14 +7,13 @@ import type {
   NodeWorkerSupervisorIdentity,
 } from "../worker/node-supervisor-protocol.js";
 import type { NodeWorkerProcessInput } from "../worker/worker-process-observation.js";
-import type { WorkerProcessMessage } from "../worker/worker-process-protocol.js";
-import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
 import {
-  buildRoutedNodeWorkerProcessTurn,
-  createNodeWorkerTurnRouter,
-  registerNodeWorkerTurnSecrets,
-  withNodeWorkerGatewayPinError,
-} from "./node-worker-gateway-proxy.js";
+  buildWorkerProcessTurn,
+  type WorkerProcessMessage,
+} from "../worker/worker-process-protocol.js";
+import { nodeWorkerLaunchSecrets } from "./node-worker-child-secrets.js";
+import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
+import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import {
   observeNodeWorkerChild,
   type NodeWorkerTerminalOutcome,
@@ -64,14 +64,12 @@ export class NodeWorkerChildLifecycle {
   readonly active: ReadonlyMap<string, NodeWorkerActiveOwnership> = this.owners;
   readonly reconcileActiveTerminal: ReturnType<typeof createNodeWorkerTerminalReconciliation>;
   private readonly processObservations = new NodeWorkerProcessObservations();
-  private readonly routeTurn: ReturnType<typeof createNodeWorkerTurnRouter>;
 
   observeProcesses(input: NodeWorkerProcessInput, signal?: AbortSignal) {
     return this.processObservations.observe(input, signal, this.owners, this.options);
   }
 
   constructor(private readonly options: NodeWorkerChildLifecycleOptions) {
-    this.routeTurn = createNodeWorkerTurnRouter(options.gatewayProxyEnv);
     this.reconcileActiveTerminal = createNodeWorkerTerminalReconciliation({
       active: this.owners,
       turns: options.turns,
@@ -133,11 +131,18 @@ export class NodeWorkerChildLifecycle {
     idleRetention?: boolean;
     assertWorkspaceCurrent?: () => void;
   }): Promise<NodeWorkerLaunchReceipt> {
-    const sensitiveValues = registerNodeWorkerTurnSecrets(params.descriptor, this.options);
+    const sensitiveValues = nodeWorkerLaunchSecrets(
+      params.descriptor,
+      this.options.nativeInferenceSnapshot,
+      this.options.managedIdentityTransport,
+    );
     const scrubber = createNodeWorkerCredentialScrubber(sensitiveValues);
     // Turn cancellation can beat the child's admission retry deadline. Retain the
     // producer's latest cause so the durable terminal receipt does not become generic.
     const connectionFailure: { errorText?: string } = {};
+    for (const value of sensitiveValues) {
+      registerSecretValueForRedaction(value);
+    }
     const finishFailed = (errorText: string) =>
       this.options.capacity.finish({
         launchId: params.input.launchId,
@@ -147,6 +152,7 @@ export class NodeWorkerChildLifecycle {
         state: "failed",
         errorText,
       });
+    const binding = nodeWorkerEnvironmentBinding(params.input);
     let adapter: NodeWorkerChildAdapter;
     let container: NodeWorkerContainerIdentity | undefined;
     let cleanupMode: NodeWorkerCleanupMode | null;
@@ -160,6 +166,7 @@ export class NodeWorkerChildLifecycle {
         nativeInferenceSnapshot: this.options.nativeInferenceSnapshot,
         input: params.input,
         descriptor: params.descriptor,
+        placement: binding,
         planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
         connectionFailure,
@@ -168,6 +175,7 @@ export class NodeWorkerChildLifecycle {
         containerEngine: this.options.containerEngine,
         containerLifecycle: this.options.containerLifecycle,
         containerImage: this.options.containerImage,
+        filesystemIsolation: this.options.filesystemIsolation,
       });
       if (prepared.kind === "terminal") {
         return prepared.receipt;
@@ -209,7 +217,7 @@ export class NodeWorkerChildLifecycle {
     const { promise: journalReady, resolve: releaseJournal } = createDeferredCore();
     const active = {
       state: "running",
-      binding: nodeWorkerEnvironmentBinding(params.input),
+      binding,
       turn: params.turn,
       retiring: false,
       idleRetention: params.idleRetention,
@@ -296,10 +304,11 @@ export class NodeWorkerChildLifecycle {
       params.assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
         adapter,
-        buildRoutedNodeWorkerProcessTurn(
+        buildWorkerProcessTurn(
           descriptor,
-          active.idleRetention === true,
-          params.assertWorkspaceCurrent,
+          active.idleRetention,
+          Boolean(params.assertWorkspaceCurrent),
+          true,
         ),
       );
     } catch (error) {
@@ -368,7 +377,14 @@ export class NodeWorkerChildLifecycle {
       await this.stopChild(active, signal.aborted ? "cancelled" : "interrupted");
       return (await this.options.turns.get(claim.launchId)) ?? admitted.receipt;
     }
-    const secrets = registerNodeWorkerTurnSecrets(descriptor, this.options);
+    const secrets = nodeWorkerLaunchSecrets(
+      descriptor,
+      this.options.nativeInferenceSnapshot,
+      this.options.managedIdentityTransport,
+    );
+    for (const value of secrets) {
+      registerSecretValueForRedaction(value);
+    }
     // The IPC diagnostic handler shares this object, so rotate its contents rather than its owner.
     Object.assign(active.scrubber, createNodeWorkerCredentialScrubber(secrets));
     active.connectionFailure.errorText = undefined;
@@ -382,10 +398,11 @@ export class NodeWorkerChildLifecycle {
       assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
         active.adapter,
-        buildRoutedNodeWorkerProcessTurn(
+        buildWorkerProcessTurn(
           routedDescriptor,
           active.idleRetention,
-          assertWorkspaceCurrent,
+          Boolean(assertWorkspaceCurrent),
+          true,
         ),
       );
       if (signal.aborted) {
@@ -402,6 +419,26 @@ export class NodeWorkerChildLifecycle {
       signal.removeEventListener("abort", onAbort);
     }
     return (await this.options.turns.get(claim.launchId)) ?? admitted.receipt;
+  }
+
+  private async routeTurn(
+    active: NodeWorkerRunningChild,
+    turn: NodeWorkerActiveTurn,
+    descriptor: WorkerLaunchDescriptor,
+    secrets: string[],
+  ): Promise<WorkerLaunchDescriptor> {
+    const env = this.options.gatewayProxyEnv;
+    const proxy = env && (await openNodeWorkerGatewayProxy(descriptor.connectionEndpoint, env));
+    if (!proxy) {
+      return descriptor;
+    }
+    turn.gatewayProxy = proxy;
+    void turn.done.then(proxy.close);
+    Object.assign(
+      active.scrubber,
+      createNodeWorkerCredentialScrubber([...secrets, proxy.endpoint.socketPath]),
+    );
+    return { ...descriptor, connectionEndpoint: proxy.endpoint };
   }
 
   async statusOwner(launchId: string): Promise<NodeWorkerLaunchReceipt | undefined> {
@@ -520,9 +557,12 @@ export class NodeWorkerChildLifecycle {
       return;
     }
     active.adapter.dispose();
+    const pinError = active.turn?.gatewayProxy?.pinError;
     await this.observeTerminalOutcome(
       active,
-      withNodeWorkerGatewayPinError(active, observation.outcome),
+      pinError && observation.outcome.state === "failed"
+        ? { ...observation.outcome, errorText: pinError.message }
+        : observation.outcome,
     );
   }
 

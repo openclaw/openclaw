@@ -126,6 +126,13 @@ reports the negotiated role and the current socket's effective authorization
 scopes even when no device token is issued (shape above). `deviceToken`, when
 present, is the primary reusable credential for the same device and role.
 
+The `session-approval-recipients-v1` hello capability allows authenticated people
+without global `operator.approvals` scope to request session approval replay with
+`includeApprovals: true`. The Gateway selects the creator, reviewer, and own-turn
+status recipients; this opt-in grants no review authority. Without that advertised
+capability, clients must keep approval opt-in limited to approvals-scoped operators
+and subscribe to the plain transcript for other readers.
+
 Optional hello fields:
 
 | Field                             | Client use                                                                                                                                                                                                                                                                                   |
@@ -319,6 +326,17 @@ unsupported capability declarations.
 | `ultrafast`                | Accepts the explicit `"ultrafast"` value. Without it, session responses/events project it as Fast (`true`) for released decoders; stored selection and execution are unchanged. |
 | `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).   |
 | `chat-queue-status`        | Displays authoritative pending-input receipts instead of transient successful queue acknowledgments. Refusals, drops, and errors remain visible.                                |
+
+For one-shot `agent` requests with `modelRun: true`, a client can declare
+`model-run-output` in `connect.params.caps`. If `hello-ok.features.events`
+lists `model-run-output`, the ordinary `accepted` response starts the idle
+window. Each subsequent `model-run-output` event carries only the original
+`{ requestId }` and renews that request’s wait. With an older Gateway, the
+original caller deadline applies.
+
+Advertise `chat-history-queue-observation` to receive the queue-wide
+[pending-input observation](/gateway/protocol/rpc-session-control#chat-input-reconciliation)
+with chat history and startup.
 
 Without the health/presence options, clients retain full cached hello health and
 presence. The Control UI advertises `hello-health-on-demand` and

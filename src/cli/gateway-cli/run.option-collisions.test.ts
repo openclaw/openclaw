@@ -454,7 +454,7 @@ describe("gateway run option collisions", () => {
   });
 
   function runtimeSnapshot(
-    config: Record<string, unknown> = {},
+    config: Record<string, unknown>,
     overrides: Record<string, unknown> = {},
   ) {
     return {
@@ -1327,4 +1327,3 @@ describe("gateway run option collisions", () => {
     expect(runtimeErrors[0]).toContain("Use either --password or --password-file.");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

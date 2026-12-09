@@ -2,9 +2,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
-import { acknowledgeAbandonedUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
+import { acknowledgeAbandonedUpdateRun } from "../infra/update-run-ledger.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { reconcileAbandonedUpdateRunsAsync } from "../infra/update-run-reconciliation.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -25,6 +26,10 @@ import { legacyTrialReceipt } from "./legacy-trial-record.js";
 import { captureLegacyTrial, prepareLegacyTrialRun } from "./legacy-trial.js";
 import { resolvePrefix } from "./store.js";
 
+vi.mock("../gateway/update-run-watcher.js", async (original) => ({
+  ...(await original<typeof import("../gateway/update-run-watcher.js")>()),
+  wakeUpdateRunWatcher: vi.fn(),
+}));
 vi.mock("../version.js", async (original) => ({
   ...(await original<typeof import("../version.js")>()),
   resolveRuntimeServiceBuildId: () => "legacy-candidate-build",
@@ -130,9 +135,9 @@ it.each(["running", "abandoned", "nested-slot", "complete-oldest-in-long-history
     }
     const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root);
     await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(recover!()).resolves.toBe(true);
-    // Without a Gateway watcher, recovery must finish recording the retry guidance itself.
-    const run = getUpdateRun(f.runId);
+    await recover!();
+    expect(wakeUpdateRunWatcher).toHaveBeenCalledWith(f.runId);
+    const run = await getUpdateRunAsync(f.runId);
     if (historyFailure) {
       expect(await getUpdateRunAsync(historyFailure.runId)).toEqual(historyFailure);
     }
@@ -140,13 +145,6 @@ it.each(["running", "abandoned", "nested-slot", "complete-oldest-in-long-history
       status: "succeeded",
       after: { version: VERSION, buildId: f.trial.buildId },
     });
-    expect(run?.steps).toContainEqual(
-      expect.objectContaining({
-        step: "plugins",
-        status: "failed",
-        detail: expect.stringContaining("openclaw plugins update --all"),
-      }),
-    );
   },
 );
 

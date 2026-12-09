@@ -377,6 +377,30 @@
 
       /* control-ui-status-sidebar-styles */
 
+      /* The standalone recovery sidebar keeps its defaults. In the boot shell,
+         use the same palette as the chat, even before the app CSS arrives. */
+      .connect-splash__sidebar {
+        --status-sidebar-canvas: var(--bg-content, var(--boot-content-bg));
+        --status-sidebar-ink: var(--boot-ink);
+        --status-sidebar-muted: var(
+          --muted,
+          color-mix(in srgb, var(--boot-ink) 75%, var(--status-sidebar-canvas))
+        );
+        --status-sidebar-panel: var(
+          --bg,
+          color-mix(in srgb, var(--boot-ink) 2%, var(--status-sidebar-canvas))
+        );
+        --status-sidebar-rail: var(
+          --sidebar-rail-surface,
+          color-mix(in srgb, var(--boot-ink) 4%, var(--status-sidebar-canvas))
+        );
+        --status-sidebar-rail-ink: var(
+          --icon-interactive,
+          color-mix(in srgb, var(--boot-ink) 48.4%, transparent)
+        );
+        --status-sidebar-divider: color-mix(in srgb, var(--boot-ink) 5%, transparent);
+      }
+
       :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton {
         position: relative;
         overflow: hidden;
@@ -963,26 +987,6 @@
         )
         .loading-skeleton__header {
         justify-content: flex-start;
-      }
-
-      /* Chat Details automatically reserves 300px plus its 13px inset in a
-         frame at least 1200px wide. Match that first painted destination. */
-      @container (min-width: 1200px) {
-        html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton,
-        .connect-splash[data-chat] .loading-skeleton,
-        .content--workbench .lazy-view-state--route .loading-skeleton {
-          padding-inline-end: 331px;
-        }
-
-        html[data-openclaw-boot-chat] #openclaw-boot-shell .loading-skeleton__header,
-        .connect-splash[data-chat] .loading-skeleton__header,
-        .content--workbench .lazy-view-state--route .loading-skeleton__header {
-          margin-inline-end: -331px;
-        }
-
-        .connect-splash[data-chat] .connect-splash__status {
-          inset-inline-end: 331px;
-        }
       }
 
       @media (max-width: 900px),

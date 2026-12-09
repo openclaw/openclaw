@@ -211,7 +211,7 @@ describe("ordinary steering into automatic model fallback", () => {
         );
       } finally {
         question.dispose();
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
         operation.complete();
       }
     },
@@ -342,6 +342,7 @@ describe("ordinary steering into automatic model fallback", () => {
         await incoming.catch(() => {});
         clearSessionQueues(
           [key],
+          "reset",
           registryState.getSessionControllerEntryForOperation(operation).target,
         );
         operation.complete();
@@ -691,7 +692,7 @@ describe("ordinary steering into automatic model fallback", () => {
         );
       }
     } finally {
-      clearSessionQueues([key]);
+      clearSessionQueues([key], "reset");
       operation.complete();
     }
   });

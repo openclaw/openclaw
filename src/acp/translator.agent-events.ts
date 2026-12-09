@@ -195,6 +195,9 @@ export class AcpTranslatorAgentEvents {
       }
       pending.preambleNeedsSeparator = false;
     }
+    if (runId) {
+      void pending.confirmAcceptance?.();
+    }
     await this.sessionUpdates.emit({
       sessionId: pending.sessionId,
       sessionKey: pending.sessionKey,

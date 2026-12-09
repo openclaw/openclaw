@@ -1,16 +1,24 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   captureOpenAIResponsesCompaction,
   requestPreparedOpenAIResponsesCompaction,
+  resolveCompletionTokenReservation,
   usesNativeOpenAICodexResponsesBackend,
 } from "@openclaw/ai/transports";
-import type { AssistantHistoryMessage, Context, Model } from "@openclaw/llm-core";
+import {
+  hasRuntimeContextMarker,
+  type AssistantHistoryMessage,
+  type Context,
+  type Model,
+} from "@openclaw/llm-core";
+import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { extractSummaryText } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { decideContextPressure } from "../../context-pressure.js";
+import { decideContextPressure, deferBoundaryMaintenanceOnce } from "../../context-pressure.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../../session-raw-append-message.js";
 import {
@@ -65,15 +73,23 @@ export function requestBoundaryOwnsCompaction(params: {
   );
 }
 
-/** Capability, not provider identity, selects the native checkpoint variant. */
+/**
+ * Capability, not provider identity, selects the native checkpoint variant. A route
+ * whose params explicitly turn on OpenAI server-side compaction leaves the threshold to
+ * the provider; the pre-prompt budget check and the window guard still apply.
+ */
 export function resolveRequestBoundaryCompaction(
   params: Parameters<typeof requestBoundaryOwnsCompaction>[0] & {
-    model: Pick<Model, "api" | "provider" | "baseUrl">;
+    model: Pick<Model, "api" | "provider" | "baseUrl" | "compat">;
     extraParams: Record<string, unknown>;
     compactionReplayEnabled: boolean;
   },
 ): RequestBoundaryCompaction | undefined {
-  if (!requestBoundaryOwnsCompaction(params)) {
+  if (
+    !requestBoundaryOwnsCompaction(params) ||
+    (params.extraParams.responsesServerCompaction === true &&
+      resolveOpenAIResponsesServerCompactionPlan(params.model, params.extraParams).enabled)
+  ) {
     return undefined;
   }
   return params.compactionReplayEnabled &&
@@ -91,6 +107,7 @@ export function createRequestBoundaryCompaction(params: {
   config?: OpenClawConfig;
   contextTokenBudget: number;
   reserveTokens: number;
+  maxOutputTokens?: number;
   runId?: string;
   /** Soft fallbacks and text commits may stop only where the tool batch can continue. */
   isToolBoundarySafe?: () => boolean;
@@ -151,9 +168,8 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
-    // After restoring a text checkpoint, price the current projection rather than
-    // adding today's system prompt to saved usage that already included a system prompt.
-    // Provider-owned checkpoints still need the replay estimator for their opaque prefix.
+    // Text checkpoint replay can price the current projection directly. Saved
+    // usage already included a system prompt; native replay has an opaque prefix.
     const priceTextReplay =
       !requestAnchor &&
       !native &&
@@ -186,10 +202,32 @@ export function createRequestBoundaryCompaction(params: {
         resolveCompactionThreshold({ contextWindowTokens: contextTokens, reserveTokensFloor: 0 }),
       ),
     );
-    const maintenanceTokens = priceTextReplay
-      ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
-      : maintenance.estimatedPromptTokens;
-    if (Math.max(outgoing.estimatedPromptTokens, maintenanceTokens) < softTriggerTokens) {
+    const conservativeInputTokens = Math.max(
+      outgoing.estimatedPromptTokens,
+      priceTextReplay
+        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens,
+    );
+    if (conservativeInputTokens < softTriggerTokens) {
+      return undefined;
+    }
+    const maxOutputTokens = resolveCompletionTokenReservation(
+      model,
+      options?.thinkingBudgets
+        ? model.maxTokens
+        : (options?.maxTokens ?? params.maxOutputTokens ?? model.maxTokens),
+      options?.reasoning,
+    );
+    if (
+      !failed &&
+      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
+        "toolResult" &&
+      params.session.agent.state.pendingToolCalls.size === 0 &&
+      params.isToolBoundarySafe?.() === true &&
+      maxOutputTokens > 0 &&
+      conservativeInputTokens + maxOutputTokens <= contextTokens &&
+      deferBoundaryMaintenanceOnce(params.runId)
+    ) {
       return undefined;
     }
     const fallback = (reason: string) => {
@@ -258,9 +296,25 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       let failure = "compaction did not complete";
+      // A tool-only reply ends this boundary but not later ones: the call was never run.
+      let toolOnlyReply = false;
+      // The warm request may differ only outside the cached prefix. Where the protocol keeps
+      // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
+      const summaryOptions = isToolChoiceCacheNeutral(model.api)
+        ? { ...requestOptions, toolChoice: "none" as const }
+        : requestOptions;
       const compacted = await params.session[agentSessionRunWarmCompaction](
         async (instructions, signal) => {
           try {
+            // The warm request reuses the foreground output options but appends an instruction.
+            if (
+              outgoing.estimatedPromptTokens +
+                Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
+                maxOutputTokens >
+              (model.contextWindow ?? params.contextTokenBudget)
+            ) {
+              throw new Error("the request, instruction and output exceed the context window");
+            }
             const response = await compactWithSafetyTimeout(
               (timeoutSignal) =>
                 // The unchanged request plus one instruction reads the warm prompt cache;
@@ -281,7 +335,7 @@ export function createRequestBoundaryCompaction(params: {
                         },
                       ],
                     },
-                    { ...requestOptions, signal: timeoutSignal },
+                    { ...summaryOptions, signal: timeoutSignal },
                     requestAnchor,
                   ),
                 ),
@@ -293,12 +347,13 @@ export function createRequestBoundaryCompaction(params: {
               },
             );
             recordSessionModelUsage(params.session.sessionManager, response.usage);
+            // Summary text beside a tool call is the summary; the call is never executed.
             const summary =
-              response.stopReason === "stop" &&
-              !response.content.some((block) => block.type === "toolCall")
+              response.stopReason === "stop" || response.stopReason === "toolUse"
                 ? extractSummaryText(response)
                 : undefined;
             if (summary === undefined) {
+              toolOnlyReply = response.stopReason === "toolUse";
               throw new Error(
                 `the reply ended with ${response.stopReason} and no usable summary${
                   response.errorMessage ? `: ${response.errorMessage}` : ""
@@ -315,7 +370,7 @@ export function createRequestBoundaryCompaction(params: {
       );
       assertActive();
       if (!compacted) {
-        failed = true;
+        failed = !toolOnlyReply;
         return fallback(failure);
       }
       if (params.postCompaction) {
@@ -402,7 +457,9 @@ export function createRequestBoundaryCompaction(params: {
           const compacted = await compactWithSafetyTimeout(
             (timeoutSignal) =>
               requestPreparedOpenAIResponsesCompaction(
-                streamFn,
+                // V2 sends this foreground context plus a transport-level compaction trigger.
+                (compactionModel, compactionContext, compactionOptions) =>
+                  streamFn(compactionModel, compactionContext, compactionOptions, requestAnchor),
                 model,
                 context,
                 { ...requestOptions, signal: timeoutSignal },

@@ -48,6 +48,13 @@ export const WorkerIdentifierSchema = Type.String({
   pattern: "^\\S(?:.*\\S)?$",
 });
 
+// Opaque provider IDs travel in control RPCs as well as inference and transcripts.
+export const WorkerProviderIdSchema = Type.String({
+  minLength: 1,
+  maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
+  pattern: "^\\S(?:.*\\S)?$",
+});
+
 const WorkerFrameIdSchema = Type.String({
   minLength: 1,
   maxLength: WORKER_PROTOCOL_MAX_FRAME_ID_LENGTH,
@@ -241,7 +248,7 @@ export function workerContentSchemas(text: TString, signature: TString, imageDat
     }),
     toolCall: closedObject({
       type: Type.Literal("toolCall"),
-      id: WorkerIdentifierSchema,
+      id: WorkerProviderIdSchema,
       name: WorkerIdentifierSchema,
       arguments: Type.Record(Type.String({ minLength: 1, maxLength: 256 }), Type.Unknown()),
       thoughtSignature: Type.Optional(signature),
@@ -266,13 +273,7 @@ export function workerMessageSchemas(text: TString, signature: TString, timestam
     provider: WorkerIdentifierSchema,
     model: WorkerIdentifierSchema,
     responseModel: Type.Optional(WorkerIdentifierSchema),
-    responseId: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
-        pattern: "^\\S(?:.*\\S)?$",
-      }),
-    ),
+    responseId: Type.Optional(WorkerProviderIdSchema),
     providerReplay: Type.Optional(WorkerProviderReplayStateSchema),
     usage: WorkerTranscriptUsageSchema,
     timestamp,
@@ -303,7 +304,7 @@ export function workerMessageSchemas(text: TString, signature: TString, timestam
     }),
     toolResult: closedObject({
       role: Type.Literal("toolResult"),
-      toolCallId: WorkerIdentifierSchema,
+      toolCallId: WorkerProviderIdSchema,
       toolName: WorkerIdentifierSchema,
       content: Type.Array(textOrImage, { maxItems: WORKER_TRANSCRIPT_MAX_CONTENT_PARTS }),
       details: Type.Optional(Type.Unknown()),

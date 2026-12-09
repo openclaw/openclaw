@@ -53,6 +53,7 @@ import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -132,9 +133,6 @@ async function scenario(
       },
       async () => {
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-        if (!ordinaryExec) {
-          Object.defineProperty(process, "platform", { value: "linux" });
-        }
         const proxy: SecretEgressProxyHandle = {
           caCertPath: "unused",
           proxyOrigin: "http://127.0.0.1:19090",
@@ -153,6 +151,10 @@ async function scenario(
           const broker = createSpawnBrokerHost();
           try {
             await broker.ready();
+            if (!ordinaryExec) {
+              // Host setup loads fs-safe's native binding. Only the systemd scenario needs Linux.
+              Object.defineProperty(process, "platform", { value: "linux" });
+            }
             await runWithSpawnBroker(broker, () => run(state, managerFile));
             if (ordinaryExec) {
               return;
@@ -294,6 +296,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       tool.execute("running", { action: "poll", sessionId: id }),
     );
     assert.doesNotMatch(JSON.stringify(running.content), /completion wake is unavailable/);
+    await fs.appendFile(record.logPath, "x".repeat(adopted.maxOutputChars));
     await tool.execute("kill", { action: "kill", sessionId: id });
     await waitForExecSession(adopted);
     const poll = await runWithSpawnBroker(undefined, () =>
@@ -303,6 +306,21 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       status: "completed",
       exitReason: "manual-cancel",
     });
+    assert.ok(
+      poll.content.some((item) => item.type === "text" && item.text.includes(record.logPath)),
+    );
+    const owner = { agentId: "main", sessionKey };
+    assert.equal(
+      await resolveOwnSpillFile(owner, record.logPath),
+      await fs.realpath(record.logPath),
+    );
+    assert.equal(
+      await resolveOwnSpillFile(
+        { ...owner, sessionKey: "agent:main:other-session" },
+        record.logPath,
+      ),
+      undefined,
+    );
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")), null);
     assert.partialDeepStrictEqual((await store.list())[0], {
       cancellationRequested: true,

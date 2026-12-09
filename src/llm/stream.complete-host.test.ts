@@ -9,7 +9,12 @@ import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook
 import { bindModelLlmRuntime } from "./model-runtime-binding.js";
 import { withModelTransportContext } from "./model-transport-context.js";
 import { admitProviderRateLimitStream } from "./provider-rate-limit-stream.js";
-import { withProviderRateLimitRetryDeadline } from "./provider-rate-limit.js";
+import {
+  claimTargetedProbeFetch,
+  createProviderRateLimitRequest,
+  withProviderRateLimitRetryDeadline,
+  withTargetedRateLimitProbe,
+} from "./provider-rate-limit.js";
 import { complete, completeSimple, streamSimple } from "./stream.js";
 import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 
@@ -328,6 +333,73 @@ it("merges credentials identified by the same organization and extends queued wa
   await vi.advanceTimersByTimeAsync(250);
   await expect(Promise.all([first, second])).resolves.toEqual([message, message]);
   await vi.advanceTimersByTimeAsync(60_000);
+});
+
+it("spends a targeted admission once and retires only the verified floor", async () => {
+  const { model, message } = createCompletionRuntime();
+  const options = { apiKey: "synthetic-targeted-key" };
+  const request = () => createProviderRateLimitRequest(model, options);
+  const limited = {
+    ...message,
+    stopReason: "error" as const,
+    errorMessage: "429 Too many requests",
+    retryAfterMs: 3_600_000,
+  };
+  // A request admitted before the check can observe a new 429 during it.
+  const prior = request();
+  prior.observe?.(limited);
+  const verify = (after?: () => void | Promise<void>, bearer = options.apiKey) =>
+    withTargetedRateLimitProbe({ matchesBearer: (sent) => sent === options.apiKey }, async () => {
+      const admission = request();
+      await admission.wait();
+      await createProviderRateLimitRequest(model, admission.options).wait();
+      claimTargetedProbeFetch(model, { authorization: `Bearer ${bearer}` });
+      await after?.();
+    });
+  await expect(request().wait()).rejects.toMatchObject({ status: 429 });
+  await expect(verify(undefined, "other-account")).rejects.toThrow("saved bearer credential");
+  await expect(verify(() => request().wait())).rejects.toThrow("second provider request");
+  await expect(verify(() => claimTargetedProbeFetch(model, {}))).rejects.toThrow("unadmitted");
+  await expect(verify(() => prior.observe?.({ ...limited, retryAfterMs: 30_000 }))).rejects.toThrow(
+    "new limit",
+  );
+  await expect(request().wait()).rejects.toMatchObject({ status: 429 });
+  await verify();
+  await expect(request().wait()).resolves.toBeUndefined();
+});
+
+it.each([
+  ["explicit-organization", "429 Too many requests"],
+  ["organization-tpm", "Rate limit reached in organization on tokens per minute (TPM)."],
+  ["organization-quota", "This request would exceed your organization's rate limit."],
+  ["queued-account", "429 Too many requests"],
+])("preserves a %s rate limit during a targeted check", async (scope, errorMessage) => {
+  const { model, message } = createCompletionRuntime();
+  const options = {
+    apiKey: `synthetic-protected-${scope}`,
+    headers:
+      scope === "explicit-organization" ? { "OpenAI-Organization": "org-protected" } : undefined,
+  };
+  const request = createProviderRateLimitRequest(model, options);
+  request.observe?.({ ...message, stopReason: "error", errorMessage, retryAfterMs: 3_600_000 });
+  const controller = new AbortController();
+  const ordinary =
+    scope === "queued-account"
+      ? createProviderRateLimitRequest(model, {
+          ...options,
+          signal: controller.signal,
+          maxRetryDelayMs: 0,
+        }).wait()
+      : undefined;
+  await expect(
+    withTargetedRateLimitProbe({ matchesBearer: () => false }, () => request.wait()),
+  ).rejects.toMatchObject({
+    status: 429,
+  });
+  if (ordinary) {
+    controller.abort();
+    await expect(ordinary).rejects.toThrow();
+  }
 });
 
 it("returns excessive shared floors to failover, including a floor extended while queued", async () => {

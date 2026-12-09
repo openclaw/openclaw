@@ -49,6 +49,13 @@ describe("pinned pnpm cold bootstrap", () => {
       for (const name of corruptStore) {
         fs.writeFileSync(join(f.store, "toolchain", name), "corrupt store");
       }
+      const cached = archives.filter(
+        (name) => !corruptStore.includes(name) && fs.existsSync(join(f.store, "toolchain", name)),
+      );
+      const cachedTime = new Date("2000-01-01T00:00:00Z");
+      for (const name of cached) {
+        fs.utimesSync(join(f.store, "toolchain", name), cachedTime, cachedTime);
+      }
       const result = await f.run(
         source === "registry" ? {} : { COREPACK_ENABLE_NETWORK: "0", CURL_FIXTURE_EXIT: "35" },
       );
@@ -72,6 +79,9 @@ describe("pinned pnpm cold bootstrap", () => {
         expect(fs.readFileSync(join(f.store, "toolchain", name))).toEqual(
           fs.readFileSync(join(f.registry, name)),
         );
+        if (cached.includes(name)) {
+          expect(fs.statSync(join(f.store, "toolchain", name)).mtimeMs).toBe(cachedTime.getTime());
+        }
       }
     }
     expect(read(f.calls).trim().split("\n")).toHaveLength(2);

@@ -167,6 +167,18 @@ function output(result: ReturnType<ReturnType<typeof fixture>["run"]>) {
 }
 
 describe("install.sh Bun runtime", () => {
+  it("rejects an archive-shaped registry version before downloading a runtime", () => {
+    const f = fixture();
+    writeFileSync(join(f.root, "registry.json"), JSON.stringify({ latest: "2026.10.1-beta.TAR" }));
+    const result = f.run(["--runtime", "bun", "--dry-run"]);
+    expect(result.status, output(result)).toBe(1);
+    expect(output(result)).toContain("Registry did not return an exact published npm version.");
+    expect(readFileSync(join(f.root, "requests"), "utf8")).toBe(
+      "https://registry.test/-/package/openclaw/dist-tags\n",
+    );
+    expect(existsSync(join(f.root, "effects"))).toBe(false);
+  });
+
   it("rejects a renamed Bun executable before package or profile changes", () => {
     const f = fixture();
     const renamed = join(f.root, "bun-canary");

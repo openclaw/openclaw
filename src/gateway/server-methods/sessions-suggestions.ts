@@ -208,7 +208,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         },
       );
       if (!actorFacts) {
-        while (projection.needsMembershipPreparation()) {
+        if (projection.needsMembershipPreparation()) {
           await projection.prepareMembership();
         }
       }
@@ -238,6 +238,10 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         const sharing = prepareProjectedSessionSharing({
           cfg: policy,
           client,
+          memberAccess: (value, id) =>
+            actorFacts
+              ? actorFacts.readCurrent().memberAccess[id]
+              : projection.memberAccess(value.storePath, value.storeKey, id),
           isMember: (value, id) =>
             actorFacts
               ? actorFacts.readCurrent().membership.has(id)

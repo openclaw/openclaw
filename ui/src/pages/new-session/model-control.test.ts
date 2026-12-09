@@ -164,6 +164,8 @@ it("reuses runtime resolution until model inputs change, including mutable defau
 });
 
 it("does not borrow a provider for an ambiguous draft target", async () => {
+  // The model view test covers the first open of the lazy panel.
+  await import("../chat/components/chat-model-picker-panel.tsx");
   const { control, context, changed } = setup([
     testModel("openai", "model", {
       reasoning: true,
@@ -178,14 +180,10 @@ it("does not borrow a provider for an ambiguous draft target", async () => {
   });
   const agent = { id: "main", model: { primary: "model" } };
   control.load(context, "main", true, { agent });
-  await control.metadataRead;
-  const container = renderControl(control, context, "main", agent);
-  // Opening the picker starts a lazy panel import, independent of catalog readiness.
-  await vi.dynamicImportSettled();
-  flush();
-  expect(controlElement(container, "model-option", "openai/model")).not.toBeNull();
-  expect(controlElement(container, "thinking-option", "high")).toBeNull();
-  expect(controlElement(container, "thinking-slider")).toBeNull();
+  const { find: agentOption } = controlQueries(control, context, "main", agent);
+  await vi.waitFor(() => expect(agentOption("model-option", "openai/model")).not.toBeNull());
+  expect(agentOption("thinking-option", "high")).toBeNull();
+  expect(agentOption("thinking-slider")).toBeNull();
   expect(changed).not.toHaveBeenCalled();
 });
 

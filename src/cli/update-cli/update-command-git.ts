@@ -598,7 +598,7 @@ async function isLinkTo(link: string, dir: string): Promise<boolean> {
  * definition may still name its `dist/index.js`. Its disk space stays used until a switch back to
  * npm replaces it (destination ownership recognizes this exact entry).
  *
- * An updater before #200578 switched to Git by linking the global package to the checkout, which
+ * The legacy updater switched to Git by linking the global package to the checkout, which
  * it then rebuilt in place. Releases never rebuild the checkout, so that link is replaced by a
  * directory holding only the entries (writing through it would edit the checkout). Its
  * `dist/index.js` also starts the launcher, for a service definition that names the package path

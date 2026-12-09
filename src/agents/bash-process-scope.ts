@@ -23,6 +23,7 @@ export function createProcessToolScope(
     sessionKey?: string;
     agentId?: string;
     sessionStore?: string;
+    includeAncestors?: boolean;
     sandboxContainerName?: string;
   },
   assertCallerCurrent: () => void,
@@ -66,7 +67,12 @@ export function createProcessToolScope(
     assertCurrent,
     [Symbol.asyncDispose]: release,
     resolveAncestorScopes: async () => {
-      if (!agentId || !sessionKey || scopeKey !== sessionKey) {
+      if (
+        defaults.includeAncestors === false ||
+        !agentId ||
+        !sessionKey ||
+        scopeKey !== sessionKey
+      ) {
         return;
       }
       assertCurrent();

@@ -8,7 +8,6 @@ import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
-import { resolveCanonicalMainSessionKey } from "../../config/sessions/main-session-key.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -18,13 +17,10 @@ import {
 } from "../../cron/inference-binding.runtime.js";
 import { resolveCarriedCronModelSelection } from "../../cron/isolated-agent/session-carried-model.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
-import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
-import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
-import type { CronCallerScope } from "./cron-caller-scope.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { preparePersonalModelAccountSelection } from "./users-model-account-access.js";
 
@@ -40,7 +36,7 @@ export type InferenceCaller = Pick<
  * The entry a job's cron session takes its runtime override from: the target row of a
  * `session:` job, or what a `current` job carries from its creating conversation.
  */
-async function loadCronRuntimeSessionEntry(params: {
+export async function loadCronRuntimeSessionEntry(params: {
   cfg: OpenClawConfig;
   job: Pick<CronJob, "sessionTarget" | "sessionKey">;
   agentId?: string;
@@ -68,7 +64,7 @@ async function loadCronRuntimeSessionEntry(params: {
   return source ? resolveCarriedCronModelSelection(source) : undefined;
 }
 
-async function captureCronInferenceForCaller(
+export async function captureCronInferenceForCaller(
   params: Parameters<typeof captureCronInferenceBinding>[0],
   caller: InferenceCaller,
   creatorProfileId?: string,
@@ -98,75 +94,6 @@ async function captureCronInferenceForCaller(
     },
     disposeInferenceAuthorization: () => authority?.dispose(),
   };
-}
-
-export async function captureCronPromptInference(
-  job: CronJobCreate,
-  cfg: OpenClawConfig,
-  caller: InferenceCaller,
-  context: {
-    creatingSession?: SessionEntry;
-    editingScope?: Pick<CronCallerScope, "sessionKey" | "agentId">;
-    loaded?: { key: string; entry?: SessionEntry };
-    creatorAgentId?: string;
-  },
-) {
-  if (job.payload.kind !== "agentTurn") {
-    return undefined;
-  }
-  const main = job.sessionTarget === "main";
-  const agentId = resolveCronJobEffectiveAgentId(
-    main ? { agentId: job.agentId } : { ...job, agentId: context.creatorAgentId ?? job.agentId },
-    tryResolveAmbientOwnerAgentId(cfg),
-  );
-  const executionKey = main
-    ? resolveCanonicalMainSessionKey({
-        agentId,
-        mainKey: cfg.session?.mainKey,
-        sessionScope: cfg.session?.scope,
-      })
-    : resolveCronSessionTargetSessionKey(job.sessionTarget);
-  const executionEntry = executionKey
-    ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId })).entry
-    : undefined;
-  if (main && executionEntry?.modelSelectionLocked) {
-    return undefined;
-  }
-  const accountSession = main ? executionEntry : context.creatingSession;
-  const editingScope = context.editingScope;
-  const authorizingSession =
-    accountSession?.authProfileOverride && editingScope?.sessionKey
-      ? (
-          await loadGatewaySessionEntryReadOnlyInWorker({
-            cfg,
-            key: editingScope.sessionKey,
-            agentId: editingScope.agentId,
-          })
-        ).entry
-      : context.creatingSession;
-  const hookKey = executionKey ?? "";
-  return await captureCronInferenceForCaller(
-    {
-      cfg,
-      agentId,
-      model: job.payload.model,
-      isGmailHook:
-        (job.payload.externalContentSource ??
-          resolveHookExternalContentSource(parseAgentSessionKey(hookKey)?.rest ?? hookKey)) ===
-        "gmail",
-      sessionEntry: accountSession,
-      executionSessionEntry: executionEntry,
-      runtimeSessionEntry: await loadCronRuntimeSessionEntry({
-        cfg,
-        job,
-        agentId,
-        executionEntry,
-        loaded: context.loaded,
-      }),
-    },
-    caller,
-    authorizingSession?.authProfileOverride,
-  );
 }
 
 export function resolveCronReminderAccountEdit(currentJob: CronStoredJob, patch: CronJobPatch) {
@@ -262,6 +189,12 @@ export async function captureCronUpdatedInferenceBinding(
         cfg,
         agentDir: resolveAgentDir(cfg, agentId),
       });
+      if (authority?.authorizationId !== nextJob.inferenceBinding.authorizationId) {
+        authority?.dispose();
+        throw new TypeError(
+          "The new agent cannot use this automation's account. Select an account with --model <provider/model>@<profileId>.",
+        );
+      }
       return {
         inferenceBinding: undefined,
         assertInferenceSelectionCurrent: () => authority.assertCurrent(),

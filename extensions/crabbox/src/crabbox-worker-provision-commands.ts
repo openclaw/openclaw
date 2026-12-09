@@ -21,8 +21,16 @@ import {
   createCrabboxWorkerDesktopSetup,
 } from "./crabbox-worker-desktop-setup.js";
 import { withCrabboxWorkerEnvProfile } from "./crabbox-worker-env-profile.js";
-import { parseInspectJson, type ParsedInspect } from "./crabbox-worker-inspect.js";
-import { buildCrabboxAllocationArgs, type parseCrabboxProfile } from "./crabbox-worker-profile.js";
+import {
+  parseInspectJson,
+  type CrabboxLeaseLifetime,
+  type ParsedInspect,
+} from "./crabbox-worker-inspect.js";
+import {
+  buildCrabboxAllocationArgs,
+  parseCrabboxDurationMs,
+  type parseCrabboxProfile,
+} from "./crabbox-worker-profile.js";
 import { assertCrabboxResourceReceipt } from "./crabbox-worker-resource-receipt.js";
 import { runCrabboxSetupEgress } from "./crabbox-worker-setup-egress.js";
 import {
@@ -180,6 +188,42 @@ export function remainingProvisionTimeout(deadline: number, maximum: number): nu
 
 export const isNonRunnableState = (state: string) => NON_RUNNABLE_STATES.has(state.toLowerCase());
 
+// Warmup mixes coordinator diagnostics and connection details into its text output.
+// Carry only the single coordinator clamp line from the requested lease's success receipt.
+const WARMUP_CLAMP =
+  /^Lease policy clamped lifetime to [1-9]\d{0,4}s and idle timeout to [1-9]\d{0,4}s \(maximum [1-9]\d{0,4}s; extension (?:allow|deny)\)\.$/u;
+
+export function confirmedWarmupLifetime(
+  lifetime: CrabboxLeaseLifetime | undefined,
+  profile: ReturnType<typeof parseCrabboxProfile>,
+  notice?: string,
+): CrabboxLeaseLifetime | undefined {
+  if (!notice || !lifetime || lifetime.policyNotice) {
+    return lifetime;
+  }
+  const { idleTimeoutMs, maxLifetimeMs, defaultLifetimeMs, extension } = lifetime;
+  const ceiling =
+    extension === "allow" ? maxLifetimeMs : extension === "deny" ? defaultLifetimeMs : undefined;
+  const ttl = parseCrabboxDurationMs(profile.ttl);
+  if (!ttl || !ceiling || !maxLifetimeMs || !idleTimeoutMs) {
+    return lifetime;
+  }
+  // The coordinator receives integer seconds. Inspect's expiresAt may be idle-limited.
+  const requestedTtl = Math.floor(ttl / 1000);
+  const requestedIdle = Math.floor(profile.idleTimeoutMs / 1000);
+  const grantedTtl = Math.min(requestedTtl, ceiling / 1000);
+  const grantedIdle = Math.min(requestedIdle, grantedTtl);
+  if (
+    (requestedTtl === grantedTtl && requestedIdle === grantedIdle) ||
+    idleTimeoutMs !== grantedIdle * 1000 ||
+    (lifetime.ttlMs !== undefined && lifetime.ttlMs !== grantedTtl * 1000)
+  ) {
+    return lifetime;
+  }
+  const expected = `Lease policy clamped lifetime to ${grantedTtl}s and idle timeout to ${grantedIdle}s (maximum ${maxLifetimeMs / 1000}s; extension ${extension}).`;
+  return notice === expected ? { ...lifetime, policyNotice: expected } : lifetime;
+}
+
 export async function runProvisionWarmup(
   params: LeaseCommandContext & {
     profile: ReturnType<typeof parseCrabboxProfile>;
@@ -187,7 +231,7 @@ export async function runProvisionWarmup(
     timeoutMs: () => number;
     signal?: AbortSignal;
   },
-): Promise<void> {
+): Promise<string | undefined> {
   const result = await runCrabboxCommand({
     ...params,
     action: "warmup",
@@ -198,7 +242,18 @@ export async function runProvisionWarmup(
     timeoutMs: params.timeoutMs(),
   });
   if (result.termination === "exit" && result.code === 0) {
-    return;
+    if (result.stdoutTruncatedBytes || result.stderrTruncatedBytes) {
+      return undefined;
+    }
+    const leases = result.stdout.split(/\r?\n/u).filter((line) => line.startsWith("leased "));
+    if (
+      leases.length === 1 &&
+      leases[0]?.startsWith(`leased ${params.id} slug=${params.slug} provider=${params.provider} `)
+    ) {
+      const notices = result.stderr.split(/\r?\n/u).filter((line) => WARMUP_CLAMP.test(line));
+      return notices.length === 1 ? notices[0] : undefined;
+    }
+    return undefined;
   }
   // Crabbox internal/cli/run.go rejects this capability before Warmup/Acquire.
   if (isFixedLeaseIdUnsupported(result, params.provider)) {

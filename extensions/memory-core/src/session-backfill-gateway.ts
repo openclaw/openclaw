@@ -125,6 +125,7 @@ function gatewayResult(
       sample: day.topCandidates.slice(0, 3),
     })),
     staged: result.stagedEntries,
+    ...(result.legacyProgress ? { legacyProgress: result.legacyProgress } : {}),
     ...(!options.includeCursor ? { truncated: options.continuation.hasMore } : {}),
     ...(options.includeCursor
       ? {

@@ -212,9 +212,15 @@ async function gatherSetupAppCandidates(
           (match === "whole" ? whole : partial).push(candidate);
         }
       }
-      // Exact catalog matches exclude lookalikes, while a renamed app can still
-      // reach the matcher when the catalog has no exact match for it.
-      const official = whole.length ? whole : partial;
+      // Only a whole app name establishes identity. An incidental shared word
+      // must not hide a renamed app from the matcher.
+      const appName = app.label.toLocaleLowerCase("en-US");
+      const hasExactName = whole.some(
+        ({ id, displayName }) =>
+          id.toLocaleLowerCase("en-US") === appName ||
+          displayName.toLocaleLowerCase("en-US") === appName,
+      );
+      const official = hasExactName ? whole : [...whole, ...partial];
       const skills = await searchLimit(async () => {
         if (monotonicNow() >= searchDeadline) {
           return [];

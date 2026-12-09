@@ -355,10 +355,13 @@ function captureOwnedHttpExchange(
   let requestWrite: void | Promise<void>;
   let redactShort: CaptureShortValueRedactor | undefined;
   try {
+    const body = params.requestBody;
     const requestBody =
-      typeof params.requestBody === "string" || Buffer.isBuffer(params.requestBody)
-        ? params.requestBody
-        : null;
+      typeof body === "string" || Buffer.isBuffer(body)
+        ? body
+        : body instanceof Uint8Array
+          ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+          : null;
     // Metadata must not change while response reading or cold worker admission awaits.
     metaJson = redactedCaptureJson(params.meta, runtime.safeJsonString);
     meta = metaJson === undefined ? undefined : JSON.parse(metaJson);

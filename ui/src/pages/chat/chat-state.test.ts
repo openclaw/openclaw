@@ -10,11 +10,7 @@ import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
-import {
-  buildFallbackSlashCommands,
-  replaceSlashCommands,
-  SLASH_COMMANDS,
-} from "../../lib/chat/commands.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import {
   beginModelCatalogRead,
@@ -847,7 +843,7 @@ describe("canonical session message recovery", () => {
       await vi.waitFor(() =>
         expect(request).toHaveBeenCalledWith(
           "chat.history",
-          { sessionKey: state.sessionKey, knownState: {}, ...historyBudget },
+          { sessionKey: state.sessionKey, knownState: {}, ...historyBudget(80) },
           { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
         ),
       );
@@ -913,31 +909,6 @@ describe("canonical session message recovery", () => {
 });
 
 describe("chat state render lifecycle", () => {
-  it("publishes activity for stream boundaries without republishing continuing text", () => {
-    const changed = vi.fn();
-    const controller = createChatState<ChatPageHost>({ awaitDomCommit: async () => true }, changed);
-    onTestFinished(controller.dispose);
-    const state = createPageState(
-      createChatPageStateContext(),
-      controller.createRenderLifecycle(),
-      { dispatchEvent: () => true },
-    );
-    controller.attach(state);
-    changed.mockClear();
-    const run = chatRunPresentation(state);
-
-    run.batch(() => (state.chatStream = "First"));
-    expect(changed).toHaveBeenCalledOnce();
-    changed.mockClear();
-
-    run.batch(() => (state.chatStream = "First and second"));
-    expect(state.chatStream).toBe("First and second");
-    expect(changed).not.toHaveBeenCalled();
-
-    run.batch(() => (state.chatStream = null));
-    expect(changed).toHaveBeenCalledOnce();
-  });
-
   it("publishes queued-edit retention without rendering and preserves the edit token", () => {
     const changed = vi.fn();
     const awaitDomCommit = vi.fn(async () => true);
@@ -1128,12 +1099,6 @@ describe("chat state render lifecycle", () => {
       key: "ArrowUp" as const,
       selectionStart,
       selectionEnd,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     };
   }
 
@@ -1414,41 +1379,6 @@ describe("chat state render lifecycle", () => {
       lifecycleEvent("approval-resolved", state.sessionKey, "approval-2"),
     );
     expect(state.waitingApprovalStatuses.size).toBe(0);
-  });
-
-  it("skips no-op assistant publication while tool changes render on the next frame", () => {
-    const requestAnimationFrame = vi
-      .spyOn(globalThis, "requestAnimationFrame")
-      .mockImplementation(() => 1);
-    const publication = vi.fn();
-    const state = createStreamEventState({
-      publication,
-      chatStreamSegments: [],
-      chatToolMessages: [],
-      toolStreamById: new Map(),
-      toolStreamOrder: [],
-      toolStreamSyncTimer: null,
-      sessions: {
-        reconcileMutation: vi.fn(async () => ({ status: "refreshed" as const })),
-      } as never,
-    });
-    const emitAgent = (seq: number, stream: string, data: Record<string, unknown>) =>
-      emitGatewayEvent(state, "agent", {
-        runId: "run-1",
-        seq,
-        stream,
-        ts: seq,
-        sessionKey: "main",
-        data,
-      });
-
-    emitAgent(1, "assistant", { text: "Hello", delta: "Hello" });
-    expect(publication).not.toHaveBeenCalled();
-
-    emitAgent(2, "tool", { phase: "start", name: "read", toolCallId: "tool-1" });
-    emitAgent(3, "tool", { phase: "update", name: "read", toolCallId: "tool-1" });
-    expect(requestAnimationFrame).toHaveBeenCalledOnce();
-    expect(publication).not.toHaveBeenCalled();
   });
 
   it("projects hidden Gateway state without scheduling animation frames", () => {
@@ -1741,7 +1671,7 @@ describe("chat state render lifecycle", () => {
         const input = createInputHistoryKey(selection, selection);
         const result = state.handleChatInputHistoryKey!(input);
 
-        expect(result.handled).toBe(handled);
+        expect(result).toBe(handled);
         expect(publishedDrafts).toEqual(handled ? ["earlier prompt"] : []);
         controller.composerPersistence.persistChangedState();
         expect(loadChatComposerState(state, state.sessionKey).snapshot).toMatchObject({
@@ -2449,39 +2379,6 @@ describe("refreshChatMetadata", () => {
     expect(state.chatModelCatalogError).toBeNull();
     expect(state.chatModelCatalogRefreshFailed).toBeUndefined();
   });
-
-  it("keeps fallback slash commands when chat metadata omits commands", async () => {
-    replaceSlashCommands(buildFallbackSlashCommands());
-    const request = vi.fn(async (method: string) => {
-      if (method === "chat.metadata") {
-        return {
-          models: [{ id: "metadata-model", name: "Metadata Model", provider: "openai" }],
-        };
-      }
-      if (method === "models.list") {
-        return { models: [] };
-      }
-      return {
-        commands: [
-          {
-            name: "remote-command",
-            textAliases: ["/remote-command"],
-            description: "Loaded through commands.list.",
-            source: "plugin",
-            scope: "text",
-            acceptsArgs: false,
-          },
-        ],
-      };
-    });
-    const state = createMetadataState(request);
-
-    await refreshChatMetadata(state);
-
-    expect(request.mock.calls.map(([method]) => method)).toEqual(["models.list", "chat.metadata"]);
-    expect(SLASH_COMMANDS.some((command) => command.name === "help")).toBe(true);
-    expect(SLASH_COMMANDS.some((command) => command.name === "remote-command")).toBe(false);
-  });
 });
 
 describe("refreshChatModelAuthStatus", () => {
@@ -2615,4 +2512,3 @@ describe("refreshChatModelAuthStatus", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

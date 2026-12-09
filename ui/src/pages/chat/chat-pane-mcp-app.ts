@@ -6,10 +6,6 @@ import {
   type McpAppOpenDetail,
 } from "../../components/mcp-app-launch.ts";
 import {
-  MCP_APP_RESOURCE_MENTION_EVENT,
-  type McpAppResourceMentionDetail,
-} from "../../components/mcp-app-resource-mention.ts";
-import {
   WIDGET_PROMPT_EVENT,
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_MESSAGE_EVENT,
@@ -18,7 +14,11 @@ import {
   type McpAppFileOpenEventDetail,
   type McpAppContextEventDetail,
   type WidgetPromptEventDetail,
-} from "../../components/mcp-app-security.ts";
+} from "../../components/mcp-app-pane-events.ts";
+import {
+  MCP_APP_RESOURCE_MENTION_EVENT,
+  type McpAppResourceMentionDetail,
+} from "../../components/mcp-app-resource-mention.ts";
 import { t } from "../../i18n/index.ts";
 import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
@@ -88,7 +88,7 @@ export type ChatPaneMcpAppOwner = {
   replaceAttachments: (attachments: ChatPaneMcpAppState["chatAttachments"]) => void;
   /** Captures this state; the workspace owner still owns file admission and rendering. */
   openFile: (path: string) => void | Promise<SessionWorkspacePreview | undefined>;
-  openAppPanel?: () => void;
+  openAppPanel?: (slot: "detail" | "workspace") => void;
 };
 
 /** Create inside the mounted pane's Solid owner. */
@@ -116,7 +116,7 @@ export function createChatPaneMcpApps(options: {
   }
 
   function openLaunch(owner: ChatPaneMcpAppOwner, launch: McpAppOpenDetail, fileSuffix = ""): void {
-    owner.state.handleOpenSidebar({
+    const slot = owner.state.handleOpenSidebar({
       kind: "mcp-app",
       title: launch.entrypoint.title,
       launch,
@@ -154,6 +154,9 @@ export function createChatPaneMcpApps(options: {
         label: launch.entrypoint.title,
       },
     });
+    if (slot) {
+      owner.openAppPanel?.(slot);
+    }
   }
 
   function presentedEventOwner(event: CustomEvent<{ sessionKey: string }>) {
@@ -168,7 +171,11 @@ export function createChatPaneMcpApps(options: {
     const detail = event.detail;
     const text = typeof detail?.text === "string" ? detail.text.trim() : "";
     if (text) {
-      void options.current()?.state.handleSendChat(text);
+      if (detail.widgetPrompt === true) {
+        void options.current()?.state.handleSendChat(text, { widgetPrompt: true });
+      } else {
+        void options.current()?.state.handleSendChat(text);
+      }
     }
   }
 
@@ -255,6 +262,7 @@ export function createChatPaneMcpApps(options: {
       try {
         await state.handleSendChat(turn.text, {
           attachmentsOverride: turn.attachments,
+          widgetPrompt: true,
           onOutboxAdmitted: () => {
             admitted = true;
           },

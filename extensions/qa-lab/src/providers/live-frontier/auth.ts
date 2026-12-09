@@ -186,7 +186,6 @@ export async function stageQaLiveApiKeyProfiles(params: {
   cfg: OpenClawConfig;
   stateDir: string;
   providerIds: readonly string[];
-  sharedFixture?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<OpenClawConfig> {
   const env = params.env ?? process.env;
@@ -226,13 +225,8 @@ export async function stageQaLiveApiKeyProfiles(params: {
   if (Object.keys(profiles).length === 0) {
     return next;
   }
-  // A setup token is staged separately in main. Do not change who inherits it.
-  const targets =
-    params.sharedFixture && !resolveQaLiveAnthropicSetupToken(env)
-      ? [undefined]
-      : QA_LIVE_API_KEY_AGENT_IDS;
   await Promise.all(
-    targets.map((agentId) =>
+    QA_LIVE_API_KEY_AGENT_IDS.map((agentId) =>
       writeQaAuthProfiles({
         agentId,
         profiles,

@@ -97,7 +97,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   const toolTracker = createToolUseTracker();
   const outputLimits = CLI_STREAM_JSON_OUTPUT_LIMITS;
   // Classification is keyed on consumer presence so reclassified pre-tool text
-  // always has a destination; a separate enable flag let it be dropped (#92092).
+  // always has a destination; a separate enable flag let it be dropped.
   const classifyClaudeCommentary =
     Boolean(params.onCommentaryText) && supportsCliJsonlToolEvents(params);
   const thinkingTracker: ThinkingTracker = {
@@ -481,7 +481,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const keepStreamed = preferStreamedClaudeTextOverResult({
         streamedText: preservedCandidate,
         finalMessageText: assistantText.slice(currentMessageStart).trim(),
-        resultText: result.text,
+        resultText: result.text.trim(),
       });
       const nextText = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
@@ -492,7 +492,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         parsed.subtype === "success" &&
         !text &&
         toolTracker.pendingByIndex.size === 0 &&
-        toolTracker.startedIds.size === 0 &&
+        toolTracker.startedTools.size === 0 &&
         toolTracker.resultDeliveredIds.size === 0;
       output = {
         ...result,
@@ -520,7 +520,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       // The result envelope carries the final message when present.
-      output = withCliRawFinalText(output, result.text?.trim() || finalStreamedMessageText());
+      output = withCliRawFinalText(output, result.text || finalStreamedMessageText());
       if (
         parsed.openclaw_interim_result === true &&
         completedText &&
@@ -624,10 +624,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (atToolBoundary) {
           nativeReplies.startSegment();
         }
-        const followsText = atToolBoundary && !classifyClaudeCommentary && !pendingMessageSeparator;
-        params.onToolUseStart?.(
-          followsText && currentClaudeMessageText ? { ...tool, followsAssistantText: true } : tool,
-        );
+        const followsText =
+          atToolBoundary &&
+          !classifyClaudeCommentary &&
+          !pendingMessageSeparator &&
+          currentClaudeMessageText;
+        params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
       };
       dispatchClaudeCliStreamingToolEvent({
         backend: params.backend,

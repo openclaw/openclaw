@@ -230,27 +230,25 @@ async function embeddedTools(run: Run) {
   });
 }
 
-// Codex builds its dynamic tools from the same admitted occurrence and sender bit.
-// A synthetic system admission would not carry the occurrence's scoped automations grant.
+// Codex builds its dynamic tools through the harness host from the same admitted run;
+// the host stays open while the tools are probed.
 async function codexOwnerOnly(run: Run) {
   const host = createAgentHarnessHostCapabilities({
-    pluginId: "codex",
     attempt: {
-      admittedRunContext: run.admitted,
       runId: "run-1",
       agentId: "main",
       sessionId: "run-session",
       sessionKey: RUN_KEY,
       workspaceDir: "/workspace",
       config: CFG,
+      admittedRunContext: run.admitted,
     },
+    pluginId: "codex",
   });
   try {
     const tools =
       (await host.capabilities.createToolSurfaceAsync?.({
         sessionKey: RUN_KEY,
-        trigger: "cron",
-        jobId: "job-1",
         ...(run.senderIsOwner !== undefined ? { senderIsOwner: run.senderIsOwner } : {}),
         toolConstructionPlan: {
           includeBaseCodingTools: false,
@@ -310,8 +308,8 @@ describe("scheduled owner authority", () => {
       const run = await admitRun(principal.job);
       expect(run.senderIsOwner).toBe(principal.senderIsOwner);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
-      const cli = await callableOwnerOnly(await cliTools(run));
       const codex = await codexOwnerOnly(run);
+      const cli = await callableOwnerOnly(await cliTools(run));
       expect(codex).toEqual(embedded);
       // The CLI loopback carries the same self-scoped automations grant.
       expect(cli).toEqual(embedded);

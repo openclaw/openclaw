@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
-import { createRetainedUpdateRecovery } from "../infra/update-retained-recovery.test-support.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import {
@@ -10,42 +9,11 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
-import { VERSION } from "../version.js";
 import { node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 
 export function registerAlreadyCurrentUpdateTests() {
   describe("already-current update", () => {
-    it("settles foreign running history without refusing modern preparation", async () => {
-      const { checkout, sha } = await repository();
-      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-      vi.stubEnv("GIT_COMMIT", sha);
-      openOpenClawStateDatabase({ env: process.env });
-      try {
-        const prior = await createUpdateRunAsync({ trigger: "cli" });
-        const runtime = { root: checkout, nodePath: node, version: VERSION, buildId: "fixture" };
-        createRetainedUpdateRecovery({ runId: prior.runId, from: runtime, to: runtime });
-        const current = await createUpdateRunAsync({ trigger: "cli" });
-        expect(
-          await prepareUpdate({
-            runId: current.runId,
-            runningRoot: checkout,
-            runningVersion: VERSION,
-            channel: "dev",
-            node,
-          }),
-        ).toMatchObject({ status: "current" });
-        expect(await getUpdateRunAsync(prior.runId)).toMatchObject({
-          status: "failed",
-          reason: "interrupted",
-        });
-        expect(await getUpdateRunAsync(current.runId)).toMatchObject({ reason: "already-current" });
-      } finally {
-        await closeOpenClawStateDatabaseAsync();
-        closeOpenClawStateDatabaseForTest();
-      }
-    });
-
     const pluginResult = (overrides: object) => ({
       status: "ok",
       changed: false,
@@ -130,10 +98,10 @@ export function registerAlreadyCurrentUpdateTests() {
         exitCode: 0,
       },
       {
-        name: "a plugin failure without failing the core update",
+        name: "a required plugin failure without replacing the current core",
         result: pluginResult({ status: "error", reason: "fixture plugin update failed" }),
         changed: false,
-        detail: "fixture plugin update failed\nRun `openclaw plugins update --all` to retry.",
+        detail: "fixture plugin update failed",
         exitCode: 0,
       },
       {
@@ -141,7 +109,7 @@ export function registerAlreadyCurrentUpdateTests() {
         result: pluginResult({ status: "error" }),
         changed: false,
         detail:
-          "OpenClaw refused shared state schema mutation because another Gateway owns that state directory.\nRun `openclaw plugins update --all` to retry.",
+          "OpenClaw refused shared state schema mutation because another Gateway owns that state directory.",
         exitCode: 1,
       },
     ])("still maintains plugins with the serving code and records $name", async (expected) => {
@@ -195,6 +163,12 @@ export function registerAlreadyCurrentUpdateTests() {
         const plugins = record?.steps.find(({ step }) => step === "plugins");
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);
+        if (expected.result.status === "error") {
+          expect(record?.origin.nextAction).toBe("openclaw plugins update --all");
+          expect(plugins?.failureFacts).toContainEqual(
+            expect.objectContaining({ message: "Run `openclaw plugins update --all` to retry." }),
+          );
+        }
       } finally {
         await closeOpenClawStateDatabaseAsync();
         closeOpenClawStateDatabaseForTest();

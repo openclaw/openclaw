@@ -92,6 +92,7 @@ import {
   ensureSessionAdditiveColumns,
   ensureSessionEntryValidityProjection,
   migrateConversationDeliveryTargetColumn,
+  migrateSessionAccessVersionSteps,
   migrateSessionCreatorNamespaces,
   migrateSessionTranscriptActiveProjection,
   migrateSessionTranscriptGenerations,
@@ -176,7 +177,7 @@ function ensureAgentSchema(
       const identityMigration = targetVersion >= 18 && schemaMigration;
       if (identityMigration && metadata?.schemaVersion !== previousVersion) {
         throw new Error(
-          `Agent schema markers disagree for ${pathname}; repair ownership metadata before migration.`,
+          `Agent schema markers disagree for ${pathname}; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.`,
         );
       }
       if (previousVersion > targetVersion) {
@@ -291,6 +292,7 @@ function ensureAgentSchema(
         if (crossesVersion(AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION)) {
           migrateAgentPendingInputEndingsInTransaction(db);
         }
+        migrateSessionAccessVersionSteps(db, crossesVersion);
         // Historical rebuilds also converge indexes. Later version steps own
         // only their declared tables; additive index repair stays at admission.
         if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {

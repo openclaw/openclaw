@@ -17,7 +17,13 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
+import {
+  buildAgentMainSessionKey,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
 import { computeSkillReasons, isSkillAvailable } from "../../lib/skills-shared.ts";
 import {
   skillApiKeyReplaceable,
@@ -119,6 +125,29 @@ export function InstalledSkillPage(props: {
   installLocked: boolean;
 }) {
   const updateLocked = createMemo(() => props.controlsLocked || !props.view.canUpdate);
+  const context = useOptionalApplication();
+  const fixInChat = () => {
+    if (!context) {
+      return;
+    }
+    const agentId = props.view.state.skillsAgentId ?? "";
+    const mainKey = resolveUiConfiguredMainKey({
+      agentsList: context.agents.state.agentsList,
+      hello: context.gateway.snapshot.hello,
+    });
+    const { options } = sessionNavigationTarget({
+      context,
+      face: "chat",
+      sessionKey: buildAgentMainSessionKey({ agentId, mainKey }),
+      agentId,
+      focusComposer: true,
+      draft: t("skillsPage.fixLinksRequest", {
+        name: props.skill.name,
+        path: props.skill.filePath,
+      }),
+    });
+    context.navigate("chat", options);
+  };
   const active = () =>
     props.view.state.skillOperation?.kind === "skill" &&
     props.view.state.skillOperation.skillKey === props.skill.skillKey;
@@ -152,7 +181,6 @@ export function InstalledSkillPage(props: {
   const rows = createMemo(() => requirementRows(props.skill, installOption()?.bins ?? []));
   const reasons = createMemo(() => computeSkillReasons(props.skill));
   const verdict = createMemo(() => verdictForSkill(props.skill, props.view.state.clawhubVerdicts));
-  const available = () => isSkillAvailable(props.skill);
   const linkedOwner = () => {
     const link = props.skill.clawhub;
     return link?.status === "linked" && link.ownerHandle ? `@${link.ownerHandle}` : null;
@@ -198,11 +226,15 @@ export function InstalledSkillPage(props: {
       identity={
         <>
           <span>{linkedOwner() ?? props.skill.source}</span>
-          <Show when={!props.skill.disabled}>
-            <SettingsStatus
-              kind={available() ? "ok" : "warn"}
-              label={t(available() ? "skillsPage.tabs.ready" : "skillsPage.tabs.needsSetup")}
-            />
+          <Show when={!props.skill.disabled && !isSkillAvailable(props.skill)}>
+            <SettingsStatus kind="warn" label={t("skillsPage.tabs.needsSetup")} />
+          </Show>
+          <Show
+            when={
+              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
+            }
+          >
+            <SettingsStatus kind="muted" label={t("skillsPage.brokenLinks")} />
           </Show>
         </>
       }
@@ -219,6 +251,25 @@ export function InstalledSkillPage(props: {
                 <div>{formatUiExternalText(link().reason)}</div>
               </InlineAlert>
             )}
+          </Show>
+          <Show
+            when={
+              context &&
+              !props.skill.disabled &&
+              isSkillAvailable(props.skill) &&
+              props.skill.missingFiles
+            }
+          >
+            <InlineAlert
+              tone="info"
+              action={
+                <button type="button" class="btn btn--sm" onClick={fixInChat}>
+                  {t("skillsPage.fixInChat")}
+                </button>
+              }
+            >
+              {t("skillsPage.brokenLinksNotice")}
+            </InlineAlert>
           </Show>
           <Show when={reasons().length > 0}>
             <p class="skill-page__note">

@@ -54,8 +54,13 @@ timeField (group: "source" gives the entity's Timeline: one row per dated
 source with its note, filtered by the source's date; claims dated apart from
 their source keep their own rows), and knowledge_chronicle_last_seen for latest dated context. Resolve
 an entity to a stable page ID first. Dated mentions do not prove attendance.
-For keyword/inventory queries add since/until and timeField to knowledge_grep
-or knowledge_records. occurred_at answers when something happened; recorded_at
+For keyword or inventory queries, use since/until and timeField to filter by date.
+
+<!-- The month-only Chronicle regression is covered in commit b2e67704de2f. -->
+
+Chronicle occurrence ranges require a known day. Also search each named event without
+date bounds to find claims dated only to a year or month. When those periods
+overlap, use an explicit sequence or report that the order is unknown. occurred_at answers when something happened; recorded_at
 and updated_at answer when records were created/changed. Never substitute one
 for the other. Resolve relative query dates with the user's timezone, preserving
 explicit offsets; day queries accept an IANA timezone. Source date-only values

@@ -1388,4 +1388,3 @@ describe("before_tool_call adapter and client tool integration", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

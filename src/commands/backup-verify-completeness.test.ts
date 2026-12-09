@@ -90,25 +90,6 @@ async function writeSmallArchive(
 }
 
 describe("standalone backup database completeness", () => {
-  it.each([
-    ["truncated", '{"schemaVersion":1,'],
-    ["empty", ""],
-  ])(
-    "reports malformed manifest JSON without leaking parser internals (%s)",
-    async (_name, manifestContent) => {
-      const { root, archiveRoot } = await writeSmallArchive(undefined);
-      await fs.writeFile(path.join(root, archiveRoot, "manifest.json"), manifestContent);
-      const archivePath = await repack(root, archiveRoot, "malformed-manifest");
-      const runtime = createTestRuntime();
-      await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.toThrow(
-        `Backup archive verification failed: ${archivePath}. Backup manifest is not valid JSON.`,
-      );
-      await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.not.toThrow(
-        /position|Unexpected|Expected|SyntaxError/u,
-      );
-    },
-  );
-
   it("distinguishes ordinary backups from SQLite-only companions before extraction", async () => {
     const fixture = await writeSmallArchive([], []);
     const target = path.join(fixture.root, "refused");

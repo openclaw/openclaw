@@ -110,6 +110,7 @@ export function transformMessages<TApi extends Api>(
   messages: Message[],
   model: Model<TApi>,
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
+  toolResultOrder: "adjacent" | "recorded" = "adjacent",
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
@@ -118,7 +119,7 @@ export function transformMessages<TApi extends Api>(
   const asyncOwners = new Map<string, AssistantHistoryMessage>();
   const relocated = new Map<AssistantHistoryMessage, Message[]>();
   const movedResults = new Set<Message>();
-  for (const message of messages) {
+  for (const message of toolResultOrder === "adjacent" ? messages : []) {
     if (message.role === "assistant") {
       const sameModel =
         message.provider === model.provider &&
@@ -211,7 +212,7 @@ export function transformMessages<TApi extends Api>(
         }
         // Rebuilt replay results retain their owner's time, including delayed async calls.
         const pending = { call: block, timestamp: message.timestamp ?? 0 };
-        if (block.async) {
+        if (block.async || toolResultOrder === "recorded") {
           pendingAsyncCalls.set(block.id, pending);
           return [];
         }

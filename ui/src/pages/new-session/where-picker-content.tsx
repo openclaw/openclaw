@@ -94,6 +94,10 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
   );
   // The owner keeps retry failures quiet and retains its accepted catalog.
   const cloudProfilesRead = createMemo(() => cloudProfilesCompletion().promise?.then(() => null));
+  const inventoryCompletion = createMemo(() => ({ promise: props.params.gateway.inventory.read }), {
+    equals: (previous, next) => previous.promise === next.promise,
+  });
+  const inventoryRead = createMemo(() => inventoryCompletion().promise?.then(() => null));
   const view = createMemo(() => {
     const localName = props.params.gateway.gatewayName.trim() || t("newSession.local");
     const query = props.params.place.browser.environmentQuery
@@ -326,14 +330,14 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
             }}
           </For>
           <Loading
-            on={cloudProfilesCompletion()}
+            on={inventoryCompletion()}
             fallback={
               props.params.place.canWrite() && view().devices.length === 0 ? (
                 <PickerSkeleton section="devices" />
               ) : undefined
             }
           >
-            {cloudProfilesRead()}
+            {inventoryRead()}
           </Loading>
           {view().hosted.length || view().showHostedSetup ? (
             <MenuHeading

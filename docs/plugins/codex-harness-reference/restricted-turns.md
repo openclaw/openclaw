@@ -66,8 +66,7 @@ policy, such as an inherited parent restriction, restricts it.
 
 A child at its configured delegation depth cap also loses native collaboration,
 as do turns with an explicit native-tool deny, finite allowlist, or other unsafe
-restriction. Restricted turns do not advertise native helpers such as
-`spawn_agent` in their developer instructions.
+restriction. Unrestricted turns keep Codex's own multi-agent default.
 
 Policy-restricted turns have no Codex environment selection or native Code Mode.
 OpenClaw disables inherited and configured MCP servers, attests that they remain

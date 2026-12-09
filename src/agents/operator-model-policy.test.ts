@@ -4,12 +4,12 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { intersectOperatorRunModelPolicy } from "../gateway/operator-run-authority.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 import * as modelSelection from "./model-selection-shared.js";
 import {
   captureOperatorModelPolicySnapshot,
+  intersectOperatorModelPolicy,
   prepareOperatorModelPolicy,
   readOperatorModelPolicyMembership,
   resolveOperatorModelDefault,
@@ -35,6 +35,20 @@ const cfg: OpenClawConfig = {
     },
   },
 };
+
+it("keeps both model ceilings when intersecting already-composed child authorities", () => {
+  const policy = (allow: string[]) =>
+    prepareOperatorModelPolicy({ cfg, policy: { allow }, manifestPlugins: [] });
+  const narrow = policy(["vendor/primary"]);
+  const broad = policy(["vendor/primary", "vendor/fallback"]);
+  const wildcard = policy(["vendor/*"]);
+  const composed = intersectOperatorModelPolicy(
+    intersectOperatorModelPolicy(narrow, wildcard),
+    intersectOperatorModelPolicy(broad, wildcard),
+  )!;
+  expect(composed.allows({ provider: "vendor", model: "primary" })).toBe(true);
+  expect(composed.allows({ provider: "vendor", model: "fallback" })).toBe(false);
+});
 
 it("derives membership from source models, aliases, wildcards, and explicit empty policies", () => {
   const cases: Array<{
@@ -198,7 +212,7 @@ it("admits configured models of every kind under a policy without an allow list,
       policy: shape && { ...shape },
       manifestPlugins: [],
     });
-    const composed = intersectOperatorRunModelPolicy(policy, current);
+    const composed = intersectOperatorModelPolicy(policy, current);
     expect(requests.map((ref) => composed?.allows(ref) ?? true)).toEqual(expected);
   }
 
@@ -215,10 +229,10 @@ it("admits configured models of every kind under a policy without an allow list,
     captureOperatorModelPolicySnapshot(source),
   );
   expect(relaxed?.allows(requests[0]!)).toBe(true);
-  expect(intersectOperatorRunModelPolicy(source, relaxed)?.allows(requests[0]!)).toBe(false);
+  expect(intersectOperatorModelPolicy(source, relaxed)?.allows(requests[0]!)).toBe(false);
   // A restored ceiling does not know whether the role had an allow list and admits only its set.
   const restored = restoreOperatorModelPolicySnapshot(captureOperatorModelPolicySnapshot(source)!);
-  expect(intersectOperatorRunModelPolicy(restored, relaxed)?.allows(requests[0]!)).toBe(false);
+  expect(intersectOperatorModelPolicy(restored, relaxed)?.allows(requests[0]!)).toBe(false);
 });
 
 it("replaces a denied default with an existing automatic fallback without granting a manual override", () => {

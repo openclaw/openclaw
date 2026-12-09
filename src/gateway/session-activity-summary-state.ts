@@ -14,19 +14,15 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
 import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
-export type ActivitySummaryTarget = { key: string; agentId: string };
-
-export function activitySummaryModelRef(
-  cfg: OpenClawConfig,
-  agentId: string,
-  entry: Partial<SessionEntry>,
-) {
+export function activitySummaryModelRef(cfg: OpenClawConfig, agentId: string, entry: SessionEntry) {
   return resolveUtilityModelRefForAgent({
     cfg,
     agentId,
     ...resolveSessionUtilityPrimary(cfg, agentId, entry),
   });
 }
+
+export type ActivitySummaryTarget = { key: string; agentId: string };
 
 /** The recap pump rechecks every queued state; resolve each agent's path once per store setting. */
 export function createActivitySummaryStorePaths(getConfig: () => OpenClawConfig) {

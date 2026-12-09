@@ -9,4 +9,5 @@ export type IsolatedCompletionPurpose =
   | "progress-narration"
   | "transcript-summary"
   | "skill-diet"
-  | "plugin-completion";
+  | "plugin-completion"
+  | "notification-summary";

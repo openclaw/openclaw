@@ -45,6 +45,7 @@ import {
   workspaceReply,
   tunnelLaunchPlan as plan,
 } from "./node-worker-tunnel.test-support.js";
+import { drainNodeWorkerWorkspace } from "./node-worker-workspace-drain.js";
 import { sameWorkerSessionTurnClaim } from "./placement-record.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
@@ -152,6 +153,41 @@ function turnClaim(launchPlan = plan()) {
 }
 
 describe("node worker tunnel lifetime", () => {
+  it.each([
+    {
+      code: "INVALID_REQUEST",
+      disconnected: false,
+      message: /^Node workspace drain failed \(INVALID_REQUEST\)$/,
+    },
+    {
+      code: "TIMEOUT",
+      disconnected: true,
+      message: /\(TIMEOUT\); reconnect the session runner/,
+    },
+    {
+      code: undefined,
+      disconnected: true,
+      message: /\(UNAVAILABLE\); reconnect the session runner/,
+    },
+  ])("classifies a failed workspace drain for $code", async ({ code, disconnected, message }) => {
+    nodeTransport.invoke = async () => (code ? { ok: false, error: { code } } : { ok: false });
+    const failure = await drainNodeWorkerWorkspace({
+      gatewayNamespace: "gateway",
+      environmentId: record.environmentId,
+      ownerEpoch: record.ownerEpoch,
+      sessionId: "session-1",
+      timeoutMs: 1_000,
+      isAuthorized: () => true,
+      findNode: async () => ({
+        transport: nodeTransport,
+        node: (await nodeTransport.listCurrentNodes())[0]!,
+      }),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure instanceof WorkerTunnelOwnerDisconnectedError).toBe(disconnected);
+    expect(failure).toMatchObject({ message: expect.stringMatching(message) });
+  });
+
   it("joins supported workspace drain when the node cannot stop its environment", async ({
     signal,
   }) => {

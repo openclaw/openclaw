@@ -1,5 +1,8 @@
+import assert from "node:assert/strict";
 import { createQaBusState } from "./bus-state.js";
+import { createQaChannelTransport } from "./qa-channel-transport.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { startAgentRun } from "./suite-runtime-agent-process.js";
 
 type RestartFlowFault = "none" | "duplicate resume" | "duplicate delivery";
 
@@ -28,19 +31,22 @@ export function createRestartFlowFixture(fault: RestartFlowFault = "none") {
         }
       },
       api: {
+        startAgentRun,
         env: {
           cfg: { session: {} },
+          transport: createQaChannelTransport(state),
           gateway: {
             call: async (
               method: string,
-              params: { idempotencyKey: string; originatingTo: string },
+              params: { originatingTo: string; originatingChannel: string; deliver: boolean },
             ) => {
-              if (method !== "chat.send" || !params.originatingTo.startsWith("dm:")) {
-                throw new Error("Expected an authenticated root with a QA reply route");
-              }
+              assert.equal(method, "chat.send");
+              assert.equal(params.deliver, true);
+              assert.equal(params.originatingChannel, "qa-channel");
+              assert.ok(params.originatingTo.startsWith("dm:"));
               conversationId = params.originatingTo.slice(3);
-              events.push("chat.send");
-              return { runId: params.idempotencyKey };
+              events.push(method);
+              return { runId: "qa-request" };
             },
           },
         },
@@ -76,8 +82,8 @@ export function createRestartFlowFixture(fault: RestartFlowFault = "none") {
             };
           }
           return {
+            userMessageCount: restarts + 1,
             assistantToolCallCounts: { exec: 3, wait: 3 },
-            userMessageCount: 4,
             lastAssistantStopReason: "stop",
           };
         },

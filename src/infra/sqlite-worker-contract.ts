@@ -57,6 +57,7 @@ export type SqliteWorkerDatabaseAuthority = {
   assertAccess(): void;
   assertCreate?(databasePath: string): void;
   prepareCreate?(databasePath: string): Promise<void>;
+  created?: (identity: DatabasePathIdentity) => void;
   acquireSchema(): { assertCurrent(): void; release(): void };
 };
 
@@ -108,7 +109,11 @@ export const SQLITE_WORKER_WAL_CHECKPOINT = Symbol.for("openclaw.sqliteWorkerWal
 /** Internal preparation and cleanup facts; public SDK operation and close contracts stay unchanged. */
 export type SqliteWorkerPreparedBackend<Operations extends SqliteWorkerOperations> =
   SqliteWorkerBackend<Operations> & {
-    [SQLITE_WORKER_PREPARE_COMMAND]?(commandType: keyof Operations): void | Promise<void>;
+    /** A live carrier also supplies the payload for command-specific module loading. */
+    [SQLITE_WORKER_PREPARE_COMMAND]?(
+      commandType: keyof Operations,
+      command?: SqliteWorkerCommand<Operations>,
+    ): void | Promise<void>;
     [SQLITE_WORKER_PREPARE_ADMITTED]?(
       command: SqliteWorkerCommand<Operations>,
     ): void | Promise<void>;

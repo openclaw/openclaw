@@ -224,7 +224,7 @@ function readAddressedSessionKey(card: LaunchCard): string | undefined {
  * unresolved session leaves `name` empty and the caller keeps the action.
  */
 export function addressedSession(
-  card: LaunchCard,
+  card: LaunchCard & Pick<ToolCard, "recordedStopName">,
   rows: readonly GatewaySessionRow[] | undefined,
   recordedStopNames?: ReadonlyMap<string, string>,
 ): { name?: string; names?: string[] } | undefined {
@@ -236,7 +236,12 @@ export function addressedSession(
         ? areUiSessionKeysEquivalent(candidate.key, cancellation.sessionKey)
         : cancellation.runId && candidate.activeRunIds?.includes(cancellation.runId),
     );
-    return { name: rosterName(row) ?? recordedStopNames?.get(subagentStopIdentity(card) ?? "") };
+    return {
+      name:
+        rosterName(row) ??
+        recordedStopNames?.get(subagentStopIdentity(card) ?? "") ??
+        card.recordedStopName,
+    };
   }
   if (call.name.trim().toLowerCase() === "agents_wait") {
     const args = asRecord(call.args);
@@ -263,7 +268,8 @@ export function addressedSession(
   }
   const row = rows?.find((candidate) => areUiSessionKeysEquivalent(candidate.key, key));
   if (
-    call.name.trim().toLowerCase() === "sessions_history" &&
+    (call.name.trim().toLowerCase() === "sessions_history" ||
+      call.name.trim().toLowerCase() === "sessions_send") &&
     !(
       row &&
       [row.label, row.displayName, row.derivedTitle].some(

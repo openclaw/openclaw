@@ -303,7 +303,7 @@ describe("session controller executable pilot", () => {
       for (const source of unique) {
         retireSessionControllerInput(source);
       }
-      clearSessionControllerMailbox(unique[0]!.mailbox, () => {});
+      clearSessionControllerMailbox(unique[0]!.mailbox, () => {}, "reset");
     }
   });
 
@@ -315,7 +315,7 @@ describe("session controller executable pilot", () => {
     ]).toSorted((a, b) => a.owedAt - b.owedAt);
     const rebuild = () => owed.map((input) => reserve(key, { reservationId: input.id }));
     const initial = rebuild();
-    clearSessionControllerMailbox(initial[0]!.mailbox, () => {});
+    clearSessionControllerMailbox(initial[0]!.mailbox, () => {}, "reset");
     await Promise.allSettled(initial.map((source) => source.settlement.promise));
     const rebuilt = rebuild();
     const turns: string[] = [];

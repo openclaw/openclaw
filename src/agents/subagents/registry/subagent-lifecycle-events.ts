@@ -4,15 +4,14 @@ export const SUBAGENT_TARGET_KIND_SUBAGENT = "subagent" as const;
 
 export const SUBAGENT_ENDED_REASON_COMPLETE = "subagent-complete" as const;
 export const SUBAGENT_ENDED_REASON_ERROR = "subagent-error" as const;
+export const SUBAGENT_ENDED_REASON_GATEWAY_RESTART = "gateway-restart" as const;
 export const SUBAGENT_ENDED_REASON_KILLED = "subagent-killed" as const;
 
 export type SubagentLifecycleEndedReason =
   | typeof SUBAGENT_ENDED_REASON_COMPLETE
   | typeof SUBAGENT_ENDED_REASON_ERROR
+  | typeof SUBAGENT_ENDED_REASON_GATEWAY_RESTART
   | typeof SUBAGENT_ENDED_REASON_KILLED;
-
-export const SUBAGENT_RESTART_INTERRUPTED_ERROR =
-  "The Gateway stopped before this subagent finished. Its run did not survive the restart; inspect its saved work before retrying.";
 
 /**
  * The one ended status of a subagent run, for every projection (wait, info, context,
@@ -26,10 +25,7 @@ export function subagentWorkerOutcomeStatus(
 ) {
   return reason === SUBAGENT_ENDED_REASON_KILLED
     ? SUBAGENT_ENDED_OUTCOME_KILLED
-    : reason === SUBAGENT_ENDED_REASON_ERROR &&
-        outcome?.status === "error" &&
-        (outcome.error === SUBAGENT_RESTART_INTERRUPTED_ERROR ||
-          outcome.error === "Gateway stopped")
+    : reason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART
       ? "interrupted"
       : (outcome?.status ?? "unknown");
 }

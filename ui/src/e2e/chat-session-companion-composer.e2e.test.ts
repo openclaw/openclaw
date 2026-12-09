@@ -133,7 +133,11 @@ suite.define(() => {
       await text(
         "This side chat model can’t read images. Choose a model that supports images, then try again.",
       ).waitFor();
-      expect(await text("No utility model is configured for this session.").count()).toBe(0);
+      expect(
+        await text(
+          "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+        ).count(),
+      ).toBe(0);
       const retry = side.getByRole("button", { name: "Retry", exact: true });
       expect(await retry.isEnabled()).toBe(true);
       expect(await gateway.getRequests(ask)).toHaveLength(1);

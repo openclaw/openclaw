@@ -112,24 +112,6 @@ export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[
   });
 }
 
-export function appendHumanOwnerRepairSummary(
-  changes: string[],
-  warnings: string[],
-  backfilledOwnerCount: number | undefined,
-  pausedUnprovenOwnerJobs: readonly string[],
-) {
-  if (backfilledOwnerCount) {
-    changes.push(
-      `Saved the recorded creator profile as the owner for ${pluralize(backfilledOwnerCount, "automation")}; existing tool permissions were preserved.`,
-    );
-  }
-  for (const jobId of pausedUnprovenOwnerJobs) {
-    warnings.push(
-      `Paused automation ${jobId}: the recorded creator profile has no ID. Ask an administrator to claim this automation by selecting its owner on the Automations page, then review and re-enable it.`,
-    );
-  }
-}
-
 export function mergeRuntimeEntryIntoConfigJob(params: {
   job: Record<string, unknown>;
   runtimeEntry?: { updatedAtMs?: number; state?: Record<string, unknown> };

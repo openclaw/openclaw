@@ -205,6 +205,7 @@ type PluginInstallPersistenceParams = {
   pluginId: string;
   install: Omit<PluginInstallUpdate, "pluginId">;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   invalidateRuntimeCache?: boolean;
   successMessage?: string;
   warningMessage?: string;
@@ -389,10 +390,11 @@ async function persistPluginInstallOwned(
 
       let next = reconciledConfig;
       const enabledPluginIds: string[] = [];
-      const policyEntries = normalizePluginsConfig(reconciledConfig.plugins).entries;
+      const policy = normalizePluginsConfig(reconciledConfig.plugins);
       for (const pluginId of ownedPluginIds) {
         const configEnablement = enablementByPluginId.get(pluginId) ?? { mode: "ready" as const };
-        const explicitlyDisabled = policyEntries[normalizePluginId(pluginId)]?.enabled === false;
+        const policyId = normalizePluginId(pluginId);
+        const { enabled: policyEnabled, ...settings } = policy.entries[policyId] ?? {};
         if (configEnablement.mode === "missing") {
           next = prepareConfigForDisabledInstall(next, pluginId);
         }
@@ -404,7 +406,14 @@ async function persistPluginInstallOwned(
           next = ensurePluginAllowlisted(next, pluginId);
         }
         next = removeInstalledPluginFromDenylist(next, pluginId);
-        if (configEnablement.mode !== "ready" || explicitlyDisabled) {
+        // Uninstall leaves only enabled:false and drops the package record. A direct
+        // install supersedes that marker, not settings for an existing or denied plugin.
+        const replaceMarker =
+          params.replaceUninstallMarker &&
+          !previousInstall &&
+          !policy.deny.includes(policyId) &&
+          Object.values(settings).every((value) => value === undefined);
+        if (configEnablement.mode !== "ready" || (policyEnabled === false && !replaceMarker)) {
           continue;
         }
         const enabled = enablePluginInConfig(next, pluginId, { updateChannelConfig: false });

@@ -104,7 +104,10 @@ it.for([
         ? [
             // Put the stamped backup and the final edit on opposite sides of the size threshold
             // with enough margin for both stable and prerelease writer metadata.
-            { port: 19203, trustedProxies: ["198.51.100.1", "198.51.100.2", "198.51.100.3"] },
+            {
+              port: 19203,
+              trustedProxies: Array.from({ length: 6 }, (_, index) => `198.51.100.${index + 1}`),
+            },
             { port: 19204, trustedProxies: undefined },
           ]
         : candidate === "repeated-edited-truncation"

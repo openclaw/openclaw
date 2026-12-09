@@ -72,9 +72,16 @@ client maintenance threshold also enters recovery. The hard check uses the
 prepared provider-bound projection and adds only pending content to a matching
 previous response's usage; it does not add a compaction reserve to the hard
 window. Text tool results use the same CJK-aware character estimate as other
-text, with dense encoded-data accounting. The hard check uses nominal occupancy;
-compaction planning retains its separate safety margin. Deferring threshold maintenance does not disable
-hard admission. Recovery still requires settled, replay-safe tool work.
+text, with dense encoded-data accounting. Content appended after a measured
+response carries the estimator’s safety margin; without a matching measurement
+the hard check uses nominal occupancy. Deferring threshold maintenance does not
+disable hard admission. Recovery still requires settled, replay-safe tool work.
+
+A warm summary request is only sent if the next request, its appended summary
+instruction, and the requested output all fit together. Otherwise the boundary
+routes to ordinary client compaction. The session’s cold core summarizer also
+uses a matching provider measurement, when available, to leave more room for
+output when dense history measures above its estimate.
 
 ## Compaction settings
 

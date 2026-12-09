@@ -949,7 +949,7 @@ describe("chrome MCP page parsing", () => {
     });
     const target = targets[0]!;
     const snapshot = await takeChromeMcpSnapshot(target);
-    await openChromeMcpTab("chrome-live", "about:blank");
+    await openChromeMcpTab("chrome-live", "about:blank", undefined, { cdpPolicy: {} });
     await clickChromeMcpElement({
       ...target,
       uid: snapshot.children?.[0]?.id ?? "",
@@ -1012,7 +1012,9 @@ describe("chrome MCP page parsing", () => {
     });
     setChromeMcpSessionFactoryForTest(() => session);
     await listChromeMcpTabs("chrome-live");
-    await expect(openChromeMcpTab("chrome-live", "https://failed.example")).rejects.toMatchObject({
+    await expect(
+      openChromeMcpTab("chrome-live", "https://failed.example", undefined, { cdpPolicy: {} }),
+    ).rejects.toMatchObject({
       message: "Failed to open a tracked Chrome MCP page and close its marker",
       errors: [
         expect.objectContaining({ message: expect.stringContaining("ERR_CONNECTION_REFUSED") }),
@@ -1514,4 +1516,3 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

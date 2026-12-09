@@ -54,9 +54,12 @@ describe("gateway config tool routing", () => {
 
   afterEach(() => clearRuntimeConfigSnapshot());
 
-  it.each(["config.schema.lookup"] as const)(
-    "dispatches admitted %s reads locally with least privilege",
-    async (action) => {
+  it.each([
+    { action: "config.get", scopes: ["operator.read", "operator.admin"] },
+    { action: "config.schema.lookup", scopes: ["operator.read"] },
+  ] as const)(
+    "dispatches $action locally with its default projection scopes",
+    async ({ action, scopes }) => {
       const result = await runAsCaller(() => read(action));
 
       expect(result.details).toMatchObject({ ok: true });
@@ -65,7 +68,7 @@ describe("gateway config tool routing", () => {
           req: expect.objectContaining({ method: action }),
           context,
           client: expect.objectContaining({
-            connect: expect.objectContaining({ scopes: ["operator.read"] }),
+            connect: expect.objectContaining({ scopes }),
           }),
         }),
       );
@@ -73,27 +76,23 @@ describe("gateway config tool routing", () => {
     },
   );
 
-  it.each([
-    { action: "config.get", scopes: ["operator.read", "operator.admin"] },
-    { action: "config.schema.lookup", scopes: ["operator.read"] },
-  ] as const)(
-    "preserves explicit transport options and scopes for $action",
-    async ({ action, scopes }) => {
-      const gatewayUrl = "ws://127.0.0.1:18789";
-      await runAsCaller(() => read(action, { gatewayUrl, timeoutMs: 2345 }));
+  it("keeps config reads on the hosted Gateway when arguments name another Gateway", async () => {
+    await runAsCaller(() =>
+      read("config.get", {
+        gatewayUrl: "ws://127.0.0.1:18789",
+        gatewayToken: "model-supplied-token",
+        timeoutMs: 2345,
+      }),
+    );
 
-      expect(callGateway).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          method: action,
-          url: gatewayUrl,
-          token: undefined,
-          timeoutMs: 2345,
-          scopes,
-        }),
-      );
-      expect(handleGatewayRequest).not.toHaveBeenCalled();
-    },
-  );
+    expect(handleGatewayRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        req: expect.objectContaining({ method: "config.get" }),
+        context,
+      }),
+    );
+    expect(callGateway).not.toHaveBeenCalled();
+  });
 
   it("preserves schema misses from the in-process router", async () => {
     handleGatewayRequest.mockImplementationOnce(async ({ respond }) => {

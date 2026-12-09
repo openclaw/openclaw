@@ -307,6 +307,7 @@ const toolSchemas = {
 export function createWorkboardTools(params: {
   context?: OpenClawPluginToolContext;
   store: WorkboardStore;
+  gateway?: Parameters<typeof createWorkboardOrchestrationTools>[0]["gateway"];
 }): AnyAgentTool[] {
   const { store } = params;
   const ownerId = contextOwner(params.context);
@@ -381,7 +382,13 @@ export function createWorkboardTools(params: {
         const childId = readStringParam(record, "childId", { required: true });
         const token = record.token as string | undefined;
         return jsonResult({
-          card: redactClaimToken(await store.linkCards(parentId, childId, { ownerId, token })),
+          card: redactClaimToken(
+            await store.linkCards(
+              (await store.requireCardByIdOrPrefix(parentId)).id,
+              (await store.requireCardByIdOrPrefix(childId)).id,
+              { ownerId, token },
+            ),
+          ),
         });
       },
     },
@@ -397,6 +404,7 @@ export function createWorkboardTools(params: {
       execute: async (_toolCallId, rawParams) => {
         const { card, workerContext } = await store.readWithWorkerContext(
           await readCardId(rawParams),
+          { allowPrefix: true },
         );
         return jsonResult({
           card: redactClaimToken(card),
@@ -413,7 +421,8 @@ export function createWorkboardTools(params: {
       execute: async (_toolCallId, rawParams) => {
         const record = rawParams as Record<string, unknown>;
         const id = readStringParam(record, "id", { required: true });
-        const claimed = await store.claim(id, {
+        const card = await store.requireCardByIdOrPrefix(id);
+        const claimed = await store.claim(card.id, {
           ownerId,
           ttlSeconds: record.ttlSeconds,
         });
@@ -661,6 +670,7 @@ export function createWorkboardTools(params: {
       voiceBoard,
       agentId: callerAgentId,
       interaction,
+      gateway: params.gateway,
     }),
   ];
   for (const tool of tools) {

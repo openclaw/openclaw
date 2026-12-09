@@ -289,7 +289,6 @@ suite.define(() => {
     await suite.withPage(publicationContextOptions(), async ({ page }) => {
       const gateway = await installPublicationGateway(page);
       await page.goto(suite.server.baseUrl + "chat");
-      await openChatDetails(page);
       const key = await waitForWatchedSessionKey(gateway);
       const emit = (status: "ready" | "unavailable", state: "open" | "merged" = "open") =>
         emitPrs(gateway, key, {
@@ -346,8 +345,8 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
-      await openChatDetails(page);
       const key = await waitForWatchedSessionKey(gateway);
+      await gateway.waitForRequest(githubOptions);
       await openChatPublication(page);
       await page.getByText(failure.nextAction, { exact: true }).waitFor({ state: "attached" });
       await emitPrs(gateway, key, {
@@ -430,7 +429,6 @@ suite.define(() => {
       await gateway.waitForRequest(githubOptions, { after: beforeRetirement });
       await expect.poll(() => history.count()).toBe(0);
       await page.reload();
-      await openChatDetails(page);
       const reloadedKey = await waitForWatchedSessionKey(gateway);
       await gateway.waitForRequest(githubOptions);
       await emitPrs(gateway, reloadedKey, published);
@@ -508,7 +506,6 @@ suite.define(() => {
         return key;
       };
       await page.goto(suite.server.baseUrl + "chat");
-      await openChatDetails(page);
       const key = await showBranch();
       await openChatPublication(page);
       const optionsRequest = await gateway.waitForRequest(githubOptions);

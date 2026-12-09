@@ -174,6 +174,16 @@ it("rejects substrings when the official catalog has a whole-word match, but kee
   ]);
 });
 
+it("keeps renamed apps when another catalog entry shares an incidental word", async () => {
+  const result = await matched({
+    labels: ["Slack2 Personal"],
+    realCatalog: true,
+    searchSkills: async () => [],
+    matches: [match("slack", "renamed app", "Slack2 Personal")],
+  });
+  expect(result.matches.map(({ candidateId }) => candidateId)).toEqual(["slack"]);
+});
+
 it("degrades one failed ClawHub search without aborting other apps", async () => {
   const searchSkills = vi.fn(async ({ query }: { query: string }) => {
     if (query === "Broken") {
