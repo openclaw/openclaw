@@ -26,6 +26,7 @@ import {
 import type { WhatsAppInboundAdmission } from "../../inbound/admission.js";
 import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { deliverWebReply } from "../deliver-reply.js";
 import { whatsappInboundLog } from "../loggers.js";
@@ -532,6 +533,17 @@ export async function processMessage(params: {
                             !editGroupHistoryEntry(row.entry, edit.messageId, edit.body)))
                       ) {
                         return undefined;
+                      }
+                      if (edit) {
+                        cacheInboundMessageEdit(
+                          admission.accountId,
+                          params.msg.platform.chatJid,
+                          edit.messageId,
+                          {
+                            body: edit.body,
+                            ...(row.entry.senderJid ? { participant: row.entry.senderJid } : {}),
+                          },
+                        );
                       }
                       return row.entry.body;
                     },

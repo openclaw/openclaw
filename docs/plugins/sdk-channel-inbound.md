@@ -402,11 +402,14 @@ sender, apply a matching correction, and return the corrected body; return
 `undefined` when the edit does not match. Keep the data bound to the original
 channel history owner, not a transcript or a separately retained cache.
 
-`updateQueuedGroupHistory(owner, key, { messageId, body, senderIds })` from
-`openclaw/plugin-sdk/reply-runtime` forwards a correction only to that owner's
-unread queued history. The queue refreshes its history text at drain and before steering handoff, including
-eligible rows carried from an evicted mention. Once attached to a running turn,
-that text is fixed. Edits refresh a waiting steering input in place. Its carrier snapshots that context
-before persistence and retains the frozen result for replay. This operation
-neither starts a turn nor edits its request,
+A quiet group edit can use the existing inbound reply dispatcher with the original
+`MessageSid`, native sender identity, `ProviderUpdateKind: "edited_message"`, and
+`WasMentioned: false`, carrying the same `pendingGroupHistory` owner and key. The
+dispatcher applies the correction to that owner's unread rows without reserving a
+new reply turn or calling the reply resolver. Unmatched edits are ignored.
+
+The queue refreshes history at drain and before steering handoff, including
+eligible rows carried from an evicted mention. Waiting steering context is
+refreshed in place. Its carrier snapshots the context before persistence and
+retains that frozen result for replay. Corrections do not change the request,
 quote, sender, or authority.

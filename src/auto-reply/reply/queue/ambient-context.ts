@@ -37,7 +37,6 @@ export function carryPendingGroupHistory(
   const target = candidates.find(
     (item) =>
       item.pendingGroupHistory?.owner === history.owner &&
-      !item.pendingGroupHistory.attached &&
       item.pendingGroupHistory.key === history.key &&
       item.run.agentId === source.run.agentId &&
       item.operatorAuthority === source.operatorAuthority &&
@@ -68,10 +67,10 @@ export function carryPendingGroupHistory(
   }
 }
 
-export function attachPendingGroupHistory(run: InternalFollowupRun, final = true): void {
+export function attachPendingGroupHistory(run: InternalFollowupRun): void {
   const history = run.pendingGroupHistory;
   const current = run.currentInboundContext;
-  if (!current || !history || history.attached) {
+  if (!current || !history) {
     return;
   }
   const ownText = history.ownText;
@@ -92,9 +91,6 @@ export function attachPendingGroupHistory(run: InternalFollowupRun, final = true
           ...history.carried.map((row) => row.renderLine()),
         ].join("\n")
       : undefined;
-  if (final) {
-    history.attached = true;
-  }
   const previousCarried = history.carriedText;
   if (refreshed === ownText && carried === previousCarried) {
     return;

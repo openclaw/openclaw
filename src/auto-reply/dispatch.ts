@@ -32,6 +32,7 @@ import type {
   InternalGetReplyOptions,
 } from "./reply/get-reply.types.js";
 import { finalizeInboundContext } from "./reply/inbound-context.js";
+import { updateQueuedGroupHistory } from "./reply/queue/state.js";
 import {
   composeReplyDispatchBeforeDeliver,
   createReplyDispatcher,
@@ -55,6 +56,17 @@ type InternalDispatchReplyOptions = Omit<
   InternalGetReplyOptions,
   "onBlockReply" | "onPreparedBlockReply"
 >;
+
+function isQuietGroupHistoryCorrection(
+  ctx: FinalizedMsgContext,
+): ctx is FinalizedMsgContext & { MessageSid: string } {
+  return (
+    ctx.ProviderUpdateKind === "edited_message" &&
+    normalizeChatType(ctx.ChatType) === "group" &&
+    ctx.WasMentioned === false &&
+    Boolean(ctx.MessageSid)
+  );
+}
 
 type ReplyPayloadRunState = {
   runId?: string;
@@ -244,6 +256,17 @@ export async function dispatchInboundMessage(params: {
       measureDiagnosticsTimelineSpan(
         "auto_reply.dispatch_reply_from_config",
         async () => {
+          const history = replyOptionsWithRunState.pendingGroupHistory;
+          if (history && isQuietGroupHistoryCorrection(finalized)) {
+            updateQueuedGroupHistory(history.owner, history.key, {
+              messageId: finalized.MessageSid,
+              body: finalized.RawBody ?? finalized.Body ?? "",
+              senderIds: [finalized.SenderId, finalized.SenderE164].filter(
+                (value): value is string => Boolean(value),
+              ),
+            });
+            return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+          }
           const dispatch = params.dispatchReplyFromConfig ?? dispatchReplyFromConfig;
           const request = {
             ctx: finalized,
@@ -280,7 +303,10 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   ownership: InboundHookOwnership,
 ): Promise<DispatchInboundResult> {
   const finalized = finalizeInboundContext(params.ctx);
-  const foregroundReplyLease = reserveForegroundReplyLease(finalized, params.cfg);
+  const foregroundReplyLease =
+    params.replyOptions?.pendingGroupHistory && isQuietGroupHistoryCorrection(finalized)
+      ? undefined
+      : reserveForegroundReplyLease(finalized, params.cfg);
   const replyOperationRunState: ReplyOperationRunState =
     resolveReplyOperationRunState(params.replyOptions) ?? {};
   let queueAdmissionNoticeDispatched = false;

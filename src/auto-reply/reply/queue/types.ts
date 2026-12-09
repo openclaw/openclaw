@@ -61,7 +61,6 @@ export type QueuedGroupHistory = Pick<
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;
-  attached?: true;
 };
 
 /** A synthetic continuation or serialized run must not inherit the source's quiet rows. */

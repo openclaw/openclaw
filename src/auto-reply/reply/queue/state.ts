@@ -66,7 +66,6 @@ export function updateQueuedGroupHistory(
         !history ||
         history.owner !== owner ||
         history.key !== key ||
-        history.attached ||
         queue.inFlight.has(run) ||
         isFollowupRunAborted(run)
       ) {
@@ -77,7 +76,7 @@ export function updateQueuedGroupHistory(
         changed = row.edit?.(edit) || changed;
       }
       if (changed) {
-        attachPendingGroupHistory(run, false);
+        attachPendingGroupHistory(run);
         matched = true;
       }
     }
