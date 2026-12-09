@@ -59,6 +59,10 @@ async function resolveTools(
 const toolNames = (result: { tools: { name: string }[] }) => result.tools.map(({ name }) => name);
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/BsAAAAASUVORK5CYII=",
+  "base64",
+);
 
 beforeEach(() => setRuntimeConfigSnapshot({}));
 
@@ -291,6 +295,67 @@ it("keeps default-agent credentials out of unbound gateway calls", async () => {
   const grantBound = await resolveTools({ cfg, agentDir: "/agents/cli" });
   expect(toolNames(unbound)).not.toContain("view_image");
   expect(toolNames(grantBound)).toContain("view_image");
+});
+
+it.each([
+  ["unset", {}],
+  ["explicit false", { fs: { workspaceOnly: false } }],
+] as const)(
+  "reads outside images through gateway-resolved view_image with workspaceOnly %s",
+  async (_name, toolsConfig) => {
+    const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+    const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+    const outside = path.join(outsideDir, "outside.png");
+    await fs.writeFile(outside, png);
+
+    const result = await resolveTools({
+      cfg: {
+        plugins: { enabled: false },
+        tools: { profile: "coding", ...toolsConfig },
+        agents: {
+          defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+        },
+      },
+      workspaceDir,
+      agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+      modelHasVision: true,
+      senderIsOwner: true,
+    });
+    const image = result.tools.find((tool) => tool.name === "view_image");
+    assert(image, "Expected view_image");
+
+    const output = await image.execute("outside-image", { path: outside });
+    expect(output.content).toContainEqual(
+      expect.objectContaining({ type: "image", mimeType: "image/png" }),
+    );
+  },
+);
+
+it("keeps gateway-resolved view_image inside an explicit workspace-only policy", async () => {
+  const workspaceDir = tempDirs.make("openclaw-gateway-media-workspace-");
+  const outsideDir = tempDirs.make("openclaw-gateway-media-outside-");
+  const outside = path.join(outsideDir, "outside.png");
+  await fs.writeFile(outside, png);
+
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { profile: "coding", fs: { workspaceOnly: true } },
+      agents: {
+        defaults: { imageModel: { primary: "anthropic/deepseek-v4.1-flash" } },
+      },
+    },
+    workspaceDir,
+    agentDir: tempDirs.make("openclaw-gateway-media-agent-"),
+    modelHasVision: true,
+    senderIsOwner: true,
+  });
+  const image = result.tools.find((tool) => tool.name === "view_image");
+  assert(image, "Expected view_image");
+
+  await expect(image.execute("outside-image", { path: outside })).rejects.toThrow(
+    /not under an allowed directory/i,
+  );
 });
 
 it("keeps unknown and disabled model vision distinct in cached tools", async () => {

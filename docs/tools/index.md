@@ -170,7 +170,9 @@ and file metadata (`filename`, `contentType`, or `mimeType`).
 and remote Markdown images use the normal outbound media policy. File links become
 attachments, not browser-local download URLs. Local files supplied through `media`,
 `attachments`, `MEDIA:`, or file links must be within the allowed
-`mediaAccess.localRoots`; local Markdown image paths stay literal text.
+`mediaAccess.localRoots`. OpenClaw derives that list from the agent's filesystem
+policy at runtime. The list is not a configuration key. Local Markdown image paths
+stay literal text.
 The action stays `send`; channel, account, destination, and thread stay locked to
 the current conversation. `replyTo` may name the current message or thread, but
 cannot select another reply target. Inline reply and `audio_as_voice` directives

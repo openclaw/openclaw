@@ -4,8 +4,8 @@ import { resolveOpenClawToolsFsPolicy, type ToolFsPolicy } from "./tool-fs-polic
 
 /**
  * Callers that build OpenClaw tools without an fsPolicy (Gateway loopback, skill dispatch,
- * the deprecated sync factory) get the same policy the embedded runner would derive. Omission
- * must never read as "unrestricted": the delegate tool grants Full Access without it.
+ * the deprecated sync factory) get the same policy the embedded runner would derive. The
+ * derived policy carries an explicit workspaceOnly boolean; omission never reads as permission.
  */
 export function resolveCapturedOpenClawToolsFsPolicy(
   options: Pick<
@@ -13,7 +13,7 @@ export function resolveCapturedOpenClawToolsFsPolicy(
     "fsPolicy" | "config" | "sessionPermissionPolicy" | "runSessionKey" | "agentSessionKey"
   >,
   sessionAgentId: string,
-): ToolFsPolicy | undefined {
+): ToolFsPolicy {
   return (
     options.fsPolicy ??
     resolveOpenClawToolsFsPolicy({

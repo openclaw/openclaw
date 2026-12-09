@@ -96,6 +96,15 @@ describe("resolveEffectiveToolFsRootExpansionAllowed", () => {
 });
 
 describe("resolveOpenClawToolsFsPolicy", () => {
+  it("keeps an explicit unrestricted policy for callers that build tools without one", () => {
+    expect(resolveOpenClawToolsFsPolicy({ cfg: {}, agentId: "main" })).toEqual({
+      workspaceOnly: false,
+    });
+    expect(
+      resolveOpenClawToolsFsPolicy(policy({ fs: { workspaceOnly: false } })),
+    ).toEqual({ workspaceOnly: false });
+  });
+
   it("lets an explicit session permission mode decide and pins its root", () => {
     expect(
       resolveOpenClawToolsFsPolicy({
@@ -108,7 +117,7 @@ describe("resolveOpenClawToolsFsPolicy", () => {
         ...policy({ fs: { workspaceOnly: true } }),
         sessionPermissionPolicy: { mode: "full", root: "/work/root" },
       }),
-    ).toBeUndefined();
+    ).toEqual({ workspaceOnly: false, root: "/work/root" });
   });
 
   it("keeps the subagent attachment root readable without widening the workspace", () => {
@@ -120,6 +129,6 @@ describe("resolveOpenClawToolsFsPolicy", () => {
     ).toEqual({ workspaceOnly: true, readOnlyRoots: ["/state/attachments/child"] });
     expect(
       resolveOpenClawToolsFsPolicy({ cfg: {}, agentId: "main", attachmentReadRoot: "/x" }),
-    ).toBeUndefined();
+    ).toEqual({ workspaceOnly: false, readOnlyRoots: ["/x"] });
   });
 });
