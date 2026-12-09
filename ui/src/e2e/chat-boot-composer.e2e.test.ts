@@ -28,6 +28,63 @@ function bootGateway(page: Parameters<typeof installMockGateway>[0], heldMethods
 }
 
 suite.define(() => {
+  it("keeps the full cold connection recovery instruction readable beside the phone draft", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const recoveryKey = "agent:main:thread:boot-recovery";
+        const session = { key: recoveryKey, kind: "direct" as const, sessionId: "boot-recovery" };
+        const earlierReply = "The conversation is ready.";
+        const gateway = await installMockGateway(page, {
+          sessionKey: recoveryKey,
+          authMethod: "token",
+          authMode: "token",
+          heldMethods: ["connect"],
+          awaitInitialRoster: false,
+          presenceUsers: [{ id: "boot-recovery-user", self: true }],
+          sessions: [session],
+          subscriptionInitialHistory: false,
+          methodResponses: {
+            "chat.startup": {
+              sessionInfo: session,
+              sessionId: session.sessionId,
+              messages: [{ role: "assistant", content: earlierReply }],
+              hasMore: false,
+              deltaCursor: "boot-recovery-cursor",
+              metadata: { models: [] },
+            },
+          },
+        });
+        await page.goto(
+          controlUiSessionUrl(suite.server.baseUrl, recoveryKey) + "#token=test-token",
+        );
+        await gateway.waitForRequest("connect");
+        const notice = page.getByRole("alert").filter({
+          hasText: "Finishing connection recovery. Try sending again when it is ready.",
+        });
+        const text = notice.locator(".agent-chat__composer-status-text");
+        await text.waitFor();
+        const draft = "Keep this draft while Chat reconnects";
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.tap();
+        await page.keyboard.type(draft);
+        expect(await composer.inputValue()).toBe(draft);
+        await page.evaluate(() => document.fonts.ready);
+        const clippedWidth = await text.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        );
+
+        await gateway.resolveDeferred("connect");
+        await page.getByText(earlierReply, { exact: true }).waitFor();
+        await notice.waitFor({ state: "hidden" });
+        expect(await composer.inputValue()).toBe(draft);
+        expect(await composer.evaluate((element) => document.activeElement === element)).toBe(true);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        expect(clippedWidth).toBeLessThanOrEqual(1);
+      },
+    );
+  });
+
   it("accepts typing before the Gateway and route are ready, then sends Enter once", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await bootGateway(page, ["connect", "sessions.resolve"]);

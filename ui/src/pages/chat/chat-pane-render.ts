@@ -310,20 +310,22 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         gatewaySnapshot.client?.instanceId,
         state.sessionKey,
       );
+    const blockingComposerReason =
+      catalogReason?.text ??
+      (!composerAccess ? t("chat.sessionSharing.scopeReadOnlyNotice") : null) ??
+      disabledReason ??
+      placementComposer.busyMessage ??
+      (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction
+        ? (placementComposer.failedUnavailableMessage ?? null)
+        : null);
+    // Offline sending stays available for the outbox; this band explains pending recovery.
+    const offlinePendingReason = state.connected ? null : pendingReason;
     const composerAvailability = {
       canCompose: composerAccess && available,
       canSend: composerAccess && available,
       modelRequiredReason: catalog || suggestionViewer ? undefined : requiredReason,
-      disabledReason:
-        catalogReason?.text ??
-        (!composerAccess ? t("chat.sessionSharing.scopeReadOnlyNotice") : null) ??
-        disabledReason ??
-        placementComposer.busyMessage ??
-        (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction
-          ? placementComposer.failedUnavailableMessage
-          : null) ??
-        // Offline sending stays available for the outbox; this band explains pending recovery.
-        (state.connected ? null : pendingReason),
+      disabledReason: blockingComposerReason ?? offlinePendingReason,
+      disabledReasonWrap: blockingComposerReason === null && offlinePendingReason !== null,
       disabledReasonTone:
         !composerAccess ||
         disabledReason ||

@@ -218,6 +218,7 @@ export function renderChatComposerView(
     props.disabledReason
       ? {
           text: props.disabledReason,
+          wrap: props.disabledReasonWrap,
           tone: props.disabledReasonTone ?? ("danger" as const),
           icon: props.disabledReasonBusy ? (
             <span class="btn__spinner" aria-hidden="true" />
@@ -251,7 +252,7 @@ export function renderChatComposerView(
               id={props.disabledReason ? disabledReasonId() : undefined}
               class={[
                 "agent-chat__composer-status-band",
-                { "agent-chat__composer-status-band--wrap": status().dismissible },
+                { "agent-chat__composer-status-band--wrap": status().dismissible || status().wrap },
               ]}
               role={status().tone === "danger" ? "alert" : "status"}
               aria-live="polite"
