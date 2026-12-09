@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "手動設定 Gateway",
     "native.android.e79f32b0af7b8ab2": "公開 Gateway 必須使用 wss:// 或 Tailscale Serve。localhost、.local 主機、Android 模擬器及私人區域網路 IP 可使用 ws://。",
     "native.android.e7e32633960b9a05": "原始資料",
+    "native.android.e7eaeee76840b1ea": "選擇原本的對話，然後重新輸入回覆。",
     "native.android.e811d66091630de4": "暫停音訊",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "閱讀清單",

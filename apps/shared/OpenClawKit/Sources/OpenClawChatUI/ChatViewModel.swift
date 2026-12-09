@@ -46,6 +46,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var draftsBySession: [String: String] = [:]
     @ObservationIgnored
+    var savedReplyTargetsBySession: [String: OpenClawChatReplyTarget] = [:]
+    @ObservationIgnored
     var composerRevisionsBySession: [String: UInt64] = [:]
     @ObservationIgnored
     var savedDraftRevisionsBySession: [String: UInt64] = [:]
@@ -192,19 +194,41 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
     /// What the Gateway says the selected run is doing before its first output.
-    var runStartup: ChatRunStartup?
+    @ObservationIgnored var runStartup: ChatRunStartup? {
+        didSet {
+            let presentation: RunStartupPresentation? = self.runStartup.flatMap { startup in
+                switch startup.state {
+                case let .status(text, _): .status(runID: startup.runID, text: text)
+                case .activity: .activity(runID: startup.runID)
+                case .answering: nil
+                }
+            }
+            if self.runStartupPresentation != presentation {
+                self.runStartupPresentation = presentation
+            }
+        }
+    }
+
+    private enum RunStartupPresentation: Equatable {
+        case status(runID: String, text: String)
+        case activity(runID: String)
+    }
+
+    private var runStartupPresentation: RunStartupPresentation?
+
     var runStartupStatus: String? {
-        self.runStartup?.runID == self.liveUsageRunID ? self.runStartup?.status : nil
+        guard case let .status(runID, text) = self.runStartupPresentation,
+              runID == self.liveUsageRunID else { return nil }
+        return text
     }
 
     /// The working line's words before a tool names the step. Nothing until the Gateway reports a phase,
     /// so the line never says “Thinking” ahead of “Preparing workspace”, and nothing under answer text.
     var runWorkingLabel: String? {
-        guard let startup = self.runStartup, startup.runID == self.liveUsageRunID else { return nil }
-        return switch startup.state {
-        case let .status(text, _): text
-        case .activity: String(localized: "Thinking")
-        case .answering: nil
+        switch self.runStartupPresentation {
+        case let .status(runID, text) where runID == self.liveUsageRunID: text
+        case let .activity(runID) where runID == self.liveUsageRunID: String(localized: "Thinking")
+        default: nil
         }
     }
 
@@ -413,6 +437,7 @@ public final class OpenClawChatViewModel {
     var runMessageScopesByRunID: [String: RunMessageScope] = [:]
     var provisionalFinalMessagesByID: [UUID: ProvisionalFinalMessage] = [:]
     var sessionGeneration: UInt64 = 0
+    @ObservationIgnored private var branchRecoverySource: SessionSnapshot?
     private var bootstrapGeneration: UInt64 = 0
     // A newer same-session history request only invalidates older responses after it applies.
     // Failed later refreshes must not drop the last successful pending-run history payload.
@@ -926,6 +951,13 @@ extension OpenClawChatViewModel {
             (!contractSensitive || self.sessionRoutingContract == snapshot.sessionRoutingContract)
     }
 
+    func didRecoverBranch(from previous: SessionSnapshot) -> Bool {
+        guard self.branchRecoverySource == previous else { return false }
+        var expected = previous
+        expected.generation &+= 1
+        return self.currentSessionSnapshot() == expected && self.isCurrentSession(expected)
+    }
+
     func reconcileSessionBranchChange(
         _ activity: SessionBranchSwitchActivity,
         confirmedLeafEntryID: String? = nil,
@@ -960,6 +992,9 @@ extension OpenClawChatViewModel {
         guard stateApplied else {
             // After the server-side branch changes, never keep partially consistent local state.
             // Either install the new state completely or reload the session from scratch.
+            if confirmedLeafEntryID != nil || confirmFromBranchRefresh {
+                self.branchRecoverySource = self.currentSessionSnapshot()
+            }
             self.advanceSessionGeneration()
             self.clearSessionOwnedState()
             self.startBootstrap(paintCachedTranscript: false)
@@ -1041,15 +1076,19 @@ extension OpenClawChatViewModel {
             for: context.session,
             preBootstrapBranchState: preBootstrapBranchState)
 
-        await self.syncActiveSessionSubscription(startingWith: context.session.key)
+        let request = context.historyRequest
+        let openingPage = await self.syncActiveSessionSubscription(
+            startingWith: context.session.key,
+            requestingOpeningPage: request.deltaCursor == nil && request.outboxReceiptIDs.isEmpty)
         guard self.isCurrentBootstrap(context) else { return }
 
         Task { [weak self] in await self?.refreshQuestions() }
         Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
 
         let history = await self.refreshHistoryOnOpen(
-            request: context.historyRequest,
-            preservingHeldHistory: context.preservingHeldHistory)
+            request: request,
+            preservingHeldHistory: context.preservingHeldHistory,
+            openingPage: openingPage)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
             if let error = history.error { self.reportChatLoadFailure(error) }

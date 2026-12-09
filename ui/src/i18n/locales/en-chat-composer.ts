@@ -40,6 +40,8 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
+      recallUnavailable:
+        "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
@@ -82,7 +84,7 @@ const catalog = {
         },
         offlineBlocked: "Reconnect to change tools for this session.",
         adminBlocked: "You need admin access to manage MCP servers.",
-        savingBlocked: "Saving… Try again in a moment.",
+        savingBlocked: "OpenClaw is still saving a tool change. Wait for it to finish.",
       },
       contextUsage: {
         title: "Context usage details",
@@ -114,14 +116,15 @@ const catalog = {
       },
       cameraAccessFailed:
         "Couldn’t access the camera. Check this browser’s camera permission and try again.",
-      cameraBusy: "The camera is busy or unavailable to the browser.",
+      cameraBusy:
+        "This browser can’t use the camera right now. If another app is using it, close that app and try again.",
       cameraFallback: "Camera {number}",
       cameraInput: "Camera",
       cameraInsecureContext:
         "Camera access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       cameraListUnsupported: "This browser cannot list cameras.",
       cameraNoneFound: "No camera was found.",
-      cameraPageInactive: "Cameras are unavailable while this page is inactive.",
+      cameraPageInactive: "The browser couldn’t use the camera from this page. Try again.",
       cameraPermissionBlocked:
         "Camera access is blocked. Allow camera access in browser site settings.",
       cameraPreview: "Camera preview",
@@ -130,7 +133,8 @@ const catalog = {
         "Couldn’t access microphones. Check this browser’s microphone permission and try again.",
       microphoneAccessPending:
         "Waiting for microphone access. Bring this tab to the foreground and allow access if prompted.",
-      microphoneBusy: "Microphone inputs are busy or unavailable to the browser.",
+      microphoneBusy:
+        "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       microphoneInput: "Microphone input",
@@ -142,9 +146,9 @@ const catalog = {
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
-      microphonePageInactive: "Microphone inputs are unavailable while this page is inactive.",
+      microphonePageInactive: "The browser couldn’t use the microphone from this page. Try again.",
       microphonePermissionBlocked:
-        "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+        "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
@@ -154,21 +158,13 @@ const catalog = {
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
-      dictationAudioUnsupported: "The Gateway returned an unsupported dictation audio format.",
-      dictationBrowserAudioUnsupported: "This browser cannot capture dictation audio at 8 kHz.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
-      dictationFailed: "Couldn’t transcribe your voice.",
-      dictationInterruptedRecovery:
-        "Captured text was inserted. Check your connection and try again.",
+      dictationInterruptedRecovery: "Text kept in your draft.",
       dictationStartRecovery: "Check microphone access and transcription settings, then try again.",
       dictationFinalizing: "Transcribing…",
       dictationListening: "Listening…",
       dictationStarting: "Starting microphone…",
       dictationStopAndKeep: "Stop and keep text",
-      realtimeTalkCancellationRejected: "Realtime output cancellation was not accepted.",
-      realtimeTalkMissingTurnIdentity: "Realtime output is missing its turn identity.",
-      realtimeTalkRelayUnresponsive:
-        "Talk ended because the Gateway has not acknowledged microphone audio for 30 seconds. Check the connection and start Talk again.",
       realtimeTalkRequiresMicrophone: "Realtime voice input requires browser microphone access.",
       selectedMicrophoneUnavailable:
         "The selected microphone is unavailable. Choose another input or System default.",
@@ -253,7 +249,7 @@ const catalog = {
       online: "Online",
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
-      unavailable: "Could not load people. Try again.",
+      unavailable: "Couldn’t load people. Try again.",
       accessDenied: "Mention access denied. Sign in or contact an admin.",
       profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
       rejected: "Mention search rejected. Check access or use another session.",

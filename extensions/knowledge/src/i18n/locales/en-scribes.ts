@@ -9,7 +9,7 @@ export default {
       attention: "Needs attention",
       failing: "Failing",
       done: "Done",
-      missing: "Session not found",
+      missing: "Session unavailable",
     },
     schedule: {
       daily: "Daily, {time}",
@@ -62,7 +62,7 @@ export default {
     needsWrite: "Starting a scribe needs write access to this Gateway.",
     connectPluginFirst: "Connect the {plugin} plugin first.",
     runs: {
-      failedOne: "{count} of {total} recent run failed",
+      failedOne: "Recent runs: {count} of {total} failed",
       failed: "{count} of {total} recent runs failed",
       skippedOne: "{count} of {total} recent run skipped",
       skipped: "{count} of {total} recent runs skipped",
@@ -181,29 +181,31 @@ export default {
         submit: "Start",
       },
     },
-    sessionNotCreated: "Couldn’t create the scribe’s session.",
+    sessionNotCreated: "Couldn’t confirm that the scribe’s session was created.",
     scheduleRequired: "An ongoing scribe needs a schedule.",
     actionFailed: "Couldn’t complete this action.",
     refusals: {
       stopped: "Couldn’t start the run because the scheduler is stopped.",
       disabled:
         "Couldn’t start the run because the automation is disabled. Reopen this scribe and choose Enable.",
-      ownerless: "Couldn’t start the run because the automation no longer has an owner.",
-      "invalid-spec": "Couldn’t start the run because the automation’s schedule isn’t valid.",
+      ownerless:
+        "Couldn’t start the run because OpenClaw couldn’t determine which agent should run this automation. Open Automations and select an agent for it.",
+      "invalid-spec":
+        "OpenClaw couldn’t start the run with this automation’s current settings. Review its settings in Automations.",
       other: "Couldn’t start the run.",
     },
   },
   scribeDialog: {
     plugin: {
-      missing: "Needs the {plugin} plugin, which isn’t installed",
+      missing: "The {plugin} plugin isn’t installed",
       disabled: "Needs the {plugin} plugin, which is turned off",
-      needsSignIn: "{plugin} plugin installed, not connected to your {plugin} account",
+      needsSignIn: "{plugin} is installed, but its connection isn’t ready",
       ready: "{plugin} connected",
       install: "Install {plugin}…",
       turnOn: "Turn on {plugin}…",
       connect: "Connect {plugin}…",
       readyNotice: "{state}. This scribe reads through the {plugin} plugin.",
-      blockedNotice: "{state}. Connect it before starting this scribe.",
+      blockedNotice: "{state}. This scribe can’t start until the plugin is ready.",
       on: "{plugin} plugin on",
       runChecks:
         "Each run first checks {checks}, and stops with a failure that says which is missing.",

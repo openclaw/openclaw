@@ -728,7 +728,6 @@ extensions/synology-chat/src/setup-surface.ts	3
 extensions/synology-chat/src/test-http-utils.ts	6
 extensions/talk-voice/index.ts	1
 extensions/teams-meetings/src/transports/teams-meetings-urls.ts	1
-extensions/telegram/src/account-selection.ts	1
 extensions/telegram/src/account-throttler.ts	2
 extensions/telegram/src/action-runtime.ts	1
 extensions/telegram/src/api-fetch.ts	1
@@ -895,7 +894,7 @@ packages/ai/src/providers/openai-chatgpt-responses.ts	15
 packages/ai/src/providers/openai-completions.ts	1
 packages/ai/src/providers/openai-reasoning-effort.ts	5
 packages/ai/src/providers/openai-responses-shared.ts	4
-packages/ai/src/providers/openai-responses-tools.ts	2
+packages/ai/src/providers/openai-responses-tools.ts	1
 packages/ai/src/providers/openai-responses.ts	1
 packages/ai/src/providers/openai-tool-schema-compat.ts	2
 packages/ai/src/providers/openai-tool-schema.ts	1
@@ -1865,8 +1864,8 @@ src/infra/state-migrations.audit-records.ts	4
 src/infra/state-migrations.audit-recovery-protocol.ts	3
 src/infra/state-migrations.channel-pairing.ts	5
 src/infra/state-migrations.config-machine-state.ts	1
-src/infra/state-migrations.cron-run-logs.ts	4
-src/infra/state-migrations.debug-proxy.ts	4
+src/infra/state-migrations.cron-run-logs.ts	3
+src/infra/state-migrations.debug-proxy.ts	2
 src/infra/state-migrations.doctor.ts	3
 src/infra/state-migrations.exec-approvals.ts	1
 src/infra/state-migrations.fs.ts	1
@@ -2166,7 +2165,7 @@ src/snapshot/manifest.ts	1
 src/state/openclaw-agent-db-permissions.ts	1
 src/state/openclaw-agent-db-session-migrations.ts	1
 src/state/openclaw-state-db-delivery-queue-backfill.ts	1
-src/state/openclaw-state-db-legacy-backfills.ts	4
+src/state/openclaw-state-db-legacy-backfills.ts	3
 src/state/openclaw-state-db-schema-helpers.ts	1
 src/state/openclaw-state-db-schema-repair.ts	2
 src/state/openclaw-state-ownership.ts	1
