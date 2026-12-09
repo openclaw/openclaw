@@ -25,7 +25,7 @@ import {
   type RichText,
   type TelegramRichBlocksDegradationReason,
 } from "./rich-block-model.js";
-import { findTelegramHtmlIslands, renderTelegramHtmlIsland } from "./rich-blocks-html-map.js";
+import { isTelegramHtmlIsland, renderTelegramHtmlIsland } from "./rich-blocks-html-map.js";
 import {
   htmlNodesToRichText,
   nodeText,
@@ -128,8 +128,16 @@ const TELEGRAM_RICH_LINK_HREF_RE = /^(?:https?:\/\/|tg:\/\/|mailto:|tel:)/i;
 
 type InlineStyleKind = "bold" | "italic" | "strikethrough" | "code" | "spoiler";
 
+type WrapText = (text: RichText) => RichText;
+
 type StructuralSegment =
-  | { kind: "html"; start: number; end: number; node: Extract<HtmlNode, { kind: "element" }> }
+  | {
+      kind: "html";
+      start: number;
+      end: number;
+      node: Extract<HtmlNode, { kind: "element" }>;
+      wrap?: WrapText;
+    }
   | { kind: "heading"; start: number; end: number; size: 1 | 2 | 3 | 4 | 5 | 6 }
   | { kind: "code_block"; start: number; end: number; language?: string }
   | { kind: "blockquote"; start: number; end: number }
@@ -202,7 +210,7 @@ function irRangeToRichText(
   rangeStart: number,
   rangeEnd: number,
   skipEntityDetection: boolean,
-  nodes: readonly HtmlNode[] = parseHtmlFragment(ir),
+  nodes: readonly HtmlNode[],
 ): RichText {
   const slice = sliceMarkdownIR(ir, rangeStart, rangeEnd);
   const text = slice.text;
@@ -438,7 +446,7 @@ function renderTableBlock(
     header = false,
   ): RichBlockTableCell => {
     const text = cell?.text
-      ? irRangeToRichText(cell, 0, cell.text.length, skipEntityDetection)
+      ? irRangeToRichText(cell, 0, cell.text.length, skipEntityDetection, parseHtmlFragment(cell))
       : "";
     return {
       ...(header ? { is_header: true as const } : {}),
@@ -463,10 +471,9 @@ function renderTableBlock(
 function collectStructuralSegments(
   ir: MarkdownIR,
   tables: readonly MarkdownTableMeta[],
-  htmlNodes: readonly HtmlNode[],
+  htmlIslands: readonly Extract<StructuralSegment, { kind: "html" }>[],
 ): StructuralSegment[] {
   const segments: StructuralSegment[] = [];
-  const htmlIslands = findTelegramHtmlIslands(htmlNodes);
   for (const span of ir.styles) {
     if (span.end <= span.start) {
       continue;
@@ -499,46 +506,76 @@ function collectStructuralSegments(
     }
     segments.push({ kind: "list", start: source.start, end: source.end, source });
   }
-  return segments;
+  return [...segments, ...htmlIslands];
 }
 
-function preserveLiteralHtmlOwners(
-  segments: readonly StructuralSegment[],
-  htmlNodes: readonly HtmlNode[],
-): void {
-  const islands = new Set<HtmlNode>(findTelegramHtmlIslands(htmlNodes));
-  const owners: Array<{ start: number; end: number }> = [];
-  htmlNodesToRichText(
-    htmlNodes.filter((node) => !islands.has(node)),
-    {
-      text: () => "",
-      literal: (range) => {
-        owners.push(range);
-        return "";
-      },
-      wrap: (_range, _wrap, children) => children(),
-      atom: () => "",
-    },
-  );
-  if (!owners.length) {
-    return;
-  }
-  for (const segment of segments) {
-    if (
-      segment.kind !== "table" ||
-      !owners.some((owner) => segment.start > owner.start && segment.start < owner.end)
-    ) {
-      continue;
-    }
-    // A preceding zero-width table may share the opener's offset; only body tables belong to it.
-    for (const row of [segment.table.headerCells, ...segment.table.rowCells]) {
-      for (const cell of row) {
-        if (cell.htmlTags) {
-          cell.htmlTags = [];
+function collectHtmlScope(
+  ir: MarkdownIR,
+  nodes: readonly HtmlNode[],
+  tables: readonly MarkdownTableMeta[],
+) {
+  const islands: Extract<StructuralSegment, { kind: "html" }>[] = [];
+  const owners: { start: number; end: number }[] = [];
+  const tableWrappers = new Map<MarkdownTableMeta, WrapText>();
+  let wrap: WrapText | undefined;
+  let nextTable = 0;
+  const visitTablesBefore = (end: number, literal = false) => {
+    while (nextTable < tables.length && tables[nextTable]!.placeholderOffset < end) {
+      const table = tables[nextTable++]!;
+      if (wrap) {
+        tableWrappers.set(table, wrap);
+      }
+      if (literal) {
+        for (const row of [table.headerCells, ...table.rowCells]) {
+          for (const cell of row) {
+            if (cell.htmlTags) {
+              cell.htmlTags = [];
+            }
+          }
         }
       }
     }
+  };
+  htmlNodesToRichText(nodes, {
+    island: (node) => {
+      if (!isTelegramHtmlIsland(node)) {
+        return false;
+      }
+      islands.push({ kind: "html", start: node.start, end: node.end, node, wrap });
+      return true;
+    },
+    text: () => "",
+    literal: (range) => {
+      owners.push(range);
+      visitTablesBefore(range.start + 1);
+      visitTablesBefore(range.end, true);
+      return "";
+    },
+    wrap: (range, inner, children) => {
+      visitTablesBefore(range.start + 1);
+      const outer = wrap;
+      wrap = outer ? (text) => outer(inner(text)) : inner;
+      children();
+      visitTablesBefore(range.end);
+      wrap = outer;
+      return "";
+    },
+    atom: () => "",
+  });
+  if (owners.length && ir.htmlTags) {
+    ir.htmlTags = ir.htmlTags.filter(
+      (tag) => !owners.some((owner) => tag.start >= owner.start && tag.end <= owner.end),
+    );
   }
+  return { nodes, islands, tableWrappers };
+}
+
+function wrapBlockText(blocks: InputRichBlock[], wrap?: WrapText): InputRichBlock[] {
+  return wrap
+    ? normalizeInputRichBlocks(blocks, 0, (text, depth) =>
+        text === "" ? "" : normalizeRichText(wrap(text), depth),
+      )
+    : blocks;
 }
 
 export function markdownToTelegramRichBlocks(
@@ -572,8 +609,8 @@ export function markdownToTelegramRichBlocks(
   });
 
   let rootDegradationReasons = new Set<TelegramRichBlocksDegradationReason>();
-  const rootHtmlNodes = parseHtmlFragment(ir);
-  const rootSegments = collectStructuralSegments(ir, tables, rootHtmlNodes);
+  const rootScope = collectHtmlScope(ir, parseHtmlFragment(ir), tables);
+  const rootSegments = collectStructuralSegments(ir, tables, rootScope.islands);
   const hasMarkdownLists = rootSegments.some((segment) => segment.kind === "list");
   const flattenedSegments = rootSegments.filter((segment) => segment.kind !== "list");
   function emitSegments(
@@ -581,9 +618,9 @@ export function markdownToTelegramRichBlocks(
     degradationReasons: Set<TelegramRichBlocksDegradationReason>,
     rangeStart = 0,
     rangeEnd = ir.text.length,
-    htmlNodes: readonly HtmlNode[] = rootHtmlNodes,
+    parentScope = rootScope,
     depth = 0,
-    inlineNodes: readonly HtmlNode[] = htmlNodes,
+    htmlNodes?: readonly HtmlNode[],
   ): InputRichBlock[] {
     // Leave room for the existing list-limit fallback before applying the wire
     // depth budget, but never recurse through an unbounded authored document.
@@ -592,46 +629,37 @@ export function markdownToTelegramRichBlocks(
       return [
         {
           type: "paragraph",
-          text: htmlNodes.length
+          text: htmlNodes?.length
             ? nodeText(htmlNodes, { preserveMediaSources: true })
             : ir.text.slice(rangeStart, rangeEnd),
         },
       ];
     }
-    preserveLiteralHtmlOwners(segments, htmlNodes);
+    const scope = htmlNodes
+      ? collectHtmlScope(
+          ir,
+          htmlNodes,
+          segments.flatMap((segment) => (segment.kind === "table" ? [segment.table] : [])),
+        )
+      : parentScope;
     const renderText = (start: number, end: number) =>
-      irRangeToRichText(ir, start, end, skipEntityDetection, inlineNodes);
+      irRangeToRichText(ir, start, end, skipEntityDetection, scope.nodes);
     const renderChildren = (
       children: readonly StructuralSegment[],
       start: number,
       end: number,
       nodes?: readonly HtmlNode[],
-    ) =>
-      emitSegments(
-        children,
-        degradationReasons,
-        start,
-        end,
-        nodes ?? [],
-        depth + 1,
-        nodes ?? inlineNodes,
-      );
+    ) => emitSegments(children, degradationReasons, start, end, scope, depth + 1, nodes);
     const containerRank = (segment: StructuralSegment) =>
       segment.kind === "blockquote" ? 0 : segment.kind === "list" ? 1 : 2;
-    const orderedSegments = [
-      ...segments,
-      ...findTelegramHtmlIslands(htmlNodes).map((node): StructuralSegment => ({
-        kind: "html",
-        start: node.start,
-        end: node.end,
-        node,
-      })),
-    ].toSorted((left, right) => {
-      if (left.start !== right.start) {
-        return left.start - right.start;
-      }
-      return right.end - left.end || containerRank(left) - containerRank(right);
-    });
+    const orderedSegments = (htmlNodes ? [...segments, ...scope.islands] : segments).toSorted(
+      (left, right) => {
+        if (left.start !== right.start) {
+          return left.start - right.start;
+        }
+        return right.end - left.end || containerRank(left) - containerRank(right);
+      },
+    );
     const blocks: InputRichBlock[] = [];
     let cursor = rangeStart;
     let index = 0;
@@ -663,26 +691,29 @@ export function markdownToTelegramRichBlocks(
       switch (segment.kind) {
         case "html": {
           blocks.push(
-            ...renderTelegramHtmlIsland(
-              segment.node,
-              (nodes) => {
-                const content: InputRichBlock[] = [];
-                let first = 0;
-                for (let last = 0; last < nodes.length; last += 1) {
-                  if (nodes[last + 1]?.start === nodes[last]!.end) {
-                    continue;
+            ...wrapBlockText(
+              renderTelegramHtmlIsland(
+                segment.node,
+                (nodes) => {
+                  const content: InputRichBlock[] = [];
+                  let first = 0;
+                  for (let last = 0; last < nodes.length; last += 1) {
+                    if (nodes[last + 1]?.start === nodes[last]!.end) {
+                      continue;
+                    }
+                    const start = nodes[first]!.start;
+                    const end = nodes[last]!.end;
+                    // Removed summaries, credits, and checkboxes split body ranges.
+                    // Render the remaining tree with the same Markdown owner as the root.
+                    content.push(...renderChildRange(start, end, nodes.slice(first, last + 1)));
+                    first = last + 1;
                   }
-                  const start = nodes[first]!.start;
-                  const end = nodes[last]!.end;
-                  // Removed summaries, credits, and checkboxes split body ranges.
-                  // Render the remaining tree with the same Markdown owner as the root.
-                  content.push(...renderChildRange(start, end, nodes.slice(first, last + 1)));
-                  first = last + 1;
-                }
-                return content;
-              },
-              (start, end) =>
-                irRangeToRichText(ir, start, end, skipEntityDetection, segment.node.children),
+                  return content;
+                },
+                (start, end) =>
+                  irRangeToRichText(ir, start, end, skipEntityDetection, segment.node.children),
+              ),
+              segment.wrap,
             ),
           );
           break;
@@ -715,7 +746,12 @@ export function markdownToTelegramRichBlocks(
           break;
         }
         case "table": {
-          blocks.push(renderTableBlock(segment.table, degradationReasons, skipEntityDetection));
+          blocks.push(
+            ...wrapBlockText(
+              [renderTableBlock(segment.table, degradationReasons, skipEntityDetection)],
+              scope.tableWrappers.get(segment.table),
+            ),
+          );
           break;
         }
       }

@@ -498,19 +498,13 @@ export function renderTelegramHtmlIsland(
   return block ? [block] : [{ type: "paragraph", text: htmlNodesToRichText([node]) }];
 }
 
-/** Select whole authored islands; unsupported and unmatched parents stay literal. */
-export function findTelegramHtmlIslands(
-  nodes: readonly HtmlNode[],
-): Array<Extract<HtmlNode, { kind: "element" }>> {
-  return nodes.filter((node): node is Extract<HtmlNode, { kind: "element" }> => {
-    if (node.kind !== "element" || !node.closed || !BLOCK_ISLAND_TAGS.has(node.name)) {
-      return false;
-    }
-    if (node.name !== "a") {
-      return true;
-    }
-    const attrs = parseHtmlAttrs(node.raw);
-    // Hrefs and labelled links stay inline so they cannot split a sentence.
-    return attrs.has("name") && !attrs.has("href") && !hasStrayContent(node.children);
-  });
+export function isTelegramHtmlIsland(node: Extract<HtmlNode, { kind: "element" }>): boolean {
+  if (!node.closed || !BLOCK_ISLAND_TAGS.has(node.name)) {
+    return false;
+  }
+  if (node.name !== "a") {
+    return true;
+  }
+  const attrs = parseHtmlAttrs(node.raw);
+  return attrs.has("name") && !attrs.has("href") && !hasStrayContent(node.children);
 }

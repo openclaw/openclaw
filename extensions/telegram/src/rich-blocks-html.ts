@@ -197,6 +197,7 @@ function serializeHtmlNodes(nodes: readonly HtmlNode[]): string {
 }
 
 type HtmlRichTextRenderer = {
+  island?: (node: Extract<HtmlNode, { kind: "element" }>) => boolean;
   text: (node: Extract<HtmlNode, { kind: "text" }>) => RichText;
   literal: (range: { start: number; end: number }, serialize: () => string) => RichText;
   wrap: (
@@ -223,6 +224,9 @@ export function htmlNodesToRichText(
   const renderNode = (node: HtmlNode): RichText | undefined => {
     if (node.kind === "text") {
       return renderer.text(node) || undefined;
+    }
+    if (renderer.island?.(node)) {
+      return undefined;
     }
     const children = () => htmlNodesToRichText(node.children, renderer, range);
     const emit = (build: () => RichText): RichText =>
