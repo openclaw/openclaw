@@ -90,18 +90,7 @@ const reasoningRetry =
   "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
 const compactionWriteResult = {
   status: "completed",
-  value: {
-    changed: true,
-    created: true,
-    patch: [
-      "--- compaction-retry-summary.txt",
-      "+++ compaction-retry-summary.txt",
-      "@@ -0,0 +1,1 @@",
-      "+Replay safety: unsafe after write.",
-      "",
-    ].join("\n"),
-    firstChangedLine: 1,
-  },
+  value: { changed: true, created: true },
   replaySafe: false,
 } as const;
 const compactionPrompt =
@@ -1201,42 +1190,27 @@ describe("qa mock openai server", () => {
     expect(unrelated).not.toContain("QA-COMPACTION-DURABLE-MARKER");
   });
 
-  it("rejects Anthropic Code Mode compaction retry result with content added under another target", async () => {
-    const result = {
-      ...compactionWriteResult,
-      value: {
-        ...compactionWriteResult.value,
-        patch: [
-          "--- compaction-retry-summary.txt",
-          "+++ compaction-retry-summary.txt",
-          "@@ -0,0 +1 @@",
-          "+Unrelated content.",
-          "--- other.txt",
-          "+++ other.txt",
-          "@@ -0,0 +1 @@",
-          "+Replay safety: unsafe after write.",
-        ].join("\n"),
-      },
-    };
-
+  it("finishes the compaction scenario only for the canonical write target", async () => {
     const server = await startMockServer();
-    const callId = "toolu_compaction_retry_invalid";
-    const body = requireRecord(
-      await anthropicJson(server, {
-        messages: [
-          makeAnthropicUserText(
-            "Compaction retry mutating tool check: read COMPACTION_RETRY_CONTEXT.md, then create compaction-retry-summary.txt and keep replay safety explicit.",
-          ),
-          anthropicCall("exec", {}, callId),
-          anthropicResult(callId, JSON.stringify(result)),
-        ],
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const replyFor = (call: Record<string, unknown>) =>
+      openAiReply(
+        server,
+        userInputs(
+          compactionPrompt,
+          call,
+          toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult)),
+        ),
+      );
+    expect(await replyFor(write)).toBe("Protocol note: replay unsafe after write.");
+    const otherTarget = {
+      ...write,
+      arguments: JSON.stringify({
+        path: "other.txt",
+        content: "Replay safety: unsafe after write.\n",
       }),
-      "Anthropic compaction retry response",
-    );
-    expect(requireArray(body.content, "Anthropic response content")).not.toContainEqual({
-      type: "text",
-      text: "Protocol note: replay unsafe after write.",
-    });
+    };
+    expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {
