@@ -163,15 +163,17 @@ struct AutomationDetail: View {
                 if self.gateway.canManage {
                     Button { self.run(job) } label: {
                         Label { Text("Run now") } icon: { Image(systemName: "play.fill") }
-                            .font(OpenClawType.headline).frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity)
                     }
+                    .openClawFloatingAction()
                     .disabled(self.busy || job.state?.runningAtMs != nil)
                     Button { self.setEnabled(job, !job.enabled) } label: {
                         Label {
                             Text(job.enabled ? "Pause" : "Resume")
                         } icon: { Image(systemName: job.enabled ? "pause.fill" : "arrow.clockwise") }
-                            .font(OpenClawType.headline).frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity)
                     }
+                    .openClawFloatingAction()
                     .disabled(self.busy || job.configRevision == nil)
                 } else {
                     Spacer()
@@ -190,9 +192,8 @@ struct AutomationDetail: View {
                     Image(systemName: "ellipsis").font(OpenClawType.headline).frame(width: 22, height: 22)
                 }
                 .accessibilityLabel(Text("More"))
-                .buttonBorderShape(.circle)
+                .openClawFloatingAction(.circle)
             }
-            .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
         }
         .padding(.horizontal, 16).padding(.bottom, 6)
     }

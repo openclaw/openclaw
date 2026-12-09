@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import SwiftUI
 import TipKit
 
@@ -185,9 +186,9 @@ private struct AutomationList: View {
             if self.jobs.isEmpty, self.revision != nil, self.errorText == nil, self.gateway.canManage {
                 Button { self.showingEditor = true } label: {
                     Label { Text("New automation") } icon: { Image(systemName: "plus") }
-                        .font(OpenClawType.headline).padding(.horizontal, 8)
+                        .padding(.horizontal, 8)
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+                .openClawFloatingAction()
                 .accessibilityIdentifier("automation-new")
                 .padding(.bottom, 6)
             }
