@@ -205,7 +205,7 @@ struct ChatImageProcessorTests {
         #expect([.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo))
 
         let background = try self.rgb(in: image, atX: image.width * 7 / 8)
-        #expect(background.red > 240 && background.green > 240 && background.blue > 240)
+        #expect(background.red >= 253 && background.green >= 253 && background.blue >= 253)
 
         let translucent = try self.rgb(in: image, atX: image.width / 8)
         #expect((100...205).contains(translucent.red) && (100...205).contains(translucent.green))
