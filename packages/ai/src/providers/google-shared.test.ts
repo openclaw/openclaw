@@ -1,4 +1,6 @@
 import { FinishReason, GenerateContentResponse, type Part } from "@google/genai";
+import { Type } from "typebox";
+import { Compile } from "typebox/compile";
 import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
@@ -434,7 +436,7 @@ it("omits optional metadata from normalized Gemini function declarations", () =>
   });
 });
 
-it("preserves open-record args in native Gemini parametersJsonSchema while stripping them for CLI", () => {
+it("preserves open-record args in native Gemini parametersJsonSchema", () => {
   const dispatchParameters = {
     type: "object",
     properties: {
@@ -454,7 +456,7 @@ it("preserves open-record args in native Gemini parametersJsonSchema while strip
   ] as const) {
     const parameters = normalizeToolParameterSchema(dispatchParameters, {
       modelProvider,
-      modelId: "gemini-4-neon",
+      modelId: "gemini-2.5-flash",
       modelApi,
     });
     expect(
@@ -471,26 +473,54 @@ it("preserves open-record args in native Gemini parametersJsonSchema while strip
       required: ["id"],
     });
   }
+});
 
-  const cliParameters = normalizeToolParameterSchema(dispatchParameters, {
-    modelProvider: "google-gemini-cli",
-    modelId: "gemini-3-flash-preview",
-    modelApi: "google-gemini-cli",
-  });
-  expect(
-    getFirstToolParameters(
-      convertGoogleTools([
-        { name: "dispatch_action", description: "Dispatch", parameters: cliParameters },
-      ]) ?? [],
-    ),
-  ).toStrictEqual({
-    type: "object",
-    properties: {
-      id: { type: "string", description: "Tool search result id or tool name." },
-      args: { type: "object", description: "Tool input." },
+it("keeps catch-all record constraints in emitted native Gemini schemas", () => {
+  const closed = normalizeToolParameterSchema(
+    {
+      type: "object",
+      properties: { message: { type: "string" } },
+      additionalProperties: false,
     },
-    required: ["id"],
-  });
+    { modelProvider: "google", modelApi: "google-generative-ai" },
+  );
+  expect(Compile(closed).Check({ message: "hello" })).toBe(true);
+  expect(Compile(closed).Check({ message: "hello", extra: "no" })).toBe(false);
+  const record = {
+    type: "object",
+    patternProperties: { "^.*$": { type: "string" } },
+    additionalProperties: false,
+  };
+  for (const properties of [undefined, { fixed: { enum: ["ok", 42] } }]) {
+    const source = { ...record, ...(properties ? { properties } : {}) };
+    const parameters = normalizeToolParameterSchema(
+      {
+        type: "object",
+        properties: { args: source },
+      },
+      { modelProvider: "google", modelApi: "google-generative-ai" },
+    );
+    const emitted = getFirstToolParameters(
+      convertGoogleTools([{ name: "record", description: "Read a string record", parameters }]) ??
+        [],
+    );
+    const original = Compile(Type.Unsafe(source));
+    const native = Compile(Type.Unsafe(emitted));
+    for (const [args, accepted] of [
+      [{ message: "hello" }, true],
+      [{ message: {} }, false],
+      [{ fixed: "ok", message: "hello" }, true],
+      [{ fixed: {} }, false],
+    ] as const) {
+      expect(original.Check(args)).toBe(accepted);
+      expect(native.Check({ args })).toBe(accepted);
+    }
+    if (properties) {
+      expect(original.Check({ fixed: 42 })).toBe(false);
+      expect(native.Check({ args: { fixed: 42 } })).toBe(false);
+      expect(native.Check({ args: { fixed: "other" } })).toBe(false);
+    }
+  }
 });
 
 const keywordTool = {

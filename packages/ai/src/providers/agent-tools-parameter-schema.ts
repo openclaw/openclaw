@@ -14,7 +14,10 @@ import {
   uniqueValues,
 } from "@openclaw/normalization-core/string-normalization";
 import type { TSchema } from "typebox";
-import { cleanSchemaForGemini } from "./clean-for-gemini.js";
+import {
+  cleanSchemaForGemini,
+  shouldPreserveGeminiAdditionalProperties,
+} from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
 import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import {
@@ -86,6 +89,7 @@ export type ToolParameterSchemaOptions = {
   toolName?: string;
   modelProvider?: string;
   modelId?: string;
+  modelApi?: string | null;
   modelCompat?: ToolSchemaModelCompat;
 };
 
@@ -254,6 +258,7 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
 export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSchemaOptions) {
   const normalizedProvider = normalizeLowercaseStringOrEmpty(options?.modelProvider);
   const normalizedModelId = normalizeLowercaseStringOrEmpty(options?.modelId);
+  const normalizedModelApi = normalizeLowercaseStringOrEmpty(options?.modelApi);
   const normalizedToolSchemaProfile = normalizeLowercaseStringOrEmpty(
     options?.modelCompat?.toolSchemaProfile,
   );
@@ -262,17 +267,25 @@ export function prepareToolParameterSchemaNormalizer(options?: ToolParameterSche
   const cacheKey = JSON.stringify([
     normalizedProvider,
     normalizedModelId,
+    normalizedModelApi,
     normalizedToolSchemaProfile,
     [...unsupportedToolSchemaKeywords].toSorted(),
     omitEmptyArrayItems,
   ]);
+  const preserveGeminiAdditionalProperties = shouldPreserveGeminiAdditionalProperties({
+    provider: normalizedProvider,
+    modelApi: normalizedModelApi,
+  });
   const isGeminiProvider =
+    preserveGeminiAdditionalProperties ||
+    normalizedModelApi === "google-gemini-cli" ||
     normalizedProvider.includes("google") ||
     normalizedProvider.includes("gemini") ||
     /(?:^|[/:])gemini(?:$|[-/:.])/.test(normalizedModelId) ||
     normalizedToolSchemaProfile === "gemini";
   const policy = {
     cacheKey,
+    preserveGeminiAdditionalProperties,
     cleanForGemini: isGeminiProvider && !normalizedProvider.includes("anthropic"),
     cleanForLlamacpp: normalizedToolSchemaProfile === "llamacpp",
     preserveRefs:
@@ -294,7 +307,7 @@ export function normalizeToolParameterSchema(
   schema: unknown,
   options?: ToolParameterSchemaOptions,
 ): TSchema {
-  return options?.modelProvider || options?.modelId || options?.modelCompat
+  return options?.modelProvider || options?.modelId || options?.modelApi || options?.modelCompat
     ? prepareToolParameterSchemaNormalizer(options)(schema)
     : defaultToolParameterNormalizer(schema, options?.toolName);
 }
@@ -304,6 +317,7 @@ function normalizeToolParameterSchemaForPolicy(
   toolName: string | undefined,
   policy: {
     cacheKey: string;
+    preserveGeminiAdditionalProperties: boolean;
     cleanForGemini: boolean;
     cleanForLlamacpp: boolean;
     preserveRefs: boolean;
@@ -355,7 +369,9 @@ function normalizeToolParameterSchemaForPolicy(
       arrayItemsCompatibleSchema = cleanSchemaForLlamacppGbnf(arrayItemsCompatibleSchema);
     }
     if (policy.cleanForGemini) {
-      arrayItemsCompatibleSchema = cleanSchemaForGemini(arrayItemsCompatibleSchema);
+      arrayItemsCompatibleSchema = cleanSchemaForGemini(arrayItemsCompatibleSchema, toolName, {
+        preserveAdditionalProperties: policy.preserveGeminiAdditionalProperties,
+      });
     }
     if (unsupportedToolSchemaKeywords.size > 0) {
       arrayItemsCompatibleSchema = stripUnsupportedSchemaKeywords(

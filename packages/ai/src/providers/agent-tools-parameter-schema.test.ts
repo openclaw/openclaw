@@ -69,6 +69,27 @@ const batch = {
   $defs: { input: detail },
 };
 
+it.each([undefined, "google", "custom"])(
+  "selects and caches schemas by API for provider %s",
+  (modelProvider) => {
+    const source = publishRuntimeToolInputSchema({
+      type: "object",
+      properties: { args: { type: "object", patternProperties: { "^.*$": {} } } },
+    }).schema;
+    const nativeOptions = {
+      modelProvider,
+      modelId: "opaque-model",
+      modelApi: "google-generative-ai",
+    };
+    const native = normalize(source, nativeOptions);
+    const cli = normalize(source, { ...nativeOptions, modelApi: "google-gemini-cli" });
+    expect(native.properties.args.additionalProperties).toBe(true);
+    expect(cli.properties.args).not.toHaveProperty("additionalProperties");
+    expect(normalize(source, nativeOptions)).toBe(native);
+    expect(normalize(source, { ...nativeOptions, modelApi: "google-gemini-cli" })).toBe(cli);
+  },
+);
+
 it("reuses depth admission for cached schemas and admits changed identities and provider profiles", () => {
   using depth = vi.spyOn(schemaDepth, "truncateToolSchemaDepth");
   const source = required({ query: { type: "string" } });

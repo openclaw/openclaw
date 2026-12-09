@@ -162,6 +162,16 @@ describe("cleanSchemaForGemini", () => {
           patternProperties: { ".*": { type: "string", pattern: "^x$" } },
         },
         restrictedPattern: { type: "object", patternProperties: { "^S_": { type: "string" } } },
+        mixedPatterns: {
+          type: "object",
+          patternProperties: { "^.*$": { type: "string" }, "^S_": { enum: ["ok"] } },
+          additionalProperties: false,
+        },
+        unmatchedFallback: {
+          type: "object",
+          patternProperties: { "^S_": { type: "string" } },
+          additionalProperties: { type: "boolean" },
+        },
         closed: object(
           { path: { type: "string", pattern: "^src/" } },
           { additionalProperties: false },
@@ -192,6 +202,8 @@ describe("cleanSchemaForGemini", () => {
           args: { type: "object", description: "Tool input.", additionalProperties: true },
           dotStar: { type: "object", additionalProperties: { type: "string" } },
           restrictedPattern: { type: "object" },
+          mixedPatterns: { type: "object" },
+          unmatchedFallback: { type: "object" },
           closed: object({ path: string }, { additionalProperties: false }),
           openEmpty: { type: "object", additionalProperties: true },
           openTyped: {
@@ -203,7 +215,6 @@ describe("cleanSchemaForGemini", () => {
       ),
     );
 
-    // Default (Cloud Code Assist) mode keeps stripping both additionalProperties and patternProperties.
     expect(cleanSchemaForGemini(schema, "dispatch_action")).toStrictEqual(
       object(
         {
@@ -211,6 +222,8 @@ describe("cleanSchemaForGemini", () => {
           args: { type: "object", description: "Tool input." },
           dotStar: { type: "object" },
           restrictedPattern: { type: "object" },
+          mixedPatterns: { type: "object" },
+          unmatchedFallback: { type: "object" },
           closed: object({ path: string }),
           openEmpty: { type: "object" },
           openTyped: { type: "object" },
@@ -220,41 +233,16 @@ describe("cleanSchemaForGemini", () => {
     );
   });
 
-  it("classifies native Gemini JSON Schema transports vs Cloud Code Assist", () => {
-    expect(
-      shouldPreserveGeminiAdditionalProperties({
-        provider: "google",
-        modelApi: "google-generative-ai",
-      }),
-    ).toBe(true);
-    expect(
-      shouldPreserveGeminiAdditionalProperties({
-        provider: "google-vertex",
-        modelApi: "google-vertex",
-      }),
-    ).toBe(true);
-    expect(
-      shouldPreserveGeminiAdditionalProperties({
-        provider: "google",
-        modelApi: "google-interactions",
-      }),
-    ).toBe(true);
-    expect(shouldPreserveGeminiAdditionalProperties({ provider: "google" })).toBe(true);
-    expect(
-      shouldPreserveGeminiAdditionalProperties({
-        provider: "google",
-        modelApi: "google-gemini-cli",
-      }),
-    ).toBe(false);
-    expect(shouldPreserveGeminiAdditionalProperties({ provider: "google-gemini-cli" })).toBe(false);
-    expect(shouldPreserveGeminiAdditionalProperties({ provider: "google-antigravity" })).toBe(
-      false,
-    );
-    expect(
-      shouldPreserveGeminiAdditionalProperties({
-        provider: "clawrouter",
-        modelApi: "openai-completions",
-      }),
-    ).toBe(false);
+  it.each([
+    ["google", "google-generative-ai", true],
+    ["google-vertex", "google-vertex", true],
+    ["google", "google-interactions", true],
+    ["google", undefined, true],
+    ["google", "google-gemini-cli", false],
+    ["google-gemini-cli", undefined, false],
+    ["google-antigravity", undefined, false],
+    ["clawrouter", "openai-completions", false],
+  ] as const)("selects the schema policy for %s / %s", (provider, modelApi, expected) => {
+    expect(shouldPreserveGeminiAdditionalProperties({ provider, modelApi })).toBe(expected);
   });
 });

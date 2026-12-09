@@ -45,20 +45,11 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "not",
 ]);
 
-/**
- * Unsupported schema keywords for native Gemini JSON Schema transports
- * (`parametersJsonSchema` on `google-generative-ai` / `google-vertex`, and
- * `parameters` on `google-interactions`), which accept `additionalProperties`.
- */
-export const GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS = new Set(
+const GEMINI_NATIVE_UNSUPPORTED_SCHEMA_KEYWORDS = new Set(
   [...GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS].filter((keyword) => keyword !== "additionalProperties"),
 );
 
-export type CleanSchemaForGeminiOptions = {
-  /**
-   * Preserve JSON Schema `additionalProperties` and lower open-record catch-all
-   * `patternProperties` (`"^.*$"` / `".*"`) to `additionalProperties`.
-   */
+type CleanSchemaForGeminiOptions = {
   preserveAdditionalProperties?: boolean;
 };
 
@@ -70,10 +61,6 @@ const GEMINI_NATIVE_JSON_SCHEMA_APIS = new Set([
 
 const GEMINI_NATIVE_DEFAULT_PROVIDERS = new Set(["google", "google-vertex", "google-interactions"]);
 
-/**
- * Returns whether the target Gemini transport accepts JSON Schema `additionalProperties`
- * rather than Cloud Code Assist's stricter OpenAPI 3.0 subset.
- */
 export function shouldPreserveGeminiAdditionalProperties(params?: {
   provider?: string | null;
   modelApi?: string | null;
@@ -86,7 +73,6 @@ export function shouldPreserveGeminiAdditionalProperties(params?: {
   return GEMINI_NATIVE_DEFAULT_PROVIDERS.has(provider);
 }
 
-/** Resolves the unsupported keyword set matching the selected Gemini schema cleaning mode. */
 export function resolveGeminiUnsupportedSchemaKeywords(
   options?: CleanSchemaForGeminiOptions,
 ): ReadonlySet<string> {
@@ -311,6 +297,9 @@ function cleanSchemaForGeminiWithDefs(
     }
 
     const cleaned: Record<string, unknown> = {};
+    const openRecordSchema = preserveAdditionalProperties
+      ? resolveOpenRecordPatternSchema(obj.patternProperties)
+      : undefined;
 
     for (const [key, value] of Object.entries(obj)) {
       if (unsupportedKeywords.has(key)) {
@@ -318,6 +307,9 @@ function cleanSchemaForGeminiWithDefs(
       }
 
       if (key === "additionalProperties") {
+        if (isRecord(obj.patternProperties) && Object.keys(obj.patternProperties).length > 0) {
+          continue;
+        }
         const cleanedAdditionalProperties = cleanAdditionalPropertiesValue(value, visit);
         if (cleanedAdditionalProperties !== undefined) {
           cleaned.additionalProperties = cleanedAdditionalProperties;
@@ -388,16 +380,17 @@ function cleanSchemaForGeminiWithDefs(
       }
     }
 
-    if (
-      preserveAdditionalProperties &&
-      !Object.hasOwn(obj, "additionalProperties") &&
-      Object.hasOwn(obj, "patternProperties")
-    ) {
-      const openRecordSchema = resolveOpenRecordPatternSchema(obj.patternProperties);
-      if (openRecordSchema !== undefined) {
-        const cleanedAdditionalProperties = cleanAdditionalPropertiesValue(openRecordSchema, visit);
-        if (cleanedAdditionalProperties !== undefined) {
-          cleaned.additionalProperties = cleanedAdditionalProperties;
+    if (openRecordSchema !== undefined) {
+      const cleanedAdditionalProperties = cleanAdditionalPropertiesValue(openRecordSchema, visit);
+      if (cleanedAdditionalProperties !== undefined) {
+        cleaned.additionalProperties = cleanedAdditionalProperties;
+        if (cleanedAdditionalProperties !== true && isRecord(cleaned.properties)) {
+          cleaned.properties = Object.fromEntries(
+            Object.entries(cleaned.properties).map(([name, property]) => [
+              name,
+              { allOf: [property, cleanedAdditionalProperties] },
+            ]),
+          );
         }
       }
     }

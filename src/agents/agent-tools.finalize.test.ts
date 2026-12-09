@@ -276,7 +276,7 @@ describe("finalized tool descriptor snapshots", () => {
       });
       const nativeDispatch = attempt(tools, {
         modelProvider: "google",
-        modelId: "gemini-4-neon",
+        modelId: "gemini-2.5-flash",
         modelApi: "google-generative-ai",
       }).tool(2);
       expect(nativeDispatch.name).toBe("dispatch_action");
