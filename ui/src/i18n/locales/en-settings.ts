@@ -2297,7 +2297,7 @@ const enSettings = {
     autoSaveConflict: registerSettingsSidebarEnglish.catalog.configView.autoSaveConflict,
     retry: registerSettingsSidebarEnglish.catalog.configView.retry,
     applyChanges: registerSettingsSidebarEnglish.catalog.configView.applyChanges,
-    reloadBlocked: en.configView.reloadBlocked,
+    reloadBlocked: registerSettingsSidebarEnglish.catalog.configView.reloadBlocked,
     rawDraftBlocksApply: registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksApply,
     rawDraftBlocksFormEdit:
       registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksFormEdit,

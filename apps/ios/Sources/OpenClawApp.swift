@@ -272,26 +272,35 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     }
 
     private func handleBackgroundWakeRefresh(task: BGAppRefreshTask) {
-        self.scheduleBackgroundWakeRefresh(afterSeconds: 15 * 60, reason: "reschedule")
+        let attempt = self.handleBackgroundWakeRefresh(
+            reschedule: { self.scheduleBackgroundWakeRefresh(afterSeconds: 15 * 60, reason: "reschedule") },
+            completion: { task.setTaskCompleted(success: $0) })
+        task.expirationHandler = { attempt.expire() }
+    }
+
+    @discardableResult
+    func handleBackgroundWakeRefresh(
+        reschedule: () -> Void,
+        completion: @escaping (Bool) -> Void) -> BackgroundWakeRefreshAttempt
+    {
+        if self.resolvedAppModel()?.shouldRescheduleBackgroundWakeRefresh != false {
+            reschedule()
+        }
         self.backgroundWakeAttempt?.expire()
 
         let wakeTask = Task { @MainActor [weak self] in
             guard let self, let appModel = self.resolvedAppModel() else { return false }
             return await appModel.handleBackgroundRefreshWake(trigger: "bg_app_refresh")
         }
-        let attempt = BackgroundWakeRefreshAttempt(wakeTask: wakeTask) { success in
-            task.setTaskCompleted(success: success)
-        }
+        let attempt = BackgroundWakeRefreshAttempt(wakeTask: wakeTask, completion: completion)
         self.backgroundWakeAttempt = attempt
-        task.expirationHandler = {
-            attempt.expire()
-        }
         Task {
             let applied = await wakeTask.value
             attempt.complete(success: applied)
             self.backgroundWakeLogger.info(
                 "Background wake refresh finished applied=\(applied, privacy: .public)")
         }
+        return attempt
     }
 
     private static func isWatchPromptNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
