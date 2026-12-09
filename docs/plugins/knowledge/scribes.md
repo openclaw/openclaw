@@ -9,6 +9,7 @@ read_when:
   - A scribe shows Failing or Session not found on the Scribes tab
   - A scribe shows New run instructions after you update OpenClaw
   - A scheduled Learn from Slack run fails because the automation has no recorded creator origin
+  - You are writing a plugin that offers a scribe on the Scribes tab
 title: "Knowledge scribes"
 sidebarTitle: "Scribes"
 ---
@@ -361,6 +362,87 @@ identify records that need review. Withdraw out-of-scope claims or correct
 mixed-source claims and their page State after reviewing the evidence. The
 upgrade does not automatically remove checkpoint entries, claims, or evidence.
 See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
+
+## Scribes from other plugins
+
+An enabled plugin can offer its own scribe. Knowledge lists it on the Scribes
+tab with the built-in ones, starts it once or on a schedule, and manages its
+automation the same way: Run now, Disable, Change schedule, Change settings,
+Turn off, and the updates the page makes on its own. Its detail names the
+plugin under **Added by**.
+
+The plugin registers a Gateway method whose name ends in
+`.knowledgeScribes.v1`, with `operator.read` scope. Each time the Scribes tab
+loads, the page finds such methods in `plugins.uiDescriptors`, calls each with
+`{ "version": 1 }`, and expects this answer:
+
+```json
+{
+  "version": 1,
+  "plugin": { "id": "gbrain-scribe", "name": "Learn from GBrain" },
+  "scribes": [
+    {
+      "id": "gbrain",
+      "title": "Learn from GBrain",
+      "skill": "knowledge-gbrain-ingest",
+      "blurb": "Brings the people, projects and decisions in your GBrain pages into Knowledge.",
+      "purpose": "This scribe reads the owner's GBrain pages and saves what they say to Knowledge.",
+      "work": "Follow \"Learn from GBrain\" in the knowledge-gbrain-ingest skill, for the pages in the settings.",
+      "counts": "pages read, imported and left pending",
+      "modes": ["ongoing", "once"],
+      "schedule": { "cron": "0 * * * *", "words": "every hour, on the hour" },
+      "settings": [
+        {
+          "id": "since",
+          "label": "Starting from",
+          "line": "GBrain pages",
+          "default": "30d",
+          "choices": [
+            { "value": "30d", "label": "The last 30 days", "words": "changed in the last 30 days" },
+            {
+              "value": "all",
+              "label": "Every page",
+              "words": "every page, whenever it last changed"
+            }
+          ]
+        }
+      ],
+      "scheduledLines": ["Each run: read 15 pages with the model."],
+      "earlier": [{ "work": "Wording an earlier version of the plugin used." }]
+    }
+  ]
+}
+```
+
+- `id` is lowercase letters, digits and dashes, and becomes the automation's
+  declaration key `knowledge:scribe:<id>`. An id a built-in scribe or an
+  earlier answer already uses is ignored.
+- Knowledge writes the prompt around the plugin's text: the access check,
+  `purpose` (once runs), `work`, the settings as `<line>: <words>.` bullets,
+  `scheduledLines` (scheduled runs only), the closing status line that names
+  `counts`, and the failure rule. The plugin's skill does the work and must end
+  with Knowledge's `Scribe status:` line.
+- `schedule` is required when `modes` includes `ongoing`. A scribe has at
+  most 4 settings with 2 to 6 choices each, and at most 64 combinations.
+- A scribe with a field Knowledge can't read is left out whole, and an answer
+  that is not version 1 supplies nothing.
+
+The run message an automation saves is what later runs follow, so it keeps
+working when the plugin changes or goes away:
+
+- When the plugin changes its `work`, `counts` or `scheduledLines`, it lists
+  the replaced text in `earlier`. An unedited run message generated from an
+  earlier entry is then brought up to date when an administrator opens the
+  Scribes tab, as for built-in scribes; an edited one shows **New run
+  instructions** or is left as it is.
+- When the plugin is turned off, removed, or doesn't answer, its scribe's
+  automation stays and keeps its schedule and run message. The scribe is listed
+  with a note that its plugin is off or removed, and can still be disabled
+  or turned off. When the plugin answers again, the scribe is shown and managed
+  as before.
+- Nothing about supplied scribes is kept in Knowledge itself: reloading
+  Knowledge or the plugin, or restarting the Gateway, changes nothing until the
+  page asks again.
 
 ## States
 

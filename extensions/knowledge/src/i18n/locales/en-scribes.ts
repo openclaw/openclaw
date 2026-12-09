@@ -139,7 +139,7 @@ export default {
       cadenceOngoing: "Ongoing",
       cadenceOnce: "Once",
       unavailable:
-        "The plugin that added this scribe is turned off or removed. Its automation keeps its schedule and run message: turn the plugin back on, or pause or turn off the scribe here.",
+        "The plugin that added this scribe is turned off or removed. Its automation keeps its schedule and run message: turn the plugin back on, or disable or turn off the scribe here.",
       unavailableShort: "Its plugin is off or removed",
     },
     catalog: {
