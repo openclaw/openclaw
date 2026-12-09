@@ -159,7 +159,7 @@ it("serializes racing app publications and preserves the first trial", async () 
 });
 
 it("opens no store when publishing for an already-converted service", async () => {
-  const { env } = await seedPublication(true);
+  const { env, prefix } = await seedPublication(true);
   const realAttachment = await vi.importActual<typeof AttachLauncherModule>("./attach-launcher.js");
   mocks.attach.mockImplementation(realAttachment.attachLauncher);
   const nativeOpen = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation(() => {
@@ -169,6 +169,12 @@ it("opens no store when publishing for an already-converted service", async () =
     .spyOn(SqliteWorkerBroker.prototype, "open")
     .mockRejectedValue(new Error("Unexpected worker store open during publication"));
   await expect(publishAppRelease(env)).resolves.toMatchObject({ phase: "pending" });
+  expect(mocks.check).toHaveBeenCalledExactlyOnceWith(
+    path.join(prefix, "releases", "new-build", "openclaw"),
+    process.execPath,
+    env,
+    45 * 60_000,
+  );
   expect(nativeOpen).not.toHaveBeenCalled();
   expect(workerOpen).not.toHaveBeenCalled();
 });
