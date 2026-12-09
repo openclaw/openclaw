@@ -1,5 +1,6 @@
 import GRDB
 import OpenClawKit
+import os
 import SwiftUI
 import UIKit
 import Vision
@@ -446,6 +447,7 @@ final class SidebarStartupPinsTests: XCTestCase {
             profile: .primary))
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.deviceAuthGatewayID = gateway
+        let ingressIsCurrent = OSAllocatedUnfairLock(initialState: true)
         let config = GatewayConnectConfig(
             url: url,
             stableID: gateway,
@@ -459,7 +461,7 @@ final class SidebarStartupPinsTests: XCTestCase {
                 revision: 1,
                 registrationID: UUID(),
                 headers: { _ in [:] },
-                isCurrent: { true },
+                isCurrent: { ingressIsCurrent.withLock { $0 } },
                 dashboardCookie: { _ in nil },
                 checkResponse: { _ in },
                 load: { request, operation in try await operation(request) }))
@@ -467,6 +469,9 @@ final class SidebarStartupPinsTests: XCTestCase {
         warm.activeGatewayConnectConfig = config
         warm.selectedAgentId = "main"
         let binding = try XCTUnwrap(warm.sidebarCredentialBinding)
+        ingressIsCurrent.withLock { $0 = false }
+        XCTAssertNil(warm.sidebarCredentialBinding, "An expired ingress cannot select the saved sidebar")
+        ingressIsCurrent.withLock { $0 = true }
         let store = try XCTUnwrap(warm.makeChatOfflineStore())
         let pin = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
         await store.storeSidebarSessions(
