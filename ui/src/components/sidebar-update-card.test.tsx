@@ -15,7 +15,7 @@ import { SidebarUpdateCard, type SidebarUpdateCardProps } from "./sidebar-update
 
 let originalWebkit: PropertyDescriptor | undefined;
 const checkFailure = "Couldn’t check for updates. Try again.";
-const reconnectFailure = "Couldn't reach the server";
+const reloadFailure = "Couldn’t reload this page";
 async function settle() {
   await Promise.resolve();
   flush();
@@ -453,21 +453,22 @@ describe("SidebarUpdateCard", () => {
     first.resolve(false);
     await settle();
     expect(action?.disabled).toBe(true);
-    expect(element.text()).not.toContain(reconnectFailure);
+    expect(element.text()).not.toContain(reloadFailure);
 
     await element.update({ connected: false });
     expect(action?.disabled).toBe(true);
     second.resolve(false);
     await vi.waitFor(() => expect(action?.disabled).toBe(false));
-    expect(element.text()).toContain(reconnectFailure);
+    expect(element.text()).toContain(reloadFailure);
+    expect(action?.getAttribute("aria-label")).toBe(`OpenClaw was updated: ${reloadFailure}`);
     await element.update({ connected: true });
-    expect(element.text()).toContain(reconnectFailure);
+    expect(element.text()).toContain(reloadFailure);
     expect(action?.textContent).toContain("Retry");
     action?.click();
     expect(onRefresh).toHaveBeenCalledTimes(3);
     await settle();
     expect(element.find<HTMLButtonElement>(".refresh-notice__surface")).toBe(action);
-    expect(element.text()).not.toContain(reconnectFailure);
+    expect(element.text()).not.toContain(reloadFailure);
     third.resolve(true);
     await settle();
     await element.update({ connected: false });
@@ -486,7 +487,7 @@ describe("SidebarUpdateCard", () => {
       const action = element.find<HTMLButtonElement>(".refresh-notice__surface");
       action?.click();
       await vi.waitFor(() => expect(element.text()).toContain("Finish pending work first"));
-      expect(element.text()).not.toContain(reconnectFailure);
+      expect(element.text()).not.toContain(reloadFailure);
       expect(element.find(".sidebar-update-card__status")).toBeNull();
     } finally {
       releaseGuard();

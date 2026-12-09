@@ -606,30 +606,29 @@ const startupEnglish = {
     checkError: "Couldn’t check for updates. {error}",
     status: "Update {status}: {reason}. {guidance}",
     outcomeUnknown:
-      "Couldn’t confirm the update outcome. Run `openclaw triage` on the computer running OpenClaw and inspect the result before retrying.",
+      "Couldn’t confirm the update outcome. Run `openclaw update status` on the Gateway host before retrying.",
     triage: {
       hostHint:
         "If Ask OpenClaw is unavailable, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.",
     },
     report: {},
     failureReasons: {
-      dirty: "Commit or stash changes, then retry.",
-      noUpstream: "Set an upstream branch, then retry.",
+      dirty: "Git couldn’t confirm a clean checkout. Check the checkout before retrying.",
+      noUpstream: "Couldn’t resolve the update source. Check the tracked branch and remote.",
       notGitInstall:
         "Not a git checkout. Run `openclaw update` from the CLI for a global reinstall.",
       notOpenclawRoot:
         "Run the update from an OpenClaw checkout or use the CLI global reinstall path.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
-      buildDirty:
-        "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
+      buildDirty: "Git reported changes after the build.",
       uiBuildFailed: "Couldn’t rebuild the web app. Fix the build error and retry.",
       globalInstallFailed:
-        "The global package install did not verify on disk. Retry or reinstall from the CLI.",
+        "The package update didn’t finish. Check the update log before retrying.",
       restartDisabled:
         "The update was not applied because Gateway restarts are disabled. Enable restarts in config, then retry.",
       restartUnavailable:
-        "This global install cannot be safely replaced while restarts are disabled and no supervisor is present.",
+        "Automatic restart is unavailable. Check how this Gateway is managed before retrying.",
       externalSupervisorUpdateRequired:
         "This Gateway is managed by an external supervisor. Use your server or deployment's update workflow to update OpenClaw and restart the Gateway. The OpenClaw app and `openclaw update` cannot update this installation. No package changes or Gateway restart were attempted.",
       restartUnhealthy:
@@ -649,7 +648,7 @@ const startupEnglish = {
       managedServiceHandoffSpawnFailed:
         "The Gateway could not start the update helper. Run `openclaw update` in the terminal instead.",
       managedServiceHandoffParentTimeout:
-        "The Gateway stayed up too long for the update helper. Start the update again, or run `openclaw update`.",
+        "The previous Gateway process didn’t exit in time. Check Gateway status before retrying.",
       default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
     },
     failedAtStep: "Couldn’t complete {step}: {cause}.",

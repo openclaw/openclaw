@@ -7,7 +7,7 @@ const enUpdateActions = {
   updates: {
     adminRequired: "You need admin access to change update settings or start an update.",
     adminRequiredTooltip: "Admin access required.",
-    refreshUnreachable: "Couldn't reach the server",
+    refreshUnreachable: "Couldn’t reload this page",
     refreshBlocked: "Finish pending work first",
     campaign: en.updates.campaign,
     // A campaign without a target restarts the Gateway to finish an earlier update's plugins.
@@ -130,7 +130,7 @@ const enUpdateActions = {
       checkingStatus: "Checking status…",
       statusRefreshed: "Status refreshed.",
       statusNotRefreshed: "Couldn’t refresh update status. Check your connection and try again.",
-      checkStatusDisconnected: "Reconnect to the Gateway to check status or retry the update.",
+      checkStatusDisconnected: "Reconnect to the Gateway to check update status.",
       retryUpdate: "Retry update",
       starting: "Starting update…",
       notStarted:
