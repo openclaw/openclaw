@@ -19,8 +19,6 @@ type StartupUpserts = {
 const startupUpserts = new WeakMap<WASocket, StartupUpserts>();
 
 export function captureStartupUpserts(sock: WASocket): () => void {
-  // Snapshot first-link sync state before the handshake so buffered initial
-  // history keeps the first-link cutoff if accountSyncCounter increments early.
   const hasSyncedHistory = (sock.authState?.creds?.accountSyncCounter ?? 0) > 0;
   const queue: BufferedUpsert[] = [];
   let activeListener: UpsertListener | undefined;

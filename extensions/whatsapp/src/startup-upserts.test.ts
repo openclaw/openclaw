@@ -4,6 +4,10 @@ import { makeEventBuffer, type WASocket } from "baileys";
 import { setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhatsAppConnectionController } from "./connection-controller.js";
+import {
+  createWhatsAppDurableInboundMessageId,
+  createWhatsAppDurableInboundQueue,
+} from "./inbound/durable-receive.js";
 import { captureStartupUpserts, listenForStartupUpserts } from "./inbound/startup-upserts.js";
 import {
   buildNotifyMessageUpsert,
@@ -271,7 +275,6 @@ describe.each(["monitor", "controller"] as const)("%s startup upserts", (entryPo
     sock.authState = { creds: { accountSyncCounter: 0 } } as typeof sock.authState;
     const fiveMinutesAgoSeconds = Math.floor(Date.now() / 1000) - 5 * 60;
     vi.mocked(waitForWaConnection).mockImplementationOnce(async () => {
-      // Simulate initial sync completing during the handshake while an older append arrives.
       sock.authState = { creds: { accountSyncCounter: 1 } } as typeof sock.authState;
       sock.ev.emit("messages.upsert", {
         ...buildNotifyMessageUpsert({
@@ -302,7 +305,6 @@ describe.each(["monitor", "controller"] as const)("%s startup upserts", (entryPo
     const nowSpy = vi.spyOn(Date, "now");
     const baseMs = 1_700_000_000_000;
     nowSpy.mockReturnValue(baseMs);
-    // Message is 19m55s old when it arrives during attachment (inside 20m recovery window).
     const msgTimestampSec = Math.floor((baseMs - (19 * 60 + 55) * 1000) / 1000);
     const opening = openInbox({ onMessage, appendReplyMaxAgeMs: 20 * 60 * 1000 });
     await Promise.race([gate.entered, opening]);
@@ -315,7 +317,6 @@ describe.each(["monitor", "controller"] as const)("%s startup upserts", (entryPo
       }),
       type: "append",
     });
-    // Advance wall clock by 10s before handoff replays the buffered event.
     nowSpy.mockReturnValue(baseMs + 10_000);
     gate.resume();
     const listener = await opening;
@@ -343,7 +344,6 @@ describe.each(["monitor", "controller"] as const)("%s startup upserts", (entryPo
     ) => {
       if (event === "connection.update") {
         connectionUpdateOnCalls += 1;
-        // First registration is captureStartupUpserts; second is socketSession.start().
         if (connectionUpdateOnCalls === 2) {
           throw new Error("socket session start failed");
         }
@@ -435,6 +435,63 @@ describe("startup upsert buffer capacity", () => {
       expect(sock.ev.listenerCount("messages.upsert")).toBe(0);
     } finally {
       dispose();
+    }
+  });
+
+  it("registers queued upsert admissions before close stops durable intake", async () => {
+    const sock = getSock();
+    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const firstEnqueueEntered = Promise.withResolvers<void>();
+    const releaseFirstEnqueue = Promise.withResolvers<void>();
+    const originalEnqueue = queue.enqueue.bind(queue);
+    let enqueueCalls = 0;
+    const durableInboundQueue = {
+      ...queue,
+      enqueue: vi.fn<typeof queue.enqueue>(async (...args) => {
+        enqueueCalls += 1;
+        if (enqueueCalls === 1) {
+          firstEnqueueEntered.resolve();
+          await releaseFirstEnqueue.promise;
+        }
+        return await originalEnqueue(...args);
+      }),
+    };
+    const { monitorWebInbox } = await import("./inbound/monitor.js");
+    const listener = await monitorWebInbox({
+      cfg: mockLoadConfig() as InboxMonitorOptions["cfg"],
+      accountId: DEFAULT_ACCOUNT_ID,
+      authDir: getAuthDir(),
+      verbose: false,
+      onMessage: async () => {},
+      debounceMs: 0,
+      durableInboundQueue,
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      sock.ev.emit("messages.upsert", upsert("first-stalled"));
+      sock.ev.emit("messages.upsert", upsert("second-queued"));
+      await firstEnqueueEntered.promise;
+      const closing = listener.close();
+      await vi.advanceTimersByTimeAsync(5_500);
+      vi.useRealTimers();
+      releaseFirstEnqueue.resolve();
+      await closing;
+      await vi.waitFor(async () => {
+        const pending = await queue.listPending({ limit: "all" });
+        expect(pending.map((row) => row.id)).toEqual([
+          createWhatsAppDurableInboundMessageId({
+            remoteJid: "999@s.whatsapp.net",
+            id: "first-stalled",
+          }),
+          createWhatsAppDurableInboundMessageId({
+            remoteJid: "999@s.whatsapp.net",
+            id: "second-queued",
+          }),
+        ]);
+      });
+    } finally {
+      releaseFirstEnqueue.resolve();
+      vi.useRealTimers();
     }
   });
 });

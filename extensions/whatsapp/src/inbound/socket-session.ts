@@ -111,7 +111,7 @@ function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
 export async function createWhatsAppAttachedSocketSession(options: SocketSessionOptions) {
   const { sock } = options;
   const connectedAtMs = Date.now();
-  // Preserve the first-link history floor if sync finishes during handshake or attachment.
+  // Preserve the first-link history floor if sync finishes during attachment.
   const hasSyncedHistory =
     readStartupHasSyncedHistory(sock) ?? sock.authState.creds.accountSyncCounter > 0;
   if (options.socketRef) {

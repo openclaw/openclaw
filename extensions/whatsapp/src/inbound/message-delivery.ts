@@ -627,21 +627,22 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
   };
 
-  const admitNonReactionBatch = async (entries: PreparedUpsertMessage[]) => {
-    // Chain post-admission preparation sequentially per batch, starting each
-    // message's prep as soon as its own durable admission completes so a paused
-    // sibling append cannot deadlock drain waiting on an earlier message's prep.
+  const admitNonReactionBatch = (entries: PreparedUpsertMessage[]) => {
+    const admissions = entries.map((entry) => admitSingleMessage(entry));
     let batchPrepChain = Promise.resolve();
-    for (const entry of entries) {
-      const postPrep = await admitSingleMessage(entry);
-      if (postPrep) {
-        batchPrepChain = trackPendingTask(batchPrepChain.then(() => postPrep()));
-      }
+    for (const admission of admissions) {
+      batchPrepChain = trackPendingTask(
+        batchPrepChain.then(async () => {
+          const postPrep = await admission;
+          if (postPrep) {
+            await postPrep();
+          }
+        }),
+      );
     }
   };
 
   let lastQueueReceivedAt = 0;
-  let admissionChain = Promise.resolve();
   const handleMessagesUpsertEvent = (
     upsert: { type?: string; messages?: Array<WAMessage> },
     receivedAt = Date.now(),
@@ -659,8 +660,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         continue;
       }
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
-      // Keep the true arrival timestamp for append age checks, while using a
-      // strictly monotonic queue timestamp so same-ms durable rows drain in FIFO order.
       const queueReceivedAt = Math.max(receivedAt, lastQueueReceivedAt + 1);
       lastQueueReceivedAt = queueReceivedAt;
       const entry: PreparedUpsertMessage = {
@@ -678,12 +677,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
     }
     if (regularEntries.length > 0) {
-      // Serialize only fast durable admission for non-reaction messages so
-      // multi-message startup batches keep strict FIFO order without blocking
-      // on slow approval reactions or group metadata fetches.
-      admissionChain = trackPendingTask(
-        admissionChain.then(() => admitNonReactionBatch(regularEntries)),
-      );
+      admitNonReactionBatch(regularEntries);
     }
     for (const reactionEntry of reactionEntries) {
       trackPendingTask(handleReactionUpsertMessage(reactionEntry));
@@ -741,8 +735,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (detachMessagesUpsert) {
       return;
     }
-    // Start durable ingress before releasing buffered startup upserts so
-    // synchronous short-circuit paths (such as outbound echoes) admit cleanly.
     durableInboundMonitor.start();
     detachMessagesUpsert = listenForStartupUpserts(sock, handleMessagesUpsertEvent);
   };
