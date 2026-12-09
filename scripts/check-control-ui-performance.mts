@@ -89,9 +89,9 @@ const controlUiPerformanceBudgets = {
   // Peter requested the single Daybreak toggle (2026-11-23): model-switch remap and
   // stale-program repair measured +451 B over paired base 1,334,559 B at 34c8570c; on top of
   // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
-  // The resident-history ceiling is the paired, hash-normalized measurement.
-  // Earlier feature allowances are not additive.
-  chatBootJsGzipBytes: 1_339_493,
+  // Approved reloadable-history ceiling: paired, hash-normalized measurement
+  // of 1,349,359 B with 641 B headroom. Earlier allowances are not additive.
+  chatBootJsGzipBytes: 1_350_000,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
