@@ -48,6 +48,23 @@ describe("lazy promises", () => {
       expect(cache.get("a")).toBe(replacement);
     },
   );
+  it("evicts a rejected in-flight load so the same key can retry", async () => {
+    const { cache, load } = cachedLoad({ evictOnSettled: true });
+    const error = new Error("transient");
+    const create = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue("recovered");
+
+    const first = load("avatar", create);
+    expect(cache.get("avatar")).toBe(first);
+    await expect(first).rejects.toBe(error);
+    expect(cache.has("avatar")).toBe(false);
+
+    await expect(load("avatar", create)).resolves.toBe("recovered");
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps rejected keyed loads by default", async () => {
     const { load } = cachedLoad(undefined);
     const create = recoveringLoad();
