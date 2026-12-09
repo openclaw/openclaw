@@ -101,6 +101,7 @@ export function createCodingToolsGatewayCaller(params: {
             ? { sessionEventDelivery: false as const }
             : {}),
           ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
+          sessionEventCwd: options.cwd,
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,
