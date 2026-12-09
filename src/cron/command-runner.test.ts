@@ -1,6 +1,17 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
+import {
+  fixtureReceiptClientSource,
+  openFixtureReceiptChannel,
+} from "../../test/helpers/fixture-receipts.js";
 import { waitForDead } from "../../test/helpers/process-wait.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import {
   getGatewaySuspendStatus,
   prepareGatewaySuspend,
@@ -15,7 +26,10 @@ import * as processExecution from "../process/exec.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import * as relayTransport from "../process/spawn-broker/relay-integration.js";
 import { captureChildProcessSpawnDiagnostics } from "../process/spawn-diagnostics.test-support.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../process/supervisor/cancellation-policy.js";
+import { bindInheritedNativeProcessOwner } from "../process/supervisor/inherited-process-lineage.js";
 import { isPidAlive, readLinuxProcessStat } from "../shared/pid-alive.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { buildCronCommandShellArgv } from "./command-shell.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
@@ -78,11 +92,11 @@ function captureCustody() {
   return { release: () => release?.(), restore: () => spy.mockRestore() };
 }
 
-function runDeclaredBackup(argv: string[]) {
+function runDeclaredBackup(argv: string[], abortSignal?: AbortSignal) {
   const job = makeCommandJob({ argv: SCHEDULED_BACKUP_COMMAND });
   job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
   return execSpawn.withCommandProcessScope(
-    () => runCronCommandJob({ job }),
+    () => runCronCommandJob({ job, abortSignal }),
     undefined,
     undefined,
     ({ env }) => ({ argv, env }),
@@ -97,26 +111,41 @@ it.runIf(process.platform === "linux").for([
   },
   { name: "stops a same-group sleep after a clean cron exit", detached: false, backup: false },
   {
+    name: "hands off a service launched by plain setsid",
+    detached: true,
+    backup: false,
+    setsid: true,
+  },
+  {
     name: "stops a declared backup's detached sleep before releasing write custody",
     detached: true,
     backup: true,
   },
-])("$name", async ({ backup, detached }, { signal }) => {
+])("$name", async ({ backup, detached, setsid }, { signal }) => {
   using execution = vi.spyOn(processExecution, "runCommandWithTimeout");
-  const argv = [
-    process.execPath,
-    "-e",
-    `
+  const argv = setsid
+    ? [
+        "setsid",
+        "/bin/sh",
+        "-c",
+        `echo "$$ $(cut -d ' ' -f 22 /proc/$$/stat)"; exec /bin/sleep 60 </dev/null >/dev/null 2>&1`,
+      ]
+    : [
+        process.execPath,
+        "-e",
+        `
     const child = require("node:child_process").spawn("/bin/sleep", ["60"], {
       detached: ${detached}, stdio: "ignore",
     });
     child.unref();
     const stat = require("node:fs").readFileSync("/proc/" + child.pid + "/stat", "utf8");
     console.log(child.pid, stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);`,
-  ];
+      ];
   const result = backup
     ? await runDeclaredBackup(argv)
-    : await runCronCommandJob({ job: makeCommandJob({ argv }) });
+    : await runCronCommandJob({
+        job: makeCommandJob({ argv, ...(setsid && { timeoutSeconds: 3 }) }),
+      });
   const [pidText, birth] = result.summary?.split(" ") ?? [];
   const pid = Number(pidText);
   const survived = readLinuxProcessStat(pid)?.startedAt === Number(birth) && isPidAlive(pid);
@@ -124,7 +153,7 @@ it.runIf(process.platform === "linux").for([
     process.kill(pid, "SIGTERM");
     await waitForDead(pid, signal);
   }
-  expect(result.status).toBe("ok");
+  expect(result.status, result.error).toBe("ok");
   expect(result.summary).toMatch(/^[1-9]\d* \d+$/);
   expect(survived).toBe(detached && !backup);
   if (detached) {
@@ -133,6 +162,58 @@ it.runIf(process.platform === "linux").for([
     });
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "joins a silent backup anchor before releasing write custody",
+  async ({ signal }) => {
+    await withTempDir("cron-silent-anchor-", async (dir) => {
+      const receipts = await openFixtureReceiptChannel();
+      const peer = path.join(dir, "anchor.mjs");
+      await writeFile(
+        peer,
+        `${fixtureReceiptClientSource(receipts.endpoint)}
+      process.on("message", async () => {
+        sendReceipt("anchor", "waiting");
+        await awaitRelease("anchor", "finish");
+        process.exit(0);
+      });`,
+      );
+      const restore = bindInheritedNativeProcessOwner(pathToFileURL(peer).href);
+      const custody = captureCustody();
+      const controller = new AbortController();
+      const run = runDeclaredBackup(["/bin/true"], controller.signal);
+      const finished = run.catch(() => {});
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(
+            receipts.waitFor("anchor", "waiting"),
+            run,
+            "backup ended before the anchor started",
+          ),
+          signal,
+        );
+        expect(readLifecycleWriteCustody()).toEqual([{ phase: "backup", count: 1 }]);
+        controller.abort();
+        await expect
+          .poll(() => readLifecycleWriteCustody().length, { timeout: GRACEFUL_CANCEL_TIMEOUT_MS })
+          .toBe(0);
+        await withinTest(receipts.waitForExit("anchor"), signal);
+        expect(await run).toMatchObject({ status: "error" });
+      } finally {
+        controller.abort();
+        receipts.release("anchor", "finish");
+        restore();
+        try {
+          await withinTest(finished, signal);
+        } finally {
+          custody.release();
+          custody.restore();
+          await receipts.close();
+        }
+      }
+    });
+  },
+);
 
 it.runIf(process.platform === "linux")(
   "reports normal cleanup for an empty backup tree",
