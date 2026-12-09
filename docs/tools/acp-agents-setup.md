@@ -499,6 +499,47 @@ What this does:
 - Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
 - Keeps core-tool exposure explicit and default-off.
 
+### Antigravity's own shell beside bridged `exec`
+
+With `nativeToolsMcpBridge` and `nativeToolsMcpBridgeIncludeShell` on, a native
+Antigravity chat gets OpenClaw's `exec` and `process`, but Antigravity's
+built-in `run_command` stays available and skips OpenClaw's exec approvals.
+OpenClaw marks each conversation that has the bridged shell, so a local
+Antigravity hook can block the built-in one there:
+
+- File: `<state dir>/acpx-native-shell/<ACP session id>`. The ACP session id
+  is the `conversationId` Antigravity passes to its hooks.
+- Contents: the Gateway's process id.
+- The file exists while the conversation has the bridged shell. It is removed
+  when the shell is dropped, the conversation's route is retired or idle, or
+  the Gateway stops.
+- A Gateway crash can leave a file behind. Trust a marker only while the
+  process id in it is running.
+
+Example `PreToolUse` hook for `run_command` in an Antigravity plugin:
+
+```python
+#!/usr/bin/env python3
+import json, os, re, sys
+
+payload = json.loads(sys.stdin.read() or "{}")
+state_dir = os.environ.get("OPENCLAW_STATE_DIR") or os.path.expanduser("~/.openclaw")
+conv = str(payload.get("conversationId") or "")
+decision = {}
+if re.fullmatch(r"[A-Za-z0-9._-]+", conv) and conv not in (".", ".."):
+    try:
+        with open(os.path.join(state_dir, "acpx-native-shell", conv)) as marker:
+            os.kill(int(marker.read().strip()), 0)
+        decision = {"decision": "deny", "reason": "Use OpenClaw's exec tool for shell commands."}
+    except (OSError, ValueError):
+        pass
+print(json.dumps(decision))
+```
+
+The example assumes the default state dir (`~/.openclaw`). If your Gateway
+uses another one, for example with a profile, make `OPENCLAW_STATE_DIR` point
+to it in the hook's environment.
+
 ### Runtime operation timeout configuration
 
 The `acpx` plugin gives embedded runtime startup and control operations 120

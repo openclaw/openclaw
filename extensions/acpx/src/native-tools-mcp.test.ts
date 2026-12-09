@@ -1,4 +1,7 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { request } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   wrapToolWithBeforeToolCallHook,
   type AgentHarnessAttemptParamsV2,
@@ -9,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AcpxNativeToolsMcpBridge,
   fitArgsToCallDeadline,
+  ownsNativeShell,
   prepareAcpxNativeToolsTurn,
   supportsAcpxNativeToolsHttpMcp,
 } from "./native-tools-mcp.js";
@@ -107,6 +111,20 @@ async function postMcp(
   const text = await response.text();
   return { status: response.status, json: text ? JSON.parse(text) : null };
 }
+
+describe("ownsNativeShell", () => {
+  it("keeps the native shell off when policy drops exec or all tools but OpenClaw owns the shell", () => {
+    expect(ownsNativeShell({ bridged: true, includeShell: true, toolNames: ["read"] })).toBe(true);
+    expect(ownsNativeShell({ bridged: true, includeShell: false, toolNames: ["exec"] })).toBe(true);
+    expect(ownsNativeShell({ bridged: true, includeShell: false, toolNames: ["read"] })).toBe(
+      false,
+    );
+    expect(ownsNativeShell({ bridged: false, includeShell: true })).toBe(true);
+    expect(ownsNativeShell({ bridged: false, includeShell: false, toolNames: ["exec"] })).toBe(
+      false,
+    );
+  });
+});
 
 describe("AcpxNativeToolsMcpBridge", () => {
   let bridge: AcpxNativeToolsMcpBridge | undefined;
@@ -1006,5 +1024,49 @@ describe("AcpxNativeToolsMcpBridge", () => {
     expect(deliveryLog).toContain("acpx-native-tools-mcp: message-delivery");
     expect(deliveryLog).not.toContain("SECRET-BODY-TEXT");
     await prepared!.close();
+  });
+
+  it("writes and cleans up per-session native shell markers safely", async () => {
+    const stateDir = mkdtempSync(path.join(tmpdir(), "acpx-native-shell-marker-"));
+    try {
+      bridge = new AcpxNativeToolsMcpBridge({ stateDir });
+      const markerDir = path.join(stateDir, "acpx-native-shell");
+      const m1 = path.join(markerDir, "conv-1");
+      const m2 = path.join(markerDir, "conv-2");
+
+      await bridge.ensureSessionRoute("res-1");
+      await bridge.ensureSessionRoute("res-2");
+      bridge.syncNativeShellMarker("res-1", "conv-1", true);
+      expect(existsSync(m1)).toBe(true);
+
+      const m3 = path.join(markerDir, "conv-3");
+      bridge.syncNativeShellMarker("res-none", "conv-3", true);
+      expect(existsSync(m3)).toBe(true);
+      expect(bridge.retireSessionRoute("res-none")).toBe(false);
+      expect(existsSync(m3)).toBe(false);
+
+      expect(() => bridge!.syncNativeShellMarker("res-2", "../escape", true)).toThrow();
+      expect(() => bridge!.syncNativeShellMarker("res-2", undefined, true)).toThrow();
+      expect(existsSync(path.join(stateDir, "escape"))).toBe(false);
+
+      bridge.syncNativeShellMarker("res-1", "conv-2", true);
+      expect(existsSync(m1)).toBe(false);
+      expect(existsSync(m2)).toBe(true);
+
+      bridge.syncNativeShellMarker("res-1", "conv-2", false);
+      expect(existsSync(m2)).toBe(false);
+
+      bridge.syncNativeShellMarker("res-1", "conv-1", true);
+      bridge.syncNativeShellMarker("res-2", "conv-2", true);
+      bridge.retireSessionRoute("res-1");
+      expect(existsSync(m1)).toBe(false);
+      expect(existsSync(m2)).toBe(true);
+
+      await bridge.close();
+      expect(existsSync(m2)).toBe(false);
+      expect(() => bridge!.syncNativeShellMarker("res-1", "conv-1", true)).toThrow();
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });

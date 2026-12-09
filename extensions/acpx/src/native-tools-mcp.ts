@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
   type Server,
   type ServerResponse,
 } from "node:http";
+import path from "node:path";
 import type { McpServer as AcpMcpServer } from "@agentclientprotocol/sdk";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server as McpServer, type CallToolResult } from "@modelcontextprotocol/server";
@@ -57,6 +59,7 @@ import { readJsonWebhookBodyOrReject } from "openclaw/plugin-sdk/webhook-request
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
 const NATIVE_TOOLS_MCP_SERVER_NAME = "openclaw-native-tools";
+const SAFE_MARKER_ID_RE = /^[A-Za-z0-9._-]+$/;
 const IDLE_ROUTE_TTL_MS = 6 * 60 * 60 * 1000;
 
 export type NativeToolsMcpLogger = {
@@ -220,6 +223,16 @@ function readFirstString(
   return undefined;
 }
 
+export function ownsNativeShell(params: {
+  bridged: boolean;
+  includeShell?: boolean;
+  toolNames?: readonly string[];
+}): boolean {
+  return (
+    params.includeShell === true || (params.bridged && params.toolNames?.includes("exec") === true)
+  );
+}
+
 export class AcpxNativeToolsMcpBridge {
   private server: Server | null = null;
   private port: number | null = null;
@@ -227,18 +240,80 @@ export class AcpxNativeToolsMcpBridge {
   private closed = false;
   private readonly routesByResource = new Map<string, SessionRoute>();
   private readonly routesById = new Map<string, SessionRoute>();
+  private readonly shellMarkers = new Map<string, string>();
   private readonly logger?: NativeToolsMcpLogger;
+  private readonly stateDir?: string;
   private readonly idleRouteTtlMs: number;
   private readonly toolCallDeadlineMs: number;
 
   constructor(options?: {
     logger?: NativeToolsMcpLogger;
+    stateDir?: string;
     idleRouteTtlMs?: number;
     toolCallDeadlineMs?: number;
   }) {
     this.logger = options?.logger;
+    this.stateDir = options?.stateDir?.trim() || undefined;
     this.idleRouteTtlMs = options?.idleRouteTtlMs ?? IDLE_ROUTE_TTL_MS;
     this.toolCallDeadlineMs = options?.toolCallDeadlineMs ?? NATIVE_TOOL_CALL_DEADLINE_MS;
+  }
+
+  private resolveShellMarkerPath(sessionId: string | undefined): string | undefined {
+    const trimmed = sessionId?.trim();
+    if (
+      !this.stateDir ||
+      !trimmed ||
+      !SAFE_MARKER_ID_RE.test(trimmed) ||
+      trimmed === "." ||
+      trimmed === ".."
+    ) {
+      return undefined;
+    }
+    return path.join(this.stateDir, "acpx-native-shell", trimmed);
+  }
+
+  private removeShellMarkerFile(sessionId: string | undefined): void {
+    const markerPath = this.resolveShellMarkerPath(sessionId);
+    if (!markerPath) {
+      return;
+    }
+    try {
+      rmSync(markerPath, { force: true });
+    } catch (err) {
+      this.logger?.warn?.(
+        `acpx-native-tools-mcp: failed to remove native shell marker reason=${formatToolExecutionErrorMessage(err, "unlink failed")}`,
+      );
+    }
+  }
+
+  syncNativeShellMarker(
+    resourceKey: string,
+    backendSessionId: string | undefined,
+    openClawOwnsShell: boolean,
+  ): void {
+    const sessionId = backendSessionId?.trim() || undefined;
+    const previous = this.shellMarkers.get(resourceKey);
+    if (previous && (!openClawOwnsShell || previous !== sessionId)) {
+      this.removeShellMarker(resourceKey);
+    }
+    if (!openClawOwnsShell) {
+      this.removeShellMarkerFile(sessionId);
+      return;
+    }
+    const markerPath = this.resolveShellMarkerPath(sessionId);
+    if (this.closed || !markerPath || !sessionId) {
+      throw new Error(
+        "ACPX native shell marker needs an open bridge and a safe backend session id",
+      );
+    }
+    mkdirSync(path.dirname(markerPath), { recursive: true, mode: 0o700 });
+    writeFileSync(markerPath, `${process.pid}\n`, { mode: 0o600 });
+    this.shellMarkers.set(resourceKey, sessionId);
+  }
+
+  private removeShellMarker(resourceKey: string): void {
+    this.removeShellMarkerFile(this.shellMarkers.get(resourceKey));
+    this.shellMarkers.delete(resourceKey);
   }
 
   private pruneIdleRoutes(now: number, keepResourceKey?: string): void {
@@ -249,6 +324,7 @@ export class AcpxNativeToolsMcpBridge {
       if (now - route.lastUsedAt >= this.idleRouteTtlMs) {
         this.routesByResource.delete(resourceKey);
         this.routesById.delete(route.routeId);
+        this.removeShellMarker(resourceKey);
         this.logger?.debug?.(`acpx-native-tools-mcp: evicted idle route resource=${resourceKey}`);
       }
     }
@@ -346,12 +422,14 @@ export class AcpxNativeToolsMcpBridge {
   retireSessionRoute(resourceKey: string): boolean {
     const route = this.routesByResource.get(resourceKey);
     if (!route) {
+      this.removeShellMarker(resourceKey);
       return false;
     }
     route.activeTurn?.abort();
     route.activeTurn = null;
     this.routesByResource.delete(resourceKey);
     this.routesById.delete(route.routeId);
+    this.removeShellMarker(resourceKey);
     return true;
   }
 
@@ -360,6 +438,9 @@ export class AcpxNativeToolsMcpBridge {
     for (const route of this.routesByResource.values()) {
       route.activeTurn?.abort();
       route.activeTurn = null;
+    }
+    for (const resourceKey of this.shellMarkers.keys()) {
+      this.removeShellMarker(resourceKey);
     }
     this.routesByResource.clear();
     this.routesById.clear();

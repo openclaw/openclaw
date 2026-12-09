@@ -41,6 +41,7 @@ import {
 import { readAcpSelectOption } from "./harness-config-option.js";
 import {
   ANTIGRAVITY_TOOL_TIMEOUT_SECONDS,
+  ownsNativeShell,
   prepareAcpxNativeToolsTurn,
   supportsAcpxNativeToolsHttpMcp,
   type AcpxNativeToolsMcpBridge,
@@ -310,6 +311,17 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     if (nativeToolsLease && preparedNativeTools) {
       nativeToolsLease.commitCatalog(preparedNativeTools.turn.catalogFingerprint);
+    }
+    if (params.nativeToolsBridge && supportsAcpxNativeToolsHttpMcp(params.agent)) {
+      params.nativeToolsBridge.syncNativeShellMarker(
+        resourceKey,
+        handle.backendSessionId,
+        ownsNativeShell({
+          bridged: Boolean(nativeToolsLease),
+          includeShell: params.nativeToolsIncludeShell,
+          toolNames: preparedNativeTools?.toolNames,
+        }),
+      );
     }
     const status = await runtime.getStatus({ handle });
     assertActive();

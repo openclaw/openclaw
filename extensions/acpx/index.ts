@@ -43,7 +43,11 @@ const plugin = {
     let nativeToolsBridgePromise: Promise<AcpxNativeToolsMcpBridge> | null = null;
     const getNativeToolsMcpBridge = (): Promise<AcpxNativeToolsMcpBridge> => {
       nativeToolsBridgePromise ??= import("./src/native-tools-mcp.js").then(
-        ({ AcpxNativeToolsMcpBridge }) => new AcpxNativeToolsMcpBridge({ logger: api.logger }),
+        ({ AcpxNativeToolsMcpBridge }) =>
+          new AcpxNativeToolsMcpBridge({
+            logger: api.logger,
+            stateDir: api.runtime.state.resolveStateDir(),
+          }),
       );
       return nativeToolsBridgePromise;
     };
