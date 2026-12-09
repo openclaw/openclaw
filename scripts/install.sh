@@ -3449,7 +3449,7 @@ report_unmanaged_gateway_service() {
 
 report_unknown_gateway_startup_setting() {
     ui_error "OpenClaw is installed. The Gateway was left stopped because its startup setting could not be checked."
-    ui_info 'To check the startup setting, run launchctl print-disabled "gui/$(id -u)"'
+    ui_info "To check the startup setting, run launchctl print-disabled \"gui/\$(id -u)\""
 }
 
 refresh_gateway_service_if_loaded() {
