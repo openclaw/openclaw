@@ -112,9 +112,10 @@ Make intake explicit:
   destination commits plus focused proof before taking the next group. Finish
   the complete inventory and resolve the final selection before freezing C/Q.
   If the operator requests an early run during intake, record it as provisional
-  and select `validation_purpose=diagnostic`. For publication, use a parent
-  admitted with `validation_purpose=publish` for the frozen candidate and
-  publication selection. Follow the [evidence reuse rules](../../../../docs/reference/full-release-validation/evidence.md)
+  and still dispatch a normal `validation_purpose=publish` request with the
+  intended publication selection. If that C becomes the frozen candidate, the
+  green run is its publication evidence; otherwise later candidates reuse what
+  the evidence rules allow. Follow the [evidence reuse rules](../../../../docs/reference/full-release-validation/evidence.md)
   for eligible prior work.
 - **Frozen/validating:** new opportunities normally queue for the next release;
   only confirmed blockers enter under the shared release boundaries. An explicit
