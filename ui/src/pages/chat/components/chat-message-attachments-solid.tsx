@@ -305,16 +305,11 @@ function prepareAttachment(
     !pastedText;
   const openAttachmentSidebar =
     onOpenSidebar && (hasLiveSidebarSource || safeAttachmentUrl || pastedText)
-      ? (event?: MouseEvent) =>
+      ? (opener?: HTMLButtonElement, keyboard = false) =>
           onOpenSidebar({
             kind: "attachment",
-            ...(ordinaryText && event?.currentTarget instanceof HTMLButtonElement
-              ? {
-                  transcriptAttachmentOpen: {
-                    opener: event.currentTarget,
-                    enter: event.isTrusted && event.detail === 0,
-                  },
-                }
+            ...(ordinaryText && opener
+              ? { transcriptAttachmentOpen: { opener, enter: keyboard } }
               : {}),
             attachmentKind: attachment.kind,
             title: attachment.label,

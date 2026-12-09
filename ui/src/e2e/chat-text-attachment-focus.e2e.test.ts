@@ -136,13 +136,21 @@ suite.define(() => {
               .poll(() => first?.evaluate((element) => element === document.activeElement))
               .toBe(true);
           }
-          await focusByTab(page, open(violet.label));
           const second = await open(violet.label).elementHandle();
-          await page.keyboard.press("Enter");
+          if (narrow) {
+            await visibleTitles.filter({ hasText: violet.label }).tap();
+          } else {
+            await focusByTab(page, open(violet.label));
+            await page.keyboard.press("Enter");
+          }
           const retry = panel.getByRole("button", { name: "Retry", exact: true });
-          await focusByTab(page, retry);
           const retryButton = await retry.elementHandle();
-          await page.keyboard.press("Enter");
+          if (narrow) {
+            await retry.tap();
+          } else {
+            await focusByTab(page, retry);
+            await page.keyboard.press("Enter");
+          }
           await expect.poll(() => held.length).toBe(1);
           expect(await retryButton?.evaluate((element) => element === document.activeElement)).toBe(
             true,

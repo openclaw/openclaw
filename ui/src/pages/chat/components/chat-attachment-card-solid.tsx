@@ -35,6 +35,7 @@ export function CompactAttachmentCard(
     showFullName?: boolean;
   },
 ) {
+  let expandButton: HTMLButtonElement | undefined;
   const ref = attachmentAdmissionRef(() => props.elementRef);
   const copyRef = attachmentContextCopyRef(() => ({
     name: props.label,
@@ -49,9 +50,18 @@ export function CompactAttachmentCard(
         { "chat-assistant-attachment-card--full-name": props.showFullName },
       ]}
       data-openable={props.onPlay || props.onExpand ? "" : undefined}
-      onClick={(event) => openAttachmentCardFromClick(event, props.onPlay ?? props.onExpand)}
+      onClick={(event) =>
+        openAttachmentCardFromClick(
+          event,
+          props.onPlay ?? (props.onExpand ? () => props.onExpand?.(expandButton) : undefined),
+        )
+      }
     >
-      <AttachmentCardHeader {...props} visualMode="large-placeholder" />
+      <AttachmentCardHeader
+        {...props}
+        visualMode="large-placeholder"
+        expandRef={(button) => (expandButton = button)}
+      />
     </div>
   );
 }
@@ -241,7 +251,9 @@ export function AttachmentCardHeader(
             ref={props.expandRef}
             aria-label={view().expandLabel}
             title={view().expandLabel}
-            onClick={(event) => props.onExpand?.(event)}
+            onClick={(event) =>
+              props.onExpand?.(event.currentTarget, event.isTrusted && event.detail === 0)
+            }
           >
             {view().compactPreview ? (
               <Icon name="chevronsUpDown" />
