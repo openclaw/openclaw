@@ -46,6 +46,7 @@ import {
   MINIMAX_CN_API_BASE_URL,
 } from "./model-definitions.js";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
+import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
 import { buildMinimaxProvider, resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
@@ -142,10 +143,7 @@ const MINIMAX_USAGE_ENV_VAR_KEYS = [
   "MINIMAX_API_KEY",
 ] as const;
 const MINIMAX_PROVIDER_HOOKS = {
-  ...buildProviderReplayFamilyHooks({
-    family: "hybrid-anthropic-openai",
-    anthropicModelDropThinkingBlocks: true,
-  }),
+  ...buildProviderReplayFamilyHooks({ family: "hybrid-anthropic-openai" }),
   wrapStreamFn: wrapMinimaxProviderStream,
   wrapSimpleCompletionStreamFn: wrapMinimaxProviderStream,
   resolveReasoningOutputMode: () => "native" as const,
@@ -369,6 +367,10 @@ export default definePluginEntry({
   name: "MiniMax",
   description: "Bundled MiniMax API-key and OAuth provider plugin",
   register(api) {
+    const portalBaseUrl = (config?: OpenClawConfig) =>
+      normalizeOptionalString(
+        (config ?? api.runtime.config.current()).models?.providers?.[PORTAL_PROVIDER_ID]?.baseUrl,
+      );
     api.registerProvider({
       ...createMinimaxProvider(),
       auth: [createMinimaxApiKeyMethod("global"), createMinimaxApiKeyMethod("cn")],
@@ -412,16 +414,11 @@ export default definePluginEntry({
         }),
       },
       auth: [createMinimaxOAuthMethod("global"), createMinimaxOAuthMethod("cn")],
+      isOAuthRefreshConfigured: ({ tokenEndpoint }, config) =>
+        "region" in resolveMiniMaxRefreshRegion(tokenEndpoint, portalBaseUrl(config)),
       refreshOAuth: async (credential, config) => {
         const { refreshMiniMaxPortalOAuthCredential } = await import("./oauth.js");
-        return await refreshMiniMaxPortalOAuthCredential(
-          credential,
-          config === undefined
-            ? normalizeOptionalString(
-                api.runtime.config.current().models?.providers?.[PORTAL_PROVIDER_ID]?.baseUrl,
-              )
-            : getProviderBaseUrl(config, PORTAL_PROVIDER_ID),
-        );
+        return await refreshMiniMaxPortalOAuthCredential(credential, portalBaseUrl(config));
       },
       ...MINIMAX_PROVIDER_HOOKS,
       resolveDynamicModel: (ctx) =>

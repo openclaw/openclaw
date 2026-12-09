@@ -325,7 +325,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   });
 
   it("sends a failure alert that starts after its run's async scope closed", async () => {
-    // The owner-repair fallback starts once the failed run's scope is closing (#208152).
+    // The owner-repair fallback starts once the failed run's scope is closing.
     mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
     const runScope = new AsyncWorkScope();
     runScope.beginClose();

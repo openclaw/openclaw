@@ -335,6 +335,18 @@ This adapter does not implement remote Skill source install/update/remove or
 ClawHub lifecycle operations; those remain tracked in
 [Enterprise #242](https://github.com/openclaw/openclaw-enterprise/issues/242).
 
+## Agent tool execution availability
+
+A listed tool can retain its definition while its executor returns a refusal.
+Some owner-restricted executors still serve scoped reads, so an unavailable
+marker alone doesn't prove that every call is refused.
+Don't infer permission from tool presence or remove refused definitions from the model's tool list.
+Only unconditional gates skip tool-call hooks. Partially executable tools keep
+their normal lifecycle, and trusted result receipts determine each call's outcome.
+The MCP HTTP bridge returns refusal guidance with `isError: true` and reports
+`blocked` to observers. The Codex bridge returns `success: false`.
+Standalone `tools.invoke` calls return `ok: false` with a forbidden error.
+
 ## Agent workspace context
 
 Native harnesses use `prepareAgentWorkspaceContext` from
@@ -635,3 +647,16 @@ Gateway sources cannot supply original links. Receivers use the advertised catal
 pair for every list/read, and the legacy pair only when the catalog pair is absent.
 These selectors narrow publication, not reader authority.
 See [Session Share](/plugins/session-share) for numbered setup and disclosure.
+
+## Native embedding wire codecs
+
+`openclaw/plugin-sdk/embedding-native-runtime` supplies the pure native wire
+builders and vector readers shared by direct Google, Bedrock and Voyage memory
+providers and credential-scoped router consumers. It does not resolve credentials,
+choose offers, fetch URLs, retry requests or set billing rates.
+
+Google helpers preserve task text, inline parts and native dimension checks.
+Bedrock helpers keep each finite model family, inference-profile identity,
+Cohere version and Marengo version distinct. The caller must validate the selected
+offer, enforce request/response limits and reject unsupported input before dispatch.
+Native synchronous batch results must be staged until every vector is validated.

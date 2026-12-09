@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -27,16 +28,16 @@ function commit(root: string, message: string, files: Record<string, string>): s
   return git(root, ["rev-parse", "HEAD"]);
 }
 
-function audit(root: string, bounds: Record<string, string> = {}, separator = false) {
+function audit(root: string, bounds: Record<string, string> = {}, ...flags: string[]) {
   const args = Object.entries(bounds).flatMap(([name, value]) => [`--${name}`, value]);
-  return spawnSync(process.execPath, [script, ...(separator ? ["--"] : []), ...args, "--json"], {
+  return spawnSync(process.execPath, [script, ...flags, ...args, "--json"], {
     cwd: root,
     encoding: "utf8",
   });
 }
 
 function fixture() {
-  // Keep every ref/object private while the suite retains the completed five-commit graph.
+  // Keep every ref/object private while the suite retains the completed graph.
   seed ??= buildFixture(repositorySeeds.make("release-backport-companions-seed-"));
   const root = tempDirs.make("release-backport-companions-");
   cpSync(seed.root, root, { recursive: true, mode: constants.COPYFILE_FICLONE });
@@ -47,6 +48,9 @@ function buildFixture(root: string) {
   git(root, ["init", "-q", "--initial-branch=main"]);
   git(root, ["config", "user.name", "Release Test"]);
   git(root, ["config", "user.email", "release-test@example.com"]);
+  for (const step of [1, 2, 3, 4]) {
+    commit(root, "earlier history " + step, { "README.md": "earlier history " + step + "\n" });
+  }
   const baseline = commit(root, "baseline", {
     "src/metrics.ts": "baseline\n",
     "scripts/registry.mjs": "baseline\n",
@@ -82,7 +86,7 @@ describe("release-backport-companions", () => {
         "scan-end": repo.prMentionFollowup,
         selected: repo.selected,
       },
-      true,
+      "--",
     );
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(result.stdout);
@@ -142,6 +146,124 @@ describe("release-backport-companions", () => {
         .map((sha) => expect.objectContaining({ sha })),
     });
   });
+
+  it("keeps mentions advisory and reopens only the affected companion decision", () => {
+    const repo = fixture();
+    const file = "scripts/prometheus-ipc-producer.mjs";
+    git(repo.root, ["switch", "-qc", "line", repo.baseline]);
+    git(repo.root, ["cherry-pick", "-x", repo.selected]);
+    git(repo.root, ["switch", "-q", "main"]);
+    const reference = commit(
+      repo.root,
+      `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
+      {
+        [file]: "refactored\n",
+      },
+    );
+    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
+      [file]: "corrected\n",
+    });
+    const guard = commit(repo.root, "guard the caller", { caller: "guarded" });
+    const scan = (exit: number) => {
+      const result = audit(repo.root, { candidate: "line", "scan-end": "main" }, "--check");
+      expect(result.status, result.stderr).toBe(exit);
+      const { followUps }: { followUps: { sha: string; disposition: string }[] } = JSON.parse(
+        result.stdout,
+      );
+      return Object.fromEntries(followUps.map(({ sha, disposition }) => [sha, disposition]));
+    };
+    git(repo.root, ["switch", "-q", "line"]);
+    commit(repo.root, `chore: compared with ${correction}`, { notes: "freeze" });
+    expect(scan(0)).toMatchObject({ [reference]: "lead", [correction]: "lead" });
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${guard} not-applicable producer disabled`,
+      { notes: "decision" },
+    );
+    commit(repo.root, "refresh release notes", { notes: "final" });
+    expect(scan(0)[guard]).toBe("not-applicable");
+    commit(repo.root, "enable producer", { [file]: "selected\nenabled\n" });
+    expect(scan(1)).toMatchObject({ [guard]: "unresolved", [correction]: "lead" });
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${guard} missing caller still unguarded\nBackport-companion: ${repo.selected} ${correction} missing producer still broken`,
+      { notes: "reassessed" },
+    );
+    commit(repo.root, "adapt producer repair", { [file]: "corrected\n" });
+    expect(scan(1)).toMatchObject({ [guard]: "missing", [correction]: "present-equivalent" });
+    commit(repo.root, "protect release caller", { caller: "guarded" });
+    expect(scan(0)[guard]).toBe("present-equivalent");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "blocks a recorded missing correction from a depth-one publisher",
+    () => {
+      const repo = fixture();
+      git(repo.root, ["switch", "-q", "main"]);
+      const correction = commit(repo.root, "fix: correct the #101 producer", {
+        "src/metrics.ts": "corrected\n",
+      });
+      git(repo.root, ["switch", "-qc", "line", repo.baseline]);
+      git(repo.root, ["cherry-pick", "-x", repo.selected]);
+      const candidate = commit(
+        repo.root,
+        "audit\n\nBackport-companion: " +
+          repo.selected +
+          " " +
+          correction +
+          " missing needs review",
+        { notes: "reviewed" },
+      );
+      const root = tempDirs.make("shallow-companion-publisher-");
+      git(root, ["clone", "-q", "--depth=1", "--branch=line", pathToFileURL(repo.root).href, "."]);
+      git(root, ["fetch", "-q", "--depth=1", "origin", "main:refs/remotes/origin/main"]);
+      const shallow = audit(root, { candidate, "scan-end": "origin/main" }, "--check");
+      expect(shallow.status).toBe(1);
+      expect(shallow.stderr).toContain("git merge-base failed");
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      const comparison = JSON.stringify({
+        ahead_by: 4,
+        behind_by: 2,
+        merge_base_commit: { sha: repo.baseline },
+      });
+      writeFileSync(join(bin, "gh"), "#!/bin/sh\nprintf '%s\\n' '" + comparison + "'\n", {
+        mode: 0o755,
+      });
+      const result = spawnSync(
+        process.execPath,
+        [
+          script,
+          "--candidate",
+          candidate,
+          "--scan-end",
+          "origin/main",
+          "--fetch-history",
+          "--check",
+          "--json",
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: bin + ":" + process.env.PATH,
+            GITHUB_REPOSITORY: "example/project",
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout, result.stderr).not.toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        blocked: true,
+        pickCount: 1,
+        followUps: expect.arrayContaining([
+          expect.objectContaining({ sha: correction, disposition: "missing" }),
+        ]),
+      });
+      expect(git(root, ["rev-parse", "--is-shallow-repository"])).toBe("true");
+    },
+  );
 
   it("rejects a selected commit already included in the pinned baseline", () => {
     const repo = fixture();

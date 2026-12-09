@@ -3,6 +3,7 @@ import type { readPreparedSessionEntryChange } from "../config/sessions/session-
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
   isSessionStoreTopologyChange,
+  sessionChangeScopeAffectsStoredRows,
   type SessionRowChange,
 } from "../sessions/session-row-changes.js";
 import { isOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
@@ -93,6 +94,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   );
   let epoch = 0;
   const revisions = createSessionRowProjectionRevisions(rows, byKey);
+  // Fence committed and reconciled membership, not its later copy into a display row.
+  membership.onMembershipChange(() => revisions.invalidate());
   let materializedCount = 0;
   let scope: ReturnType<typeof rowScope.prepareSessionRowScopes>;
   const ensureMaterialized = createSessionProjectionDrain({
@@ -141,7 +144,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   });
   const archive = createSessionRowProjectionArchive({
     rows,
+    indexes,
     dirty,
+    publishFacts: revisions.publishFacts,
     put,
     config: () => cfg,
     context: () => metadata.current,
@@ -158,8 +163,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       recents.track(row);
     },
   });
-  const markRelated = (row: records.Row, includeChildren = true) =>
-    archive.markRelated(row, indexes, includeChildren);
   function remove(id: string) {
     archive.forget(id);
     transcriptUpdates.remove(id);
@@ -170,7 +173,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
       invalidateRowMembership(row);
-      markRelated(row);
+      archive.markRelated(row);
       creators.update(row);
       rowIdentities.indexSessionRow(row, indexes, true);
       restoredRuns.update(row.storedEntry);
@@ -178,7 +181,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       revisions.publishFacts(row);
       revisions.publishSelection(row, true);
       // Cold dependents reselect only after the removed parent is absent from the inventory.
-      markRelated(row);
+      archive.markRelated(row);
       if (row.entry && !byKey.has(`id:${row.entry.sessionId}`)) {
         placementFacts.forget(row.entry.sessionId);
       }
@@ -217,7 +220,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       referenced,
       remove,
       put,
-      markRelated,
+      markRelated: archive.markRelated,
       archive,
     });
   }
@@ -243,7 +246,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     runAsOwner: inOwnerContext,
     registryFactsReady: () => Boolean(inOwnerContext(subagents.snapshotIdentity)),
     acquireEntry,
-    markRelated,
     placement: placementFacts,
     invalidateFacts: (row, domain) => {
       const categoryOnly = rowFacts.invalidate(row, domain);
@@ -263,7 +265,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     profileCatalogPath,
     discovery: discoveryRead,
     run: inOwnerContext,
-    state: () => ({ cfg, stores, disposed, dirty: topologyDirty, epoch }),
+    state: () => ({ cfg, stores, disposed, dirty: topologyDirty }),
     config: () => params.getConfig?.() ?? cfg,
     rows,
     byStore,
@@ -273,7 +275,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     put,
     acquire(row, entry) {
       enqueue(acquireEntry(row, entry));
-      markRelated(row);
     },
     setConfig(next) {
       cfg = next;
@@ -281,12 +282,24 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     setStores(next) {
       stores = next;
     },
-    publish(nextScope) {
+    publish(nextScope, read) {
       scope = nextScope;
       recents.reset();
       revisions.publishSelection();
-      // Config changes during this read are picked up by a subsequent publication.
-      topologyDirty = false;
+      // Topology and config changes during this read are picked up by a subsequent publication.
+      topologyDirty = read.rerun;
+      for (const change of read.touched.values()) {
+        const live = matching({ ...change, key: change.sessionKey });
+        if (live.length === 0) {
+          // The publication found no store to place it in; place it against the new stores.
+          mark(change);
+        }
+        for (const row of live) {
+          if (!isCold(row)) {
+            dirty.add(records.identity(row));
+          }
+        }
+      }
     },
     prepareExactRows: (queries) => prepareExactRows(queries),
   });
@@ -300,6 +313,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       registryRead.isCurrent()
     ) {
       return;
+    }
+    if ("sessionKey" in original && sessionChangeScopeAffectsStoredRows(original)) {
+      topology.touch(original);
     }
     const change = rowFacts.conservativeChange(
       original,
@@ -333,6 +349,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     if (broad) {
       if (isSessionStoreTopologyChange(change) || change.scope === "config") {
         topologyDirty = true;
+        topology.rerun();
       }
       if (change.scope === "catalog" || change.scope === "config") {
         catalog.invalidate();
@@ -501,7 +518,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const generationMutations = createSessionRowGenerationMutations({
     stores: () => stores,
     matching,
-    markRelated,
+    markRelated: archive.markRelated,
     put,
     remove,
     dirty,
@@ -612,6 +629,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readLinkedWorkParents: (row: records.EntryRow) =>
+      Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,
     ...rowReads.createSessionRowLookup({
       assertCurrent: assertActive,
@@ -655,6 +674,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       membership: {
         prepare: prepareMembershipFacts,
         needsPreparation: needsExactMembershipPreparation,
+        get published() {
+          return membership.published;
+        },
       },
       isActive: () => !disposed,
       projection: (): Parameters<typeof readPreparedSessionRows>[0] => projection,
@@ -681,6 +703,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     get needsMaterialization() {
       return needsMaterialization();
+    },
+    get membershipPublished() {
+      return membership.published;
     },
     getPolicyConfig,
     get sharingRevision() {

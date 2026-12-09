@@ -207,8 +207,8 @@ test("Send now joins foreground exec exit without aborting the run", async () =>
 });
 
 test.each([
-  { owned: false, reason: "unowned", abort: createAgentRunDirectAbortError },
-  { owned: true, reason: "Stop", abort: createAgentRunDirectAbortError },
+  { owned: false, reason: "unowned", abort: () => createAgentRunDirectAbortError("rpc") },
+  { owned: true, reason: "Stop", abort: () => createAgentRunDirectAbortError("rpc") },
   { owned: true, reason: "restart", abort: createAgentRunRestartAbortError },
 ])("invocation disposal preserves yielded exec until request $reason", async ({ owned, abort }) => {
   vi.useFakeTimers();

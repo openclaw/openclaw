@@ -47,7 +47,7 @@ type SessionVisibilityScope = "self" | "tree" | "agent" | "all";
 
 // Single source for model-facing session-visibility scope wording; every tool
 // description or warning that explains visibility renders through this so the
-// prose cannot drift from the session-visibility checker (openclaw#114797).
+// prose cannot drift from the session-visibility checker.
 const SESSION_VISIBILITY_SCOPE_COPY = {
   self: "current session only",
   tree: "current session + own spawn subtree; the main session sees all sessions of its agent",
@@ -76,12 +76,18 @@ export function describeSessionLinkRule(base: string): string {
 }
 
 /** Describes the sessions_list tool for model-facing instructions. */
-export function describeSessionsListTool(options?: SessionLinkDescriptionOptions): string {
+export function describeSessionsListTool(
+  options?: SessionLinkDescriptionOptions & { gatewayBacked?: boolean },
+): string {
   return [
-    "List visible session metadata and groups; filter ownerId/creatorId, projectId/workspaceDir, group/pinned, hasBoard, kind/agent/activity/archive. relationship=owned|created|involving selects the authenticated requesting user's sessions, not the agent's owner.",
+    "List visible session metadata and groups; filter ownerId/creatorId, projectId/workspaceDir, group, hasBoard, kind/agent/activity/archive. relationship=owned|created|involving selects the authenticated requesting user's sessions, not the agent's owner.",
+    options?.gatewayBacked === false
+      ? "Embedded inventory has no personal pin state. To list your pins, use a signed-in Gateway chat."
+      : "pinned selects the signed-in requester's sidebar; omitted pin state is unknown.",
     "Metadata-only by default. limit defaults to 100; larger requests stay valid but limitApplied never exceeds 200. count is this page, not an inventory total. Continue with nextOffset and identical filters while hasMore; truncationReason names a scan/byte budget. Pages are live: deduplicate by agentId/key/sessionId or restart for a fresh inventory. archived=all includes active and archived rows.",
     "Preview recent messages inline via includeLastMessage/messageLimit; includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately.",
     "hasBoard reports saved dashboard presence without content; omitted means unknown, not empty. Use before history/send target selection.",
+    "Never loop-poll sessions_list for children; check status only on demand, debug, or intervention.",
     ...(options?.sessionLinkBase ? [describeSessionLinkRule(options.sessionLinkBase)] : []),
   ].join(" ");
 }
@@ -102,6 +108,7 @@ export function describeSessionsHistoryTool(options?: SessionLinkDescriptionOpti
 export function describeSessionsSearchTool(options?: SessionLinkDescriptionOptions): string {
   return [
     "Search visible past sessions for matching user and assistant text.",
+    "For memory session hits, search distinctive snippet text (sessionKey = transcript ID when known), then use sessions_history if available with the returned sessionKey, messageId and sessionId. Without history, hits are snippets only. Search line numbers are not history offsets; never read raw transcript files.",
     ...(options?.sessionLinkBase ? [describeSessionLinkRule(options.sessionLinkBase)] : []),
   ].join(" ");
 }
@@ -173,6 +180,7 @@ export function describeSessionsSpawnTool(options?: {
       : ['`runtime="acp"` ids: codex, claude, gemini, opencode, or configured ACP.']),
     describeSubagentSpawnContext(options?.subagentThreadAvailable === true),
     "A PR/report, long runtime, or isolated worktree alone does not justify a sidebar session. A request for a subagent does not request a separate session. No spawn for quick lookup/single read.",
+    "Brief each child with objective, output, write scope, and verification. taskName is a stable handle; label is for UI. Synthesize child outputs. Follow the receipt's accepted completion mode: collectors require explicit collection, not completion events; announcing children use sessions_yield when available, otherwise runtime completion events. Never loop-poll subagents list or sessions_list; check status only on demand, debug, or intervention.",
     "After spawn, do non-overlap work; follow the receipt's completion mode.",
   ].join(" ");
 }
@@ -201,6 +209,7 @@ export function describeAskUserTool(): string {
   return [
     "Ask the human user 1-3 structured questions and wait for their answer; `multiSelect` allows picking several options and `timeoutSeconds` bounds the wait.",
     "For questions, ask only about decisions genuinely theirs that cannot be resolved from the request, code, or sensible defaults; never ask whether to proceed or confirm a plan.",
+    'Put only the actual question or human-action request in the question arguments; Markdown is supported. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE calling this tool. For requiredAction, keep reason to the brief observed blocker and instructions to the actual action request. Never turn a blocked-status notice into a question with an "I did that" option; explain it in chat when no supported human action can resolve it.',
     describeRequiredHumanActionTool("ask_user"),
     "Ask exactly one question per call unless several answers must be submitted together; one single-select question uses native controls on supported messaging channels.",
     "Put every selectable choice in `options`, never only in the question text. Put the recommended option first and suffix its label with ` (Recommended)`.",

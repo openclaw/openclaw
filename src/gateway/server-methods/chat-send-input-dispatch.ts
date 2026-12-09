@@ -20,6 +20,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -54,7 +55,6 @@ import {
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
-import { captureChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
 import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
@@ -129,6 +129,7 @@ export async function handleChatSendWithStorage(
     interruptedActiveRun,
     lifecycleGeneration,
     messageInjectionTarget,
+    replaceQuestion,
   } = admission;
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
@@ -170,8 +171,8 @@ export async function handleChatSendWithStorage(
       !resolveSessionChildController(sessionKey, entry),
     ),
     client,
-    isCurrent: hasCurrentClientAuthority,
     inputProvenance: systemInputProvenance,
+    grant: admission.operatorAuthority?.grant,
     hasExplicitOrigin: request.explicitOrigin !== undefined,
     hasRestoredCronContinuation: entry?.cronRunContinuation !== undefined,
     isIncognitoEntry: entry?.incognito === true,
@@ -555,13 +556,7 @@ export async function handleChatSendWithStorage(
       imageOrder,
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
-      replaceQuestion: captureChatSendQuestionReplacement(
-        options ? undefined : handlerOptions,
-        request,
-        sessionKey,
-        messageInjectionTarget?.runId,
-        isInternalTextSlashCommandTurn,
-      ),
+      replaceQuestion,
       logGateway: context.logGateway,
       assertCurrent:
         req.expectedProfileId === undefined &&
@@ -625,7 +620,8 @@ export async function handleChatSendWithStorage(
     assertInputAdmissionCurrent();
     admission.setDiscardAbandonedPreparedMedia(undefined);
     phase?.mark("response");
-    admission.markInputAccepted();
+    admission.markInputAccepted(!stageInput && !commitFreshInput);
+    getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.markInputAccepted();
     assertAcceptedInputCurrent ??= pendingAdmission.assertAdmittedCurrent;
     if (requestAuthority.family === "worker") {
       acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
@@ -648,6 +644,7 @@ export async function handleChatSendWithStorage(
       client,
       context,
       toolsAllow: options?.toolsAllow,
+      readCompletionError: options?.readCompletionError,
       deferWorkspaceBootstrap: options?.deferWorkspaceBootstrap,
       prepareAssistantTranscriptMessage: options?.prepareAssistantTranscriptMessage,
       skillLibrary: {
@@ -657,7 +654,7 @@ export async function handleChatSendWithStorage(
           context,
           sessionMutationCommitGuard: assertInputAdmissionCurrent,
         },
-        isHumanTurn: !options && !systemInputProvenance && request.turnKind === "main",
+        grant: admission.operatorAuthority?.grant,
       },
       cronCreatorAuthority,
       assertDashboardReadCurrent,

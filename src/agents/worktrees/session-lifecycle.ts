@@ -1,3 +1,4 @@
+import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
@@ -34,9 +35,14 @@ export function sessionWorktreeAvailability(
 }
 
 class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
-  constructor(id: string) {
+  constructor(id: string, label: string | undefined) {
+    // Parents usually hit this on a child lane the person never opened, so name the session.
+    // The label is capped because the chat error keeps only the first 240 characters.
+    const session = label
+      ? `Session "${truncateWithMarker(label, 40, { marker: "…", reserve: 1, trimEnd: true })}": its`
+      : "This session's";
     super(
-      `This session's worktree was removed by cleanup or deletion. Use Restore in Settings > Worktrees (worktrees.restore), or start a new session. Worktree: ${id}.`,
+      `${session} worktree was removed. Agents can't restore it. Its creator or an admin can open ${label ? "that" : "this"} session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.`,
     );
     log.warn("Session worktree unavailable", { worktreeId: id, reason: "restore-required" });
   }
@@ -62,6 +68,8 @@ export async function reconcileSessionWorktreeAvailability(
 /** Turns and passive Review refuse removed checkouts; only explicit restore provisions them. */
 export async function resolveSessionWorktree(params: {
   binding: NonNullable<SessionEntry["worktree"]>;
+  /** The session's list name (label or display name), shown in the refusal. */
+  label: string | undefined;
   sessionKey: string;
   assertCurrent: () => void;
   turn?: boolean;
@@ -106,7 +114,7 @@ export async function resolveSessionWorktree(params: {
       // Retirement could not publish a removal; refresh the existing conversation projection.
       emitSessionLifecycleEvent({ sessionKey, reason: "workspace" });
     }
-    throw new SessionWorktreeUnavailableError(binding.id);
+    throw new SessionWorktreeUnavailableError(binding.id, params.label);
   }
   return { worktree, assertCurrent, context };
 }

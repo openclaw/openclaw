@@ -53,20 +53,16 @@ export type ResolvedOpenAICompletionsCompat = Omit<
   | "reasoningEffortMap"
   | "numericReasoningEfforts"
   | "supportedReasoningEfforts"
+  | "seedField"
 > &
   Pick<
     OpenAICompletionsCompat,
     "reasoningEffortMap" | "numericReasoningEfforts" | "supportedReasoningEfforts"
   > & {
     cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
-    cacheControlSystemOnly: boolean;
-    cacheControlSharedSystem: boolean;
     openRouterRouting?: OpenAICompletionsCompat["openRouterRouting"];
     sessionAffinity: OpenAICompletionsSessionAffinity;
     visibleReasoningDetailTypes: string[];
-    emitsDsmlToolCalls: boolean;
-    requiresNonEmptyUserOrAssistantMessage: boolean;
-    requiresTypedUnionBranches: boolean;
     configuredSupportsLongCacheRetention?: boolean;
     thinkingOffControlUndeclared: boolean;
     /** Absent means `seed`. */
@@ -281,8 +277,14 @@ export function detectOpenAICompletionsCompat(
               ? "openrouter"
               : "openai",
     visibleReasoningDetailTypes: isOpenRouterLike ? ["response.output_text", "response.text"] : [],
+    // Routes that accept the `strict` tool field (sent as false): the OpenAI and Azure OpenAI
+    // endpoints, OpenRouter, and the default route of the openai provider; any other route
+    // declares it in catalog or config.
     supportsStrictMode:
-      !isZai && (!usesConfiguredNonOpenAIEndpoint || endpointClass === "openrouter"),
+      endpointClass === "openai-public" ||
+      endpointClass === "azure-openai" ||
+      endpointClass === "openrouter" ||
+      (isDefaultRoute && isDefaultRouteProvider(provider, "openai")),
     requiresTypedUnionBranches: isMoonshot,
     supportsJsonSchemaResponseFormat:
       (endpointClass === "openai-public" ||
@@ -362,7 +364,7 @@ export function resolveOpenAICompletionsCompat(
     supportsUsageInStreaming:
       configured?.supportsUsageInStreaming ?? defaults.supportsUsageInStreaming,
     maxTokensField: configured?.maxTokensField ?? defaults.maxTokensField,
-    seedField: defaults.seedField,
+    seedField: configured?.seedField ?? defaults.seedField,
     requiresToolResultName: configured?.requiresToolResultName ?? false,
     requiresAssistantAfterToolResult: configured?.requiresAssistantAfterToolResult ?? false,
     requiresThinkingAsText: configured?.requiresThinkingAsText ?? false,
@@ -371,17 +373,21 @@ export function resolveOpenAICompletionsCompat(
       defaults.requiresReasoningContentOnAssistantMessages,
     thinkingFormat,
     // Explicit DeepSeek-format aliases retain their existing response contract.
-    emitsDsmlToolCalls: configured?.thinkingFormat === "deepseek" || defaults.emitsDsmlToolCalls,
+    emitsDsmlToolCalls:
+      configured?.emitsDsmlToolCalls ??
+      (configured?.thinkingFormat === "deepseek" || defaults.emitsDsmlToolCalls),
     openRouterRouting: configured?.openRouterRouting,
     vercelGatewayRouting: configured?.vercelGatewayRouting ?? {},
     zaiToolStream: configured?.zaiToolStream ?? false,
     supportsStrictMode: configured?.supportsStrictMode ?? defaults.supportsStrictMode,
-    requiresTypedUnionBranches: defaults.requiresTypedUnionBranches,
+    requiresTypedUnionBranches:
+      configured?.requiresTypedUnionBranches ?? defaults.requiresTypedUnionBranches,
     supportsJsonSchemaResponseFormat:
       configured?.supportsJsonSchemaResponseFormat ?? defaults.supportsJsonSchemaResponseFormat,
     cacheControlFormat: configured?.cacheControlFormat ?? defaults.cacheControlFormat,
-    cacheControlSystemOnly: defaults.cacheControlSystemOnly,
-    cacheControlSharedSystem: defaults.cacheControlSharedSystem,
+    cacheControlSystemOnly: configured?.cacheControlSystemOnly ?? defaults.cacheControlSystemOnly,
+    cacheControlSharedSystem:
+      configured?.cacheControlSharedSystem ?? defaults.cacheControlSharedSystem,
     sessionAffinity: resolveSessionAffinity(model, defaults.sessionAffinityFormat),
     supportsPromptCacheKey: resolveOpenAIPromptCacheKeySupport(model),
     supportsLongCacheRetention:
@@ -393,6 +399,8 @@ export function resolveOpenAICompletionsCompat(
         ? ((configured as { visibleReasoningDetailTypes?: string[] }).visibleReasoningDetailTypes ??
           defaults.visibleReasoningDetailTypes)
         : defaults.visibleReasoningDetailTypes,
-    requiresNonEmptyUserOrAssistantMessage: defaults.requiresNonEmptyUserOrAssistantMessage,
+    requiresNonEmptyUserOrAssistantMessage:
+      configured?.requiresNonEmptyUserOrAssistantMessage ??
+      defaults.requiresNonEmptyUserOrAssistantMessage,
   };
 }

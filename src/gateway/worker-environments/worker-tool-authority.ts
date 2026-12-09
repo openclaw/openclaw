@@ -19,7 +19,9 @@ import {
 } from "../../agents/tool-surface-plan.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
+import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { logWarn } from "../../logger.js";
+import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
@@ -108,10 +110,18 @@ export async function resolveWorkerToolAuthority(params: {
         turn.scheduledToolPolicy?.execTarget !== undefined && defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();
-      const strictInlineEval = resolveExecToolConfig({
-        cfg: turn.config,
-        agentId: params.placement.agentId,
-      }).strictInlineEval;
+      const { strictInlineEval, backgroundMs, timeoutSec, cleanupMs, configuredPathPrepend } =
+        resolveExecToolConfig({
+          cfg: turn.config,
+          agentId: params.placement.agentId,
+        });
+      const pathPrepend = normalizePathPrepend(configuredPathPrepend);
+      const execDefaults = {
+        ...(backgroundMs !== undefined ? { backgroundMs } : {}),
+        ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+        ...(cleanupMs !== undefined ? { cleanupMs } : {}),
+        ...(pathPrepend.length ? { pathPrepend } : {}),
+      };
       const exec: NonNullable<WorkerToolAuthority["exec"]> = {
         ...(policy.mode !== undefined ? { mode: policy.mode } : {}),
         ...(strictInlineEval !== undefined ? { strictInlineEval } : {}),
@@ -136,6 +146,11 @@ export async function resolveWorkerToolAuthority(params: {
         forceDirectMessageTool: messageToolOwnsVisibleReply(turn),
         isRawModelRun: turn.modelRun === true || turn.promptMode === "none",
       });
+      if (presentation.codeMode.enabled && presentation.codeMode.executor !== "node") {
+        resolvePluginCodeModeExecutor(presentation.codeMode.executor, turn.config, {
+          portableWorker: true,
+        });
+      }
       const installedSkills = prepareInstalledSkillCatalog({
         snapshot: turn.skillsSnapshot,
         workspaceDir: turn.bootstrapWorkspaceDir ?? turn.workspaceDir,
@@ -165,6 +180,7 @@ export async function resolveWorkerToolAuthority(params: {
                 },
               }
             : {}),
+          ...(Object.keys(execDefaults).length ? { execDefaults } : {}),
         },
         exec,
         execUnavailable,

@@ -50,6 +50,38 @@ function requestContext(withLogger = false) {
 }
 
 describe("web QR login Gateway dispatch", () => {
+  it("admits a non-force WhatsApp start only after the saved config has applied", async () => {
+    let settled = false;
+    const qr = { qrDataUrl: "data:image/png;base64,QQ==" };
+    const start = vi.fn().mockResolvedValue(qr);
+    const registry = createTestRegistry([registryEntry("whatsapp", start)]);
+    const context = { ...requestContext(true), isConfigReloadSettled: () => settled };
+    const options = {
+      context,
+      client: authorizationClient("conn-test", ["operator.admin"]),
+      methodRegistry: { ...createRequestGatewayMethodRegistry(), pluginRegistry: registry },
+    };
+    const params = { channel: "whatsapp", accountId: "work", force: false };
+    const pending = await dispatch("web.login.start", params, options);
+    expect(context.stopChannel).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(pending).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        retryable: true,
+        details: { code: "SETUP_ADMISSION_BUSY" },
+      }),
+    );
+
+    settled = true;
+    const result = await dispatch("web.login.start", params, options);
+    expect(start).toHaveBeenCalledExactlyOnceWith({ ...startParams, accountId: "work" });
+    expect(context.stopChannel).toHaveBeenCalledExactlyOnceWith("whatsapp", "work");
+    expect(result).toHaveBeenCalledWith(true, qr, undefined);
+  });
+
   it("routes an alias and forwards the opaque session key through the Gateway", async () => {
     const weixinStart = vi.fn().mockResolvedValue({ sessionKey: "opaque-session" });
     const weixinWait = vi.fn().mockResolvedValue({ connected: true, message: "connected" });

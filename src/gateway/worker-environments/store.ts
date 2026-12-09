@@ -423,6 +423,7 @@ async function createWorkerEnvironmentStoreOwner(options: {
     inventoryVersion: () => read(() => versionOffset + owner.version()),
     get: (id: string) => read(() => owner.get(requireWorkerEnvironmentString(id, "id"))),
     list: () => read(() => owner.list()),
+    listForDisplay: () => read(() => owner.listForDisplay()),
     listForReconcile: () => read(() => owner.list(true)),
     getCredential: (id: string) =>
       read(() => owner.credential(requireWorkerEnvironmentString(id, "id"))),
@@ -473,8 +474,10 @@ async function createWorkerEnvironmentStoreOwner(options: {
       input: LegacyOpenClawIdMemberRoleImport,
       assertCurrent: () => void,
     ) => mutate("workerEnvironments.importLegacyMemberSources", { input }, assertCurrent),
-    createIntent: (input: Input<"createIntent">, assertCurrent?: () => void) =>
-      mutate("workerEnvironments.createIntent", { input }, assertCurrent),
+    createIntent: (input: Input<"createIntent">, assertCurrent?: () => void) => {
+      read(() => owner.list());
+      return mutate("workerEnvironments.createIntent", { input }, assertCurrent);
+    },
     recordResourceReceipt({ assertCurrent, ...input }: Input<"recordResourceReceipt">) {
       return mutate("workerEnvironments.recordResourceReceipt", { input }, assertCurrent);
     },
@@ -543,6 +546,7 @@ async function createWorkerEnvironmentStoreOwner(options: {
       return mutate("workerEnvironments.recordError", { input }, assertCurrent);
     },
     ensurePreparedIntent({ assertCurrent, ...input }: Input<"ensurePreparedIntent">) {
+      read(() => owner.list());
       return mutate("workerEnvironments.ensurePreparedIntent", { input }, assertCurrent);
     },
     refreshPreparedProject({ assertCurrent, ...input }: Input<"refreshPreparedProject">) {
@@ -555,6 +559,7 @@ async function createWorkerEnvironmentStoreOwner(options: {
       input: Input<"createSessionAttachmentIntent">,
       assertCurrent: () => void,
     ) {
+      read(() => owner.list());
       return mutate("workerEnvironments.createSessionAttachmentIntent", { input }, assertCurrent);
     },
     closeSessionAttachment(input: string, assertCurrent: () => void = () => {}) {

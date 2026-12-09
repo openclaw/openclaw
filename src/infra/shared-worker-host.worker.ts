@@ -2,7 +2,7 @@
 import "../shared/detached-async-context.js";
 import { MessagePort, parentPort, workerData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { routeLogsToStderr } from "../logging/console.js";
+import { routeLogsToStderr } from "../logging/state.js";
 import { installDatabaseEngineSelection } from "./database-engine/context.js";
 import {
   runInHostedWorkerEndpoint,

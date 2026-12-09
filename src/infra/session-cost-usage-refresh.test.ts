@@ -509,14 +509,12 @@ test("returns the committed overview while its refresh is still pending", async 
       endMs: Date.UTC(2026, 8, 19) - 1,
     }),
   );
-  // A report must return its explicit partial state without waiting for a transcript scan.
-  // Its committed-state read uses real worker I/O, not the mock refresh clock.
+  // The held refresh, not elapsed time, proves the report does not join the scan.
   expect(await withinTest(reading, signal)).toMatchObject({
     computing: [true],
     summarizing: 1,
     cacheStatus: { status: "refreshing", pendingFiles: 1 },
   });
-  expect(refreshOwner.hasPendingWork).toBe(true);
   expect(refreshOwner.signal.aborted).toBe(false);
 });
 

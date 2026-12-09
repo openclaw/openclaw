@@ -10,10 +10,9 @@ import {
   Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
-import { pathForMemoryTab } from "../../app-route-paths.ts";
+import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -654,35 +653,31 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
         onAddonChange={(pluginId, enabled) => void changeAddon(pluginId, enabled)}
         pluginsHref={props.pluginsHref}
-        memoryImportHref={props.memoryImportHref}
+        memoryImportHref={props.memoryImportHref + routeSearch({ agent: agentId() })}
         canImportMemory={readGatewayOperatorAccess(gateway.read().snapshot).canAdmin}
         overview={
-          <ShellLayoutBoundary traits={{ settingsPage: true }}>
-            <ControlUiSettingsPresentation
-              application={application}
-              placement={{ section: "memory", panel: "overview" }}
-              readSnapshot={() => readSettingsSnapshot("overview")}
-              subscribe={subscribeSettings}
-              navigate={navigateTab}
-              refreshAgents={() => {
-                void application.agents.ensureList();
-              }}
-            />
-          </ShellLayoutBoundary>
+          <ControlUiSettingsPresentation
+            application={application}
+            placement={{ section: "memory", panel: "overview" }}
+            readSnapshot={() => readSettingsSnapshot("overview")}
+            subscribe={subscribeSettings}
+            navigate={navigateTab}
+            refreshAgents={() => {
+              void application.agents.ensureList();
+            }}
+          />
         }
         memories={
-          <ShellLayoutBoundary traits={{ settingsPage: true }}>
-            <ControlUiSettingsPresentation
-              application={application}
-              placement={{ section: "memory", panel: "memories" }}
-              readSnapshot={() => readSettingsSnapshot("memories")}
-              subscribe={subscribeSettings}
-              navigate={navigateTab}
-              refreshAgents={() => {
-                void application.agents.ensureList();
-              }}
-            />
-          </ShellLayoutBoundary>
+          <ControlUiSettingsPresentation
+            application={application}
+            placement={{ section: "memory", panel: "memories" }}
+            readSnapshot={() => readSettingsSnapshot("memories")}
+            subscribe={subscribeSettings}
+            navigate={navigateTab}
+            refreshAgents={() => {
+              void application.agents.ensureList();
+            }}
+          />
         }
         dreams={
           <Show when={agentId()} keyed>

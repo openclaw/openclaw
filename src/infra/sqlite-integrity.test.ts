@@ -207,7 +207,7 @@ describe("assertSqliteIntegrity", () => {
   );
 
   it.each([
-    { damaged: "session_pending_inputs", refuses: true },
+    { damaged: "session_nodes", refuses: true },
     { damaged: "cache_entries", refuses: false },
   ])("scopes an agent version step's corruption refusal ($damaged)", ({ damaged, refuses }) => {
     const filename = path.join(tempDirs.make("sqlite-agent-step-"), "agent.sqlite");
@@ -215,9 +215,9 @@ describe("assertSqliteIntegrity", () => {
     {
       using database = openNodeSqliteDatabase(filename);
       database.exec(`
-        CREATE TABLE session_pending_inputs(id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE session_nodes(id INTEGER PRIMARY KEY, value TEXT);
         CREATE TABLE cache_entries(id INTEGER PRIMARY KEY, value TEXT);
-        INSERT INTO session_pending_inputs VALUES (1, 'node');
+        INSERT INTO session_nodes VALUES (1, 'node');
         INSERT INTO cache_entries VALUES (1, 'cache');
       `);
       const root = database
@@ -232,8 +232,8 @@ describe("assertSqliteIntegrity", () => {
     using database = openNodeSqliteDatabase(filename);
     const step = resolveSchemaMigrationIntegrityCheck({
       kind: "agent",
-      foundVersion: 42,
-      supportedVersion: 43,
+      foundVersion: 43,
+      supportedVersion: 45,
     });
     const migrate = () => assertSqliteIntegrity(database, "agent step", step);
     if (refuses) {

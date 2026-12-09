@@ -47,6 +47,7 @@ import {
   withArtifactPreservingStateReads,
   withLiveStateReads,
 } from "../state/artifact-preserving-state-reads.js";
+import type { StartupStateSchemaReader } from "../state/openclaw-database-preflight.types.js";
 import {
   recoverOpenClawStateRollbackJournalForStartup,
   withCurrentOpenClawStateReadScope,
@@ -153,14 +154,11 @@ async function readConfigPreflightSnapshot(
           const automaticRepair =
             params.purpose === "startup" &&
             isStartupConfigStateRead() &&
+            !result.snapshot.valid &&
             !isConfigReadFailure(result.snapshot)
               ? await import("./doctor/shared/automatic-config-repair.js")
               : undefined;
-          if (
-            automaticRepair &&
-            (!result.snapshot.valid ||
-              automaticRepair.canPlanAutomaticConfigRepair(result.snapshot))
-          ) {
+          if (automaticRepair) {
             const [
               { normalizeHeartbeatRepairSource },
               { tryProjectRetiredHeartbeatConfig },
@@ -197,6 +195,7 @@ async function readConfigPreflightSnapshot(
             const repair = await automaticRepair.planAutomaticConfigRepair(
               captured.snapshot,
               heartbeatMigration,
+              env,
             );
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
@@ -333,7 +332,7 @@ export async function readAdmittedConfigSnapshot(params: {
         await import("../infra/device-identity-async.js");
       await loadDeviceIdentityIfPresentAsync({ env });
     });
-  const admitted = await withLiveStateReads(() =>
+  let admitted = await withLiveStateReads(() =>
     withArtifactPreservingStateReads(async () => {
       await measureDoctorConfigPreflightStep("admission.live-owner", () =>
         refuseStartupMigrationsForLiveGatewayOwner(params.env),
@@ -456,16 +455,19 @@ export async function readAdmittedConfigSnapshot(params: {
   if (admitted.snapshot.valid) {
     try {
       await withLiveStateReads(async () => {
+        const { prestartGatewayStateSchemaReader } =
+          await import("../state/openclaw-agent-schema-inspection-worker.js");
+        await using stateReader = prestartGatewayStateSchemaReader(env);
         // Recovery has not authored its selected config yet. Migrating the live
         // clobbered source under the recovered config's guard would mutate the
         // wrong owners before readiness can refuse. The recovery owner applies
         // that candidate only after the unchanged readiness checks below admit it.
         if (!("recovery" in admitted && admitted.recovery)) {
           // Ordinary config reads must not load Gateway bootstrap or schema maintenance.
-          const { getGatewayStartGuardErrors } =
+          const { getGatewayStartGuardErrors, publishGatewayRunConfigMigration } =
             await import("../cli/gateway-cli/pre-bootstrap.js");
           const { upgradeStateOnGatewayStart } = await import("../state/state-upgrade-startup.js");
-          await upgradeStateOnGatewayStart(
+          const upgrade = await upgradeStateOnGatewayStart(
             env,
             () =>
               getGatewayStartGuardErrors({
@@ -473,12 +475,26 @@ export async function readAdmittedConfigSnapshot(params: {
                 mode: admitted.snapshot.config.gateway?.mode,
               }).length === 0,
           );
+          if (upgrade?.status === "upgraded") {
+            // The migration owner changed the live file after admission read it.
+            // Refresh only on that published fact, never on an ordinary restart.
+            admitted = { ...admitted, ...(await params.readSnapshot({ isolateEnv: true })) };
+            if (!admitted.snapshot.valid) {
+              return;
+            }
+            await params.validateConfig?.(admitted.snapshot);
+            publishGatewayRunConfigMigration(admitted.snapshot);
+          }
           // Only completed maintenance shortens the launcher's preparation trial.
           if (env.OPENCLAW_LAUNCHER_IPC === "1" && process.connected && process.send) {
             process.send({ type: "openclaw.trial", phase: "trial" }, () => {});
           }
         }
-        await assertStartupStateReady({ cfg: admitted.snapshot.sourceConfig, env });
+        await assertStartupStateReady({
+          cfg: admitted.snapshot.sourceConfig,
+          env,
+          takeStateSchemaReader: stateReader?.take,
+        });
         await params.prepareClientCredentials?.(admitted.snapshot);
         await withArtifactPreservingStateReads(readIdentity);
       });
@@ -491,6 +507,7 @@ export async function readAdmittedConfigSnapshot(params: {
 
 /** Admission runs before lease acquisition: even acquiring a lease commits SQLite writes. */
 async function assertStartupStateReady(params: {
+  takeStateSchemaReader?: StartupStateSchemaReader;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
 }): Promise<void> {
@@ -508,6 +525,7 @@ async function assertStartupStateReady(params: {
         env: params.env,
         config: params.cfg,
         operation: "gateway-startup",
+        takeStateSchemaReader: params.takeStateSchemaReader,
         onAgentInspection: (stats) => {
           Object.assign(admissionMetrics, stats);
         },

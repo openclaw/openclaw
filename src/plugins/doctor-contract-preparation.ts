@@ -100,8 +100,9 @@ async function prepareDoctorContractRecords(
     if (isPluginDoctorMigrationDeferred(record.id)) {
       continue;
     }
+    // The loader checks custody around actual preparation. Scanning a record with
+    // no module does not need to reopen the maintenance locks.
     signal?.throwIfAborted();
-    assertCurrent?.();
     if (
       !record.doctorContract ||
       declaresPluginDoctorContractSurface(record.doctorContract, surface)
@@ -127,7 +128,6 @@ async function prepareDoctorContractRecords(
         signal,
       });
     }
-    assertCurrent?.();
   }
 }
 

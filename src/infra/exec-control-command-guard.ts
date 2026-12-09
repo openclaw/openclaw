@@ -20,7 +20,10 @@ import {
   type WorkdirReading,
   workdirReadingsKey,
 } from "./exec-control-command-guard-workdir.js";
-import { isPathInside } from "./path-guards.js";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "./fs-safe-filesystem-worker.js";
 
 type UnsafeExecControlShellCommandKind =
   | "approve"
@@ -280,50 +283,47 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
 // keeps the declared workdir and adds the shift a literal `cd` would produce, because the
 // command text alone cannot prove the `cd` succeeded; `unknown` stands for a `cd` whose
 // target only the shell can resolve (a variable, a substitution, `-`, or no operand).
-function targetsLiveStateSqliteDatabase(
-  argv: string[],
+async function targetsLiveStateSqliteDatabase(
+  candidates: readonly GuardedCandidate[],
   context: ExecControlShellCommandContext,
-  readings: readonly WorkdirReading[],
-): boolean {
-  return parseSqliteDatabaseTokens(argv).some((databaseToken) =>
-    resolvesInsideStateDir(databaseToken, context, readings),
-  );
-}
-
-// Whether one token names a path that lands inside the state directory for any of the
-// workdir readings. A relative target under an unknown workdir may point into the state
-// directory, so it stays unsafe; an absolute target is judged on its own, exactly as before.
-function resolvesInsideStateDir(
-  token: string,
-  context: ExecControlShellCommandContext,
-  readings: readonly WorkdirReading[],
-): boolean {
+): Promise<boolean> {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
     return false;
   }
-  const expandedTarget = expandSqliteDatabaseToken(token, stateDir);
-  if (!expandedTarget) {
+  // External SQLite clients bypass OpenClaw's runtime/version guard and can join the live WAL.
+  // Every candidate contributes the paths its database tokens name under each workdir reading;
+  // the fs-safe worker canonicalizes them in one batch off the event loop.
+  const targets: string[] = [];
+  for (const { argv, readings } of candidates) {
+    for (const databaseToken of parseSqliteDatabaseTokens(argv)) {
+      const expandedTarget = expandSqliteDatabaseToken(databaseToken, stateDir);
+      if (!expandedTarget) {
+        continue;
+      }
+      if (path.isAbsolute(expandedTarget)) {
+        // An absolute target does not depend on where the shell stands.
+        targets.push(expandedTarget);
+        continue;
+      }
+      // A relative target under an unknown workdir may point into the state directory, so it
+      // stays unsafe without a filesystem probe.
+      if (readings.some((reading) => reading.kind === "unknown")) {
+        return true;
+      }
+      for (const reading of readings) {
+        if (reading.kind === "known") {
+          targets.push(path.resolve(reading.dir, expandedTarget));
+        }
+      }
+    }
+  }
+  if (targets.length === 0) {
     return false;
   }
-  const canonicalStateDir = resolvePathViaExistingAncestorSync(stateDir);
-  const landsInside = (dir: string): boolean => {
-    const targetPath = path.isAbsolute(expandedTarget)
-      ? expandedTarget
-      : path.resolve(dir, expandedTarget);
-    const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
-    return (
-      canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget)
-    );
-  };
-  if (path.isAbsolute(expandedTarget)) {
-    // An absolute target does not depend on where the shell stands.
-    return landsInside(context.workdir ?? process.cwd());
-  }
-  if (readings.some((reading) => reading.kind === "unknown")) {
-    return true;
-  }
-  return readings.some((reading) => reading.kind === "known" && landsInside(reading.dir));
+  const reply = await runFsSafeFilesystemTask({ type: "exec-state-paths", stateDir, targets });
+  assertFsSafeFilesystemSuccess(reply);
+  return reply.inside;
 }
 
 const MAX_GUARD_SHELL_LINE_DEPTH = 32;
@@ -636,10 +636,8 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
-  for (const { argv, readings } of sink.candidates) {
-    if (targetsLiveStateSqliteDatabase(argv, context, readings)) {
-      return "live-state-sqlite";
-    }
+  if (await targetsLiveStateSqliteDatabase(sink.candidates, context)) {
+    return "live-state-sqlite";
   }
   if (analysisIncomplete) {
     return (

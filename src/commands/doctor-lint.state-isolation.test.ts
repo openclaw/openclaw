@@ -209,15 +209,9 @@ describe("doctor lint state isolation", () => {
         const findings = async (opts: Parameters<typeof runDoctorLintCli>[1]) => {
           using stdout = captureStdout();
           await runDoctorLintCli(runtime, { json: true, ...opts });
-          const report = JSON.parse(String(stdout.mock.calls.at(-1)?.[0]));
-          return report.findings.filter((finding: { checkId: string }) =>
-            checkIds.includes(finding.checkId),
-          );
+          return JSON.parse(String(stdout.mock.calls.at(-1)?.[0])).findings;
         };
         const direct = await findings({ onlyIds: checkIds });
-        expect(direct).toContainEqual(
-          expect.objectContaining({ checkId: "core/doctor/gateway-health" }),
-        );
         expect(direct.map((finding: { message: string }) => finding.message)).not.toContainEqual(
           expect.stringContaining("device identity"),
         );

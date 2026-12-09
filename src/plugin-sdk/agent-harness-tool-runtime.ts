@@ -23,7 +23,10 @@ export {
 } from "../agents/harness/messaging-media.js";
 export { readAutomationToolCreation } from "../chat/automation-job-result.js";
 export { getCoreTtsToolResultMediaUrls } from "../agents/tools/tts-tool-result-provenance.js";
-export { consumeToolExecutionNotStarted as consumeTrustedToolNoStartError } from "../agents/tool-effect-receipt.js";
+export {
+  consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
+  readToolExecutionRefusal,
+} from "../agents/tool-effect-receipt.js";
 export {
   recordAgentHarnessMessagingDelivery,
   recordAgentHarnessToolResultTelemetry,
@@ -48,7 +51,15 @@ export {
 export {
   acknowledgeInternalToolResult,
   copyInternalToolResultState,
+  getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
+
+export {
+  isActiveTurnTainted,
+  messageTaintsTurn,
+  withAssistantTurnTaint,
+  withToolResultContentSource,
+} from "../../packages/agent-core/src/turn-taint.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
   Parameters<typeof import("./agent-harness.js").createOpenClawCodingToolsAsync>[0]
@@ -61,7 +72,7 @@ export type AgentHarnessToolSurfaceRuntime = ReturnType<
 
 export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0],
-  "executeTool" | "disableToolSearch" | "preparedToolOverrideAllowlist"
+  "executeTool" | "disableToolSearch" | "preparedToolOverrideAllowlist" | "loadsOnDemandTools"
 > & {
   executeTool: NonNullable<OpenClawCodingToolsOptions["toolSearchCatalogExecutor"]>;
 };

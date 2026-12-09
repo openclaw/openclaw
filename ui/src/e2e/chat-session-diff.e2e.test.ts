@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Locator, Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
 import type { SessionDiffFile } from "../../../packages/gateway-protocol/src/index.js";
@@ -11,6 +12,7 @@ import {
   installMockGateway,
   navigateToControlUiSession,
   type ControlUiMockGatewayScenario,
+  type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
 import { diffResponse, nextPaint, singleFileDiff } from "./chat-session-diff.test-support.ts";
 import {
@@ -126,10 +128,31 @@ async function openDiff(
   );
   return { page, gateway };
 }
-const requestCount = (
-  gateway: Awaited<ReturnType<typeof installMockGateway>>,
-  method = "sessions.diff",
-) => expect.poll(async () => (await gateway.getRequests(method)).length);
+const allChanges = { agentId: "main", sessionKey: "agent:main:main", scope: "all", poll: true };
+const refreshChanges = { ...allChanges, poll: false };
+type GatewayRequests = Awaited<ReturnType<MockGatewayControls["getRequests"]>>;
+function reviewPatches(requests: GatewayRequests, ...sessionKeys: string[]) {
+  const params = requests.map((request) => request.params);
+  // On desktop the visible session can discover its Environment once per checkout or run.
+  // Preserve duplicate summaries along with full patches and any unexpected requests.
+  for (const sessionKey of sessionKeys.length ? sessionKeys : [allChanges.sessionKey]) {
+    const summary = {
+      agentId: "main",
+      sessionKey,
+      scope: "uncommitted",
+      summaryOnly: true,
+      poll: true,
+    };
+    const index = params.findIndex((request) => isDeepStrictEqual(request, summary));
+    if (index !== -1) {
+      params.splice(index, 1);
+    }
+  }
+  return params;
+}
+async function reviewReads(gateway: MockGatewayControls, ...sessionKeys: string[]) {
+  return reviewPatches(await gateway.getRequests("sessions.diff"), ...sessionKeys);
+}
 const text = (scope: Page | Locator, selector: string) =>
   expect.poll(() => scope.locator(selector).textContent());
 
@@ -297,7 +320,7 @@ suite.define(() => {
     await openChatSidePanelType(page, "Files");
     await openChatSidePanelType(page, "Review");
     await waitForSessionDiff(page);
-    await requestCount(gateway).toBe(1);
+    await expect.poll(() => reviewReads(gateway)).toEqual([allChanges]);
 
     await openChatSidePanelType(page, "Side chat");
     await expect
@@ -305,7 +328,7 @@ suite.define(() => {
       .toContain("Side chat");
     await nextPaint(page);
 
-    expect(await gateway.getRequests("sessions.diff")).toHaveLength(1);
+    expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 
   it("keeps each session's diff isolated and preserves closed files on return", async () => {
@@ -364,12 +387,15 @@ suite.define(() => {
     await firstFileToggle.click();
     await expect.poll(() => firstFileToggle.getAttribute("aria-expanded")).toBe("false");
 
+    const sessionPatches = [
+      { ...allChanges, sessionKey: firstSessionKey },
+      { ...allChanges, sessionKey: secondSessionKey },
+    ];
+    const reads = () => reviewReads(gateway, firstSessionKey, secondSessionKey);
     await navigateToControlUiSession(page, secondSessionKey);
 
     await expect.poll(() => presentedFiles.allTextContents()).toEqual(["second.md"]);
-    await expect
-      .poll(async () => (await gateway.getRequests("sessions.diff")).at(-1)?.params)
-      .toMatchObject({ sessionKey: secondSessionKey });
+    await expect.poll(reads).toEqual(sessionPatches);
     expect(
       await firstFileToggle.evaluate((element) =>
         element.closest("openclaw-chat-pane")?.getAttribute("aria-hidden"),
@@ -379,7 +405,7 @@ suite.define(() => {
     await navigateToControlUiSession(page, firstSessionKey);
     await expect.poll(() => presentedFiles.allTextContents()).toEqual(["app.ts", "notes.md"]);
     expect(await firstFileToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(await gateway.getRequests("sessions.diff")).toHaveLength(2);
+    expect(await reads()).toEqual(sessionPatches);
   });
 
   it("lets Review report a non-git session without listing workspace files", async () => {
@@ -394,7 +420,7 @@ suite.define(() => {
       },
     });
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
-    expect(await gateway.getRequests("sessions.diff")).toHaveLength(0);
+    expect(await reviewReads(gateway)).toEqual([]);
 
     await openChatSidePanelType(page, "Review");
 
@@ -402,7 +428,7 @@ suite.define(() => {
       .poll(() => page.locator(".session-diff .session-diff__note").textContent())
       .toContain("isn’t a Git checkout");
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
-    expect(await gateway.getRequests("sessions.diff")).toHaveLength(1);
+    expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 
   it("opens the diff sidebar with per-file patches and gap markers", async () => {
@@ -518,18 +544,19 @@ suite.define(() => {
       (_, index) => "// unchanged line " + (index + 1),
     );
     await modified.getByRole("button", { name: "29 unmodified lines", exact: true }).click();
-    await expect.poll(async () => (await gateway.getRequests("sessions.diff")).length).toBe(2);
+    await expect.poll(() => reviewReads(gateway)).toEqual([allChanges, refreshChanges]);
     await expect
       .poll(async () => (await gateway.getRequests("sessions.files.get"))[0]?.params)
       .toMatchObject({ path: "src/app.ts" });
     await expect.poll(unchangedLines).toEqual(expectedContext);
     await modified.getByRole("button", { name: "Hide 29 unmodified lines", exact: true }).click();
     await expect.poll(unchangedLines).toEqual([]);
-    expect(await gateway.getRequests("sessions.diff")).toHaveLength(2);
+    expect(await reviewReads(gateway)).toEqual([allChanges, refreshChanges]);
     await modified.getByRole("button", { name: "29 unmodified lines", exact: true }).click();
     await expect.poll(unchangedLines).toEqual(expectedContext);
     await expect.poll(async () => (await gateway.getRequests("sessions.files.get")).length).toBe(1);
-    await expect.poll(async () => (await gateway.getRequests("sessions.diff")).length).toBe(3);
+    const expansions = [allChanges, refreshChanges, refreshChanges];
+    await expect.poll(() => reviewReads(gateway)).toEqual(expansions);
 
     await text(files.nth(1), ".session-diff__badge").toContain("untracked");
 
@@ -558,31 +585,35 @@ suite.define(() => {
     await page.getByRole("menuitemradio", { name: "Unified", exact: true }).click();
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(1);
     // View-only toggles reuse parsed patches after the expansion revalidations.
-    await requestCount(gateway).toBe(3);
+    expect(await reviewReads(gateway)).toEqual(expansions);
 
     await modified.locator(".session-diff__file-toggle").click();
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(0);
     await panel.getByRole("button", { name: "Refresh changes" }).click();
-    await requestCount(gateway).toBe(4);
+    await expect.poll(() => reviewReads(gateway)).toEqual([...expansions, refreshChanges]);
     // Refresh keeps the current collapse state instead of expanding every file.
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(0);
     await modified.locator(".session-diff__file-toggle").click();
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(1);
 
     // The native scope control owns both uncommitted and individual-commit navigation.
-    await gateway.deferNext("sessions.diff");
+    const uncommitted = { ...allChanges, scope: "uncommitted" };
+    await gateway.deferNext("sessions.diff", uncommitted, { exactParams: true });
     await scopeControl.click();
     await page.getByRole("menuitemradio", { name: "Uncommitted", exact: true }).click();
     await expect.poll(() => panel.locator("openclaw-panel-loading-skeleton").count()).toBe(1);
     expect(await panel.locator(".session-diff__file").count()).toBe(0);
-    await gateway.resolveDeferred("sessions.diff");
+    await gateway.resolveDeferred("sessions.diff", undefined, {
+      match: uncommitted,
+      exactParams: true,
+    });
     await expect.poll(() => scopeControl.textContent()).toBe("Uncommitted");
     await expect.poll(() => panel.locator(".session-diff__file").count()).toBe(1);
-    await expect
-      .poll(async () => (await gateway.getRequests("sessions.diff")).at(-1)?.params)
-      .toMatchObject({ scope: "uncommitted" });
+    const scopeChanges = [...expansions, refreshChanges, uncommitted];
+    await expect.poll(() => reviewReads(gateway)).toEqual(scopeChanges);
 
-    await gateway.deferNext("sessions.diff");
+    const commit = { ...allChanges, scope: "commit", commit: "abc1234" };
+    await gateway.deferNext("sessions.diff", commit, { exactParams: true });
     await scopeControl.click();
     await page.getByRole("menuitem", { name: "Commits", exact: true }).click();
     await page
@@ -590,11 +621,9 @@ suite.define(() => {
       .click();
     await expect.poll(() => panel.locator("openclaw-panel-loading-skeleton").count()).toBe(1);
     expect(await panel.locator(".session-diff__file").count()).toBe(0);
-    await gateway.resolveDeferred("sessions.diff");
+    await gateway.resolveDeferred("sessions.diff", undefined, { match: commit, exactParams: true });
     await expect.poll(() => scopeControl.textContent()).toBe("abc1234 First feature change");
-    await expect
-      .poll(async () => (await gateway.getRequests("sessions.diff")).at(-1)?.params)
-      .toMatchObject({ scope: "commit", commit: "abc1234" });
+    await expect.poll(() => reviewReads(gateway)).toEqual([...scopeChanges, commit]);
     await panel.locator(".session-diff__file-toggle").click();
     await panel.getByLabel("29 unmodified lines", { exact: true }).waitFor();
     expect(await panel.locator(".session-diff__context-toggle").count()).toBe(0);
@@ -602,6 +631,7 @@ suite.define(() => {
 
   it("follows checkout binding in Review and Files and keeps diffs visible while refreshing", async () => {
     const sessionKey = "agent:main:pending-checkout";
+    const patch = { ...allChanges, sessionKey };
     const { page, gateway } = await openDiff(
       {
         "sessions.diff": { ...SESSION_DIFF_RESPONSE, sessionKey },
@@ -621,22 +651,33 @@ suite.define(() => {
       additions: 2,
       deletions: 0,
     };
+    const diffRequests = () => gateway.getRequests("sessions.diff");
+    const startupReads = await diffRequests();
+    expect(reviewPatches(startupReads, sessionKey)).toEqual([patch]);
     await gateway.setMethodResponse("sessions.diff", boundDiff);
-    await gateway.deferNext("sessions.diff");
+    await gateway.deferNext("sessions.diff", patch, { exactParams: true });
     const projectEvent = { sessionKey, agentId: "main", reason: "project" };
     await gateway.emitGatewayEvent("sessions.changed", projectEvent);
-    await requestCount(gateway).toBe(2);
+    await expect
+      .poll(async () =>
+        reviewPatches((await diffRequests()).slice(startupReads.length), sessionKey),
+      )
+      .toEqual([patch]);
     await expect.poll(() => panel.locator("openclaw-panel-loading-skeleton").count()).toBe(1);
     expect(await filenames.allTextContents()).toEqual([]);
-    await gateway.resolveDeferred("sessions.diff");
+    await gateway.resolveDeferred("sessions.diff", undefined, { match: patch, exactParams: true });
     await expect.poll(() => filenames.allTextContents()).toEqual(["notes.md"]);
     expect(await panel.isVisible()).toBe(true);
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
 
-    await gateway.deferNext("sessions.diff");
+    await gateway.deferNext("sessions.diff", patch, { exactParams: true });
+    const bindingReads = await diffRequests();
+    expect(reviewPatches(bindingReads.slice(startupReads.length), sessionKey)).toEqual([patch]);
     await gateway.setMethodResponse("sessions.diff", { ...SESSION_DIFF_RESPONSE, sessionKey });
     await gateway.emitChatFinal({ sessionKey, runId: "refresh-run", text: "Updated files." });
-    await requestCount(gateway).toBe(3);
+    const afterRun = async () =>
+      reviewPatches((await diffRequests()).slice(bindingReads.length), sessionKey);
+    await expect.poll(afterRun).toEqual([patch]);
     await expect.poll(() => panel.getAttribute("aria-busy")).toBe("true");
     if (captureProof) {
       await page.locator('[data-panel-slot="detail"]').screenshot({
@@ -651,12 +692,16 @@ suite.define(() => {
         .locator(".session-diff__refresh svg")
         .evaluate((icon) => getComputedStyle(icon).animationName),
     ).toBe("btn-spinner-spin");
-    await gateway.resolveDeferred("sessions.diff");
+    await gateway.resolveDeferred("sessions.diff", undefined, { match: patch, exactParams: true });
     await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
     await expect.poll(() => filenames.allTextContents()).toEqual(["app.ts", "notes.md"]);
 
+    expect(await afterRun()).toEqual([patch]);
+    const rootListing = { sessionKey, agentId: "main", path: "", search: "" };
+    const fileReads = async () =>
+      (await gateway.getRequests("sessions.files.list")).map(({ params }) => params);
     await openChatSidePanelType(page, "Files");
-    await requestCount(gateway, "sessions.files.list").toBe(1);
+    await expect.poll(fileReads).toEqual([rootListing]);
     await gateway.setMethodResponse("sessions.files.list", {
       sessionKey,
       root: boundDiff.root,
@@ -664,11 +709,11 @@ suite.define(() => {
       browser: { path: "", entries: [{ kind: "file", name: "notes.md", path: "notes.md" }] },
     });
     await gateway.emitGatewayEvent("sessions.changed", projectEvent);
-    await requestCount(gateway, "sessions.files.list").toBe(2);
     await page
       .locator(".workspace-desktop")
       .getByRole("button", { name: "notes.md", exact: true })
       .waitFor();
+    expect(await fileReads()).toEqual([rootListing, rootListing]);
   });
 
   it("refreshes an open Review after checkout creation without listing workspace files", async () => {
@@ -682,10 +727,11 @@ suite.define(() => {
       },
     });
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
-    expect(await gateway.getRequests("sessions.diff")).toHaveLength(0);
+    expect(await reviewReads(gateway)).toEqual([]);
     await activateChatHeaderPanelAction(page, "Show session changes");
     await text(page, ".session-diff .session-diff__note").toContain("isn’t a Git checkout");
-    expect(await gateway.getRequests("sessions.diff")).toHaveLength(1);
+    const startupReads = await gateway.getRequests("sessions.diff");
+    expect(reviewPatches(startupReads)).toEqual([allChanges]);
 
     await gateway.setMethodResponse("sessions.diff", {
       ...SESSION_DIFF_RESPONSE,
@@ -694,10 +740,13 @@ suite.define(() => {
       deletions: 0,
     });
     await gateway.emitChatFinal({ runId: "git-init-run", text: "Initialized repository." });
-    await requestCount(gateway).toBe(2);
+    const afterRun = async () =>
+      reviewPatches((await gateway.getRequests("sessions.diff")).slice(startupReads.length));
+    await expect.poll(afterRun).toEqual([allChanges]);
     await expect
       .poll(() => page.locator(".session-diff__filename").allTextContents())
       .toEqual(["notes.md"]);
+    expect(await afterRun()).toEqual([allChanges]);
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
   });
 });

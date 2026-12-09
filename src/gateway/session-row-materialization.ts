@@ -24,7 +24,12 @@ export function materializeSessionRowIfChanged(
     membership === record.membership &&
     previous.source.entry === input.entry &&
     previous.source.cfg === input.cfg;
-  const materialized = deepCompared && isDeepStrictEqual(previous, next) ? previous : next;
+  const materialized =
+    deepCompared &&
+    isDeepStrictEqual(previous.row, next.row) &&
+    isDeepStrictEqual(previous.source, next.source)
+      ? previous
+      : next;
   if (
     recordSessionRowMaterialization(
       !previous ? "created" : materialized === previous ? "reused" : "rebuilt",
@@ -101,9 +106,7 @@ function sessionRowMaterializationMatches(
     row.derivedTitle === input.derivedTitle &&
     row.hasMessages === input.hasMessages &&
     row.lastMessagePreview === input.lastMessagePreview &&
-    source.lastMessagePreview === input.lastMessagePreview &&
     equal(row.lastAssistantMessage, input.lastAssistantMessage) &&
-    equal(source.lastAssistantMessage, input.lastAssistantMessage) &&
     equal(
       row.pluginExtensions,
       input.pluginExtensions.length ? input.pluginExtensions : undefined,

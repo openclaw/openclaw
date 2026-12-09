@@ -98,9 +98,11 @@ Visible spawned sessions keep their processes until reset, delete or archive.
 A graceful Gateway shutdown records the top-level requesters of running children,
 then cancels the children through the ordinary abort path. Children that owe a
 completion retain their error outcome for delivery after startup, including when
-their requester has already finished its turn. A shutdown interruption does not count as
-an intentional cancellation by the requester. Root requesters with interrupted work
-receive the standard resume input; children are not independently resumed.
+their requester has already finished its turn. Shutdown alone is not a requester
+cancellation. Shutdown clears a live child's pending Stop and records the child as
+killed, unless its run deadline expired before Stop. In that case it records a timeout.
+Root requesters with interrupted work receive the standard resume input; children
+are not independently resumed.
 Recorded spawn ancestry includes visible spawned coordinators and workers: their
 running descendants contribute to the original root even after its own turn ends.
 An ordinary conversation contacted through `sessions_send` keeps its own restart
@@ -145,13 +147,29 @@ requester transcript are not replayed.
 
 A crash or `SIGKILL` cannot write a shutdown marker. Startup can still resume an
 eligible root requester from its persisted run identity in the immediately preceding
-Gateway lifetime. Children do not resume independently. After any restart, a child
-that was still running in the previous Gateway is recorded as failed with an
-interruption error, and its requester receives that failure through the normal
-completion path, so a waiting parent wakes instead of waiting indefinitely.
+Gateway lifetime. Children do not resume independently. If the worker marked a
+saved answer as final for that run before the crash, the Gateway marks the run
+complete and delivers the answer to its waiting parent. If reading the child's
+transcript fails, the Gateway retries the read once.
+
+Without a confirmed answer, the Gateway closes its local run and wakes the parent
+with an interruption notice. The parent's status line shows
+`status=interrupted; execution=unknown`. For a collector, `agents_wait` returns
+`interrupted`. The parent chat identifies the affected child even when the tool
+output is truncated.
+
+The retry does not rerun the child, send a second completion, or deliver partial
+output. Recovery preserves the visible transcript it checked. An explicit
+`cleanup: "delete"` still applies to the child session. An ordinary steer still
+cleans up the previous run's recorded transcript target when the replacement no
+longer uses it.
 The terminal notice waits for fresh requester authority after startup; it cannot
-use the previous Gateway's retired custody. Inspect their saved work
-before sending a fresh instruction to the same retained child session. A stopped
+use the previous Gateway's retired custody.
+
+An external worker can keep running or finish while the Gateway is down.
+In the parent chat, check `/subagents info <runId>` and
+`/subagents log <runId> 20`. If the result is missing, check the original
+worker and any changes it made before repeating the task. A stopped
 execution is not a yielded pause, and a replacement does not inherit workspace or
 publication ownership. If the root cannot resume, send a new message to continue.
 Reversible suspension does not mark or cancel children.
@@ -333,7 +351,7 @@ timeout. Those events do not automatically cancel them.
 - Direct announce attempts are best-effort. Stored task records and results survive, but an execution or completion turn is not replayed after restart; the root requester reconciles them.
 - Sub-agents still share the same Gateway process resources; concurrency caps apply per spawning session or Swarm group, not to total Gateway concurrency.
 - `sessions_spawn` returns `{ status: "accepted", runId, childSessionKey }` when startup is accepted, without waiting for the child task to finish. Cloud-worker spawns can wait for provisioning before returning this receipt.
-- Sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents follow the same boundary through native `AGENTS.md` discovery, while parent-only persona, identity, and user files are injected as turn-scoped collaboration instructions so children do not clone them.
+- OpenClaw sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents can inherit the parent thread's developer instructions, which include shared persona, skills, and memory guidance; a selected personal `users/<profile-id>/USER.md` overlay stays parent-only and is not inherited.
 - Recursive spawning is enabled through depth `5` by default. Set `maxSpawnDepth` from `1` through `5` to lower the boundary.
 - `maxChildrenPerAgent` caps active children per session (default `5`, range `1-20`).
 

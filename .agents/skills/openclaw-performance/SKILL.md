@@ -33,16 +33,16 @@ Done when the flow has a committed workload, a baseline table and a written rule
 
 Ask of every counted operation: does this request need it? Recurring OpenClaw waste:
 
-- **Eager work on the critical path:** a registry lookup imported the plugin loader (#133518, 47.07 s → 10.36 s); optional runtimes loaded at startup (#119374).
-- **Per-row or per-call recompute:** a sync read per archived row (#156665, 56,700 reads → 0); log patterns resolved per frame (#150042, 539 → 17 ms per 10,000 frames).
-- **Re-checking admitted state:** schema, admission or freshness checks on warm handles (#166102, #172676; 14 PRs in the SQLite admission chain).
-- **Full rescan per streamed delta:** every token reprocessed the whole reply (#158526, 5,342 → 1 ms CPU at 256 KiB).
-- **Re-reading your own write:** two database backups per lookup (#161551, 772.8 → 7.7 ms); Doctor rescanned and backed up what it had just checked (#174665, ~26 → 3.0 s).
-- **Repeated catalog or registry builds:** a per-agent catalog rebuild at startup (#116261, 24.9 → 5.0 s); rebuilds per miss or TTL (#127178, #167008).
-- **Waiting on optional data:** the Usage page waited on provider plans and retried unrelated reads (#176358).
-- **Defensive copies and wrapping:** `structuredClone` per turn (#172940, 1.685 MiB → 0); per-value boundary wrapping (#163818, 11,571 → 500 ns/event).
-- **Spawn or fan-out per call:** a child process per resolution (#155779, 100 → 0).
-- **Render cascades and full payloads:** a render per update (#159400, 250 → 79); full rows resent for one delta (#165404, 21.75 → 0.95 MB).
+- **Eager work on the critical path:** a registry lookup imported the plugin loader (47.07 s → 10.36 s); optional runtimes loaded at startup.
+- **Per-row or per-call recompute:** a sync read per archived row (56,700 reads → 0); log patterns resolved per frame (539 → 17 ms per 10,000 frames).
+- **Re-checking admitted state:** schema, admission or freshness checks on warm handles.
+- **Full rescan per streamed delta:** every token reprocessed the whole reply (5,342 → 1 ms CPU at 256 KiB).
+- **Re-reading your own write:** two database backups per lookup (772.8 → 7.7 ms); Doctor rescanned and backed up what it had just checked (~26 → 3.0 s).
+- **Repeated catalog or registry builds:** a per-agent catalog rebuild at startup (24.9 → 5.0 s); rebuilds per miss or TTL.
+- **Waiting on optional data:** the Usage page waited on provider plans and retried unrelated reads.
+- **Defensive copies and wrapping:** `structuredClone` per turn (1.685 MiB → 0); per-value boundary wrapping (11,571 → 500 ns/event).
+- **Spawn or fan-out per call:** a child process per resolution (100 → 0).
+- **Render cascades and full payloads:** a render per update (250 → 79); full rows resent for one delta (21.75 → 0.95 MB).
 
 Done when each dominant count traces to the code that issues it, with a yes or no on "needed".
 
@@ -51,8 +51,8 @@ Done when each dominant count traces to the code that issues it, with a yes or n
 1. **Delete** the waste. Deletes rarely come back; a failed delete removed a guard, so keep every check that protects a contract and prove the contract still holds.
 2. **Once at the owner:** callers consume the owner's recorded fact.
 3. **Carry the prepared fact** through the hot path.
-4. **Batch** independent work, and prove the batch keeps frames, latency tails and cold start steady: coalescing was reverted three times (#162560, #173901, #175092).
-5. **Cache**, with a written reason why steps 1–4 do not apply. Follow root "Cache identity", invalidate from the owner's writes, bound the size, and add an interleaved work-count test. Three of four cache re-fixes were silent misses: readers evicting each other (#115369 → #174741), a budget that thrashed (#149773 → #149879).
+4. **Batch** independent work, and prove the batch keeps frames, latency tails and cold start steady: coalescing was reverted three times.
+5. **Cache**, with a written reason why steps 1–4 do not apply. Follow root "Cache identity", invalidate from the owner's writes, bound the size, and add an interleaved work-count test. Three of four cache re-fixes were silent misses: readers evicting each other, a budget that thrashed.
 
 A worker move or a deferral relocates cost; count main-thread and total work both.
 

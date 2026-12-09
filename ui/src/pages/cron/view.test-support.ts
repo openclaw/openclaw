@@ -25,8 +25,9 @@ export function createCronViewJob(id: string, overrides: Partial<CronJob> = {}):
     sessionTarget: "main",
     wakeMode: "next-heartbeat",
     payload: { kind: "systemEvent", text: "ping" },
+    state: {},
     ...overrides,
-  } as CronJob;
+  };
 }
 
 export function scheduledJob(id: string, overrides: Partial<CronJob> = {}): CronJob {
@@ -61,6 +62,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     cloning: false,
     createOpen: false,
     activityOpen: false,
+    unresolvedJob: false,
     detailTab: "settings",
     channels: [],
     channelLabels: {},

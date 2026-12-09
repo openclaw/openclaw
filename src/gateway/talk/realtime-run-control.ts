@@ -46,6 +46,7 @@ export function createTalkRunCancel(params: {
       active,
       assertCurrent: params.assertCurrent,
       hookContext: { commandSource: "talk", senderId: params.connId },
+      diagnosticReason: "talk",
     });
     if (stopped.failure) {
       throw stopped.failure.error;

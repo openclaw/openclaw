@@ -781,10 +781,7 @@ describe("catalog decisions with prepared CLI auth directories", () => {
         ...runtimeAvailable,
         runtimeAuth: { id: "google-gemini-cli", source: "native" },
       });
-      // Reused account listings make automatic provider readiness determinate, as on main.
-      const automatic = menu(false, "auto").evaluateEntry(google);
-      expect(automatic.availability).toBe(false);
-      expect(automatic.runtimeAuth).toBeUndefined();
+      expect(menu(false, "auto").evaluateEntry(google).availability).toBe(false);
       const apiAccount = decisions({
         cfg: runtimeConfig({ "google/*": "google-gemini-cli" }),
         workspaceDir: state.workspaceDir,

@@ -3,7 +3,6 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { discordPlugin } from "../extensions/discord/api.js";
-import { loadDiscordActionRuntimeFixture } from "../extensions/discord/test-api.js";
 import { slackPlugin } from "../extensions/slack/api.js";
 import {
   createOperationalRunInstanceRef,
@@ -15,7 +14,6 @@ import { createCliToolTracking } from "../src/agents/cli-runner/execute-tool-tra
 import { buildCliMcpGrantContext } from "../src/agents/cli-runner/mcp-grant-context.js";
 import type { RunCliAgentParams } from "../src/agents/cli-runner/types.js";
 import type { ScheduledToolPolicyContext } from "../src/agents/scheduled-tool-policy.js";
-import "../src/agents/openclaw-tools.js";
 import type { ChannelMessageActionAdapter } from "../src/channels/plugins/types.core.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../src/config/config.js";
 import type { DiscordConfig } from "../src/config/types.discord.js";
@@ -166,6 +164,7 @@ describe("CLI message authority integration", () => {
   let workspaceDir: string;
   let sequence = 0;
   let realFetch: typeof fetch;
+  let testSignal: AbortSignal;
   let directoryChannelName: string;
   let gatewaySend = false;
   let acceptedChannelEdits = 0;
@@ -288,8 +287,6 @@ describe("CLI message authority integration", () => {
   }
 
   beforeAll(async () => {
-    // Warm the real Discord action runtime before the loopback HTTP deadline starts.
-    await loadDiscordActionRuntimeFixture();
     const isolatedHome = process.env.OPENCLAW_TEST_HOME;
     if (!isolatedHome) {
       throw new Error("CLI message integration requires the shared isolated test HOME");
@@ -337,7 +334,8 @@ describe("CLI message authority integration", () => {
     mcpOrigin = `http://127.0.0.1:${runtime.port}`;
   });
 
-  beforeEach(() => {
+  beforeEach(({ signal }) => {
+    testSignal = signal;
     cfg = structuredClone(initialConfig);
     directoryChannelName = `scheduled-edit-${++sequence}`;
     registeredDiscordActions = undefined;
@@ -652,9 +650,8 @@ describe("CLI message authority integration", () => {
           method,
           ...(params ? { params } : {}),
         }),
-        // This fixture verifies authority, not loopback latency. Keep its HTTP
-        // watchdog aligned with the run budget on loaded CI workers.
-        signal: AbortSignal.timeout(run.timeoutMs),
+        // Cold discovery builds the real catalog. Let Vitest own its deadline.
+        signal: method === "tools/list" ? testSignal : AbortSignal.timeout(30_000),
       });
       const payload = (await response.json()) as McpResponse;
       expect(response.status, JSON.stringify(payload)).toBe(200);

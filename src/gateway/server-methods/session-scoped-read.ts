@@ -1,5 +1,6 @@
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { SessionEntryReadScope } from "../../config/sessions/session-accessor.types.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
@@ -7,8 +8,13 @@ import {
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
-import { hasSessionReadAccessChanged, hiddenSessionNotFound } from "../session-sharing-policy.js";
+import {
+  hasSessionReadAccessChanged,
+  hiddenSessionNotFound,
+  sharingIdentity,
+} from "../session-sharing-policy.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import { prepareSessionSharing } from "../session-sharing-read.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import {
   createSessionListEntryFilter,
@@ -66,6 +72,7 @@ export async function retainSessionScopedRead(
 ) {
   const authority = readGatewayRequestMutationAuthority(options);
   const actor = resolveGatewayOperatorRoleActor(options.client);
+  const profileId = sharingIdentity(options.client, actor)?.id;
   const operatorProfileId = actor?.kind === "operator" ? actor.profileId : undefined;
   const narrow = authority.sessionScope === "operator.sessions.read";
   const getConfig = options.context.getCommittedRuntimeConfig ?? options.context.getRuntimeConfig;
@@ -108,7 +115,10 @@ export async function retainSessionScopedRead(
     }
   };
   try {
-    if (operatorSessionCap(options.client, cfg) === "invited") {
+    if (
+      operatorSessionCap(options.client, cfg) === "invited" ||
+      prepareSessionSharing({ cfg, client: options.client }).invitedAccessCeiling
+    ) {
       sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
     }
     const facts = sharing?.readCurrent(cfg);
@@ -133,7 +143,24 @@ export async function retainSessionScopedRead(
       throw new SessionMutationAuthorizationChangedError(hiddenSessionNotFound(sessionKey));
     }
     assertCurrent();
-    return { assertCurrent, release, prepared: read };
+    return {
+      assertCurrent,
+      release,
+      prepared: read,
+      isInvitedWorkspaceTarget: (target: {
+        agentId: string;
+        canonicalKey: string;
+        entry?: { sessionId?: string };
+      }) => {
+        return Boolean(
+          profileId &&
+          facts?.membership.has(profileId) &&
+          facts.target?.agentId === target.agentId &&
+          facts.target.canonicalKey === target.canonicalKey &&
+          captureSessionEntryView(facts.target.entry, ["sessionId"]).matches(target.entry),
+        );
+      },
+    };
   } catch (error) {
     release();
     throw error;

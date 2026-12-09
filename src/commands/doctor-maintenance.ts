@@ -12,6 +12,7 @@ import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatGatewayLockFailure } from "../infra/gateway-lock-diagnostics.js";
 import { assertLegacyGatewayStoppedForMaintenance } from "../infra/gateway-lock-legacy.js";
+import { GatewayLockNamespaceError } from "../infra/gateway-lock-payload.js";
 import { GatewayLockError, readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
@@ -48,6 +49,7 @@ import { isDoctorUpdateRepairMode, resolveDoctorRepairMode } from "./doctor-repa
 import {
   assertDoctorServiceSelection,
   isServiceRepairExternallyManaged,
+  resolveServiceRepairPolicy,
   resolveUpdateParentGatewayActivation,
   shouldManageGatewayService,
 } from "./doctor-service-repair-policy.js";
@@ -387,12 +389,16 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
       throw error;
     }
     const newerSchema = findStartupMaintenanceRequiredError(error)?.kind === "newer-schema";
+    const legacyLock =
+      error instanceof GatewayLockError &&
+      error.cause instanceof GatewayLockNamespaceError &&
+      error.cause.legacyLock;
     // Released Git drivers consume the original refusal prefix and recovery tail.
     const refusal =
       error instanceof DoctorMaintenanceRefusalError
         ? error
         : new DoctorMaintenanceRefusalError(
-            `Doctor could not enter maintenance. ${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
+            `Doctor could not enter maintenance. ${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || legacyLock || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
             classifyDoctorMaintenanceRefusal(error),
             {
               cause: error,
@@ -458,6 +464,17 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         }
         assertDoctorMaintenanceInspection(inspection, env);
         serviceVerdict = inspection.serviceUpdateVerdict;
+        if (
+          inspection.running &&
+          serviceVerdict?.kind === "owned" &&
+          serviceVerdict.requiresInstallRootRefresh &&
+          resolveServiceRepairPolicy(env) === "update"
+        ) {
+          throw new DoctorMaintenanceRefusalError(
+            `Doctor could not enter maintenance. The running Gateway uses ${serviceVerdict.root}. Run Doctor from that installation; this update cannot change its launcher. The Gateway was left running.`,
+            { kind: "data-at-risk", reason: "gateway-state-unverified" },
+          );
+        }
         if (serviceVerdict?.kind === "unavailable") {
           // State admission may refuse a live owner before a maintenance handle exists.
           warn(serviceVerdict.message);

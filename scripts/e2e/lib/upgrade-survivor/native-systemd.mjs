@@ -2,21 +2,32 @@
 // Native managed-service proof with shared survivor seeds and assertions.
 // Run as root on a disposable Linux Crabbox guest; never on an operator host.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { stampFixtureVersion } from "../update-first-hop-package-fixtures.mjs";
 import {
+  assertNativeRootPackageOnly,
   assertNativeUnit,
   assertNativeUpdate,
+  measureNativeDowntime,
   planNativeUpgradeSurvivor,
   prepareNativeRuntimePath,
 } from "./native-systemd-contract.mjs";
 
-const [candidateArg, artifactsArg, ...baselines] = process.argv.slice(2);
-const selectedBaselines = candidateArg === "--plan" ? process.argv.slice(3) : baselines;
+const cliArgs = process.argv.slice(2);
+const system = cliArgs[0] === "--system";
+if (system) {
+  cliArgs.shift();
+}
+const [candidateArg, artifactsArg, ...baselines] = cliArgs;
+const selectedBaselines = candidateArg === "--plan" ? cliArgs.slice(1) : baselines;
 const plan = planNativeUpgradeSurvivor({
-  baselines: selectedBaselines.length ? selectedBaselines : undefined,
+  baselines: selectedBaselines.length ? selectedBaselines : system ? ["2026.11.12"] : undefined,
 });
 if (candidateArg === "--plan") {
   console.log(JSON.stringify(plan, null, 2));
@@ -27,7 +38,7 @@ assert.equal(process.getuid(), 0, "Run as root on a disposable Linux Crabbox gue
 assert(!fs.existsSync("/.dockerenv"), "Native systemd proof requires a VM");
 assert(
   candidateArg && artifactsArg,
-  "Usage: native-systemd.mjs candidate.tgz artifacts [baseline versions...]",
+  "Usage: native-systemd.mjs [--system] candidate.tgz artifacts [baseline versions...]",
 );
 const artifacts = path.resolve(artifactsArg);
 fs.mkdirSync(artifacts, { recursive: true });
@@ -38,8 +49,23 @@ const runtimePath = prepareNativeRuntimePath(runtime);
 const candidateFile = path.join(runtime, "candidate.tgz");
 fs.copyFileSync(path.resolve(candidateArg), candidateFile);
 fs.chmodSync(candidateFile, 0o644);
+// The service account cannot traverse the hosted runner's private checkout home.
+// Copy the inspector's complete local import closure into our accessible runtime.
+const inspectorRoot = path.join(runtime, "inspector");
+if (system) {
+  for (const relative of [
+    "e2e/lib/upgrade-survivor/native-systemd-contract.mjs",
+    "e2e/lib/upgrade-survivor/observations.mjs",
+    "lib/release-version.mjs",
+  ]) {
+    const destination = path.join(inspectorRoot, relative);
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });
+    fs.copyFileSync(path.resolve(harness, "../../..", relative), destination);
+    fs.chmodSync(destination, 0o644);
+  }
+}
 const summary = {
-  flow: "systemd",
+  flow: system ? "systemd-system" : "systemd-user",
   candidateSha256: createHash("sha256").update(fs.readFileSync(candidateFile)).digest("hex"),
   cases: [],
 };
@@ -73,7 +99,11 @@ function run(
     error: result.error?.message,
   });
   if (!allowFailure) {
-    assert.equal(result.status, 0, `${name} failed; see ${cellDir}`);
+    const detail = [".stderr", ".stdout"]
+      .map((suffix) => fs.readFileSync(path.join(cellDir, `${name}${suffix}`), "utf8").trim())
+      .filter(Boolean)
+      .join("\n");
+    assert.equal(result.status, 0, `${name} failed (exit ${result.status}):\n${detail}`);
   }
   return { ...result, stdout: fs.readFileSync(path.join(cellDir, `${name}.stdout`), "utf8") };
 }
@@ -84,18 +114,26 @@ assert(candidate.version && candidate.buildId, "Candidate build identity missing
 summary.candidate = candidate;
 save(path.join(artifacts, "plan.json"), plan);
 try {
+  if (system) {
+    run("user-create", "useradd", ["--create-home", "--shell", "/bin/bash", "openclaw"]);
+  }
   for (const row of plan) {
     cellDir = path.join(artifacts, row.version);
     fs.mkdirSync(cellDir);
-    const user = `ocsurv${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const user = system ? "openclaw" : `ocsurv${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const home = `/home/${user}`;
-    run("user-create", "useradd", ["--create-home", "--shell", "/bin/bash", user]);
+    if (!system) {
+      run("user-create", "useradd", ["--create-home", "--shell", "/bin/bash", user]);
+    }
     const uid = run("uid", "id", ["-u", user]).stdout.trim();
     const state = `${home}/.openclaw`;
     const workspace = `${home}/workspace`;
-    const prefix = `${home}/npm`;
+    const prefix = system ? `${runtime}/global` : `${home}/npm`;
     const cli = `${prefix}/bin/openclaw`;
     const packageRoot = `${prefix}/lib/node_modules/openclaw`;
+    if (system) {
+      assert(!fs.existsSync("/root/.openclaw"), "Root state exists before proof");
+    }
     const env = {
       HOME: home,
       USER: user,
@@ -132,11 +170,11 @@ try {
         env: { ...env, PATH: process.env.PATH },
       });
     const unit = (name, allowFailure = false) => {
-      const output = asUser(
+      const output = (system ? run : asUser)(
         name,
         "systemctl",
         [
-          "--user",
+          ...(system ? [] : ["--user"]),
           "show",
           "openclaw-gateway.service",
           "--property=MainPID,ControlGroup,ActiveState,SubState,FragmentPath",
@@ -155,11 +193,32 @@ try {
     const record = { ...row, home, uid, status: "failed" };
     summary.cases.push(record);
     let linger = false;
+    const assertUnit = (facts) => {
+      if (system) {
+        assert.equal(facts.ActiveState, "active");
+        assert.equal(facts.SubState, "running");
+        assert.equal(facts.FragmentPath, "/etc/systemd/system/openclaw-gateway.service");
+        assert.equal(facts.ControlGroup, "/system.slice/openclaw-gateway.service");
+      } else {
+        assertNativeUnit(facts, { home, uid });
+      }
+      assert(Number(facts.MainPID) > 0);
+      const status = fs.readFileSync(`/proc/${facts.MainPID}/status`, "utf8");
+      assert.deepEqual(
+        status
+          .match(/^Uid:\s+(.+)$/m)?.[1]
+          .trim()
+          .split(/\s+/),
+        [uid, uid, uid, uid],
+      );
+    };
     try {
-      run("linger", "loginctl", ["enable-linger", user]);
-      linger = true;
-      run("user-manager", "systemctl", ["start", `user@${uid}.service`]);
-      asUser("mkdir", "mkdir", ["-p", state, workspace, prefix]);
+      if (!system) {
+        run("linger", "loginctl", ["enable-linger", user]);
+        linger = true;
+        run("user-manager", "systemctl", ["start", `user@${uid}.service`]);
+      }
+      asUser("mkdir", "mkdir", ["-p", state, workspace, ...(system ? [] : [prefix])]);
       record.runtime = JSON.parse(
         asUser("runtime", "node", [
           "-p",
@@ -172,13 +231,16 @@ try {
         "Fixture runtime differs from controller",
       );
       record.npmVersion = asUser("npm-version", "npm", ["--version"]).stdout.trim();
-      asUser(
+      (system ? run : asUser)(
         "baseline-install",
         "npm",
         ["install", "--global", "--prefix", prefix, "--no-audit", "--no-fund", row.baseline],
-        { timeout: 900_000 },
+        { timeout: 900_000, ...(system ? { env: { ...process.env, PATH: env.PATH } } : {}) },
       );
       const baseline = JSON.parse(fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8"));
+      if (system) {
+        assert.equal(fs.statSync(packageRoot).uid, 0, "Global install is not root-owned");
+      }
       assert.equal(baseline.version, row.version);
       record.baselineIdentity = baseline;
       oracle("seed", "seed", [packageRoot]);
@@ -199,18 +261,42 @@ try {
       // The shared seed includes legacy sessions. Prepare them with the actual
       // baseline before requiring a healthy native predecessor for the update.
       asUser("baseline-doctor", cli, ["doctor", "--fix", "--non-interactive"]);
-      asUser("service-install", cli, [
-        "gateway",
-        "install",
-        "--force",
-        "--runtime",
-        "node",
-        "--port",
-        String(port),
-        "--token",
-        token,
-        "--json",
-      ]);
+      if (system) {
+        // Model the operator-owned global install and system service, not a user manager.
+        fs.writeFileSync(
+          "/etc/systemd/system/openclaw-gateway.service",
+          [
+            "[Unit]",
+            "Description=OpenClaw system upgrade proof",
+            "After=network.target",
+            "[Service]",
+            `User=${user}`,
+            `WorkingDirectory=${home}`,
+            `Environment=HOME=${home}`,
+            `Environment=PATH=${env.PATH}`,
+            `ExecStart=${runtime}/node ${packageRoot}/dist/index.js gateway --port ${port}`,
+            "Restart=on-failure",
+            "[Install]",
+            "WantedBy=multi-user.target",
+            "",
+          ].join("\n"),
+        );
+        run("service-reload", "systemctl", ["daemon-reload"]);
+        run("service-start", "systemctl", ["start", "openclaw-gateway.service"]);
+      } else {
+        asUser("service-install", cli, [
+          "gateway",
+          "install",
+          "--force",
+          "--runtime",
+          "node",
+          "--port",
+          String(port),
+          "--token",
+          token,
+          "--json",
+        ]);
+      }
       const probe = (stage) => {
         for (const [endpoint, expectation] of [
           ["healthz", "live"],
@@ -252,57 +338,339 @@ try {
       };
       record.beforeRpc = probe("before");
       record.before = unit("before-unit");
-      assertNativeUnit(record.before, { home, uid });
+      assertUnit(record.before);
       assert.equal(record.beforeRpc.rpc?.ok, true);
       assert.equal(record.beforeRpc.rpc.server.buildId, baseline.buildId);
-      // This is the installed published updater. Only it may stop/restart the
-      // service between these observations; no harness start follows this call.
-      const update = asUser(
-        "update",
-        cli,
-        [
+      if (system) {
+        const rootEnv = {
+          HOME: "/root",
+          USER: "root",
+          LOGNAME: "root",
+          PATH: env.PATH,
+          npm_config_prefix: prefix,
+          CI: "1",
+        };
+        const inspectState = (stage) =>
+          JSON.parse(
+            asUser(`${stage}-state`, "node", [
+              "--input-type=module",
+              "-e",
+              `import { inspectNativeSystemState } from ${JSON.stringify(
+                pathToFileURL(
+                  path.join(inspectorRoot, "e2e/lib/upgrade-survivor/native-systemd-contract.mjs"),
+                ).href,
+              )}; console.log(JSON.stringify(inspectNativeSystemState(${JSON.stringify({
+                state,
+                uid,
+                packageRoot,
+              })})));`,
+            ]).stdout,
+          );
+        const stampedDirectory = path.join(runtime, `second-candidate-${row.version}`);
+        fs.mkdirSync(stampedDirectory, { recursive: true });
+        run("second-candidate-extract", "tar", ["-xf", candidateFile, "-C", stampedDirectory]);
+        const release = /^(\d{4})\.(\d+)\.(\d+)/u.exec(candidate.version);
+        assert(release, "Candidate must have a calendar version");
+        const secondVersion = `${release[1]}.${release[2]}.${Number(release[3]) + 1}-first-hop.0`;
+        stampFixtureVersion(path.join(stampedDirectory, "package"), secondVersion);
+        const secondFile = path.join(runtime, "second-candidate.tgz");
+        run("second-candidate-pack", "tar", [
+          "-czf",
+          secondFile,
+          "-C",
+          stampedDirectory,
+          "package",
+        ]);
+        record.secondCandidate = { ...candidate, version: secondVersion };
+        record.secondCandidateSha256 = createHash("sha256")
+          .update(fs.readFileSync(secondFile))
+          .digest("hex");
+        record.steps = [
+          { step: "A-manual-package-replacement", target: candidate, status: "not-run" },
+          {
+            step: "B-root-package-only-updater",
+            target: record.secondCandidate,
+            status: "not-run",
+          },
+        ];
+        for (const [index, receipt] of record.steps.entries()) {
+          const { step, target } = receipt;
+          const targetFile = index === 0 ? candidateFile : secondFile;
+          receipt.status = "failed";
+          receipt.instrumentation = {
+            tool: "strace",
+            syscalls:
+              "execve,execveat,open,openat,openat2,creat,chown,fchown,fchownat,lchown,mkdir,mkdirat",
+            downtimeIncludesTracingOverhead: true,
+          };
+          const samples = path.join(cellDir, `${step}-availability.jsonl`);
+          // A separate process keeps sampling while synchronous npm/update runs.
+          const monitor = spawn(
+            process.execPath,
+            [
+              "--input-type=module",
+              "-e",
+              `
+            import fs from "node:fs";
+            async function sample() {
+              const started = Date.now();
+              const ok = await fetch("http://127.0.0.1:${port}/readyz", {
+                signal: AbortSignal.timeout(1000),
+              }).then(r => r.ok, () => false);
+              fs.appendFileSync(${JSON.stringify(samples)},
+                JSON.stringify({at: Date.now(), started, ok}) + "\\n");
+              return ok;
+            }
+            if (!await sample()) process.exit(1);
+            process.stdout.write("ready\\n");
+            setInterval(sample, 100);
+          `,
+            ],
+            { stdio: ["ignore", "pipe", "inherit"] },
+          );
+          try {
+            await Promise.race([
+              once(monitor.stdout, "data"),
+              once(monitor, "exit").then(([code]) => {
+                throw new Error("Availability monitor exited before ready: " + code);
+              }),
+            ]);
+            receipt.before = unit(`${step}-before-unit`);
+            assertUnit(receipt.before);
+            const trace = path.join(cellDir, `${step}-root.trace`);
+            const traced = (name, command, args) =>
+              run(
+                name,
+                "strace",
+                [
+                  "-f",
+                  "-s",
+                  "4096",
+                  "-e",
+                  `trace=${receipt.instrumentation.syscalls}`,
+                  "-o",
+                  trace,
+                  command,
+                  ...args,
+                ],
+                { env: rootEnv, timeout: 900_000 },
+              );
+            if (step.startsWith("A-")) {
+              run(`${step}-stop`, "systemctl", ["stop", "openclaw-gateway.service"]);
+              assert.equal(unit(`${step}-stopped-unit`).MainPID, "0");
+              // Match the documented older-updater manual route's npm flags.
+              const [major, minor] = record.npmVersion.split(".").map(Number);
+              traced(`${step}-install`, "npm", [
+                "install",
+                "-g",
+                targetFile,
+                ...(major > 11 || (major === 11 && minor > 15) ? ["--allow-scripts=openclaw"] : []),
+              ]);
+              run(
+                `${step}-reset-failed`,
+                "systemctl",
+                ["reset-failed", "openclaw-gateway.service"],
+                {
+                  allowFailure: true,
+                },
+              );
+              run(`${step}-start`, "systemctl", ["start", "openclaw-gateway.service"]);
+            } else {
+              // The candidate CLI, not the harness, must replace and restart.
+              const update = traced(`${step}-update`, cli, [
+                "update",
+                "--tag",
+                targetFile,
+                "--yes",
+                "--json",
+                "--timeout",
+                "900",
+              ]);
+              receipt.update = JSON.parse(update.stdout);
+              assert.equal(receipt.update.status, "ok");
+              assert.equal(receipt.update.after?.version, target.version);
+              assert.equal(
+                receipt.update.run,
+                undefined,
+                "Package-only route recorded a state update",
+              );
+            }
+            receipt.rpc = probe(step);
+            receipt.after = unit(`${step}-after-unit`);
+            assertUnit(receipt.after);
+            assert.notEqual(receipt.before.MainPID, receipt.after.MainPID, "Unit did not restart");
+            assert.equal(receipt.rpc.rpc?.ok, true, "Authenticated Gateway RPC failed");
+            assert.equal(receipt.rpc.rpc.server.version, target.version);
+            assert.equal(receipt.rpc.rpc.server.buildId, target.buildId);
+            const installed = JSON.parse(
+              fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8"),
+            );
+            assert.deepEqual(installed, target, "Global package was not replaced");
+            assert.equal(fs.statSync(packageRoot).uid, 0, "Global package lost root ownership");
+            const traceInput = fs.createReadStream(trace, { encoding: "utf8" });
+            try {
+              for await (const line of createInterface({
+                input: traceInput,
+                crlfDelay: Infinity,
+              })) {
+                assertNativeRootPackageOnly(line, state);
+              }
+            } finally {
+              traceInput.destroy();
+            }
+            receipt.rootStateCreated = fs.existsSync("/root/.openclaw");
+            assert.equal(receipt.rootStateCreated, false, "Route created /root/.openclaw");
+            receipt.state = inspectState(step);
+            oracle(`${step}-state-survived`, "assert-state");
+            oracle(`${step}-approvals-survived`, "assert-exec-approvals");
+            receipt.status = "passed";
+          } catch (error) {
+            receipt.failedStep = fs.readFileSync(path.join(cellDir, "phase.txt"), "utf8").trim();
+            receipt.error = String(error);
+            throw error;
+          } finally {
+            if (monitor.exitCode === null && monitor.signalCode === null) {
+              monitor.kill();
+              await once(monitor, "exit");
+            }
+            try {
+              receipt.availability = measureNativeDowntime(
+                fs.readFileSync(samples, "utf8").trim().split("\n").map(JSON.parse),
+              );
+            } catch (error) {
+              receipt.monitorError = String(error);
+              receipt.status = "failed";
+            }
+            if (receipt.status === "passed") {
+              assert.equal(receipt.availability.outageOngoing, false, "Gateway outage is ongoing");
+            }
+            save(path.join(artifacts, "summary.json"), summary);
+            console.log(
+              `${step}: ${receipt.status}; downtimeMs=${receipt.availability?.downtimeMs}`,
+            );
+          }
+          assert.equal(receipt.monitorError, undefined, "Availability monitor failed");
+        }
+        // An operator's wrapper hides installation identity, not the unit's account.
+        const wrapper = path.join(runtime, "gateway-wrapper.sh");
+        // Linux preserves foreground argv unless inline auth requires hiding it.
+        // Use only the synthetic fixture token to exercise the native title rewrite.
+        fs.writeFileSync(
+          wrapper,
+          `#!/bin/bash\nexport WRAPPER_FIXTURE=1\nexec ${cli} gateway run --port ${port} --token ${token}\n`,
+          { mode: 0o755 },
+        );
+        const dropInDirectory = "/etc/systemd/system/openclaw-gateway.service.d";
+        const dropIn = path.join(dropInDirectory, "10-wrapper.conf");
+        fs.mkdirSync(dropInDirectory, { recursive: true });
+        fs.writeFileSync(dropIn, `[Service]\nExecStart=\nExecStart=/bin/bash ${wrapper}\n`);
+        run("wrapper-reload", "systemctl", ["daemon-reload"]);
+        run("wrapper-restart", "systemctl", ["restart", "openclaw-gateway.service"]);
+        probe("wrapper-before");
+        const beforeWrapper = unit("wrapper-before-unit");
+        assertUnit(beforeWrapper);
+        record.wrapperProcessTitle = fs
+          .readFileSync(`/proc/${beforeWrapper.MainPID}/cmdline`, "utf8")
+          .replaceAll("\0", " ")
+          .trim();
+        assert(record.wrapperProcessTitle.startsWith("openclaw-gateway"));
+        const definitions = [beforeWrapper.FragmentPath, dropIn];
+        const beforeDefinitions = definitions.map((file) => fs.readFileSync(file, "utf8"));
+        const beforePackage = fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8");
+        const refusal = run(
+          "wrapper-root-update",
+          cli,
+          ["update", "--tag", candidateFile, "--yes", "--json", "--timeout", "60"],
+          { env: rootEnv, allowFailure: true, timeout: 90_000 },
+        );
+        record.wrapperUpdate = {
+          exitCode: refusal.status,
+          stdout: refusal.stdout,
+          stderr: fs.readFileSync(path.join(cellDir, "wrapper-root-update.stderr"), "utf8"),
+          rootStateCreated: fs.existsSync("/root/.openclaw"),
+        };
+        assert.notEqual(refusal.status, 0, "Unidentified wrapper was updated");
+        const refusalText = record.wrapperUpdate.stdout + record.wrapperUpdate.stderr;
+        for (const action of ["stop", "reset-failed", "start"]) {
+          assert(
+            refusalText.includes(`sudo systemctl ${action} openclaw-gateway.service`),
+            `Wrapper refusal omitted ${action} recovery command: ${refusalText}`,
+          );
+        }
+        assert(refusalText.includes("sudo npm i -g"), "Wrapper refusal omitted package install");
+        assert.equal(record.wrapperUpdate.rootStateCreated, false, "Refusal created root state");
+        assert.deepEqual(
+          definitions.map((file) => fs.readFileSync(file, "utf8")),
+          beforeDefinitions,
+          "Wrapper refusal changed the unit",
+        );
+        assert.equal(fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8"), beforePackage);
+        assert.deepEqual(
+          unit("wrapper-after-unit"),
+          beforeWrapper,
+          "Wrapper refusal restarted unit",
+        );
+        probe("wrapper-after");
+        record.outcome = "manual-then-root-package-only-update";
+      } else {
+        // Only the installed published updater may stop/restart the user service.
+        const update = asUser(
           "update",
-          ...row.updateArgs,
-          "--tag",
-          candidateFile,
-          "--yes",
-          "--json",
-          "--timeout",
-          "1500",
-        ],
-        { timeout: 1800_000, allowFailure: true },
-      );
-      record.updateExitCode = update.status;
-      record.update = JSON.parse(update.stdout);
-      assert.equal(update.status, 0, `Published updater failed: ${record.update.reason}`);
-      record.afterRpc = probe("after");
-      record.after = unit("after-unit");
-      assertNativeUnit(record.after, { home, uid });
-      assertNativeUpdate({
-        result: record.update,
-        before: record.before,
-        after: record.after,
-        rpc: record.afterRpc,
-        candidate,
-      });
-      oracle("state-survived", "assert-state");
-      oracle("approvals-survived", "assert-exec-approvals");
+          cli,
+          [
+            "update",
+            ...row.updateArgs,
+            "--tag",
+            candidateFile,
+            "--yes",
+            "--json",
+            "--timeout",
+            "1500",
+          ],
+          { timeout: 1800_000, allowFailure: true },
+        );
+        record.updateExitCode = update.status;
+        record.update = JSON.parse(update.stdout);
+        assert.equal(update.status, 0, `Published updater failed: ${record.update.reason}`);
+        record.afterRpc = probe("after");
+        record.after = unit("after-unit");
+        assertUnit(record.after);
+        assertNativeUpdate({
+          result: record.update,
+          before: record.before,
+          after: record.after,
+          rpc: record.afterRpc,
+          candidate,
+        });
+        record.outcome = "updated";
+        oracle("state-survived", "assert-state");
+        oracle("approvals-survived", "assert-exec-approvals");
+      }
     } catch (error) {
       record.error = String(error);
       throw error;
     } finally {
-      // Preserve failure facts before stopping even when the update fails.
       asUser("recorded-run", cli, ["update", "status", "--json"], { allowFailure: true });
-      asUser(
+      (system ? run : asUser)(
         "journal",
         "journalctl",
-        ["--user-unit=openclaw-gateway.service", "--no-pager", "-n", "250"],
+        [
+          system ? "--unit=openclaw-gateway.service" : "--user-unit=openclaw-gateway.service",
+          "--no-pager",
+          "-n",
+          "250",
+        ],
         { allowFailure: true },
       );
       unit("final-unit", true);
-      asUser("stop", "systemctl", ["--user", "stop", "openclaw-gateway.service"], {
-        allowFailure: true,
-      });
+      (system ? run : asUser)(
+        "stop",
+        "systemctl",
+        [...(system ? [] : ["--user"]), "stop", "openclaw-gateway.service"],
+        {
+          allowFailure: true,
+        },
+      );
       const stopped = unit("stopped-unit", true);
       record.stopped = stopped;
       save(path.join(artifacts, "summary.json"), summary);
@@ -310,9 +678,18 @@ try {
       if (linger) {
         run("disable-linger", "loginctl", ["disable-linger", user]);
       }
+      if (system) {
+        fs.rmSync("/etc/systemd/system/openclaw-gateway.service.d/10-wrapper.conf", {
+          force: true,
+        });
+        run("wrapper-cleanup-reload", "systemctl", ["daemon-reload"]);
+        for (const directory of [state, workspace, prefix, "/root/.openclaw"]) {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
+      }
     }
     record.status = "passed";
-    console.log(`${row.baseline} -> ${candidate.buildId}: PASS`);
+    console.log(`${row.baseline} -> ${candidate.buildId}: PASS (${record.outcome})`);
   }
 } finally {
   save(path.join(artifacts, "summary.json"), summary);

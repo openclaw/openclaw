@@ -16,6 +16,10 @@ import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node
 import { BoundedBuffer } from "../shared/bounded-buffer.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  parseNodeExecutionContext,
+} from "../worker/node-execution-context.js";
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
@@ -182,8 +186,12 @@ export async function prepareNodeHostRuntime(params?: {
     ? captureNodeWorkerManagedIdentityTransport(env)
     : undefined;
   const platformTrust = dedicatedNodeExecution ? captureNodeWorkerPlatformTrust(env) : undefined;
+  const executionContext = dedicatedNodeExecution
+    ? parseNodeExecutionContext(env[NODE_WORKER_EXECUTION_ENV])
+    : undefined;
   const workspaceOptions = {
     env,
+    filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
     managedIdentityTransport,
     platformTrust,
@@ -235,9 +243,7 @@ export async function prepareNodeHostRuntime(params?: {
         capacity: config.nodeHost?.workerRuns?.capacity,
         workspace: preparedWorkerWorkspace,
         containerEngine,
-        ...(config.nodeHost?.workerRuns?.containerImage
-          ? { containerImage: config.nodeHost.workerRuns.containerImage }
-          : {}),
+        containerImage: config.nodeHost?.workerRuns?.containerImage || undefined,
         onCapacityChanged: (capacity) => {
           preparedContainerCapacity = capacity;
           publishContainerCapacity?.(capacity);
@@ -332,6 +338,8 @@ export async function prepareNodeHostRuntime(params?: {
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
               gatewayProxyEnv: params?.ephemeral ? undefined : env,
+              executionContext,
+              filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
               managedIdentityTransport,
               platformTrust,
               onCapacityChanged: onRunnerCapacityChanged,
@@ -384,11 +392,14 @@ export async function prepareNodeHostRuntime(params?: {
       const pluginCommandContext: OpenClawPluginNodeHostCommandContext = {
         sendNodeEvent: async (event, payload) =>
           await client.request("node.event", buildNodeEventParams(event, payload)),
-        ...(workerWorkspace && {
-          acquireManagedWorkspaceAsync: (request) =>
-            workerWorkspace.acquireManagedWorkspaceAsync(request),
-          acquireManagedWorkspace: (request) => workerWorkspace.acquireManagedWorkspace(request),
-        }),
+        ...(workerWorkspace
+          ? {
+              acquireManagedWorkspaceAsync: (request) =>
+                workerWorkspace.acquireManagedWorkspaceAsync(request),
+              acquireManagedWorkspace: (request) =>
+                workerWorkspace.acquireManagedWorkspace(request),
+            }
+          : {}),
       };
       let currentPluginNodeHost = pluginNodeHost;
       let currentManifest = manifest;

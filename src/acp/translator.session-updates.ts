@@ -3,7 +3,6 @@ import { THINKING_LEVELS_HELP } from "../auto-reply/thinking.shared.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import type { AcpEventLedger } from "./event-ledger.js";
-import type { AcpEventLedgerReplay } from "./event-ledger.types.js";
 
 const AVAILABLE_COMMANDS = [
   { name: "help", description: "Show help and common commands." },
@@ -114,31 +113,6 @@ export class AcpTranslatorSessionUpdates {
     } catch (err) {
       this.options.log(`event ledger binding lookup failed: ${String(err)}`);
       return undefined;
-    }
-  }
-
-  readLedgerReplay(params: {
-    sessionId: string;
-    sessionKey: string;
-  }): Promise<AcpEventLedgerReplay> {
-    return this.readReplay(
-      () => this.options.eventLedger.readReplay(params),
-      `replay fallback for ${params.sessionId}`,
-    );
-  }
-
-  private async readReplay(
-    read: () => Promise<AcpEventLedgerReplay>,
-    failure: string,
-  ): Promise<AcpEventLedgerReplay> {
-    if (this.stopped) {
-      return { complete: false, events: [] };
-    }
-    try {
-      return await this.track(read());
-    } catch (err) {
-      this.options.log(`event ledger ${failure}: ${String(err)}`);
-      return { complete: false, events: [] };
     }
   }
 

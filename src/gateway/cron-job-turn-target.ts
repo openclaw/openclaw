@@ -3,8 +3,6 @@ import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-ev
 import { resolveScheduledRequester } from "../cron/execution-context.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
-import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
-import { hasAutomationAdminDelegation } from "./operator-run-recovery-source.codec.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
 /**
@@ -36,7 +34,7 @@ export async function captureCronJobTurnTarget(params: {
     return await capture();
   }
   if (requester.kind !== "operator-source") {
-    return await capture({ requesterOwner: { requester } });
+    return await capture({ scheduledRequester: requester });
   }
   const { source } = requester;
   if (
@@ -45,11 +43,5 @@ export async function captureCronJobTurnTarget(params: {
   ) {
     throw new Error("Automation operator source names another conversation");
   }
-  return await capture({
-    operatorSource: source,
-    ...(hasAutomationAdminDelegation(source.snapshot) &&
-    operatorScopeSatisfied("operator.admin", source.snapshot.scopes)
-      ? { ownerContinuation: true as const }
-      : {}),
-  });
+  return await capture({ operatorSource: source });
 }

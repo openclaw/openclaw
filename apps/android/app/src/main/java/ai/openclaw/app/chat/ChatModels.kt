@@ -478,6 +478,8 @@ data class ChatSessionEntry(
   val hasMarkedUnreadMetadata: Boolean = markedUnreadAt != null,
   val snoozedUntil: Long? = null,
   val snoozedAt: Long? = null,
+  // Gateway-to-handset offset at receipt. Local presentation only; never patch the wire deadline.
+  val snoozeClockOffsetMs: Long = 0L,
   val hasSnoozedUntilMetadata: Boolean = snoozedUntil != null,
   val hasSnoozedAtMetadata: Boolean = snoozedAt != null,
   val agentStatus: ChatSessionAgentStatus? = null,
@@ -535,7 +537,9 @@ data class ChatSessionEntry(
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
 ) {
-  fun isSnoozed(nowMs: Long): Boolean = snoozedUntil?.let { it > nowMs } == true
+  val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
+
+  fun isSnoozed(nowMs: Long): Boolean = localSnoozeWakeMs?.let { it > nowMs } == true
 }
 
 // Match Gateway precedence: terminal status wins; only missing live flags use historical status.
@@ -557,6 +561,7 @@ internal data class ChatSessionPatch(
   val clearLabel: Boolean = false,
   val category: String? = null,
   val clearCategory: Boolean = false,
+  /** Handset-clock wake time; the controller converts it with the connection's Gateway clock sample. */
   val snoozedUntil: Long? = null,
   val clearSnooze: Boolean = false,
   val color: String? = null,
@@ -643,8 +648,16 @@ data class ChatHistory(
   val hasActiveLeafEntryId: Boolean = false,
   val isDelta: Boolean = false,
   val olderComplete: Boolean = false,
+  // Local paging evidence belongs to the accepted rows, not to the session ID.
+  internal val loadedOlder: Boolean = false,
+  internal val restoreRangeContinues: Boolean = false,
 ) {
-  internal fun oldestPosition(): ChatHistoryPosition? = messages.asSequence().mapNotNull { it.displayPosition }.minByOrNull { it.rawSeq }
+  internal fun oldestPagingRow(): ChatMessage? {
+    val first = messages.firstOrNull() ?: return null
+    val source = first.displayPosition?.source ?: return first
+    // Activity can move within a same-source segment, but never across an imported row.
+    return messages.asSequence().takeWhile { it.displayPosition?.source == source }.minBy { checkNotNull(it.displayPosition).rawSeq }
+  }
 }
 
 /** Paging is independent of initial hydration and never blocks the composer. */

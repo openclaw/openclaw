@@ -14,6 +14,12 @@ fi
 # Read-only gh calls retry transient API failures; mutations never retry here.
 gh_read() {
   local attempt output status stderr_file
+  local retryable='HTTP[^0-9]*(5[0-9]{2}|429)|rate limit|timeout|timed out|connection|EOF|TLS'
+  if [[ "$1" == --accepted-run ]]; then
+    # GitHub can return 404 just after returning the exact run ID from dispatch.
+    retryable+='|HTTP[^0-9]*404'
+    shift
+  fi
   # Child watchers run concurrently; each read owns its diagnostic file.
   stderr_file="$(mktemp "${RUNNER_TEMP:-/tmp}/gh-read-stderr.XXXXXX")" || return 1
   for attempt in 1 2 3 4; do
@@ -24,7 +30,7 @@ gh_read() {
     else
       status=$?
     fi
-    if [[ "$attempt" == 4 ]] || ! grep -Eiq 'HTTP[^0-9]*(5[0-9]{2}|429)|rate limit|timeout|timed out|connection|EOF|TLS' "$stderr_file"; then
+    if [[ "$attempt" == 4 ]] || ! grep -Eiq "$retryable" "$stderr_file"; then
       cat "$stderr_file" >&2
       rm -f "$stderr_file"
       return "$status"
@@ -344,6 +350,18 @@ dispatch_workflow_at_ref() {
       --arg value "$value" \
       '$inputs + {($key): $value}')"
   done
+
+  # Carry the exact reviewed exception through the existing publication dispatch owner.
+  case "$workflow" in
+    openclaw-release-publish.yml|openclaw-npm-release.yml|plugin-npm-release.yml|plugin-clawhub-release.yml|plugin-clawhub-new.yml|plugin-clawhub-recovery.yml)
+      if [[ -n "${FAST_TRACK_REQUEST_JSON:-}" ]]; then
+        inputs_json="$(jq -ce --arg approval "$FAST_TRACK_REQUEST_JSON" '
+          if has("fast_track_request") and .fast_track_request != $approval then
+            error("Child fast-track request differs from the parent")
+          else . + {fast_track_request: $approval} end' <<< "$inputs_json")" || return 1
+      fi
+      ;;
+  esac
 
   dispatch_body="$(jq -cn \
     --arg ref "$workflow_ref" \
@@ -796,6 +814,7 @@ run_github_release_notes() {
   local regular_stable_version="" notice_body_file="" release_json
   local -a render_args=(
     --root "${GITHUB_WORKSPACE}" --ref "${TARGET_SHA}"
+    --publication-tooling-root "${GITHUB_WORKSPACE}/.release-harness"
     --tag "${RELEASE_TAG}" --repository "${GITHUB_REPOSITORY}"
     "$@"
   )
@@ -1139,6 +1158,30 @@ upload_dependency_evidence_release_asset() {
     --name "${artifact_name}" \
     --dir "${download_dir}"
 
+  if [[ ! -d "${download_dir}/dependency-evidence" ]] &&
+    [[ "$(jq -r '.version' "${download_dir}/preflight-manifest.json")" == "4" ]]; then
+    # Reauthenticate the exact approved build-only artifact, not just packet presence.
+    BUILD_ONLY_NPM_DIR="$download_dir" node --input-type=module <<'NODE' || return 1
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { isBuildOnlyNpmPreflight, SEALED_NPM_PREFLIGHT_SCHEMA } from './.release-harness/scripts/npm-prepared-bundle.mjs';
+import { verifyNpmPreflightPublicationLineage } from './.release-harness/scripts/npm-preflight-tooling-identity.mjs';
+const env = process.env;
+const manifest = JSON.parse(readFileSync(`${env.FULL_RELEASE_VALIDATION_MANIFEST_DIR}/full-release-validation-manifest.json`, 'utf8'));
+const bytes = readFileSync(`${env.BUILD_ONLY_NPM_DIR}/preflight-manifest.json`);
+const npm = JSON.parse(bytes);
+const descriptor = manifest.publicationArtifacts?.npmPreflight;
+if (!isBuildOnlyNpmPreflight(npm) || descriptor?.schema !== SEALED_NPM_PREFLIGHT_SCHEMA ||
+    createHash('sha256').update(bytes).digest('hex') !== descriptor.manifestSha256 ||
+    npm.npmDistTag !== env.RELEASE_NPM_DIST_TAG) throw new Error('Invalid build-only dependency-evidence exemption.');
+await verifyNpmPreflightPublicationLineage({ manifest, fastTrackRequest: env.FAST_TRACK_REQUEST_JSON,
+  repository: env.GITHUB_REPOSITORY, sourceSha: env.TARGET_SHA, toolingSha: npm.producer.workflowSha,
+  publisherSha: env.PARENT_WORKFLOW_SHA, publisherFullRef: env.PARENT_WORKFLOW_FULL_REF,
+  producerRunId: npm.producer.runId, producerRunAttempt: npm.producer.runAttempt });
+NODE
+    echo "- Dependency validation evidence: skipped by the exact approved build-only release" >> "$GITHUB_STEP_SUMMARY"
+    return 0
+  fi
   if [[ ! -d "${download_dir}/dependency-evidence" ]]; then
     echo "Dependency evidence is missing from OpenClaw npm preflight artifact." >&2
     find "${download_dir}" -maxdepth 2 -type f -print >&2 || true
@@ -1231,6 +1274,14 @@ upload_release_evidence_assets() {
     exit 1
   fi
 
+  if [[ -n "${FAST_TRACK_REQUEST_JSON:-}" ]]; then
+    local approval_asset="openclaw-${release_version}-fast-track-approval.json"
+    printf '%s\n' "$FAST_TRACK_REQUEST_JSON" > "${RUNNER_TEMP}/${approval_asset}"
+    (cd "${RUNNER_TEMP}" && sha256sum "$approval_asset" > "${approval_asset}.sha256")
+    attach_or_verify_release_asset "${RUNNER_TEMP}/${approval_asset}" "$approval_asset"
+    attach_or_verify_release_asset "${RUNNER_TEMP}/${approval_asset}.sha256" "${approval_asset}.sha256"
+  fi
+
   cp "${manifest_path}" "${RUNNER_TEMP}/${manifest_asset}"
   cp "${evidence_path}" "${RUNNER_TEMP}/${evidence_asset}"
   (
@@ -1291,12 +1342,14 @@ sync_npm_beta_floor() {
     if response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh api --method POST \
       -H 'X-GitHub-Api-Version: 2026-03-10' "repos/${repo}/actions/workflows/openclaw-npm-dist-tags.yml/dispatches" \
       --input - <<< '{"ref":"main","inputs":{"mode":"sync_beta_to_stable"}}')" &&
-      run_id="$(jq -er '.workflow_run_id | tostring | select(test("^[1-9][0-9]*$"))' <<< "$response")" &&
-      run_url="$(jq -er '.html_url | strings | select(length > 0)' <<< "$response")"; then
+      run_id="$(jq -er '.workflow_run_id | tostring | select(test("^[1-9][0-9]*$"))' <<< "$response")"; then
+      run_url="https://github.com/${repo}/actions/runs/${run_id}"
       while true; do
-        if ! response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh_read api "repos/${repo}/actions/runs/${run_id}")"; then
-          reason="sync read failed (${run_url})"
-          break
+        if ! response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh_read --accepted-run api "repos/${repo}/actions/runs/${run_id}")"; then
+          reason="could not confirm the accepted sync run's status (${run_url}); inspect that run before resuming publication"
+          echo "::error::npm beta floor: ${reason}" >&2
+          echo "- npm beta floor: ${reason}" >> "$GITHUB_STEP_SUMMARY"
+          return 1
         fi
         status="$(jq -r '.status' <<< "$response")"
         if [[ "$status" != "$last_status" ]] || (( SECONDS - last_progress >= 300 )); then
@@ -1328,7 +1381,7 @@ sync_npm_beta_floor() {
 verify_published_release() {
   local release_version evidence_path canonical_evidence_path
   local expected_attempt expected_id run_attempt run_id run_label run_url target_sha
-  local validation_file workflow_ref verifier
+  local validation_file validation_producer workflow_ref verifier
   local -a verify_args
 
   release_version="${RELEASE_TAG#v}"
@@ -1364,6 +1417,10 @@ verify_published_release() {
     verify_args+=(--npm-telegram-run "${NPM_TELEGRAM_RUN_ID}")
   fi
 
+  if [[ -n "${FAST_TRACK_REQUEST_JSON:-}" ]]; then
+    verify_args+=(--full-release-validation-run "$FULL_RELEASE_VALIDATION_RUN_ID")
+  fi
+
   verifier="release-verify-beta.ts"
   if [[ "${PUBLISH_OPENCLAW_NPM}" == "true" ]]; then
     verifier="release-verify-publish.ts"
@@ -1392,9 +1449,18 @@ verify_published_release() {
     run_label="Authorized Beta Focused Validation"
   else
     validation_file="${FULL_RELEASE_VALIDATION_MANIFEST_DIR}/full-release-validation-manifest.json"
-    run_id="$(jq -er '.runId | select(type == "string" and length > 0)' "${validation_file}")"
-    run_attempt="$(jq -er '.runAttempt | select(type == "string" and test("^[1-9][0-9]*$"))' "${validation_file}")"
-    workflow_ref="$(jq -er '.workflowRef | select(type == "string" and length > 0)' "${validation_file}")"
+    # Prepublish authentication binds the recovery seal and unchanged original
+    # qualification. Project the same producer here; never relabel the manifest.
+    validation_producer="$(node --input-type=module - "${validation_file}" <<'NODE'
+import { readFileSync } from 'node:fs';
+import { releaseEvidenceProducerTuple } from './.release-harness/scripts/lib/release-evidence-identity.mjs';
+const producer = releaseEvidenceProducerTuple(JSON.parse(readFileSync(process.argv[2], 'utf8')));
+console.log(JSON.stringify(producer));
+NODE
+)"
+    run_id="$(jq -er '.runId | tostring | select(test("^[1-9][0-9]*$"))' <<< "${validation_producer}")"
+    run_attempt="$(jq -er '.runAttempt | tostring | select(test("^[1-9][0-9]*$"))' <<< "${validation_producer}")"
+    workflow_ref="$(jq -er '(.workflowHeadBranch // .workflowRef) | select(type == "string" and length > 0)' <<< "${validation_producer}")"
     target_sha="$(jq -er '.targetSha | select(type == "string" and test("^[a-f0-9]{40}$"))' "${validation_file}")"
     expected_id="${FULL_RELEASE_VALIDATION_RUN_ID}"
     expected_attempt="${FULL_RELEASE_VALIDATION_RUN_ATTEMPT}"
@@ -1415,15 +1481,16 @@ verify_published_release() {
     --arg validation_target_sha "${target_sha}" \
     --arg validation_url "${run_url}" \
     --arg validation_workflow_ref "${workflow_ref}" '
+      ([.workflowRuns[]? | select(.label == $validation_label)] | first // {}) as $validation |
       .releasePublishRunId = $release_publish_run_id |
-      .workflowRuns += [{
+      .workflowRuns = ((.workflowRuns // []) | map(select(.label != $validation_label))) + [{
         id: $validation_run_id,
         label: $validation_label,
         runAttempt: $validation_run_attempt,
         targetSha: $validation_target_sha,
         url: $validation_url,
         workflowRef: $validation_workflow_ref
-      }]
+      } + ($validation | {conclusion} | with_entries(select(.value != null)))]
     ' \
     "${evidence_path}" > "${evidence_path}.next"
   # Expose a success receipt only after both verifier and parent binding pass.

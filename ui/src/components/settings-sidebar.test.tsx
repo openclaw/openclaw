@@ -743,9 +743,30 @@ describe("Settings agent selector", () => {
     );
     const rows = selector.querySelectorAll("[data-agent-option]");
     expect(rows[1]?.querySelector(".agent-select__option-description")?.textContent?.trim()).toBe(
-      t("agents.createdBy", { id: "main" }),
+      t("agents.createdBy", { id: "Main" }),
     );
     expect(rows[2]?.querySelector(".agent-select__option-description")).toBeNull();
+    expect(rows[4]?.querySelector(".agent-select__option-description")?.textContent).toBe(
+      t("agents.createdBy", { id: "cycle-a" }),
+    );
+  });
+
+  it("distinguishes same-named creators without changing the selected child", async () => {
+    const props = renderSidebar({
+      agents: [
+        { id: "ops-east", name: "Operations" },
+        { id: "ops-west", identity: { name: "Operations" } },
+        { id: "notes", name: "Field Notes", creatorAgentId: "ops-west" },
+      ],
+    });
+    const selector = container.querySelector<AgentSelectElement>("openclaw-agent-select")!;
+    await selector.updateComplete;
+    selector.querySelector<HTMLButtonElement>(".agent-select__trigger")!.click();
+    const label = t("agents.createdBy", { id: "Operations (ops-west)" });
+    const row = () => selector.querySelector<HTMLElement>(`[data-agent-option][value="notes"]`);
+    await waitForSolid(() => expect(row()?.textContent).toContain(label));
+    row()!.click();
+    expect(props.settingsAgentSelection.set).toHaveBeenCalledWith("notes");
   });
 });
 

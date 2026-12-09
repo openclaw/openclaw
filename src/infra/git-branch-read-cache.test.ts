@@ -30,9 +30,8 @@ it.each(["selected folder", "intermediate ancestor"])(
     // Observe the first completed read without racing the watch admission recheck.
     const initialRefresh = Promise.withResolvers<void>();
     await read(initialRefresh.resolve);
-    // Do not start the polling deadline while the initial worker read is pending.
-    await initialRefresh.promise;
     await vi.waitFor(async () => {
+      await initialRefresh.promise;
       expect(await read()).toEqual({
         branches: [
           { name: "outer-main", kind: "local" },

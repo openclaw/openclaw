@@ -19,6 +19,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
 import { assertDoctorAgentLeaseAdmission } from "./doctor-agent-lease-refusal.js";
 import { acquireDoctorGatewayMaintenanceOwner } from "./doctor-maintenance-foreground.js";
+import { traceDoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorMaintenanceParams } from "./doctor-maintenance-types.js";
 import { captureFreshDoctorMigrationTables } from "./doctor-migration-backup.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
@@ -277,6 +278,9 @@ export async function createDoctorMaintenanceState(options: {
         );
         liveAuthorityReadsAdmitted = true;
       }
+      await traceDoctorMaintenancePending("legacy-state-dir", () =>
+        resolvePendingLegacyStateDirMigrationPaths({ env }) ? "work" : "none",
+      );
       const { prepareLegacyStateDirMigration } =
         await import("../infra/state-migrations.state-dir.js");
       const pending = resolvePendingLegacyStateDirMigrationPaths({ env });

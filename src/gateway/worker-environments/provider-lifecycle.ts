@@ -12,7 +12,9 @@ import {
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { createWorkerReconcileTrace } from "./environment-operation.js";
+import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
+import { createPreparedWorkerRefresh } from "./prepared-worker-refresh.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import { createWorkerProviderIntent } from "./provider-intent.js";
 import { createWorkerLeaseInspection, ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
@@ -78,7 +80,7 @@ export function createWorkerProviderLifecycle(
     onOwnerStopped: dedicatedLeases.retire,
   });
 
-  const { settleLostLease, actions: leaseActions } = createWorkerLeaseInspection({
+  const leaseInspection = createWorkerLeaseInspection({
     ...options,
     providerFor,
     dedicatedLeases,
@@ -566,7 +568,7 @@ export function createWorkerProviderLifecycle(
     const { status } = inspection;
     const teardownExpected = record.destroyRequestedAtMs !== null || record.state === "destroying";
     if (status === "destroyed" || status === "unknown") {
-      await settleLostLease(record, provider, status);
+      await leaseInspection.settleLostLease(record, provider, status);
       return;
     }
     if (status === "dormant") {
@@ -712,8 +714,23 @@ export function createWorkerProviderLifecycle(
     });
 
   return {
-    ...leaseActions,
-    readStartStatus: (record: WorkerEnvironmentRecord) => {
+    inspectTurnLease: leaseInspection.inspectTurnLease,
+    refreshPreparedEnvironment: createPreparedWorkerRefresh({
+      ...options,
+      signal: options.ownerSignal,
+      confirmLease: async (record, signal) => {
+        const inspection = await dedicatedLeases.inspect(
+          record,
+          providerFor(record.providerId),
+          lifecycleLease(record, record.leaseId!),
+          signal,
+        );
+        if (inspection?.status !== "active" || inspection.sharedHost) {
+          throw new Error("Prepared worker lease is not confirmed active and dedicated");
+        }
+      },
+    }),
+    readStartStatus: (record: WorkerEnvironmentPlacementFacts) => {
       const entry = startStatuses.get(record.environmentId);
       return record.state === "provisioning" && entry?.ownerEpoch === record.ownerEpoch
         ? entry.status

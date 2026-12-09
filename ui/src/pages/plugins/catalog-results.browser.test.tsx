@@ -348,7 +348,24 @@ it.each([263, 362])(
       const text = identity.getBoundingClientRect();
       const button = action.getBoundingClientRect();
       expect(text.width).toBeGreaterThan(0);
-      expect(text.right).toBeLessThanOrEqual(button.left);
+      const name = find("h3", card);
+      const publisher = find(".plugin-card-author", card);
+      for (const field of [name, publisher]) {
+        const glyphs = document.createRange();
+        glyphs.selectNodeContents(field);
+        expect(new Set(Array.from(glyphs.getClientRects(), (fragment) => fragment.top)).size).toBe(
+          1,
+        );
+        expect(field.getBoundingClientRect().right).toBeLessThanOrEqual(text.right + 1);
+      }
+      expect(name.textContent).toBe(entry.catalog.name);
+      expect(publisher.textContent).toBe("@" + entry.catalog.author);
+      // A large progress button moves to the next line rather than reducing the name to a column of letters.
+      if (button.top < text.bottom) {
+        expect(text.right).toBeLessThanOrEqual(button.left);
+      } else {
+        expect(text.width).toBeGreaterThan(120);
+      }
       expect(button.right).toBeLessThanOrEqual(card.getBoundingClientRect().right);
       expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
       expect(action.disabled).toBe(false);
@@ -481,12 +498,27 @@ it.each([
     for (const selector of [".installed-plugins-card__art", ".plugin-catalog-detail__icon"]) {
       const frame = find(selector);
       const image = frame.querySelector("img")!;
+      const tile = image.parentElement!;
+      const tileStyles = getComputedStyle(tile);
       expect(image.naturalWidth).toBe(width);
       const frameBounds = frame.getBoundingClientRect();
       const imageBounds = image.getBoundingClientRect();
-      expect(imageBounds).toMatchObject({ width: frameBounds.width, height: frameBounds.height });
+      expect(tile.getBoundingClientRect()).toMatchObject({
+        width: frameBounds.width,
+        height: frameBounds.height,
+      });
+      expect(imageBounds).toMatchObject({
+        width:
+          tile.clientWidth -
+          Number.parseFloat(tileStyles.paddingLeft) -
+          Number.parseFloat(tileStyles.paddingRight),
+        height:
+          tile.clientHeight -
+          Number.parseFloat(tileStyles.paddingTop) -
+          Number.parseFloat(tileStyles.paddingBottom),
+      });
       expect(getComputedStyle(image)).toMatchObject({ padding: "0px", objectFit: "contain" });
-      expect(getComputedStyle(image.parentElement!).borderWidth).toBe("0px");
+      expect(tileStyles.borderWidth).toBe("0px");
     }
   },
 );
@@ -559,13 +591,13 @@ it.each([390, 768, 1366, 1440])(
     const oneColumn =
       getComputedStyle(find(".plugin-catalog-detail__content")).gridTemplateColumns.split(/\s+/u)
         .length === 1;
-    // One column puts the facts between what the plugin adds and its README.
-    const above = oneColumn ? sidebar : capabilities;
-    const gap = () => readme.getBoundingClientRect().top - above.getBoundingClientRect().bottom;
+    const gap = () =>
+      readme.getBoundingClientRect().top - capabilities.getBoundingClientRect().bottom;
     if (oneColumn) {
-      expect(
-        sidebar.getBoundingClientRect().top - capabilities.getBoundingClientRect().bottom,
-      ).toBeLessThanOrEqual(32);
+      const sidebarGap =
+        sidebar.getBoundingClientRect().top - readme.getBoundingClientRect().bottom;
+      expect(sidebarGap).toBeGreaterThanOrEqual(0);
+      expect(sidebarGap).toBeLessThanOrEqual(32);
     }
     expect(gap()).toBeGreaterThanOrEqual(20);
     expect(gap()).toBeLessThanOrEqual(32);

@@ -19,7 +19,10 @@ const suite = createControlUiE2eSuite({
   browserLaunchOptions: { args: browserArgs },
   async startServer() {
     fixture = await startProviderBrowserLoginFixture({
+      firstRun: true,
       agents: {
+        // The local provider supplies the Accounts section. Chat still needs provider sign-in.
+        defaults: { modelPolicy: { allow: [`${loginProvider}/*`] } },
         entries: {
           main: { identity: { name: "Atlas" } },
           research: { identity: { name: "Research" } },
@@ -84,16 +87,10 @@ suite.define(() => {
           { entry: "new", url: "/new?agent=research", expected: "research" },
           { entry: "override", url: "/new?agent=research", expected: "main" },
           { entry: "direct", url: "/settings/model-providers", expected: "main" },
-          { entry: "first-run", url: "/settings/model-setup?firstRun=1", expected: "research" },
+          { entry: "first-run", url: "/settings/model-providers?firstRun=1", expected: "research" },
         ];
         for (const scenario of cases) {
           const previousRequests = fixture.loginAgents.length;
-          if (scenario.entry === "first-run") {
-            // First-run Models uses the Chat agent rather than the Settings selection.
-            await page.goto(loginOrigin + "/chat/research");
-            await waitForControlUiGatewayReady(page);
-            await page.locator("[data-chat-model-setup]").first().waitFor();
-          }
           await page.goto(loginOrigin + scenario.url);
           await waitForControlUiGatewayReady(page);
           if (["chat", "new", "override"].includes(scenario.entry)) {
@@ -114,13 +111,6 @@ suite.define(() => {
                 .click();
               await selectedAgent.filter({ hasText: "Atlas" }).waitFor();
             }
-          }
-          if (scenario.entry === "first-run") {
-            await page.waitForURL(
-              (url) =>
-                url.pathname.endsWith("/settings/model-providers") &&
-                url.searchParams.get("firstRun") === "1",
-            );
           }
           await page.locator("[data-models-catalog-search]").fill(loginProvider);
           await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();

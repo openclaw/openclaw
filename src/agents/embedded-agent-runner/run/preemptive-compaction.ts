@@ -1,14 +1,14 @@
+import { resolveCompactionReplayPressure } from "@openclaw/ai/transports";
 import type { Model } from "@openclaw/llm-core";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringTokenPressure,
 } from "@openclaw/normalization-core/cjk-chars";
-import { resolveCompactionReplayPressureWithImages } from "../../../../packages/ai/src/transports/provider-compaction-replay.js";
 import type { SessionContextBudgetStatus } from "../../../config/sessions.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
 import type { ContextPressure } from "../../context-pressure.js";
 import type { AgentMessage, StreamFn } from "../../runtime/index.js";
-import { calculateContextTokens, IMAGE_BLOCK_TOKENS } from "../../runtime/index.js";
+import { calculateContextTokens } from "../../runtime/index.js";
 import {
   SAFETY_MARGIN,
   createFreshLlmBoundaryTokenEstimator,
@@ -132,18 +132,12 @@ function estimateTranscriptBoundaryTokenPressure(
   imagePressure = requestImagePressure(params.replay?.model),
 ): TranscriptBoundaryTokenPressure {
   const replay = params.replay
-    ? resolveCompactionReplayPressureWithImages(
-        params.messages,
-        params.replay.model,
-        params.replay,
-        {
-          text: estimateStringTokenPressure,
-          image: () => IMAGE_BLOCK_TOKENS,
-          json: estimateJsonPayloadTokenPressure,
-          toolResult: estimateStringTokenPressure,
-        },
-        imagePressure.image,
-      )
+    ? resolveCompactionReplayPressure(params.messages, params.replay.model, params.replay, {
+        text: estimateStringTokenPressure,
+        image: imagePressure.image,
+        json: estimateJsonPayloadTokenPressure,
+        toolResult: estimateStringTokenPressure,
+      })
     : undefined;
   // Resolve the outgoing replay first: a fresh full-history estimate would be discarded.
   const boundaryPressure = !replay
@@ -343,9 +337,13 @@ export function estimateProjectedRequestTokenPressure(params: {
   const estimate = createFreshLlmBoundaryTokenEstimator({
     ...(anchor
       ? {}
-      : { ...context, retainCompletionUsage: true, fixedTokenPressure: params.fixedTokenPressure }),
-    // Maintenance owns headroom; hard admission prices the request itself.
-    safetyMargin: 1,
+      : {
+          ...context,
+          retainCompletionUsage: true,
+          fixedTokenPressure: params.fixedTokenPressure,
+          safetyMargin: 1,
+        }),
+    // A measured prefix needs no margin; only the estimated appended content carries it.
     estimateMessage: requestImagePressure(params.model).message,
   });
   return {

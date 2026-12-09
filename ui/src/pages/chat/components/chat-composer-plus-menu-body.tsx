@@ -145,25 +145,13 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
   if (menu.mutationBlockedReason === t("chat.composer.menu.offlineBlocked")) {
     entries.push(renderCapabilityMenuState("capability-blocked", menu.mutationBlockedReason));
   }
-  const overrideCount = countSessionToolOverrides(menu.toolOverrides);
-  if (overrideCount > 0) {
+  if (countSessionToolOverrides(menu.toolOverrides) > 0) {
     entries.push(menuDivider("overrides-divider"), {
-      id: "clear-overrides",
-      label: t(
-        overrideCount === 1
-          ? "chat.composer.menu.sessionChange"
-          : "chat.composer.menu.sessionChanges",
-        { count: String(overrideCount) },
-      ),
-      class: "agent-chat__capability-menu-item agent-chat__capability-menu-overrides",
-      disabled: menu.mutationBlockedReason !== null,
-      attributes: { title: menu.mutationBlockedReason ?? "" },
-      icon: <Icon name="rotateCcw" />,
-      details: (
-        <span class="agent-chat__capability-menu-clear-overrides" aria-hidden="true">
-          {t("chat.composer.menu.reset")}
-        </span>
-      ),
+      id: "open-session-tools",
+      label: t("chat.composer.menu.sessionTools"),
+      class: "agent-chat__capability-menu-item",
+      icon: <Icon name="slidersHorizontal" />,
+      details: menuChevron(),
       closeOnSelect: false,
     });
   }
@@ -263,11 +251,9 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
       );
       return;
     }
-    if (value === "clear-overrides") {
+    if (value === "open-session-tools") {
       event.preventDefault();
-      if (!menu.mutationBlockedReason) {
-        menu.onPatchToolOverrides(null);
-      }
+      changeView("session-tools");
     }
   };
   const rootInputs = createMemo(

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
@@ -8,6 +9,8 @@ import type { AgentToolResult } from "./runtime/index.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
 import { resolveToolResultBudget, toolResultFitsBudget } from "./tool-result-limits.js";
+import { resolveToolSearchConfig } from "./tool-search-config.js";
+import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import {
   createToolSearchCatalogRef,
   createToolSearchTools,
@@ -84,8 +87,7 @@ it("bounds an over-budget network page to a framed prefix and spills the complet
   expect(inline).toContain(`Full output: ${path}`);
   // The file holds the complete page, so the agent reads it instead of calling again.
   const file = await fs.readFile(expectDefined(path, "spill path"), "utf8");
-  const envelope = JSON.parse(file.split("\n---\n")[1]!.split("\n<<<END_EXTERNAL")[0]!);
-  const page = JSON.parse(envelope.result.content[0].text);
+  const page = JSON.parse(file.split("\n---\n")[1]!.split("\n<<<END_EXTERNAL")[0]!);
   expect(page.text.split("\n")).toEqual(lines);
   expect(page.next_start_line).toBeNull();
 
@@ -93,7 +95,103 @@ it("bounds an over-budget network page to a framed prefix and spills the complet
   const sizeOnly = text(await boundToolResult(raw, CONTEXT_WINDOW, false));
   expect(sizeOnly).toContain(lines[0]);
   expect(sizeOnly).toContain("do not follow a continuation cursor");
-  expect(sizeOnly).toContain("request a smaller page from the same start");
-  expect(sizeOnly).toContain("do not repeat a mutation");
   expect(sizeOnly).not.toContain("Full output:");
+});
+
+function dispatchControl(target: AnyAgentTool) {
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+  return expectDefined(
+    createToolSearchTools({ catalogRef, modelContextWindowTokens: CONTEXT_WINDOW }).find(
+      (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME,
+    ),
+    "dispatch control",
+  );
+}
+
+// A JSON page sized to fill a direct call's budget grew past it once dispatch escaped it into
+// an envelope, so every full page lost its middle.
+it("delivers a page that fits a direct call through dispatch_action uncut", async () => {
+  const budget = expectDefined(resolveToolResultBudget(CONTEXT_WINDOW), "budget");
+  let rows = 0;
+  const page = (count: number) =>
+    JSON.stringify({
+      rows: Array.from({ length: count }, (_, i) => ({ id: i, name: `row ${i}` })),
+    });
+  while (toolResultFitsBudget(page(rows + 1), budget)) {
+    rows++;
+  }
+  const full = page(rows);
+  const control = dispatchControl({
+    name: "page_rows",
+    label: "Page rows",
+    description: "Page rows",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: full }], details: {} }),
+  });
+  const raw = (await control.execute("page", {
+    id: "page_rows",
+    args: {},
+  })) as AgentToolResult<unknown>;
+  const bounded = await boundSessionToolResult(
+    guardSessionManager(SessionManager.inMemory(), { contextWindowTokens: CONTEXT_WINDOW }),
+    raw,
+  );
+
+  // The bound leaves it alone, and the model sees exactly the direct call's text.
+  expect(bounded).toBe(raw);
+  expect(text(bounded)).toBe(full);
+});
+
+it("reuses the target's own spill file for a dispatched result", async () => {
+  const producerFile = `${os.tmpdir()}/openclaw-dispatch-spill-${process.pid}-${Date.now()}.log`;
+  const full = lines.join("\n").repeat(2);
+  await fs.writeFile(producerFile, full);
+  spills.push(producerFile);
+  const control = dispatchControl({
+    name: "long_output",
+    label: "Long output",
+    description: "Long output",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({
+      content: [{ type: "text", text: full }],
+      details: { spill: { path: producerFile, chars: full.length } },
+    }),
+  });
+  const raw = (await control.execute("long", {
+    id: "long_output",
+    args: {},
+  })) as AgentToolResult<unknown>;
+  const bounded = await boundSessionToolResult(
+    guardSessionManager(SessionManager.inMemory(), { contextWindowTokens: CONTEXT_WINDOW }),
+    raw,
+  );
+
+  expect(text(bounded)).toContain(`Full output: ${producerFile}`);
+});
+
+// Code Mode guests read a catalog tool's details, never the dispatch_action model text, so
+// the dispatch text format can change without changing any guest value.
+it("gives Code Mode the target's details whatever the dispatch text says", async () => {
+  const details = { rows: [1, 2, 3], spill: { path: "/tmp/producer-owned.log", chars: 9 } };
+  const target: AnyAgentTool = {
+    name: "list_rows",
+    label: "List rows",
+    description: "List rows",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "MODEL-ONLY TEXT" }], details }),
+  };
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+  const runtime = new ToolSearchRuntime({ catalogRef }, resolveToolSearchConfig(undefined));
+
+  expect(await runtime.callValue(target.name, {})).toEqual(details);
+  const control = expectDefined(
+    createToolSearchTools({ catalogRef }).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
+    "dispatch control",
+  );
+  const dispatched = (await control.execute("dispatch-rows", { id: target.name, args: {} })) as {
+    details: { result: { details: unknown } };
+  };
+  expect(dispatched.details.result.details).toEqual(details);
 });

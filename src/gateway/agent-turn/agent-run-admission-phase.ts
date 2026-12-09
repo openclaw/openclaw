@@ -182,8 +182,8 @@ export async function prepareAgentRunDispatch(
         onQueueTimeout: (entry) =>
           void abortChatRunById(createChatAbortOps(params.context), {
             runId: params.runId,
-            sessionKey: getRpcSourceIdentity(entry).sessionKey,
             stopReason: "timeout",
+            diagnosticReason: "timeout",
             expectedEntry: entry,
           }),
       });
@@ -331,7 +331,9 @@ export async function prepareAgentRunDispatch(
   let replyDispatchRuntime: PreparedReplyDispatchRuntime;
   let preparedModelRuntime: PreparedAgentRunModelRuntime;
   try {
-    const publishedRuntime = await loadPublishedGatewayReplyDispatchRuntime({
+    const loadReplyDispatchRuntime =
+      params.context.loadReplyDispatchRuntime ?? loadPublishedGatewayReplyDispatchRuntime;
+    const publishedRuntime = await loadReplyDispatchRuntime({
       agentId: params.activeSessionAgentId,
       abortSignal: activeRunAbort.controller.signal,
       onRuntimeLease: (lease) => {
@@ -497,7 +499,7 @@ export async function prepareAgentRunDispatch(
             },
           }
         : undefined;
-    // Admit before input persistence yields so the recorder receives the frozen owner decision.
+    // Admit before input persistence yields: the recorded turn carries the grant's owner bit.
     capturedOperator = await retainAgentTurnOperatorRun({ ...operatorRun, systemTurn });
   } catch (error) {
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, error));
@@ -506,7 +508,7 @@ export async function prepareAgentRunDispatch(
     assertInputAdmissionCurrent?.();
     userTurn = await prepareAgentRunUserTurn({
       ...params,
-      senderIsOwner: capturedOperator.authority?.requesterOwner === true,
+      senderIsOwner: capturedOperator.authority?.grant.owner === true,
       assertCurrent: () => {
         assertInputOwnerCurrent();
         activeRunAbort.controller.signal.throwIfAborted();
@@ -622,8 +624,8 @@ export async function prepareAgentRunDispatch(
         ...params,
         sessionId: params.getAdmittedSessionId(),
         spawnedBy: params.sessionEntry?.spawnedBy,
-        isCurrent: params.hasCurrentClientAuthority,
         inputProvenance: userTurn.inputProvenance,
+        grant: capturedOperator.authority?.grant,
       },
       activeRunAbort.controller.signal,
     );

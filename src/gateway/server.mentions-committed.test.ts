@@ -165,7 +165,10 @@ async function startMentionGateway(params: {
       inboxChanged.resolve();
     }
   });
-  const created = await sender.request<{ key: string }>("sessions.create", { agentId: "main" });
+  const created = await sender.request<{ key: string }>("sessions.create", {
+    agentId: "main",
+    displayName: label,
+  });
   return {
     alice,
     bob,
@@ -181,18 +184,15 @@ it("delivers a committed human mention once through authenticated chat.send", as
   signal,
 }) => {
   await using cleanup = new AsyncDisposableStack();
-  const providerStarted = createDeferred();
   const releaseProvider = createDeferred();
-  const fixture = await startMentionGateway({
+  const { alice, bob, bobClient, sender, target, inboxChanged } = await startMentionGateway({
     label: "committed-mention",
     cleanup,
     handleProvider: async (_body, reply) => {
-      providerStarted.resolve();
       await releaseProvider.promise;
       reply("Acknowledged.");
     },
   });
-  const { alice, bob, bobClient, sender, target, inboxChanged } = fixture;
   cleanup.defer(() => releaseProvider.resolve());
   const seed = await sender.request<{ messageSeq?: number }>("chat.send", {
     sessionKey: target,
@@ -200,7 +200,6 @@ it("delivers a committed human mention once through authenticated chat.send", as
     idempotencyKey: "mention-seed",
   });
   expect(seed.messageSeq).toBeGreaterThan(0);
-  await withinTest(providerStarted.promise, signal);
   const lookup = await sender.request<{ users: { profileId: string }[] }>("users.mentionable", {
     sessionKey: target,
     query: "Bob",
@@ -223,7 +222,7 @@ it("delivers a committed human mention once through authenticated chat.send", as
     sessionKey: target,
     senderProfileId: alice.id,
     excerpt: request.message,
-    messageId: expect.stringMatching(/\S/u),
+    messageId: expect.stringMatching(/\S/),
   });
   // Titles reflect current session metadata, not the identity of the committed mention.
   const sessionTitle = "Renamed after mention";
@@ -240,10 +239,11 @@ it("delivers a committed human mention once through authenticated chat.send", as
     messages: Array<{ role: string; content: unknown; __openclaw?: { seq?: number } }>;
   }>("chat.history", { sessionKey: target });
   const users = history.messages.filter((message) => message.role === "user");
-  expect(users.map((message) => extractTextFromChatContent(message.content))).toEqual([
+  expect(users.map((m) => extractTextFromChatContent(m.content))).toEqual([
     "Start this conversation.",
     request.message,
   ]);
+  // An inline message event can be replaced by a history invalidation. Check the saved rows.
   expect(users).toMatchObject([
     { idempotencyKey: "mention-seed:user", __openclaw: { seq: seed.messageSeq } },
     { idempotencyKey: "mention-original:user", __openclaw: { id: inbox.items[0]?.messageId } },
@@ -253,7 +253,6 @@ it("delivers a committed human mention once through authenticated chat.send", as
 
 it("records a message addressed to people without an agent turn", async ({ signal }) => {
   await using cleanup = new AsyncDisposableStack();
-  // Session naming also calls the model; only agent turns carry the system prompt.
   const agentTurns: string[] = [];
   const firstTurnStarted = createDeferred();
   const releaseFirstTurn = createDeferred();
@@ -262,12 +261,10 @@ it("records a message addressed to people without an agent turn", async ({ signa
     cleanup,
     agentIdentity: { name: "Robo" },
     handleProvider: async (body, reply) => {
-      if (!body.includes("Generate a concise session title")) {
-        agentTurns.push(body);
-        if (agentTurns.length === 1) {
-          firstTurnStarted.resolve();
-          await releaseFirstTurn.promise;
-        }
+      agentTurns.push(body);
+      if (agentTurns.length === 1) {
+        firstTurnStarted.resolve();
+        await releaseFirstTurn.promise;
       }
       reply(agentTurns.length === 3 ? "NO_REPLY" : "Acknowledged.");
     },

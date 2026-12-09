@@ -297,6 +297,30 @@ describe("zai provider plugin", () => {
     },
   );
 
+  it("includes GLM-5.3-FlashX and current pay-as-you-go pricing in the manifest catalog", () => {
+    const byId = new Map(buildZaiCatalogModels().map((model) => [model.id, model]));
+    expect(byId.get("glm-5.3")?.cost).toEqual({
+      input: 1.4,
+      output: 4.4,
+      cacheRead: 0.26,
+      cacheWrite: 0,
+    });
+    expect(byId.get("glm-5.3-flashx")).toMatchObject({
+      name: "GLM-5.3-FlashX",
+      input: ["text", "image"],
+      contextWindow: 1_048_576,
+      maxTokens: 131_072,
+      cost: { input: 0.37, output: 1.25, cacheRead: 0.075, cacheWrite: 0 },
+    });
+    expect(byId.get("glm-5.3-flashx-legal")).toMatchObject({
+      name: "GLM-5.3-FlashX-Legal",
+      input: ["text", "image"],
+      contextWindow: 1_048_576,
+      maxTokens: 131_072,
+      cost: { input: 0.37, output: 1.25, cacheRead: 0.075, cacheWrite: 0 },
+    });
+  });
+
   it("defaults tool_stream extra params but preserves explicit values", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const prepare = (extraParams: Record<string, unknown>) =>

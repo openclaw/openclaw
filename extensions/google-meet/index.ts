@@ -1,5 +1,5 @@
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
-import { registerMeetingPluginRuntime } from "openclaw/plugin-sdk/meeting-config";
+import { registerMeetingPluginRuntime } from "openclaw/plugin-sdk/meeting-plugin-entry";
 import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   asNonArrayRecord as asParamRecord,

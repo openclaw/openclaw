@@ -131,7 +131,7 @@ export async function readAgentDeleteDatabaseRegistry(options: OpenClawStateData
 
 /**
  * A retired agent's registered databases: an agent absent from config can still be
- * registered (#205927). Explicit deletion consumes this; config absence alone never
+ * registered. Explicit deletion consumes this; config absence alone never
  * removes a registration.
  */
 export async function readRegisteredAgentDatabasePaths(agentId: string): Promise<string[]> {

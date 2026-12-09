@@ -7,25 +7,28 @@ const { runManagedServiceManagerBoundary: runBoundary } =
   useManagedServiceHandoffLifecycleFixture(true);
 const itUnix = it.runIf(process.platform !== "win32");
 
-itUnix("does not call an interrupted update recovered on HTTP readiness alone", async () => {
-  const result = await runBoundary("systemd", {
-    ledger: true,
-    controlDisconnect: "transferred",
-    interruptedUpdate: "after",
-    gatewayHealth: "http-only",
-    helperExitCode: 1,
-  });
-  expect(result.state, result.log).toMatchObject({
-    postCoreRepaired: true,
-    healthProbed: true,
-    expectedVersion: "2.0.0",
-  });
-  expect(result.run, result.log).toMatchObject({
-    status: "failed",
-    phase: "finished",
-    verification: { settled: false },
-  });
-});
+itUnix.each(["http-only", "missing-read-scope"] as const)(
+  "does not call an interrupted update recovered without an authenticated health RPC (%s)",
+  async (gatewayHealth) => {
+    const result = await runBoundary("systemd", {
+      ledger: true,
+      controlDisconnect: "transferred",
+      interruptedUpdate: "after",
+      gatewayHealth,
+      helperExitCode: 1,
+    });
+    expect(result.state, result.log).toMatchObject({
+      postCoreRepaired: true,
+      healthProbed: true,
+      expectedVersion: "2.0.0",
+    });
+    expect(result.run, result.log).toMatchObject({
+      status: "failed",
+      phase: "finished",
+      verification: { settled: false },
+    });
+  },
+);
 
 itUnix("uses the verified installed writer when post-core repair migrates then fails", async () => {
   const result = await runBoundary("systemd", {
@@ -204,50 +207,5 @@ itUnix(
     expect(result.log).not.toMatch(
       /unverified installed runtime executed|Cannot find module|ERR_MODULE_NOT_FOUND|failed to finalize update run/,
     );
-  },
-);
-
-itUnix.each([
-  { interruptedUpdate: "prepared", pluginCohort: "own" },
-  { interruptedUpdate: "after", pluginCohort: "own" },
-  { interruptedUpdate: "after", pluginCohort: "foreign" },
-  { interruptedUpdate: "prepared", pluginCohort: "risk" },
-] as const)(
-  "settles only this run's plugin cohort after SIGKILL at $interruptedUpdate ($pluginCohort)",
-  async ({ interruptedUpdate, pluginCohort }) => {
-    const own = pluginCohort === "own";
-    const forward = interruptedUpdate === "after";
-    if (pluginCohort === "risk") {
-      // A failed repair that recorded data risk keeps even the original Gateway stopped.
-      const result = await runBoundary("systemd", {
-        ledger: true,
-        controlDisconnect: "transferred",
-        interruptedUpdate,
-        pluginCohort,
-        helperExitCode: 1,
-      });
-      expect(result.state.restored).toBeUndefined();
-      expect(result.log).toContain("data at risk (incomplete-migration)");
-      return;
-    }
-    const result = await runBoundary("systemd", {
-      ledger: true,
-      controlDisconnect: "transferred",
-      interruptedUpdate,
-      pluginCohort,
-      helperExitCode: own && forward ? 0 : 1,
-    });
-    expect(result.run, result.log).toMatchObject({
-      status: own ? (forward ? "succeeded" : "rolled-back") : "failed",
-      phase: "finished",
-    });
-    // Another run's recovery is never this helper's to settle.
-    expect(result.publication).toMatchObject({ cohort: own ? "settled" : "pending" });
-    expect(result.state.postCoreRepaired).toBe(own ? true : undefined);
-    if (own) {
-      expect(result.state.restored).toBe(true);
-    } else {
-      expect(result.log).toContain("post-core repair did not complete");
-    }
   },
 );

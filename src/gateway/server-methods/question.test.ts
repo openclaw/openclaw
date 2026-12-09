@@ -299,6 +299,16 @@ const credentialUrl = new URL("https://example.test/connect");
 credentialUrl.username = "fixture-user";
 credentialUrl.password = "fixture-password";
 
+it("keeps a form readable by clients with the original closed question schema", async () => {
+  const message = "Move the draft to the trash?";
+  await call("question.request", { ...requestParams, id: "file", message });
+  const [, result] = await call("question.get", { id: "file" });
+  expect(result).toMatchObject({
+    question: { questions: [{ question: "Move the draft to the trash?\n\nWhere next?" }] },
+  });
+  expect(result).not.toHaveProperty("question.message");
+});
+
 it.each([
   ["script", "javascript:alert(1)"],
   ["relative", "/connect"],
@@ -502,7 +512,7 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
                 broadcast: vi.fn(),
                 nodeSendToSession: vi.fn(),
               },
-              { runId: requestParams.runId, sessionKey: requestParams.sessionKey },
+              { diagnosticReason: "rpc", runId: requestParams.runId },
             ),
           ).toEqual({ aborted: true });
         } finally {
@@ -633,6 +643,7 @@ it("uses operator-edited hosts and keeps invalid store submissions pending for r
     const id = await requestSecretQuestion();
     const value = "test-secret-value-retry-123";
     const answers = { answers: { secret_value: [value] } };
+    const write = vi.spyOn(storeWriteService, "write");
 
     const invalid = await call("question.resolve", {
       id,
@@ -644,6 +655,7 @@ it("uses operator-edited hosts and keeps invalid store submissions pending for r
       undefined,
       { code: "INVALID_REQUEST", message: expect.stringContaining("wildcard") },
     ]);
+    expect(write).not.toHaveBeenCalled();
     expect(manager.get(id)?.status).toBe("pending");
     expect(isSecretValueRegisteredForRedaction(value)).toBe(true);
 

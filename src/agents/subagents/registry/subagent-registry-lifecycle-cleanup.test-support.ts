@@ -34,7 +34,8 @@ function capturePostimage(entry: SubagentRunRecord) {
 export function registerCleanupBurstAuthorityTest({
   createRunEntry,
   createLifecycleController,
-}: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
+  waitForLifecycleState,
+}: fixtures.LifecycleTestDrivers) {
   it("bounds a cleanup burst while retaining admitted work when admission closes", async () => {
     rootWork.resetGatewayWorkAdmission();
     const joinCleanup = observeRootWork();
@@ -48,14 +49,9 @@ export function registerCleanupBurstAuthorityTest({
     );
     const runs = new Map(entries.map((entry) => [entry.runId, entry]));
     const gate = createDeferredCore();
-    const firstWaveStarted = createDeferredCore();
-    let announcesStarted = 0;
     const started: string[] = [];
     const announce = vi.fn(
       async (_params: Parameters<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>[0]) => {
-        if (++announcesStarted === 2) {
-          firstWaveStarted.resolve();
-        }
         await gate.promise;
         return "delivered" as const;
       },
@@ -80,10 +76,7 @@ export function registerCleanupBurstAuthorityTest({
       for (const entry of entries) {
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
       }
-      // Start draining only after both delivery slots are occupied, regardless of
-      // how long the registry takes to persist preparation on a loaded runner.
-      await firstWaveStarted.promise;
-      expect(announce).toHaveBeenCalledTimes(2);
+      await waitForLifecycleState(() => expect(announce).toHaveBeenCalledTimes(2));
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

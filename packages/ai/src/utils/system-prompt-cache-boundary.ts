@@ -94,7 +94,7 @@ export function splitSystemPromptRelocatableBoundary(
 }
 
 // Append the cache boundary when a prompt has none (e.g. a hook systemPrompt override),
-// so dynamic additions route into an uncached suffix instead of the cached prefix (#85203).
+// so dynamic additions route into an uncached suffix instead of the cached prefix.
 export function ensureSystemPromptCacheBoundary(systemPrompt: string): string {
   if (systemPrompt.trim().length === 0) {
     return systemPrompt;

@@ -22,7 +22,6 @@ import {
   runWithLiveSubagentGateway,
   statusReport,
   successfulYields,
-  until,
 } from "./subagent-challenges.live.test-support.js";
 
 const enabled = isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_SUBAGENT_STRESS);
@@ -31,10 +30,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("OpenAI subagent yield and operator resume stress", () => {
   it(
     "limits siblings per spawning session while independent parents and nested children run",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { maxConcurrent: 1 },
-        async ({ gateway, gates, start, record, waitForFinal }) => {
+        async ({ until, gateway, gates, start, record, waitForFinal }) => {
           const id = randomUUID();
           const parentA = `agent:main:live-capacity-a:${id}`;
           const parentB = `agent:main:live-capacity-b:${id}`;
@@ -184,12 +184,14 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
     15 * 60_000,
   );
 
-  it.each([false, true])(
+  it.for([false, true])(
     "keeps CLI coordination in the task completion path for visible=%s children and later turns",
-    async (visible) => {
+    { timeout: 20 * 60_000 },
+    async (visible, context) => {
       await runWithLiveSubagentGateway(
+        context,
         {},
-        async ({ gateway, state, start, record, sessionsSendCliArgs, waitForFinal }) => {
+        async ({ until, gateway, state, start, record, sessionsSendCliArgs, waitForFinal }) => {
           const id = randomUUID().replaceAll("-", "");
           const parentKey = `agent:main:live-cli-parent:${id}`;
           const targetKey = `agent:main:dashboard:live-cli-target-${id}`;
@@ -313,6 +315,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             }),
             {
               cwd: repoDir,
+              signal: context.signal,
               env: { ...state.env, OPENCLAW_TEST_RUNTIME_LOG: "1" },
               timeoutMs: 300000,
               maxOutputBytes: 64000,
@@ -341,17 +344,17 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
         },
       );
     },
-    20 * 60_000,
   );
 
   it(
     "settles concurrent children and preserves a resumed worker's lineage and parent batch",
-    async () => {
+    async (context) => {
       const batches = boundedCount("OPENCLAW_LIVE_SUBAGENT_STRESS_BATCHES", 2, 5);
       const childrenPerBatch = boundedCount("OPENCLAW_LIVE_SUBAGENT_STRESS_CHILDREN", 3, 6);
       await runWithLiveSubagentGateway(
+        context,
         { children: childrenPerBatch },
-        async ({ gateway, state, gates, start, record, interrogate, waitForFinal }) => {
+        async ({ until, gateway, state, gates, start, record, interrogate, waitForFinal }) => {
           let parentYields = 0;
           for (let batch = 0; batch < batches; batch += 1) {
             const batchId = randomUUID().replaceAll("-", "");
@@ -543,11 +546,12 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
     30 * 60_000,
   );
 
-  it.each(["timeout", "cancellation", "service_failure"] as const)(
+  it.for(["timeout", "cancellation", "service_failure"] as const)(
     "reports a child's %s truthfully while preserving its successful sibling",
-    async (interruption) => {
-      await runWithLiveSubagentGateway({}, async (context) => {
-        const { gates, start, record, interrogate, waitForDescendantSettlement } = context;
+    { timeout: 15 * 60_000 },
+    async (interruption, context) => {
+      await runWithLiveSubagentGateway(context, {}, async (fixture) => {
+        const { until, gates, start, record, interrogate, waitForDescendantSettlement } = fixture;
         const id = randomUUID().replaceAll("-", "");
         const parentKey = `agent:main:live-${interruption}:${id}`;
         const marker = `OUTCOME_${id}`;
@@ -810,6 +814,5 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
         }
       });
     },
-    15 * 60_000,
   );
 });

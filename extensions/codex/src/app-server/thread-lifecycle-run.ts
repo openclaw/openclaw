@@ -15,7 +15,6 @@ import {
   isCodexPluginThreadBindingStale,
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
-import { assertCodexProtectedContextCarrier } from "./protected-context-carrier.js";
 import {
   assertCodexBindingMayBeReplaced,
   type CodexAppServerPendingSupervisionBranch,
@@ -59,7 +58,7 @@ import {
   throwIfCodexThreadLifecycleAborted,
   tryReuseCodexLiveThread,
 } from "./thread-lifecycle-warm.js";
-import { assertReviewedThread } from "./thread-policy.js";
+import { assertCodexNativeContextFallbackAllowed, assertReviewedThread } from "./thread-policy.js";
 import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
 import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtime.js";
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
@@ -137,6 +136,7 @@ export async function startOrResumeThread(
     const initialBoundClientId = binding?.clientId;
     const initialBoundRestrictedThread = Boolean(binding?.restrictedThreadConfigFingerprint);
     const throwIfAborted = () => throwIfCodexThreadLifecycleAborted(params.signal);
+    const turnContext = splitCodexExtraSystemPrompt(params.params).turn;
     // Rotation changes the physical binding, not this attempt's admitted tier.
     let serviceTierAdmission: CodexThreadRequestContext["serviceTierAdmission"] | undefined;
     const prepareRequestContext = async () => {
@@ -152,25 +152,20 @@ export async function startOrResumeThread(
         throwIfAborted,
       });
       serviceTierAdmission = context.serviceTierAdmission;
-      assertCodexProtectedContextCarrier(
-        params.client,
-        binding?.threadId,
-        Boolean(params.inferenceRoute),
-        splitCodexExtraSystemPrompt(params.params).turn,
-      );
-      // Managed requests own a parent-local carrier. Only uncovered connections
-      // put refreshable instructions in native thread state; recompute after route changes.
+      if (!params.inferenceRoute) {
+        assertCodexNativeContextFallbackAllowed(params.client, binding?.threadId, turnContext);
+      }
+      // Stable context always uses the cached native thread carrier. A relay carries
+      // per-turn plugin context for this request only; recompute after route changes.
       params.refreshableInstructions = params.inferenceRoute
-        ? undefined
-        : input.refreshableInstructions;
+        ? input.refreshableInstructions
+        : joinPresentSections(input.refreshableInstructions, input.turnRefreshableInstructions) ||
+          undefined;
       // Only an actual relay can preserve current context through native compaction.
       params.developerInstructions =
         params.inferenceRoute || input.developerInstructions === undefined
           ? input.developerInstructions
-          : joinPresentSections(
-              input.developerInstructions,
-              splitCodexExtraSystemPrompt(params.params).turn,
-            );
+          : joinPresentSections(input.developerInstructions, turnContext);
       return context;
     };
     const releaseRetainedThread = (

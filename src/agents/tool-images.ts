@@ -16,8 +16,14 @@ import type { AgentToolResult } from "./runtime/index.js";
 type ToolContentBlock = AgentToolResult<unknown>["content"][number];
 type ImageContentBlock = Extract<ToolContentBlock, { type: "image" }>;
 
+export type ImageOmissionReason =
+  | "invalid image payload"
+  | "image size limit exceeded"
+  | "image processing failed";
+
 type ToolImageSanitizationOptions = ImageSanitizationLimits & {
   verifyDecodability?: boolean;
+  onOmission?: (reason: ImageOmissionReason) => void;
 };
 
 // Anthropic Messages API rejects oversized images; sanitize here so replayed
@@ -40,7 +46,7 @@ type PreparedImage = {
   data: string;
   mimeType: string;
   canonicalData?: string;
-  omission?: string;
+  omission?: { reason: ImageOmissionReason; message: string };
   digest?: string;
 };
 // Keep byte validation with the block's lifetime, not a second content-addressed
@@ -56,14 +62,18 @@ function prepareImage(block: ImageContentBlock): PreparedImage {
   const prepared: PreparedImage = { data: block.data, mimeType: block.mimeType };
   // Enforce the raw input ceiling before trim/canonicalize/decode allocations.
   if (estimateBase64DecodedBytes(block.data) > MAX_IMAGE_INPUT_BYTES) {
-    prepared.omission = `omitted image payload: image exceeds input size limit (${formatBytesShort(MAX_IMAGE_INPUT_BYTES)})`;
+    prepared.omission = {
+      reason: "image size limit exceeded",
+      message: `omitted image payload: image exceeds input size limit (${formatBytesShort(MAX_IMAGE_INPUT_BYTES)})`,
+    };
   } else {
     const data = block.data.trim();
     const canonicalData = data ? canonicalizeBase64(data) : undefined;
     if (!canonicalData) {
-      prepared.omission = data
-        ? "omitted image payload: invalid base64"
-        : "omitted empty image payload";
+      prepared.omission = {
+        reason: "invalid image payload",
+        message: data ? "omitted image payload: invalid base64" : "omitted empty image payload",
+      };
     } else if (canonicalData !== block.data) {
       // Already-canonical input retains only the original string reference.
       prepared.canonicalData = canonicalData;
@@ -192,11 +202,14 @@ export async function sanitizeContentBlocksImages(
   });
   const maxBytes = resolveIntegerOption(opts.maxBytes, DEFAULT_IMAGE_MAX_BYTES, { min: 1 });
   const out: ToolContentBlock[] = [];
-  const omit = (reason: string) => out.push({ type: "text", text: `[${label}] ${reason}` });
+  const omit = (reason: ImageOmissionReason, message: string) => {
+    out.push({ type: "text", text: `[${label}] ${message}` });
+    opts.onOmission?.(reason);
+  };
   for (const block of blocks) {
     if (!isImageBlock(block)) {
       if (isImageTypeBlock(block)) {
-        omit("omitted image payload: missing data or mimeType");
+        omit("invalid image payload", "omitted image payload: missing data or mimeType");
         continue;
       }
       out.push(block);
@@ -205,7 +218,7 @@ export async function sanitizeContentBlocksImages(
 
     const prepared = prepareImage(block);
     if (prepared.omission) {
-      omit(prepared.omission);
+      omit(prepared.omission.reason, prepared.omission.message);
       continue;
     }
     const canonicalData = prepared.canonicalData ?? prepared.data;
@@ -217,6 +230,7 @@ export async function sanitizeContentBlocksImages(
     const { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } =
       await import("../media/image-processor-config.js");
 
+    let failureReason: ImageOmissionReason = "image processing failed";
     try {
       const inferredMimeType = inferMimeTypeFromBase64(canonicalData);
       const mimeType = inferredMimeType ?? block.mimeType;
@@ -326,6 +340,7 @@ export async function sanitizeContentBlocksImages(
             triggerOverDimensions: overDimensions,
           },
         );
+        failureReason = "image size limit exceeded";
         throw new Error(
           `Image could not be reduced below ${formatBytesShort(maxBytes)} (got ${formatBytesShort(bestSize)})`,
         );
@@ -344,7 +359,7 @@ export async function sanitizeContentBlocksImages(
       }
       out.push(sanitized);
     } catch (err) {
-      omit(`omitted image payload: ${String(err)}`);
+      omit(failureReason, `omitted image payload: ${String(err)}`);
     }
   }
 

@@ -19,10 +19,7 @@ import { collectBlockedLegacyOpenAICodexProviderPlan } from "./doctor/shared/leg
 import { repairStaleAgentModelRefs } from "./doctor/shared/stale-agent-model-ref-repair.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
-function makeModel(
-  id: string,
-  overrides: Partial<ModelDefinitionConfig> = {},
-): ModelDefinitionConfig {
+function makeModel(id: string, overrides: Partial<ModelDefinitionConfig>): ModelDefinitionConfig {
   return createTestModelDefinition(id, { contextWindow: 128_000, maxTokens: 32_000, ...overrides });
 }
 

@@ -46,6 +46,7 @@ import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import {
   confirmDoctorServiceRepair,
   formatServiceRepairDeferredNote,
+  hasOperatorDisabledGateway,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   SERVICE_REPAIR_POLICY_ENV,
@@ -87,6 +88,13 @@ async function maybeRepairLaunchAgentBootstrap(params: {
   prompter: DoctorPrompter;
   serviceRepairDeferred: boolean;
 }): Promise<LaunchAgentBootstrapDoctorOutcome> {
+  if (params.title === "Gateway" && (await hasOperatorDisabledGateway(params.env))) {
+    note(
+      `The Gateway was explicitly disabled. Run ${formatCliCommand("openclaw gateway start", params.env)} to start it again.`,
+      "Gateway",
+    );
+    return { status: "not-loaded" };
+  }
   if (
     process.platform !== "darwin" ||
     !(await launchAgentPlistExists(params.env)) ||
@@ -110,8 +118,18 @@ async function maybeRepairLaunchAgentBootstrap(params: {
     return { status: "not-loaded" };
   }
 
-  params.runtime.log(`Bootstrapping ${params.title} LaunchAgent...`);
-  const repair = await repairLaunchAgentBootstrap({ env: params.env });
+  const { withGatewayServiceOperationLock } = await import("../daemon/service-operation-lock.js");
+  const repair = await withGatewayServiceOperationLock(params.env, async () => {
+    // The operator may have stopped the service while the repair prompt was open.
+    if (params.title === "Gateway" && (await hasOperatorDisabledGateway(params.env))) {
+      return undefined;
+    }
+    params.runtime.log(`Bootstrapping ${params.title} LaunchAgent...`);
+    return await repairLaunchAgentBootstrap({ env: params.env });
+  });
+  if (!repair) {
+    return { status: "not-loaded" };
+  }
   if (!repair.ok) {
     if (
       repair.status === "system-launchdaemon-conflict" ||

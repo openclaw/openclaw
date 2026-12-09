@@ -6,6 +6,7 @@ import {
 } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
+import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
@@ -217,19 +218,21 @@ export function createHostChannelInboundEventContextBuilder<
           const links = batch.map((input) => input?.operatorAuthority);
           const prepared = links.at(-1);
           const config = gateway.getRuntimeConfig();
-          // Fix the linked operator decision here; the stable command-owner binding stays below.
-          const operatorAuthority =
-            linked &&
-            owner.isLive() &&
-            owner.resolveGatewayContext?.() === gateway &&
-            prepared?.state === "linked" &&
-            links.every((link) => link?.state === "linked" && link.isCurrent(config))
-              ? captureChannelOperatorRunAuthority({
-                  ...prepared.operatorProfile,
-                  recoveryReference: prepared.recoveryReference,
-                  getRuntimeConfig: () => gateway.getRuntimeConfig(),
-                })
+          const admitted =
+            sender && owner.isLive() && owner.resolveGatewayContext?.() === gateway
+              ? (decideChannelOwnerPrincipal(config, sender) ??
+                (linked &&
+                prepared?.state === "linked" &&
+                links.every((link) => link?.state === "linked" && link.isCurrent(config))
+                  ? { ...prepared.operatorProfile, recoveryReference: prepared.recoveryReference }
+                  : undefined))
               : undefined;
+          const operatorAuthority =
+            admitted &&
+            captureChannelOperatorRunAuthority({
+              ...admitted,
+              getRuntimeConfig: () => gateway.getRuntimeConfig(),
+            });
           // A linked sender runs under its role or not at all; it never falls back to unlinked.
           const operator =
             operatorAuthority ??
@@ -265,7 +268,6 @@ export function createHostChannelInboundEventContextBuilder<
           }
           bindCommandOwnerAuthority(built, {
             channelPrincipal: ownerPrincipal,
-            configuredChannelOwner: authority.source === "configured-owner" ? true : undefined,
             recoveryReference: authority.recoveryReference,
             operatorAuthority,
             // The owner decision above is fixed at admission; only the ingress lifetime ends it.

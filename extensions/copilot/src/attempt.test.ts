@@ -20,8 +20,14 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
-import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createMockPluginRegistry,
+  runInHarnessToolAuthorityForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -34,24 +40,10 @@ import type { AttemptParamsLike, CopilotAttemptDeps } from "./attempt-types.js";
 import { registerCopilotWorkspaceTests } from "./attempt-workspace.test-support.js";
 import { runCopilotAttempt as runCopilotAttemptEntry } from "./attempt.js";
 import {
-  requireSession,
-  requireCreateSessionConfig,
-  requireResumeSessionConfig,
-  flushAsync,
-  waitForEventLoopTurn,
-  emitToolResult,
-  emitToolRequest,
-  userMessage,
-  replayState,
-  installHooks,
-  promptError,
-  expectNotCalled,
-  expectHook,
   makeAssistantMessageEvent,
   makeCopilotModel,
   makeFakePool,
   makeFakeSdk,
-  makeImageModel,
   makeUserTurnRecorder,
   projectAgentRunAttemptTerminal,
   runCopilotAttempt,
@@ -180,6 +172,15 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
 
 type CopilotToolBridgeInput = Parameters<typeof createCopilotToolBridge>[0];
 
+function makeImageModel() {
+  return {
+    api: "openai-responses",
+    id: "gpt-4o",
+    input: ["text", "image"],
+    provider: "github-copilot",
+  };
+}
+
 function makeSdkTool(name: string): SdkTool {
   return {
     description: name,
@@ -268,6 +269,18 @@ function requireActiveSteeringHandle() {
   );
 }
 
+function requireSession(sdk: FakeSdk): FakeSession {
+  return expectDefined(sdk.sessions[0], "first Copilot SDK session");
+}
+
+function requireCreateSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+  return expectDefined(sdk.createSession.mock.calls[0]?.[0], "Copilot createSession config");
+}
+
+function requireResumeSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+  return expectDefined(sdk.resumeSession.mock.calls[0]?.[1], "Copilot resumeSession config");
+}
+
 function requireSystemMessage(sdk: FakeSdk) {
   const systemMessage = requireCreateSessionConfig(sdk).systemMessage as { content?: string };
   return expectDefined(systemMessage?.content, "SDK developer instructions");
@@ -280,6 +293,32 @@ function requirePermissionHandler(config: Record<string, unknown>) {
   ) => Promise<{ kind: string; feedback?: string }>;
 }
 
+function flushAsync() {
+  // Drain the in-flight delta and timeout continuations after SDK startup.
+  const tick = () => Promise.resolve();
+  return tick().then(tick).then(tick).then(tick).then(tick);
+}
+
+function waitForEventLoopTurn(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+function emitToolResult(session: FakeSession, toolCallId: string, content: string) {
+  session.emit("tool.execution_complete", { result: { content }, success: true, toolCallId });
+}
+
+function emitToolRequest(
+  session: FakeSession,
+  toolCallId: string,
+  name: string,
+  message: Record<string, unknown>,
+) {
+  session.emit("assistant.message", { toolRequests: [{ name, toolCallId }], ...message });
+  session.emit("tool.execution_start", { toolCallId, toolName: name });
+}
+
 function getPromptErrorCode(result: AgentHarnessAttemptResult): string | undefined {
   return (
     projectAgentRunAttemptTerminal(result.terminal).promptError as { code?: string } | undefined
@@ -288,6 +327,27 @@ function getPromptErrorCode(result: AgentHarnessAttemptResult): string | undefin
 
 function getSdkSessionId(result: AgentHarnessAttemptResult): string | undefined {
   return (result as AgentHarnessAttemptResult & { sdkSessionId?: string }).sdkSessionId;
+}
+
+function userMessage(
+  content = "hello",
+  overrides: Partial<Extract<AgentMessage, { role: "user" }>> = {},
+): Extract<AgentMessage, { role: "user" }> {
+  return { role: "user", content, timestamp: 1, ...overrides };
+}
+
+function replayState(sdkSessionId: string, replayInvalid = false) {
+  return { sdkSessionId, replayInvalid, hadPotentialSideEffects: false };
+}
+
+function installHooks(
+  hooks: Record<string, Parameters<typeof createMockPluginRegistry>[0][number]["handler"]>,
+) {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry(
+      Object.entries(hooks).map(([hookName, handler]) => ({ hookName, handler })),
+    ),
+  );
 }
 
 function makeParams(overrides: Partial<AttemptParamsLike> = {}): AgentHarnessAttemptParams {
@@ -398,6 +458,16 @@ function makeCompactingAttempt(
   return makeAttempt(options.resume ? { onResumeSession: configure } : configure);
 }
 
+function promptError(result: AgentHarnessAttemptResult) {
+  return projectAgentRunAttemptTerminal(result.terminal).promptError;
+}
+
+function expectNotCalled(...mocks: unknown[]) {
+  for (const mock of mocks) {
+    expect(mock).not.toHaveBeenCalled();
+  }
+}
+
 function stubToolBridge(
   build: (
     input: CopilotToolBridgeInput,
@@ -408,6 +478,13 @@ function stubToolBridge(
   const mock = vi.fn(async (input: CopilotToolBridgeInput) => build(input));
   copilotAttemptOverrides.createToolBridge = mock;
   return mock;
+}
+
+function expectHook(mock: unknown, event: object, context: object = { sessionId: "session-1" }) {
+  expect(mock).toHaveBeenCalledWith(
+    expect.objectContaining(event),
+    expect.objectContaining(context),
+  );
 }
 
 beforeEach(() => {
@@ -1389,16 +1466,14 @@ describe("runCopilotAttempt", () => {
       );
       if (toolsAllow?.length === 0) {
         expect(submitted.tools).toEqual([]);
-        expect(content).not.toContain("Available deferred-schema tools:");
+        expect(content).not.toContain("Deferred tools:");
         expect(content).not.toContain("fixture_allowed");
       } else {
-        expect(content).toContain("Available deferred-schema tools:");
-        expect(content).toContain("fixture_allowed");
-        expect(content).toContain("Allowed catalog capability.");
+        expect(content).toContain("Deferred tools: fixture_allowed");
+        expect(content).not.toContain("Allowed catalog capability.");
         expect(submitted.tools?.map((tool) => tool.name)).not.toContain("fixture_allowed");
-        expect(content).toContain("Deferred names are not directly callable.");
-        expect(content).toContain("Call dispatch_action");
-        expect(content).not.toContain("Call a unique deferred tool name directly");
+        expect(content).toContain("not directly callable: call dispatch_action");
+        expect(content).not.toContain("Call a unique name directly");
         expect(content).not.toContain("fixture_denied");
       }
       expect(config.tools.toolSearch.mode).toBe("tools");
@@ -2128,5 +2203,3 @@ describe("runCopilotAttempt", () => {
     expect(requireCreateSessionConfig(sdk).availableTools).toEqual(expected);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

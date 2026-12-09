@@ -1186,6 +1186,16 @@ describe("readSystemdServiceExecStart", () => {
 describe("stageSystemdService", () => {
   beforeEach(mockUninstalledManager);
 
+  it.skipIf(process.platform === "win32")("publishes the unit in XDG_CONFIG_HOME", async () => {
+    const { env, stateDir, stage } = await fixture("gateway");
+    env.XDG_CONFIG_HOME = path.join(stateDir, ".xdg-config");
+
+    await stage({});
+
+    const unit = path.join(env.XDG_CONFIG_HOME, "systemd/user/openclaw-gateway-stage-test.service");
+    expect(await fs.readFile(unit, "utf8")).toContain("ExecStart=/usr/bin/openclaw gateway run");
+  });
+
   it("removes legacy gateway version metadata after a backslash comment without restarting", async () => {
     const comment = "# operator note \\";
     const { env, unitPath } = await fixture("gateway");
@@ -2028,4 +2038,3 @@ describe("systemd service control", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

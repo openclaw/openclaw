@@ -18,23 +18,23 @@ manager. If you already use OpenClaw, setup keeps your existing connection.
 For terminal-based setup, see [Onboarding overview](/start/onboarding-overview).
 </Tip>
 
-## Automatic first run
+## First run
 
-On a fresh install, open the app and follow **Setting up OpenClaw on this Mac**:
+<a id="automatic-first-run" />
 
-1. The app prepares its runtime and starts a local Gateway.
-2. The dashboard opens and connects available AI access.
-3. A live AI test verifies the connection before guided setup continues.
+Open the app. The welcome screen introduces OpenClaw and asks where it runs:
 
-An already configured model is kept. You can then set up optional features
-and start chatting. To choose the connection yourself, select **Set up manually**.
+1. Choose **Use this Mac**. The app prepares its runtime and starts a local
+   Gateway, showing each step as it runs.
+2. Connect your AI. OpenClaw checks the connection with a live AI test.
+3. When the test passes, setup closes and the dashboard opens.
+
+If you already have a model configured, OpenClaw keeps it. To connect to a
+Gateway on another computer, select **On another computer** before continuing.
 
 Existing configurations and saved connections keep their settings; setup does
-not automatically switch to a discovered Gateway. Older apps may open manual setup first; developer builds and Gateways without
-automatic setup support use it instead. Nix mode and
-background-only launches do not run automatic first setup.
-
-If setup fails, the app opens the relevant manual step with the error visible.
+not automatically switch to a discovered Gateway. Nix mode and
+background-only launches do not run first-run setup.
 If you close setup early, reopen it from the app menu.
 
 ## macOS prompts
@@ -53,10 +53,13 @@ app. Click **Open** to continue.
 <Step title="Approve find local networks">
 macOS may ask whether **OpenClaw** or **bun** may find devices on your local
 network. Connecting to a Gateway on this Mac does not require Local Network
-access. macOS may ask when you choose **Nearby** or connect directly to a
-Gateway on your local network. It may also ask separately for **bun**, the
-runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if you
-want to find or connect to a Gateway on your local network.
+access. The prompt may appear when you choose **Nearby** or connect directly to
+a Gateway on your local network. It may also appear when this Mac's Gateway lets
+other devices find it, either because the Gateway listens on your local network
+or because **Remote Login** is on. macOS may also ask separately for **bun**,
+the runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if
+you want to find or connect to a Gateway on your local network, or let other
+devices find this Mac.
 
 A separate firewall prompt may ask whether **bun** can accept incoming network
 connections. **Allow** permits incoming connections subject to your Gateway's
@@ -71,15 +74,17 @@ in macOS System Settings.
 </Step>
 </Steps>
 
-## Manual setup
+## Setup steps
 
-Choose **Set up manually** to use these steps. The app also opens them when
-automatic setup cannot finish. The screenshots show an earlier manual flow;
-your build may use different labels or layouts.
+<a id="manual-setup" />
+
+The screenshots show an earlier flow; your build may use different labels or
+layouts.
 
 <Steps>
-<Step title="Read the security notice">
+<Step title="Choose where OpenClaw runs">
 <a id="welcome-and-security-notice" />
+<a id="local-vs-remote" />
 OpenClaw is a personal agent designed for one trusted operator. For shared use,
 separate trust boundaries and limit tool access; see [Security](/gateway/security).
 Use a strong modern model and strict tool policy or sandboxing when enabling
@@ -92,19 +97,19 @@ any other tool settings that change it, and how to add a tool. A full tool profi
 permissions. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
 These rules apply to automatic setup too.
 
-<Frame>
-<img src="/assets/macos-onboarding/03-security-notice.png" alt="OpenClaw welcome screen with the security notice" />
-</Frame>
-</Step>
-<Step title="Choose where the Gateway runs">
-<a id="local-vs-remote" />
+The welcome screen shows this notice with the choice of where OpenClaw runs:
 
-- **This Mac (Local only):** set up authentication and save credentials on this Mac.
-- **Remote (over SSH/Tailnet):** connect to a Gateway that already has credentials
+- **On this Mac** (selected by default): choose **Use this Mac** to set up
+  authentication, save credentials on this Mac, and start preparing the runtime.
+- **On another computer:** connect to a Gateway that already has credentials
   on its host. The app does not configure local authentication. Its remote token
   field saves the connection token and preserves an existing
   `gateway.remote.token` SecretRef until you replace it.
-- **Configure later:** leave the app unconfigured.
+- **Set up later:** leave the app unconfigured.
+
+<Frame>
+<img src="/assets/macos-onboarding/03-security-notice.png" alt="OpenClaw welcome screen with the security notice" />
+</Frame>
 
 <Frame>
 <img src="/assets/macos-onboarding/04-choose-gateway.png" alt="Manual setup choices for a local or remote Gateway" />
@@ -118,9 +123,11 @@ any local process connect; use it only on a fully trusted machine.
 </Step>
 <Step title="Prepare the local runtime">
 <a id="cli" />
-Wait for **Getting things ready** to finish. This step appears only when local
-runtime setup is needed. Connecting to an independently managed Gateway skips
-installation without taking over its CLI or service. See
+**Getting things ready** shows each step while the app prepares its runtime
+and starts the Gateway. If a step fails, the error stays on this page and you
+can choose **Try again**. This step appears only when local runtime setup is
+needed. Connecting to an independently managed Gateway skips installation
+without taking over its CLI or service. See
 [Gateway on macOS](/platforms/mac/bundled-gateway#automatic-setup) for runtime details.
 
 macOS may offer to install Command Line Tools when OpenClaw initializes Git in
@@ -128,18 +135,32 @@ a new workspace. Git is optional; setup continues without it. Install the tools
 if you want to use Git.
 </Step>
 <Step title="Connect your AI">
-Choose a detected connection, sign in to a provider, or enter an API key or
-token. The manual picker waits for your choice before testing, installing,
-or saving anything. Setup must pass a live AI test before you can continue.
+Pick one entry from the list: **ChatGPT**, **Claude**, **Gemini**, **API key**,
+or **A model on your own computer** (Ollama or LM Studio). Logins OpenClaw
+finds on the Gateway host are tagged **On this Mac**, or **On your Gateway**
+when the Gateway runs elsewhere. Nothing is tested,
+installed, or saved until you pick an entry. Picking an entry, or a sign-in
+under **More providers**, replaces the list with that provider's card: its
+sign-in steps, key form, and live AI test. The **A model on your own computer**
+card also links to Ollama and LM Studio downloads, with **Check again** for
+after you install one. **Choose another AI** returns to the list. **More
+providers** lists the other supported sign-in options. OpenClaw runs a live AI
+test and finishes setup automatically once the connection is verified.
 
 See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
 local models, and custom endpoints.
 </Step>
-<Step title="Continue in the dashboard">
-A newly verified model opens guided setup for your workspace, Gateway,
-channels, and optional features, then agent chat. An already configured model
-opens the normal dashboard.
+<Step title="Start chatting">
+After verifying a primary model, OpenClaw opens your agent's chat so you can
+send your first message. A utility-only model cannot run the agent, so **Ask
+OpenClaw** opens to help you add one. If you already had a model configured,
+the normal dashboard opens instead. If the chat window cannot open, your setup
+is still saved; click the OpenClaw menu bar icon to continue without
+reconnecting your AI.
 
+You can set up optional features later:
+
+- **Connect channels:** open **Settings → Channels**.
 - **Import memory (optional):** setup never asks. When you want it, open
   **Settings → Memory → Import memory**. Local Gateways can import Claude Code, Codex,
   and Hermes memories into `memory/imports/`; previously imported files are skipped.
@@ -197,6 +218,14 @@ does not show them in the sidebar. To browse them in place, turn them on in
 **Settings → Appearance → Session sources**; an existing choice there is kept.
 For shared-home settings and authentication details, see
 [Native Codex state](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
+
+### Claude Code login
+
+If Claude Code is installed but not signed in, or its sign-in expired or was
+revoked, OpenClaw tells you which when you test it. For a local Gateway,
+choose **Open Terminal** to run `claude auth login`. For a remote Gateway,
+run `claude auth login` on the Gateway host. After signing in, choose
+**Try again** to test Claude Code.
 
 ### Other connections
 

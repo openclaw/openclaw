@@ -4,7 +4,6 @@ import type { GatewaySessionRow } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
-import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -13,11 +12,13 @@ import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { isSessionRunStateActive } from "../../../lib/session-run-state.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 import "../../../styles/session-panel-rail.css";
 import "./chat-subagents-working.css";
 import "./chat-subagents-panel-desktop.css";
-import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
+import { SubagentListName } from "./chat-subagent-list-name.tsx";
+import { SubagentModel } from "./chat-subagent-model.tsx";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
 import type { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
@@ -138,33 +139,45 @@ function DesktopRow(props: {
       >
         <SubagentDesktopAvatar sessionKey={props.row.session.key} working={group() === "active"} />
         <span class="subagents-desktop__identity">
-          <span ref={createTextOverflow(name)} class="subagents-desktop__name">
-            {name()}
+          <span class="subagents-desktop__name">
+            <SubagentListName name={name()} />
           </span>
-          <Show when={group() !== "done"}>
+          <Show when={group() !== "done" || props.row.modelLabel}>
             <span class="subagents-desktop__status">
-              <Show
-                when={group() === "active"}
-                fallback={
-                  group() === "waiting"
-                    ? props.row.session.status === "queued"
-                      ? t("common.queued")
-                      : (pausedSubagentStatus(props.row.session) ??
-                        t("chat.subagentsPanel.desktopWaiting"))
-                    : groupLabel(group())
-                }
-              >
-                <span class="subagents-desktop__working text-shimmer">
-                  {t("chat.subagentsPanel.desktopWorking")}
-                </span>{" "}
-                <Show
-                  when={props.row.session.runtimeMs != null || props.row.session.startedAt != null}
-                >
-                  <span>
-                    {t("chat.subagentsPanel.desktopFor")} {props.renderElapsed(props.row)}
-                  </span>
-                </Show>
+              <Show when={group() !== "done"}>
+                <span>
+                  <Show
+                    when={group() === "active"}
+                    fallback={
+                      group() === "waiting"
+                        ? props.row.session.status === "queued"
+                          ? t("common.queued")
+                          : (pausedSubagentStatus(props.row.session) ??
+                            t("chat.subagentsPanel.desktopWaiting"))
+                        : groupLabel(group())
+                    }
+                  >
+                    <span class="subagents-desktop__working text-shimmer">
+                      {t("chat.subagentsPanel.desktopWorking")}
+                    </span>{" "}
+                    <Show
+                      when={
+                        props.row.session.runtimeMs != null || props.row.session.startedAt != null
+                      }
+                    >
+                      <span>
+                        {t("chat.subagentsPanel.desktopFor")} {props.renderElapsed(props.row)}
+                      </span>
+                    </Show>
+                  </Show>
+                </span>
               </Show>
+              {props.row.modelLabel && (
+                <>
+                  {group() !== "done" && <span aria-hidden="true">·</span>}
+                  <SubagentModel label={props.row.modelLabel} provider={props.row.modelProvider} />
+                </>
+              )}
             </span>
           </Show>
           <span class="sr-only">{metadata()}</span>

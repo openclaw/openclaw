@@ -28,7 +28,7 @@ This page lists every configuration knob for OpenClaw memory search. For concept
   </Card>
 </CardGroup>
 
-All shared memory settings live under top-level `memory` in `openclaw.json`. Search defaults use `memory.search`; per-agent search overrides use `agents.entries.*.memory.search`.
+In `openclaw.json`, `memory` holds shared settings. `agents.entries.*.memory.search` overrides `memory.search`; switching providers uses the new provider's model defaults.
 
 <Note>
 For the recommended personal-agent workflow, use
@@ -380,7 +380,7 @@ again to avoid reusing vectors from the previous model.
     `gemini-embedding-2` can trigger the same pause even when you do not edit the
     configuration. Before 2026.8.1, the stable model's dimension was
     omitted from index identity whether `outputDimensionality` was absent or
-    explicitly set. From 2026.8.1 ([#128716](https://github.com/openclaw/openclaw/pull/128716)),
+    explicitly set. From 2026.8.1,
     an absent setting resolves to 3072, while an
     explicit setting between 128 and 3072 becomes part of the identity. The
     default `gemini-embedding-001` keeps its existing identity when this setting
@@ -674,21 +674,39 @@ does not mean its edited contents were imported. Unsafe source paths and failed 
 
 ---
 
-## Multimodal memory (Gemini)
+<a id="multimodal-memory-gemini" />
 
-Index images and audio alongside Markdown using Gemini Embedding 2:
+## Multimodal memory
+
+Index images and audio alongside Markdown with an embedding model that embeds
+them, such as Gemini Embedding 2:
 
 | Key                       | Type       | Default    | Description                            |
 | ------------------------- | ---------- | ---------- | -------------------------------------- |
 | `multimodal.enabled`      | `boolean`  | `false`    | Enable multimodal indexing             |
+| `multimodal.allowPartial` | `boolean`  | `false`    | Skip unsupported media modalities      |
 | `multimodal.modalities`   | `string[]` | --         | `["image"]`, `["audio"]`, or `["all"]` |
 | `multimodal.maxFileBytes` | `number`   | `10485760` | Max file size for indexing (10 MiB)    |
 
 <Note>
-Only applies to files in `extraPaths`. Default memory roots stay Markdown-only. Requires `gemini-embedding-2` (the legacy preview identifier is also accepted). `fallback` must be `"none"`.
+Only applies to files in `extraPaths`. Default memory roots stay Markdown-only. `fallback` must be `"none"`.
 </Note>
 
-Supported formats: `.jpg`, `.jpeg`, `.png` (images); `.mp3`, `.wav` (audio).
+Each embedding provider declares which media its models embed. By default,
+memory search rejects an embedding model that cannot embed every configured
+modality and leaves the existing index unchanged.
+
+Set `memory.search.multimodal.allowPartial` to `true` to index the supported
+subset, or only Markdown if the model supports no media. `openclaw memory status`
+shows unsupported modalities under **Skipped media**. Rebuilding then removes
+their entries from the index, not the original files.
+
+`gemini-embedding-2` (and its legacy preview identifier) embeds images and audio.
+Other providers are treated as text-only unless their plugin declares media support.
+
+Supported formats: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.heic`, `.heif`
+(images); `.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.m2a`, `.aac`, `.flac`
+(audio). The provider may reject formats it does not accept.
 
 ---
 

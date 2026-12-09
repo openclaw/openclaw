@@ -1214,7 +1214,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     },
   );
 
-  it("delivers visible placeholder text for channel completion", async () => {
+  it("keeps channel completion parameters valid for a silent requester response", async () => {
     const callGateway = createGatewayMock({
       result: {
         payloads: [],
@@ -1469,25 +1469,6 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     expect(sendMessage).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ["parent pre-start refusal", { providerStarted: false }, true],
-    ["incomplete parent result", { code: "incomplete_result" }, true],
-    ["failure after parent started", {}, false],
-  ] as const)("uses the child text fallback only for %s", async (_name, receipt, fallback) => {
-    const callGateway = createGatewayMock({}, () => {
-      throw new Error("agent turn failed", { cause: Object.assign(new Error("failure"), receipt) });
-    });
-    const sendMessage = createSendMessageMock();
-    const result = await deliverFixture("discord", {
-      callGateway,
-      sendMessage,
-      sourceTool: "subagent_announce",
-      internalEvents: identifiedCompletion(),
-    });
-    expect(result.delivered).toBe(fallback);
-    expect(sendMessage).toHaveBeenCalledTimes(fallback ? 1 : 0);
-  });
-
   it("does not text-fallback when source ownership changes during the Gateway attempt", async () => {
     let sourceEffectsAllowed = true;
     const callGateway = createGatewayMock({}, () => {
@@ -1512,4 +1493,3 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

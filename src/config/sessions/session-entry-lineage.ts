@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
-import type { SessionEntry } from "./types.js";
+import type { InternalSessionEntryCore, SessionEntry } from "./types.js";
+
+/** Host-only lineage for the user entry copied when a tool call forks its requester. */
+export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
+  forkRequesterUserEntryId?: string;
+};
 
 /** True when this entry's transcript began as a copy of a parent (actual forkSource ancestry or the legacy/thread-settled marker). */
 export function sessionEntryForkedFromParent(
@@ -40,6 +45,7 @@ type InheritedSessionToolPolicy = Pick<
   | "inheritedTelegramPostingRestrictions"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
+  | "delegatedOperatorSource"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
@@ -76,6 +82,9 @@ export function preserveSessionInheritedToolPolicy(
     ...(entry?.inheritedToolPolicySource
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
       : {}),
+    ...(entry?.delegatedOperatorSource
+      ? { delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource) }
+      : {}),
     ...(entry?.inheritedTelegramPostingRestrictions
       ? { inheritedTelegramPostingRestrictions: entry.inheritedTelegramPostingRestrictions }
       : {}),
@@ -85,17 +94,23 @@ export function preserveSessionInheritedToolPolicy(
   };
 }
 
-/** A logical child retains its Telegram restrictions through reset and stale full-row writes. */
+/** A logical child retains its original constraints through reset and stale full-row writes. */
 export function preserveSessionDelegationConstraints<T extends SessionEntry>(
   next: T,
   previous: SessionEntry | undefined,
 ): T {
-  return previous?.inheritedTelegramPostingRestrictions
-    ? {
-        ...next,
-        inheritedTelegramPostingRestrictions: previous.inheritedTelegramPostingRestrictions,
-      }
-    : next;
+  if (!previous?.delegatedOperatorSource && !previous?.inheritedTelegramPostingRestrictions) {
+    return next;
+  }
+  return {
+    ...next,
+    ...(previous.delegatedOperatorSource && {
+      delegatedOperatorSource: previous.delegatedOperatorSource,
+    }),
+    ...(previous.inheritedTelegramPostingRestrictions && {
+      inheritedTelegramPostingRestrictions: previous.inheritedTelegramPostingRestrictions,
+    }),
+  };
 }
 
 /**

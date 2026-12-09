@@ -15,7 +15,7 @@ const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.
 const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = createTempDirTracker();
 const DSN_ENV = "OPENCLAW_TEST_TOOLS_SERVE_DSN";
-const prefix = `tools_${process.pid.toString(36)}_${Date.now().toString(36)}`;
+const prefix = `tools_serve_${process.pid}_${Date.now().toString(36)}`;
 // An allowlist makes the agent a Template consent candidate, which reads shared state.
 const ALLOWED = ["memory_search", "memory_get", "automations"];
 

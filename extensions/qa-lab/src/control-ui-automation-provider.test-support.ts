@@ -4,7 +4,6 @@ import { inspect } from "node:util";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { redactQaGatewayDebugText } from "./gateway-log-redaction.ts";
-import { QA_PLAN_COMPLETION_CHECK_PROMPT } from "./providers/mock-openai/mock-openai-contracts.ts";
 import { hasToolDefinition } from "./providers/mock-openai/mock-openai-directives.ts";
 import { buildAssistantEvents } from "./providers/mock-openai/mock-openai-events.ts";
 import {
@@ -41,7 +40,6 @@ export async function startAutomationProvider() {
       }
       const input = body.input.filter(isRecord);
       const userText = extractLastUserText(input);
-      const completionCheck = userText === QA_PLAN_COMPLETION_CHECK_PROMPT;
       marker =
         /\[automation-proof:([a-z-]+)\]/u.exec(userText)?.[1] ??
         (restartHold && JSON.stringify(input).includes(`[automation-proof:${restartHold.marker}]`)
@@ -56,7 +54,7 @@ export async function startAutomationProvider() {
         });
         return;
       }
-      const script = marker && !completionCheck ? requests.get(marker) : undefined;
+      const script = marker ? requests.get(marker) : undefined;
       const output = extractToolOutput(input);
       // Responses continuations carry the completed calls from the same turn.
       const completed = countCurrentToolOutputs(input);
@@ -75,9 +73,7 @@ export async function startAutomationProvider() {
       const reply =
         marker && script
           ? `${marker}:\n\n\`\`\`json\n${output}\n\`\`\``
-          : completionCheck
-            ? "NO_REPLY"
-            : "Scheduled reminder completed.";
+          : "Scheduled reminder completed.";
       const events = args
         ? toolAvailable
           ? buildToolCallEventsWithArgs("automations", args)

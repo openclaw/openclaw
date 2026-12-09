@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   client,
   documentView,
@@ -37,37 +37,36 @@ describe("Canvas widget sandbox reload", () => {
     expect(client.request).toHaveBeenCalledOnce();
   });
 
-  it("retires the old prompt port and adopts the reloaded sandbox's port", async () => {
+  it("retires inline inspection on reload and waits for the replacement port to be ready", async () => {
     const { view, frame } = await loaded();
     proxyReady(frame);
     await settle(view);
     const offer = () => {
-      const port = {
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        close: vi.fn(),
-        start: vi.fn(),
-        postMessage: vi.fn(),
-      };
-      message(frame, { type: "openclaw:widget-prompt-offer" }, [port as unknown as MessagePort]);
-      return port;
+      const channel = new MessageChannel();
+      onTestFinished(() => {
+        channel.port1.close();
+        channel.port2.close();
+      });
+      message(frame, { type: "openclaw:widget-prompt-offer" }, [channel.port1]);
+      return channel;
     };
     const first = offer();
-    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({
-      type: "openclaw:widget-prompt-host-ready",
-    });
+    const close = vi.spyOn(first.port1, "close");
+    const receive = vi.fn();
+    first.port2.postMessage({ type: "openclaw:widget-inspect-ready" });
+    await expect.poll(() => view.startInspection(receive)).toBeTypeOf("function");
     message(frame, {
       method: "ui/notifications/sandbox-proxy-ready",
       params: { sandboxUrl: "wrong" },
     });
-    expect(first.close).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
     proxyReady(frame);
     await settle(view);
-    expect(first.close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(receive).toHaveBeenCalledExactlyOnceWith({ kind: "cancel" });
     const next = offer();
-    expect(next.postMessage).toHaveBeenCalledExactlyOnceWith({
-      type: "openclaw:widget-prompt-host-ready",
-    });
-    expect(next.close).not.toHaveBeenCalled();
+    expect(view.startInspection(receive)).toBeUndefined();
+    next.port2.postMessage({ type: "openclaw:widget-inspect-ready" });
+    await expect.poll(() => view.startInspection(receive)).toBeTypeOf("function");
   });
 });

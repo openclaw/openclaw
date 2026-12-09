@@ -126,7 +126,13 @@ it(
           OPENCLAW_AGENT_SCHEMA_VERSION,
         );
         expect(database.prepare("SELECT * FROM session_members").all()).toEqual([
-          { session_key: sessionKey, identity_id: "guest", added_by: "owner", added_at: 1 },
+          {
+            session_key: sessionKey,
+            identity_id: "guest",
+            added_by: "owner",
+            added_at: 1,
+            access: null,
+          },
         ]);
         const entry = database
           .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")

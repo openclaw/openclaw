@@ -17,7 +17,6 @@ import {
   readAdmittedRunOperatorAuthority,
   resolvePreparedRunAdmission,
 } from "../../admitted-run-context.js";
-import { registerNativePluginListCases } from "../../plugin-native-subagent.list.test-support.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import * as subagentSessionReconciliation from "../registry/subagent-session-reconciliation.js";
 import { holdQueuedSwarmRun, releaseSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -50,7 +49,6 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
     throwBoundFailures,
     runEmbeddedAgent,
   } = options;
-  registerNativePluginListCases();
   registerNativePluginPolicyCases(options);
   registerNativePluginProfileCases(options);
   registerNativePluginCommandCases(options);

@@ -147,10 +147,7 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, permissions: ["camera"], serviceWorkers: "block" },
       async ({ page }) => {
-        const capabilities = await holdModuleResponse(
-          page,
-          /chat-composer-capabilities-runtime-[^/]+\.js$/u,
-        );
+        const capabilities = await holdModuleResponse(page, /chat-interaction-runtime-[^/]+\.js$/u);
         await installMockGateway(page);
         await page.addInitScript(() => {
           const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);

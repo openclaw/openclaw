@@ -20,8 +20,8 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-// A cold release worktree can take longer to compile and load the embedded runner. A nested
-// claim that waits on its own outer turn still never settles and hits this bounded deadline.
+// A cold turn reaches the provider in about 20 s under load; a nested session claim that waits on
+// its own outer turn never settles, so the race turns that hang into a bounded failure.
 async function runLocalTurn(sessionKey: string) {
   const timeout = new AbortController();
   try {
@@ -30,7 +30,7 @@ async function runLocalTurn(sessionKey: string) {
         { local: true, sessionKey, message: "Reply OK.", json: true },
         createTestRuntime(),
       ),
-      delay(120_000, undefined, { signal: timeout.signal }).then(() => {
+      delay(45_000, undefined, { signal: timeout.signal }).then(() => {
         throw new Error(`agent --local did not settle for ${sessionKey}`);
       }),
     ]);

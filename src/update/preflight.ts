@@ -14,7 +14,7 @@ import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
 import { resolveServiceAccountName } from "../daemon/systemd-service-account-command.js";
 import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
@@ -43,7 +43,6 @@ async function existingAncestor(file: string): Promise<string> {
 }
 
 export async function preflight(params: {
-  kind: UpdateTarget["kind"];
   target: UpdateTarget;
   runningRoot: string;
   prefix: string;
@@ -94,18 +93,16 @@ export async function preflight(params: {
     await fs.access(ancestor, constants.W_OK);
     reason = "missing-tool";
     // Git releases provision the target's pinned pnpm during preparation.
-    const tools = params.kind === "git" ? ["git"] : ["npm"];
-    for (const tool of tools) {
-      const result = await runCommandWithTimeout(
-        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-        { env, timeoutMs: 10_000, killProcessTree: true },
+    const tool = params.target.kind === "git" ? "git" : "npm";
+    const result = await runCommandWithTimeout(
+      tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
+      { env, timeoutMs: 10_000, killProcessTree: true },
+    );
+    if (result.code !== 0) {
+      return refuse(
+        reason,
+        `Required tool ${tool} is unavailable. Install it and retry the update.`,
       );
-      if (result.code !== 0) {
-        return refuse(
-          reason,
-          `Required tool ${tool} is unavailable. Install it and retry the update.`,
-        );
-      }
     }
     if (params.target.kind === "git") {
       // The release builds from the commit; local edits would silently stop running.
@@ -119,12 +116,7 @@ export async function preflight(params: {
       if (changes.includes("?? .openclaw-launcher")) {
         const marker = await fs
           .readFile(path.join(params.runningRoot, ".openclaw-launcher"), "utf8")
-          .catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return undefined;
-          });
+          .catch(ignoreMissingPath);
         // A rolled-back linked source keeps the forwarding marker written by this owner.
         // Never exempt a tracked edit or a marker naming another installation.
         if (marker === `${path.join(params.prefix, "openclaw-launcher.mjs")}\n`) {
@@ -212,6 +204,17 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    if (
+      reason === "missing-tool" &&
+      params.target.kind === "package" &&
+      hasErrnoCode(error, "ENOENT")
+    ) {
+      const bin = path.dirname(params.node ?? process.execPath);
+      return refuse(
+        reason,
+        `The updater could not start npm. Install npm alongside Node.js in ${bin} and retry the update. The Gateway service may have a different PATH than your shell.`,
+      );
+    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       (hasErrnoCode(error, "EACCES") ||

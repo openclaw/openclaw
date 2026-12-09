@@ -360,8 +360,10 @@ export function createAgentFilePanel(
           ? overwriteAgentFile(state, selectedAgentId, name, content)
           : requestAgentFile(state, selectedAgentId, name, { kind: "write", content });
       }
+      const inventory = state.agents.files(selectedAgentId);
       return {
-        listRead: state.agents.files(selectedAgentId).read,
+        listRead: inventory.read,
+        listLoading: inventory.loading,
         onLoadFiles: (agentId: string) => void load(agentId, true),
         onSelectFile(this: void, name: string) {
           state.agentFileActive = name;

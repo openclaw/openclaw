@@ -127,9 +127,20 @@ suite.define(() => {
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
         expect(await olderPageRequests()).toEqual([]);
 
+        if (autoLoads) {
+          // Stop at the local page boundary, before the control that fetches older sessions.
+          const showMore = sidebar.getByRole("button", { name: "Show more", exact: true });
+          await showMore.evaluate((button) => button.scrollIntoView({ block: "end" }));
+          await sidebar
+            .locator(`[data-session-section="ungrouped"] [aria-setsize="${pageSize}"]`)
+            .first()
+            .waitFor();
+          expect(await olderPageRequests()).toEqual([]);
+        }
         await more.scrollIntoViewIfNeeded();
         if (autoLoads) {
           await gateway.waitForRequest("sessions.list", { match: sidebarOlderPage });
+          await sidebar.getByText(`Conversation ${pageSize}`, { exact: true }).waitFor();
           await more.waitFor({ state: "detached" });
           return;
         }

@@ -210,7 +210,7 @@ function expireReusingCaller(context: Context) {
   unlinkSync(staleAlias);
   linkSync(pathname, freshAlias);
   captureContext({ path: freshAlias, env: context.environment });
-  expect(() => caller.admission.assertCurrent()).toThrow();
+  expect(caller.admission.isCurrent()).toBe(false);
   context.admission.assertCurrent();
   return failed;
 }

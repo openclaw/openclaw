@@ -31,6 +31,7 @@ import {
   registerAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
@@ -61,6 +62,7 @@ import {
   enqueueSessionEventForHost as enqueueEvent,
 } from "./session-event-handoff.js";
 import { prepareSessionEventTargetForHost as prepareTarget } from "./session-event-target.js";
+import { drainFormattedSystemEvents } from "./session-system-events.js";
 // These cases stop before turn admission. Unexpected dispatch is a failure,
 // never a synthetic adoption/settlement supplied by the fixture.
 const dispatch = vi.hoisted(() =>
@@ -738,6 +740,54 @@ describe("session event target custody", () => {
     } finally {
       suspension?.release();
     }
+  });
+
+  it("keeps declined private exec output with its retry owner, not the next turn", async ({
+    state: { env },
+  }) => {
+    const check = async (
+      target: Awaited<ReturnType<typeof captureTarget>>,
+      options: Parameters<typeof enqueueCompletion>[1],
+      attempts: number,
+      passive: boolean,
+    ) => {
+      let refusals = 0;
+      const receipt = enqueueCompletion(target, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          if (
+            peekSystemEventEntries(sessionKey).some((e) => isSystemEventTurnOwned(sessionKey, e))
+          ) {
+            refusals++;
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      await expectStopped(receipt, "failed");
+      const nextInput = await drainFormattedSystemEvents({
+        ...eventScope,
+        cfg: {},
+        isMainSession: false,
+        isNewSession: false,
+      });
+      expect(nextInput?.includes("Process completed") ?? false).toBe(passive);
+      expect(refusals).toBe(attempts);
+    };
+    const channel = await captureTarget("main", sessionKey, { env });
+    await check(
+      channel,
+      { execResultStored: true, deliveryContext: { channel: "webchat", to: sessionKey } },
+      1,
+      false,
+    );
+    await check(channel, { deliver: false }, 2, false);
+    await check(channel, { execResultStored: true }, 1, true);
+
+    await replaceSessionEntry(eventScope, { sessionId: "internal-chat", updatedAt: 1 });
+    const internal = await captureTarget("main", sessionKey, { env });
+    expect(internal.deliveryContext).toBeUndefined();
+    await check(internal, { execResultStored: true }, 1, false);
+    await check(internal, {}, 2, false);
   });
 
   it.for(["reject", "cancel", "removed"] as const)(

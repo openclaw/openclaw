@@ -607,6 +607,7 @@ export async function recoverEmbeddedRunAttempt(input: {
 
   const overflowRecovery = await recoverEmbeddedRunOverflow({
     ...commonRecoveryInput,
+    requestModel: preparedRuntime.model,
     aborted,
     signalOwnedInterruption,
     promptError,

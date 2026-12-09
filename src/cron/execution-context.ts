@@ -182,6 +182,7 @@ type BuilderJob = Pick<
   CronStoredJob,
   | "id"
   | "declarationKey"
+  | "sessionKey"
   | "sessionTarget"
   | "owner"
   | "scheduledToolPolicy"
@@ -260,8 +261,14 @@ export function resolveScheduledPrincipal(
     };
   }
   const policy = job.scheduledToolPolicy;
+  // Jobs saved before `owner` existed name their conversation only as the top-level key.
+  // A run inside a session (`main`, `session:<key>`) uses that key as its own lane instead.
+  const runsInSession =
+    job.sessionTarget === "main" || Boolean(resolveCronSessionTargetSessionKey(job.sessionTarget));
   const parentKey =
-    (policy?.mode === "account" ? policy.ownerSessionKey : undefined) ?? job.owner?.sessionKey;
+    (policy?.mode === "account" ? policy.ownerSessionKey : undefined) ??
+    job.owner?.sessionKey ??
+    (runsInSession ? undefined : job.sessionKey);
   if (parentKey && policy?.mode !== "trusted") {
     return { kind: "unbound-parent", parentSessionKey: parentKey };
   }

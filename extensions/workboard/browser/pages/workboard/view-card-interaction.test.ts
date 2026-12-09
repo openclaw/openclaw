@@ -9,6 +9,7 @@ import {
   createWorkboardCard,
   createWorkboardExecution,
 } from "../../lib/workboard/test/index-helpers.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { WorkboardCard } from "../../lib/workboard/types.ts";
 import { getCardActionState } from "./view-card-actions.tsx";
 import { CardSession } from "./view-card-content.tsx";
@@ -18,19 +19,25 @@ import { getSessionStatus } from "./view-session-status.tsx";
 
 const dockKey = "agent:main:dock-d";
 
-function props(overrides: Partial<WorkboardProps> = {}): WorkboardProps {
+// Upstream 12.6 keys the board roster by session key; fixtures still list rows.
+function props(
+  overrides: Omit<Partial<WorkboardProps>, "sessions"> & {
+    sessions?: readonly GatewaySessionRow[];
+  } = {},
+): WorkboardProps {
   const host = {};
   const state = getWorkboardState(host);
   state.loaded = true;
+  const { sessions = [], ...rest } = overrides;
   return {
     host,
     client: null,
     connected: true,
     canWrite: true,
     agentsList: null,
-    sessions: [],
+    sessions: new Map(sessions.map((session) => [session.key, session])),
     onOpenSession: vi.fn(),
-    ...overrides,
+    ...rest,
   };
 }
 

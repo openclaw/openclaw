@@ -44,6 +44,57 @@ async function focusRow(action: Locator) {
   return key;
 }
 suite.define(() => {
+  it.each(["reduce", "no-preference"] as const)(
+    "continues keyboard scrolling after returning to latest (%s motion)",
+    async (reducedMotion) => {
+      await suite.withPage(
+        { reducedMotion, viewport: { width: 1280, height: 720 } },
+        async ({ page }) => {
+          const thread = await openTranscript(page, 36);
+          const latest = page.getByRole("button", { name: "Scroll to latest", exact: true });
+          const scrollTop = () => thread.evaluate((element) => element.scrollTop);
+          const showLatest = async () => {
+            await thread.focus();
+            await page.keyboard.press("PageUp");
+            await latest.waitFor();
+            await waitForChatScrollIdle(page);
+          };
+          await waitForChatScrollIdle(page);
+          for (const activation of ["mouse", "Enter", "Space"] as const) {
+            await showLatest();
+            if (activation === "mouse") {
+              await latest.click();
+            } else {
+              await latest.focus();
+              await page.keyboard.press(activation);
+            }
+            await latest.waitFor({ state: "hidden" });
+            await page.getByText(/^focus retention message 36\n/).waitFor();
+            await waitForChatScrollIdle(page);
+            expect(await thread.evaluate((element) => element === document.activeElement)).toBe(
+              true,
+            );
+            const atLatest = await scrollTop();
+            await page.keyboard.press("ArrowUp");
+            await expect.poll(scrollTop).toBeLessThan(atLatest);
+          }
+
+          await showLatest();
+          const composer = page.locator(".agent-chat__composer-combobox textarea");
+          await composer.fill("Keep this draft");
+          // Activation without moving focus must leave the editor in control.
+          await latest.evaluate((button: HTMLButtonElement) => button.click());
+          await latest.waitFor({ state: "hidden" });
+          await waitForChatScrollIdle(page);
+          expect(await composer.evaluate((element) => element === document.activeElement)).toBe(
+            true,
+          );
+          expect(await composer.inputValue()).toBe("Keep this draft");
+        },
+      );
+    },
+  );
+
   it("scrolls the focused transcript with Space and Shift+Space", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
       const thread = await openTranscript(page, 36);

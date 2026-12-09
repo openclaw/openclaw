@@ -340,6 +340,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     const event = {
       runId: request.runId,
       stream: request.event.kind,
+      ...(request.event.kind === "exec_audit" ? { sessionId: window.sessionId } : {}),
       data: prepareWorkerLiveEventData(request.event),
     };
     if (
@@ -406,6 +407,9 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     }
     if (activity && !ownsPublication()) {
       return invalidEvent();
+    }
+    if (request.event.kind === "exec_audit") {
+      return undefined;
     }
     const write = recordWorkerLiveTrajectoryEvent(owned.trajectoryRecorder, request.event);
     window.trajectoryWrites.add(write);

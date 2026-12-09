@@ -205,6 +205,16 @@ it.each([
   },
 );
 
+it("holds a legacy two-second restart retry until the error backoff expires", () => {
+  const { job, apply } = outcomeFixture(startedAt);
+  apply(restartFailure());
+  const early = startedAt + 2_001;
+  job.state.nextRunAtMs = early;
+  job.state.startupCatchupAtMs = early;
+  expect(isRunnableJob({ job, nowMs: early })).toBe(false);
+  expect(isRunnableJob({ job, nowMs: startedAt + 30_001 })).toBe(true);
+});
+
 it.each([
   { priorErrors: 2.5, delayMs: 60_000, nextErrors: 3 },
   { priorErrors: "invalid", delayMs: 30_000, nextErrors: 1 },
@@ -612,6 +622,29 @@ it.each([
   },
 );
 
+it("replaces the retained end when a manual failure schedules a retry", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt - 2_000).toISOString() },
+    state: { oneShotEnded: true },
+  });
+  apply({ status: "error", error: "429 rate limit exceeded" }, { scheduleMode: "preserve" });
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
+  expect(job.state.oneShotEnded).toBeUndefined();
+});
+
+it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt + 60_000).toISOString() },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+  });
+  apply(
+    { status: "error", errorClassification: { kind: "permanent" } },
+    { scheduleMode: "preserve" },
+  );
+  expect(job.enabled).toBe(false);
+  expect(job.state.oneShotEnded).toBeUndefined();
+});
+
 it.each([
   { name: "stale", options: { scheduleOwnership: "stale" } },
   { name: "forced", options: { scheduleMode: "preserve" } },
@@ -838,4 +871,55 @@ it("leaves a newer operator edit alone when a pause result is stale", () => {
   apply(parentPause(), { scheduleOwnership: "stale" });
   expect(job.enabled).toBe(true);
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
+});
+
+it("tells an unrouted job's agent session once per sign-in outage and keeps it scheduled", async () => {
+  const enqueueSessionEvent = vi.fn();
+  const { state, job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { delivery: { mode: "none" } },
+    { enqueueSessionEvent },
+  );
+  const fail = (at: number, reason: "timeout" | "auth") =>
+    apply({
+      status: "error",
+      error: reason === "auth" ? "No account is signed in." : "Timed out.",
+      errorClassification: { kind: "reason", reason },
+      startedAt: startedAt + at,
+      endedAt: startedAt + at + 10,
+    });
+  // Another failure before the sign-out does not hide the outage.
+  fail(0, "timeout");
+  for (const at of [60_000, 120_000, 180_000]) {
+    fail(at, "auth");
+  }
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt + 120_000);
+  await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+  expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain(
+    "It stays scheduled and runs again by itself once an account is signed in.",
+  );
+  // A new outage after a successful run is news again.
+  apply({ status: "ok", startedAt: startedAt + 240_000, endedAt: startedAt + 240_010 });
+  fail(300_000, "auth");
+  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);
+});
+
+it("tells an unrouted one-shot's agent session that its run ended without an account", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "none" },
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+  });
+  apply({
+    status: "error",
+    error: "No account is signed in.",
+    errorClassification: { kind: "reason", reason: "auth" },
+  });
+  expect(job.enabled).toBe(false);
+  const notices = deferredNotifications.filter((notice) => notice.kind === "auto-disabled");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.kind === "auto-disabled" ? notices[0].text : "").toContain(
+    "This one-time run has ended; sign in, then run it again.",
+  );
 });

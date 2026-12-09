@@ -52,7 +52,6 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
-  priorToolAttempt?: ReturnType<typeof createEmbeddedRunContextRecoveryState>;
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -197,10 +196,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
-  if (scenario.priorToolAttempt) {
-    rawAttempt.currentAttemptReplayMetadata = { replaySafe: true, hadPotentialSideEffects: false };
-    rawAttempt.replayMetadata = { replaySafe: false, hadPotentialSideEffects: true };
-  }
   const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
   const terminalState = resolveEmbeddedRunAttemptTerminalState({
     attempt,
@@ -208,7 +203,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
-  const contextRecoveryState = scenario.priorToolAttempt ?? createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {

@@ -6,7 +6,7 @@ import { responseBodyViaPlaywright } from "./pw-tools-core.responses.js";
 const mocks = vi.hoisted(() => ({ getPageForTargetId: vi.fn(), ensurePageState: vi.fn() }));
 vi.mock("./pw-session.js", () => mocks);
 
-const options = { cdpUrl: "http://127.0.0.1:18792", url: "**/api", timeoutMs: 500 };
+const options = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", url: "**/api", timeoutMs: 500 };
 const response = (body: () => Promise<Buffer>) => ({
   url: () => "https://example.com/api",
   status: () => 200,

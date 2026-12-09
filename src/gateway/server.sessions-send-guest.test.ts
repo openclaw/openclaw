@@ -265,7 +265,7 @@ it.for(["success", "failure", "cancelled"] as const)(
             throw new Error("The saved review could not be read.");
           }
           if (outcome === "cancelled" && command.runId === runId) {
-            throw createAgentRunDirectAbortError();
+            throw createAgentRunDirectAbortError("rpc");
           }
           const { terminalReply } = prepareAgentRunTerminalReply({ rawText: "Review complete." });
           return {

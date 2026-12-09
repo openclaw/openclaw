@@ -488,7 +488,12 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     restartOwnedProcess: preserveDefinition
       ? undefined
       : async () => {
-          const owner = readGatewayOwnerLease();
+          const owner =
+            process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1"
+              ? await (
+                  await import("./service-start-maintenance.js")
+                ).readServiceStartupState(readGatewayOwnerLease, "repair")
+              : readGatewayOwnerLease();
           if (!owner || owner.state === "dead" || owner.mode !== "foreground") {
             return null;
           }

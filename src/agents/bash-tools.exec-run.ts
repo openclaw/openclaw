@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { resolveStateDir } from "../config/paths.js";
+import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
 import {
@@ -18,7 +19,6 @@ import {
 } from "../infra/exec-control-command-guard.js";
 import { captureExecRequestOwners, readExecRequestOwners } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
-import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
@@ -27,17 +27,12 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
-import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
-import {
-  buildBackgroundExecFollowUp,
-  buildExecRuntimeErrorOutcome,
-  MAX_EXEC_YIELD_MS,
-} from "./bash-tools.exec-output.js";
+import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
   assertSupportedExecParams,
   assertDurableExecAvailable,
@@ -59,6 +54,7 @@ import {
 import {
   attachExecApprovalReview,
   buildExecForegroundResult,
+  buildExecRunningResult,
   resolveExecReviewerDefaults,
 } from "./bash-tools.exec-support.js";
 import {
@@ -72,8 +68,10 @@ import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import {
   createExecToolExecutionTimeoutResolver,
+  resolveExecLifetime,
   resolveExecTimeoutDefaults,
 } from "./exec-tool-timeout.js";
+import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
@@ -199,6 +197,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           cfg: defaults?.config,
           agentId,
           reviewer: resolveExecReviewerDefaults({ defaults, agentId }),
+          participation: defaults?.participation,
           signal,
         };
         autoReviewer = async (input) => {
@@ -363,6 +362,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
               host,
               workdir: params.workdir,
               defaultCwd: defaults?.cwd,
+              participationRoot: defaults?.participationRoot,
               nodeCwd: defaults?.nodeCwd,
               sandbox,
             });
@@ -397,7 +397,23 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           workdir,
         });
       }
+      let receipt: ShellCallReceipt | undefined;
+      // A deferred approval can dispatch after this tool returns. Admit its owner
+      // before handing it work, or admit the synchronous dispatch after preflight.
+      const admitShellDispatch = defaults?.admitShellCall
+        ? async () => {
+            signal?.throwIfAborted();
+            receipt ??= await defaults.admitShellCall!(toolCallId);
+            return receipt.recordDeferredOutcome;
+          }
+        : undefined;
+      const finish = (
+        result: Parameters<typeof attachExecApprovalReview>[0],
+        session?: ExecProcessHandle["session"],
+      ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
+      // A model timeout below the default returns a handle then; the command keeps running.
+      let returnAfterMs: number | undefined;
       let settled = false;
       try {
         if (elevatedRequested) {
@@ -441,9 +457,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           });
 
         const hostApprovalParams = () => ({
+          admitShellDispatch,
+          spillOwner: defaults?.spillOwner,
           approvalTransport,
           command: params.command,
+          runId: defaults?.runId,
           toolCallId,
+          onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),
           env,
           requestedEnv,
           sessionKey: defaults?.sessionKey,
@@ -461,6 +481,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           security,
           ask,
           bypassHostApprovalFloors: defaults?.bypassHostApprovalFloors,
+          participationDenyMisses: defaults?.participationDenyMisses,
           autoReview,
           autoReviewer,
           signal,
@@ -476,17 +497,19 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         });
 
         if (host === "node") {
-          return executeNodeHostCommand({
-            ...hostApprovalParams(),
-            workdir,
-            executionContext,
-            requestedNode: params.node?.trim(),
-            boundNode: defaults?.node?.trim(),
-            foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
-            // Remote system.run has no process-session owner.
-            processContinuationAvailable: false,
-            notifyOnExit,
-          });
+          return finish(
+            await executeNodeHostCommand({
+              ...hostApprovalParams(),
+              workdir,
+              executionContext,
+              requestedNode: params.node?.trim(),
+              boundNode: defaults?.node?.trim(),
+              foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
+              // Remote system.run has no process-session owner.
+              processContinuationAvailable: false,
+              notifyOnExit,
+            }),
+          );
         }
 
         if (!workdir) {
@@ -500,10 +523,18 @@ export function createExecTool(defaults?: ExecToolDefaults) {
 
         const subagentSession =
           notifyOnExit && allowBackground ? await resolveSubagentSession() : false;
-        const timeoutSec =
-          params.timeoutSeconds ??
-          (startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec);
-        const deadlineSource = params.timeoutSeconds === undefined ? "default" : "explicit";
+        // A service returns at once, so its timeout can only be its lifetime.
+        const lifetime = resolveExecLifetime(
+          params.timeoutSeconds,
+          startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec,
+          allowBackground && params.background !== true,
+        );
+        const timeoutSec = lifetime.killAfterSec;
+        returnAfterMs = lifetime.returnAfterMs;
+        const deadlineSource =
+          params.timeoutSeconds === undefined || returnAfterMs !== undefined
+            ? "default"
+            : "explicit";
         captureDiagnosticToolExecutionAwaiting()(() => [
           {
             kind: "exec",
@@ -524,8 +555,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             pty: params.pty === true && !sandbox,
             safeBins,
             safeBinProfiles,
-            runId: defaults?.runId,
-            onApprovalReview: (review) => (approvalReview = review),
             scopeKey: defaults?.scopeKey,
             approvalFollowupText: defaults?.approvalFollowupText,
             approvalFollowup: defaults?.approvalFollowup,
@@ -536,7 +565,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           });
           const immediateResult = gatewayApproval.pendingResult ?? gatewayApproval.deniedResult;
           if (immediateResult) {
-            return attachExecApprovalReview(immediateResult, approvalReview);
+            return finish(immediateResult);
           }
           signal?.throwIfAborted();
           execCommandOverride = gatewayApproval.allowWithoutEnforcedCommand
@@ -558,8 +587,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         }
 
         signal?.throwIfAborted();
+        await admitShellDispatch?.();
         run = await runExecProcess({
           command: params.command,
+          spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
           workdir,
           env,
@@ -601,12 +632,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             settled = true;
           },
         });
+        bindShellProcess(run.session, receipt);
         run.session.startedByRunId = defaults?.runId;
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();
         discardPreparedSandboxWorkdir?.();
-        return attachExecApprovalReview(ExecProcessPreflightError.unwrap(error), approvalReview);
+        return finish(ExecProcessPreflightError.unwrap(error));
       }
 
       let yielded = false;
@@ -619,7 +651,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       const onAbortSignal = () => {
         // Immediately suppress onUpdate calls so that any late stdout/stderr
         // from the still-running process cannot push a rejected Promise into
-        // agent runtime's updateEvents after the agent run has ended (#62520).
+        // agent runtime's updateEvents after the agent run has ended.
         // Intentionally placed *before* the yielded/backgrounded guard: the
         // agent run is ending regardless, so no consumer exists for further
         // tool_execution_update events even for backgrounded sessions (which
@@ -683,28 +715,17 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {
-            yieldTimer = setTimeout(onYieldNow, yieldWindow);
+            yieldTimer = setTimeout(
+              onYieldNow,
+              Math.min(yieldWindow, returnAfterMs ?? yieldWindow),
+            );
           }
         }
         const completed = await result;
         if (toolAborted && !(signal?.reason instanceof ToolInterruptedByUser)) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
-        // Waiters started earlier in this turn are not in the turn-start snapshot.
-        const otherRunning = listActiveProcessSessionReferences({ scopeKey: run.session.scopeKey })
-          .filter((other) => other.sessionId !== run.session.id)
-          .map((other) => `${other.sessionId} (${other.name})`);
-        const backgroundFollowUp = buildBackgroundExecFollowUp(
-          run.session,
-          params.yieldMs,
-          otherRunning,
-        );
-        const deadlineAtMs = run.session.processActivity?.deadlineAtMs;
-        const deadline =
-          deadlineAtMs === undefined
-            ? ""
-            : `, times out in ${formatDurationCompact(Math.max(1_000, deadlineAtMs - Date.now()))}`;
-        return attachExecApprovalReview(
+        return finish(
           completed.status === "settled"
             ? buildExecForegroundResult({
                 outcome: completed.outcome,
@@ -712,29 +733,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
                 warningText: getWarningText(),
                 session: run.session,
               })
-            : {
-                content: [
-                  {
-                    type: "text",
-                    text: `${getWarningText()}Command still running (session ${run.session.id}, pid ${
-                      run.session.pid ?? "n/a"
-                    })${deadline}. ${backgroundFollowUp}`,
-                  },
-                ],
-                details: {
-                  status: "running",
-                  sessionId: run.session.id,
-                  pid: run.session.pid ?? undefined,
-                  startedAt: run.startedAt,
-                  ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
-                  cwd: run.session.cwd,
-                  tail: run.session.tail,
-                  ...(warnings.length ? { warningText: warnings.join("\n") } : {}),
-                  // Structured callers receive details without the visible content.
-                  followUp: backgroundFollowUp,
-                },
-              },
-          approvalReview,
+            : buildExecRunningResult(run, params.yieldMs, warnings),
+          run.session,
         );
       } catch (error) {
         if (toolAborted) {

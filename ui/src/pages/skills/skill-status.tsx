@@ -99,6 +99,7 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
   const available = "eligible" in skill ? isSkillAvailable(skill) : !skill.disabled;
   const flagged = verdict && (!verdict.ok || verdict.decision !== "pass");
   const blocked = flagged && verdict.securityStatus === "malicious";
+  const missingFiles = "missingFiles" in skill && skill.missingFiles;
   const tone: "danger" | "warn" | "muted" | "ok" =
     invalid || blocked
       ? "danger"
@@ -107,7 +108,9 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
         : skill.disabled
           ? "muted"
           : available
-            ? "ok"
+            ? missingFiles
+              ? "muted"
+              : "ok"
             : "warn";
   const label = flagged
     ? t(blocked ? "skillsPage.verdict.blocked" : "skillsPage.verdict.review")
@@ -117,9 +120,11 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
           skill.disabled
             ? "skillsPage.tabs.disabled"
             : available
-              ? "eligible" in skill
-                ? "skillsPage.tabs.ready"
-                : "skillsPage.enabled"
+              ? missingFiles
+                ? "skillsPage.brokenLinks"
+                : "eligible" in skill
+                  ? "skillsPage.tabs.ready"
+                  : "skillsPage.enabled"
               : "skillsPage.tabs.needsSetup",
         );
   const details =

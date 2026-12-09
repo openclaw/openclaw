@@ -15,7 +15,7 @@ import type {
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
+import { SettingsSection, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
@@ -35,7 +35,13 @@ const voiceToggles = [
   "speakerphoneEnabled",
 ] as const;
 
-type VoiceToggle = (typeof voiceToggles)[number];
+const chimeToggles = [
+  "talkStartChimeEnabled",
+  "talkEndChimeEnabled",
+  "talkReplyChimeEnabled",
+] as const;
+type ChimeToggle = (typeof chimeToggles)[number];
+type VoiceToggle = (typeof voiceToggles)[number] | ChimeToggle;
 type VoiceControlProps = {
   scope: { capability: NativeDeviceSettingsCapability; retired: Promise<void> };
   snapshot: NativeDeviceSettingsSnapshot;
@@ -168,31 +174,43 @@ function VoiceWriteStatus(props: {
   );
 }
 
-function VoiceToggleRow(props: VoiceControlProps & { setting: VoiceToggle }) {
+function VoiceToggleRow(props: VoiceControlProps & { toggle: VoiceToggle }) {
   const voice = () => props.snapshot.voice;
+  const replyUnavailable = () =>
+    props.toggle === "talkReplyChimeEnabled" && !voice().talkReplyChimeAvailable;
   const edit = createVoiceEdit(
     props,
-    () => `voice.${props.setting}`,
-    () => voice()[props.setting] ?? false,
+    () => `voice.${props.toggle}`,
+    () => voice()[props.toggle] ?? false,
   );
   return (
     <>
       <SettingsToggleRow
-        title={t(`configPage.deviceTalk.${props.setting}`)}
-        checked={edit.value()}
-        disabled={props.setting === "wakeEnabled" && !voice().supported && !voice().wakeEnabled}
+        setting={`device.voice.${props.toggle}`}
+        title={t(`configPage.deviceTalk.${props.toggle}`)}
+        checked={!replyUnavailable() && edit.value()}
+        disabled={
+          replyUnavailable() ||
+          (props.toggle === "wakeEnabled" && !voice().supported && !voice().wakeEnabled)
+        }
         description={
-          props.setting === "wakeEnabled" && !voice().supported
+          props.toggle === "wakeEnabled" && !voice().supported
             ? t(
                 props.snapshot.device.platform === "macos"
                   ? "configPage.deviceTalk.unsupported"
                   : "configPage.deviceTalk.unsupportedDevice",
               )
-            : props.setting === "realtimeRelayEnabled"
-              ? t("configPage.deviceTalk.realtimeRelayHint")
-              : undefined
+            : replyUnavailable()
+              ? t("configPage.deviceTalk.talkReplyChimeLiveHint")
+              : props.toggle === "realtimeRelayEnabled"
+                ? t("configPage.deviceTalk.realtimeRelayHint")
+                : undefined
         }
-        onChange={(value) => edit.submit(value)}
+        onChange={(value) => {
+          if (!replyUnavailable()) {
+            edit.submit(value);
+          }
+        }}
       />
       <VoiceWriteStatus edit={edit} />
     </>
@@ -224,6 +242,7 @@ function VoiceMicrophoneRow(props: VoiceControlProps) {
   return (
     <>
       <SettingsSelectRow
+        setting="device.voice.microphone"
         title={t("configPage.deviceTalk.microphone")}
         value={edit.value() ?? ""}
         options={options()}
@@ -262,11 +281,26 @@ export function NativeVoiceControls(props: {
                     snapshot={props.snapshot}
                     isCurrent={isCurrent}
                     presentationRetired={props.presentationRetired}
-                    setting={key()}
+                    toggle={key()}
                   />
                 </Show>
               )}
             </For>
+            <Show when={props.snapshot.voice.talkStartChimeEnabled !== undefined}>
+              <SettingsSection title={t("configPage.deviceTalk.statusChimes")}>
+                <For each={chimeToggles} keyed={(key) => key}>
+                  {(key) => (
+                    <VoiceToggleRow
+                      scope={capturedScope}
+                      snapshot={props.snapshot}
+                      isCurrent={isCurrent}
+                      presentationRetired={props.presentationRetired}
+                      toggle={key()}
+                    />
+                  )}
+                </For>
+              </SettingsSection>
+            </Show>
             <Show when={props.snapshot.voice.microphone}>
               <VoiceMicrophoneRow
                 scope={capturedScope}

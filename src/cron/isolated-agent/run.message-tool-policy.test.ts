@@ -419,6 +419,7 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       expect(prompt.indexOf("<safe-external>")).toBeLessThan(
         prompt.indexOf("This is an unattended scheduled run"),
       );
+      expect(prompt).toContain("Your final reply is not sent to anyone.");
       expect(prompt).not.toContain("If this job is no longer needed");
       expect(prompt).not.toContain("the job's instructions win");
       expect(h.buildSafeExternalPromptMock).toHaveBeenCalledWith(
@@ -549,7 +550,7 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
     it.each([true])(
       "keeps a successful isolated turn at status ok when post-run delivery fails (bestEffort=%s)",
       async (bestEffort) => {
-        // #94058 / #95419: delivery failure must not overwrite execution status.
+        // Delivery failure must not overwrite execution status.
         h.runEmbeddedAgentMock.mockResolvedValueOnce({
           payloads: [
             { text: "Interim cron report" },

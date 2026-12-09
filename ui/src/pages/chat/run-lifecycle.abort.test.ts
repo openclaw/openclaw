@@ -112,23 +112,18 @@ describe("handleAbortChat", () => {
     expect(host.chatReplyTarget).toBeNull();
   });
 
-  it("refreshes an exact session Stop when no active run remains", async () => {
-    const request = vi.fn(async () => ({
-      ok: true,
-      abortedRunId: null,
-      status: "no-active-run",
-    }));
+  it("refreshes an exact Stop when no active run remains", async () => {
+    const request = vi.fn(async () => ({ ok: true, aborted: false, runIds: [] }));
     const refreshCurrentChat = vi.fn(async () => {});
     const host = makeAbortHost({
       client: createTestGatewayClient(request),
       chatRunId: "run-embedded-finished",
-      chatRunSessionAbortable: true,
       refreshCurrentChat,
     });
     await handleAbortChat(host, { preserveDraft: true });
-    expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+    expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
       userInitiated: true,
-      key: "agent:main",
+      sessionKey: "agent:main",
       runId: "run-embedded-finished",
     });
     expect(refreshCurrentChat).toHaveBeenCalledOnce();
@@ -285,7 +280,7 @@ describe("replayPendingChatAbort", () => {
     await expect(replayPendingChatAbort(host)).resolves.toBe(false);
     expect(request).not.toHaveBeenCalled();
     expect(host.pendingAbort).toBeNull();
-    expect(host.chatError).toContain("operator.sessions.write");
+    expect(host.chatError).toBe("You don’t have permission to do this.");
     expect(host.lastError).toBe(host.chatError);
   });
 

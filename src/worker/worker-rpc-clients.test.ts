@@ -13,14 +13,12 @@ import type {
   WorkerInferenceTerminalFrame,
   WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
-import {
-  WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
-  WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
-} from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import * as transcriptBudget from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
+import { createWorkerLiveRuntime } from "./embedded-agent-live.runtime.js";
 import { WorkerConnectionStoppedError, WorkerFencedError } from "./worker-connection-contract.js";
 import type { WorkerConnectionFrameDispatcher } from "./worker-connection-frames.js";
 import { WorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
@@ -208,9 +206,9 @@ const TERMINAL_OUTCOME: WorkerInferenceTerminalOutcome = {
 it("rejects a message beyond the frame byte ceiling before submitting it", async () => {
   const { client, ...harness } = transcriptHarness();
 
-  await expect(client.commit([userMessage("a".repeat(80_000))])).rejects.toThrow(
-    "worker transcript message exceeds the protocol payload limit",
-  );
+  await expect(
+    client.commit([userMessage("a".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES))]),
+  ).rejects.toThrow("worker transcript message exceeds the protocol payload limit");
   expect(harness.commit).not.toHaveBeenCalled();
 });
 
@@ -219,7 +217,8 @@ it("splits semantic batches at the gateway frame byte ceiling", async () => {
   harness.commit
     .mockResolvedValueOnce(successResponse({ entryIds: ["entry-1"], newLeafId: "leaf-1" }))
     .mockResolvedValueOnce(successResponse({ entryIds: ["entry-2"], newLeafId: "leaf-2" }));
-  const messages = [userMessage("a".repeat(40_000)), userMessage("b".repeat(40_000))];
+  const halfFrame = WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES / 2;
+  const messages = [userMessage("a".repeat(halfFrame)), userMessage("b".repeat(halfFrame))];
 
   await expect(client.commit(messages)).resolves.toEqual({
     entryIds: ["entry-1", "entry-2"],
@@ -303,10 +302,10 @@ it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images"
       }),
     );
   }
-  // The second message takes the first frame to exactly the control ceiling ±1 byte.
+  // The second message takes the first frame to exactly the transport ceiling ±1 byte.
   const prefix = userMessage('🦞"\\\n'.repeat(100));
   const controlRoom =
-    WORKER_PROTOCOL_MAX_PAYLOAD_BYTES -
+    WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES -
     Buffer.byteLength(JSON.stringify(frame([prefix, userMessage("")], 9, null)), "utf8");
   for (const delta of [-1, 0, 1]) {
     fixtures.push([prefix, userMessage("x".repeat(controlRoom + delta)), userMessage("tail")]);
@@ -390,6 +389,50 @@ it("does not send retired previews after connection readiness returns", async ()
     [1_025, 8, TERMINAL_EVENT],
     [1, 0, TERMINAL_EVENT],
   ]);
+});
+
+it("keeps chat previews deliverable when tool-attempt observations drop", async () => {
+  const { client, waitForReady, send } = liveHarness();
+  const ready = createDeferred<WorkerHelloOk>();
+  waitForReady.mockReturnValue(ready.promise);
+  send.mockImplementation(async (_kind, request) => successResponse({ ackedSeq: request.seq }));
+  onTestFinished(() => ready.resolve(HELLO));
+  const runtime = createWorkerLiveRuntime({
+    enqueuePreview: (event) => client.enqueuePreview("run-1", event),
+    emitTerminal: (event) => client.emitTerminal("run-1", event),
+  });
+
+  const attempt = {
+    phase: "attempt_started" as const,
+    name: "read",
+    toolCallId: "c",
+    attemptId: "a",
+  };
+  runtime.reportToolAttempt({ ...attempt, toolCallId: " invalid " });
+  const forged = { ...attempt, attemptId: "forged", sessionId: "worker-supplied" };
+  runtime.reportToolAttempt(forged);
+  for (let i = 0; i < 2_048; i++) {
+    runtime.reportToolAttempt(attempt);
+  }
+  runtime.handleSessionEvent({
+    type: "message_end",
+    message: makeAgentAssistantMessage({ content: [{ type: "text", text: "chat preview" }] }),
+  });
+  for (let i = 1; i < 1_024; i++) {
+    client.enqueuePreview("run-1", LIVE_EVENT);
+  }
+  const terminal = client.emitTerminal("run-1", TERMINAL_EVENT);
+  ready.resolve(HELLO);
+
+  await expect(terminal).resolves.toBeUndefined();
+  expect(send.mock.calls.map(([, { seq, event }]) => [seq, event])).toMatchObject(
+    [
+      ...Array.from({ length: 8 }, () => ({ kind: "exec_audit", payload: attempt })),
+      { kind: "assistant", payload: { text: "chat preview" } },
+      ...Array.from({ length: 1_023 }, () => LIVE_EVENT),
+      TERMINAL_EVENT,
+    ].map((event, i) => [i + 1, event]),
+  );
 });
 
 it("accepts out-of-order cumulative ACKs while a no-progress response has peers in flight", async () => {

@@ -72,6 +72,11 @@ export function createCodingToolsGatewayCaller(params: {
               ? (activeCaller.requesterOrigin ?? capabilityProfile.requesterOrigin)
               : capabilityProfile.requesterOrigin,
           sessionEventToolsAllow: params.sessionEventSourcePolicy?.toolsAllow,
+          // The captured surface is host-built (a CLI pin or this turn's finalized catalog), so
+          // the event bound guards only adapters that never mark their capture as prepared.
+          ...(params.sessionEventSourcePolicy
+            ? { sessionEventToolsAllowHostPrepared: true as const }
+            : {}),
           // A conversation-scoped list is this session's own policy, which its follow-ups re-derive.
           // Group, per-DM and sender policy come from the inbound request, so they keep the cap.
           ...(!options.sessionEventSourcePolicy &&
@@ -81,11 +86,16 @@ export function createCodingToolsGatewayCaller(params: {
             ? { sessionEventToolsAllowSessionScoped: true as const }
             : {}),
           sessionEventSettings: params.sessionEventSourcePolicy?.settings ?? {
-            permissionMode: options.sessionPermissionPolicy?.mode,
+            // Events compare stored session settings. The participant's explicit
+            // execution ceiling travels separately in its admitted authority.
+            permissionMode: options.pluginExecutionAuthority?.participationCeiling
+              ? options.sessionPermissionPolicy?.sourceMode
+              : options.sessionPermissionPolicy?.mode,
           },
           ...(options.sourceReplyDeliveryMode === "message_tool_only"
             ? { sessionEventDelivery: false as const }
             : {}),
+          ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,

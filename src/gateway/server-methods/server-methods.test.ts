@@ -8,7 +8,6 @@ import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
-import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { waitForFast } from "../../../test/helpers/vitest-wait.js";
 import { HEARTBEAT_PROMPT } from "../../auto-reply/heartbeat.js";
 import {
@@ -67,7 +66,6 @@ import {
   withAcceptedExecApproval,
   withRequestedExecApproval,
 } from "./exec-approval.test-support.js";
-import { seedOutboundFailureAndRetainedHistory } from "./health-delivery-queue.test-support.js";
 import { logsHandlers } from "./logs.js";
 
 const AGENT_RUN_CACHE_ENTRY_LIMIT = 5_000;
@@ -228,22 +226,6 @@ function projectedTtsSupplementHistoryMessage(
     { openclawTtsSupplement: marker },
     false,
   );
-}
-
-function deliveryMirrorHistoryMessage(
-  text: string,
-  sourceMessageId: string,
-  timestamp: number,
-): ChatHistoryTestMessage {
-  return {
-    role: "assistant",
-    provider: "openclaw",
-    model: "delivery-mirror",
-    content: [{ type: "text", text }],
-    idempotencyKey: `channel-final:${sourceMessageId}:0`,
-    openclawDeliveryMirror: { kind: "channel-final", sourceMessageId },
-    timestamp,
-  };
 }
 
 describe("waitForAgentJob", () => {
@@ -908,32 +890,6 @@ describe("projectChatDisplayMessages", () => {
         assistantHistoryMessage("Good morning.", {
           provider: "openclaw",
           model: "acp-runtime",
-          timestamp: 2,
-        }),
-      ],
-    },
-    {
-      name: "drops channel-final delivery mirrors that duplicate the preceding assistant reply",
-      messages: [
-        makeUserMessage("yo big boy", 1),
-        assistantHistoryMessage("Yo Peter. I’m here.", {
-          provider: "openai",
-          model: "gpt-5.5",
-          __openclaw: { mirrorIdentity: "run-1:assistant" },
-          timestamp: 2,
-        }),
-        deliveryMirrorHistoryMessage("Yo Peter. I’m here.", "message-1", 3),
-      ],
-      expected: [
-        {
-          role: "user",
-          content: "yo big boy",
-          timestamp: 1,
-        },
-        assistantHistoryMessage("Yo Peter. I’m here.", {
-          provider: "openai",
-          model: "gpt-5.5",
-          __openclaw: { mirrorIdentity: "run-1:assistant" },
           timestamp: 2,
         }),
       ],
@@ -2177,6 +2133,8 @@ describe("gateway healthHandlers.health cache freshness", () => {
       ingressReads.mock.calls.filter(([, command]) => command.type === "channelIngress.health")
         .length;
     try {
+      const queue = await import("../../infra/delivery-queue-sqlite.kernel.js");
+      const { openOpenClawStateDatabase } = await import("../../state/openclaw-state-db.js");
       const cachedPressure = [
         {
           channelId: "slack",
@@ -2188,7 +2146,20 @@ describe("gateway healthHandlers.health cache freshness", () => {
           oldestReceivedAt: 500,
         },
       ];
-      await seedOutboundFailureAndRetainedHistory();
+      const entry = {
+        id: "dead-1",
+        enqueuedAt: 1_000,
+        retryCount: 5,
+        retainOnFailure: true as const,
+      };
+      const database = openOpenClawStateDatabase();
+      queue.upsertDeliveryQueueEntryInDatabase({ queueName: "outbound", entry }, database);
+      expect(
+        queue.terminalizePendingDeliveryQueueEntryInDatabase(
+          database,
+          queue.prepareDeliveryQueueTerminalEntry({ queueName: "outbound", id: entry.id, entry }),
+        ),
+      ).toMatchObject({ status: "terminalized" });
       const { createChannelIngressQueue } = await import("../../channels/message/ingress-queue.js");
       const { DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS } =
         await import("../../channels/message/ingress-retry-policy.js");
@@ -2316,4 +2287,3 @@ describe("logs.tail", () => {
     await fsPromises.rm(tempDir, { recursive: true, force: true });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

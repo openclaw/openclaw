@@ -92,7 +92,9 @@ describe("one-shot cron run background work", () => {
         .split("\n")
         .filter((line) => line.includes("[exec] completion delivery failed"));
       expect(failures).toEqual([
-        expect.stringContaining("cron run has ended; inspect the result in its run record"),
+        expect.stringContaining(
+          "normal session; cron run has ended; inspect the result in its run record",
+        ),
       ]);
     }, 60_000);
     expect(await laterRequests()).toEqual([]);

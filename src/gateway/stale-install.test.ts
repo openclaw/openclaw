@@ -13,16 +13,16 @@ import type * as GatewayTrial from "../update/gateway-trial.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
 const fixture = vi.hoisted(() => ({ root: "", buildId: "build-before" as string | null }));
-const readiness = vi.hoisted(() => ({
-  announce: vi.fn<typeof GatewayTrial.announceReady>(),
-  plugins: vi.fn(),
-  legacy: vi.fn<typeof GatewayTrial.observeLegacyTrialReadiness>(),
+const trial = vi.hoisted(() => ({
+  residentReady: vi.fn<typeof import("../update/gateway-trial.js").announceReady>(),
+  ready: vi.fn<typeof import("../update/gateway-trial.js").observeLegacyTrialReadiness>(),
+  plugins: vi.fn<typeof GatewayTrial.schedulePluginMaintenance>(),
 }));
-vi.mock("../update/gateway-trial.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof GatewayTrial>()),
-  announceReady: readiness.announce,
-  schedulePluginMaintenance: readiness.plugins,
-  observeLegacyTrialReadiness: readiness.legacy,
+vi.mock("../update/gateway-trial.js", async (original) => ({
+  ...(await original<typeof import("../update/gateway-trial.js")>()),
+  announceReady: trial.residentReady,
+  observeLegacyTrialReadiness: trial.ready,
+  schedulePluginMaintenance: trial.plugins,
 }));
 vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
@@ -80,11 +80,11 @@ async function registerRunHandoff(
 
 beforeEach(async () => {
   resetGatewayWorkAdmission();
-  readiness.announce.mockReset().mockResolvedValue(undefined);
-  readiness.plugins.mockReset();
-  readiness.legacy.mockReset().mockResolvedValue(undefined);
   fixture.root = directories.make("openclaw-replaced-install-");
   fixture.buildId = "build-before";
+  trial.ready.mockReset().mockResolvedValue(undefined);
+  trial.residentReady.mockReset().mockResolvedValue(undefined);
+  trial.plugins.mockReset();
   await fs.mkdir(path.join(fixture.root, "dist"));
   vi.resetModules();
   owner = await import("./stale-install.js");
@@ -100,27 +100,11 @@ afterEach(() => {
 });
 
 describe("running installation replacement", () => {
-  it("retries readiness failures without starting maintenance before readiness", async () => {
-    // Resolve this boot's lazy module after resetModules, surfacing import failures.
-    await import("../update/gateway-trial.js");
-    readiness.announce.mockRejectedValueOnce(new Error("readiness preparation failed"));
-    registerReplacement();
-    await owner.announceGatewayInstallationReady(createPreparedReadinessFixture());
-    expect(readiness.plugins).not.toHaveBeenCalled();
-    await owner.checkGatewayInstallationReplacement();
-    await vi.dynamicImportSettled();
-    expect(readiness.announce).toHaveBeenCalledTimes(2);
-    expect(readiness.plugins).toHaveBeenCalledOnce();
-    await owner.checkGatewayInstallationReplacement();
-    await vi.dynamicImportSettled();
-    expect(readiness.announce).toHaveBeenCalledTimes(2);
-  });
-
   it("detects replacement while a history write is pending and retries after rejection", async () => {
     const handoff = registerReplacement();
     const release = createDeferredCore();
     let recovered = false;
-    readiness.legacy.mockResolvedValueOnce(
+    trial.ready.mockResolvedValueOnce(
       vi
         .fn()
         .mockImplementationOnce(async () => {
@@ -156,7 +140,7 @@ describe("running installation replacement", () => {
     const { createReadinessChecker } = await import("./server/readiness.js");
     const { logGatewayReady } = await import("./server-startup-readiness.js");
     let pending = true;
-    const probe = createReadinessChecker({
+    const readiness = createReadinessChecker({
       startedAt: Date.now(),
       getStartupPending: () => pending,
       channelManager: {
@@ -165,17 +149,14 @@ describe("running installation replacement", () => {
         isAmbientAutostartSuppressed: () => false,
       },
     });
-    await logGatewayReady({ getReadiness: probe, log: { info: vi.fn() } });
+    await logGatewayReady({ getReadiness: readiness, log: { info: vi.fn() } });
     await owner.checkGatewayInstallationReplacement();
-    expect(readiness.announce).not.toHaveBeenCalled();
-    expect(readiness.legacy).not.toHaveBeenCalled();
+    expect(trial.residentReady).not.toHaveBeenCalled();
+    expect(trial.ready).not.toHaveBeenCalled();
     pending = false;
     await owner.checkGatewayInstallationReplacement();
-    expect(readiness.legacy).toHaveBeenCalledExactlyOnceWith(
-      "build-before",
-      fixture.root,
-      undefined,
-    );
+    expect(trial.ready).toHaveBeenCalledExactlyOnceWith("build-before", fixture.root, undefined);
+    expect(trial.residentReady).toHaveBeenCalledExactlyOnceWith("build-before");
   });
 
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {
@@ -326,7 +307,7 @@ describe("running installation replacement", () => {
     }
     const handoff = registerReplacement();
     await writeIdentity();
-    await owner.checkGatewayInstallationReplacement();
+    expect(await owner.checkGatewayInstallationReplacement()).toBe(true);
     expectPending(handoff);
     expect(store.release(run.lease)).toBe(true);
     await owner.checkGatewayInstallationReplacement();

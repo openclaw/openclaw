@@ -101,7 +101,7 @@ suite.define(() => {
       await (phone ? drawerButton.tap() : drawerButton.click());
       await shellHas(page, "shell--nav-drawer-open");
 
-      // #203440 hides the desktop-only rail control on every mobile page, so the drawer is
+      // Every mobile page hides the desktop-only rail control, so the drawer is
       // no longer a search surface. The count guard keeps this from passing on a page that
       // failed to render; the hiding mechanism itself is covered by
       // form-controls.browser.test.ts, so this only asserts the observable result.

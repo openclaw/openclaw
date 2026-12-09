@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { readRestartSession } from "../../../test/gateway-restart.test-support.js";
 import { startQaBusServer } from "./bus-server.js";
 import { createQaBusState } from "./bus-state.js";
 import { createQaGatewayChild } from "./gateway-child.js";
@@ -99,12 +100,12 @@ it.skipIf(process.platform === "win32").each([
     const prompt = "Code Mode restart wait QA check. Original prompt marker: KILL-RESTART-PROMPT.";
     const runId = randomUUID();
     if (recoverable) {
-      // Use the authenticated Gateway client for a single-principal session, while
-      // keeping the real QA reply route distinct from the requester identity.
+      // The bus asserts sender IDs. Use the authenticated Gateway client for the original
+      // request and give it the real QA channel route, not the DM sender's identity.
       expect(
         await gateway.call("chat.send", {
           sessionKey: key,
-          message: prompt,
+          message: `${prompt} Also run sleep 30 in the foreground.`,
           idempotencyKey: runId,
           originatingChannel: "qa-channel",
           originatingAccountId: transport.accountId,
@@ -134,6 +135,36 @@ it.skipIf(process.platform === "win32").each([
         ? { entry, transcript }
         : undefined;
     });
+    // Only the shell owner can record the original requester for an unmarked crash.
+    await vi.waitFor(
+      () => {
+        const interrupted = readRestartSession(
+          path.join(gateway.tempRoot, "state/agents/qa/agent"),
+          key,
+        );
+        expect(interrupted?.sessionId).toBe(pending.entry.sessionId);
+        expect(interrupted?.resumeAfterRestart).toBeUndefined();
+        if (recoverable) {
+          expect(interrupted?.lifecycleRunId).toBe(runId);
+          expect(interrupted?.pendingShellCalls).toMatchObject({
+            runId,
+            calls: [expect.objectContaining({ callId: expect.any(String) })],
+            notice: {
+              channel: "qa-channel",
+              to: `dm:${conversation.id}`,
+              accountId: transport.accountId,
+              operatorSource: {
+                kind: "gateway",
+                snapshot: { authPolicy: { authMethod: "token" } },
+              },
+            },
+          });
+        } else {
+          expect(interrupted?.pendingShellCalls).toBeUndefined();
+        }
+      },
+      { timeout: 10_000 },
+    );
     const sinceIndex = state
       .getSnapshot()
       .messages.filter((message) => message.direction === "outbound").length;
@@ -164,7 +195,7 @@ it.skipIf(process.platform === "win32").each([
         const history = await gateway.call("chat.history", { sessionKey: key });
         return isRecord(history) &&
           JSON.stringify(history.messages).includes(
-            "Restart recovery has no saved requester for this shared session",
+            "The original requester's sign-in was not saved",
           )
           ? true
           : undefined;

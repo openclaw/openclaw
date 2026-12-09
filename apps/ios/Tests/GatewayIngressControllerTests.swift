@@ -387,6 +387,22 @@ extension GatewayIngressControllerTests {
     }
 
     @Test @MainActor
+    func `Settings Access presentation does not reload the profile registry`() throws {
+        let fixture = try IngressTestHarness()
+        let storage = IngressOriginStorage()
+        try storage.save(fixture.nextSession)
+        fixture.profileRows[0].accessOrigin = fixture.application.origin
+        let ingress = fixture.controller(persistence: storage.persistence)
+        let registry = GatewaySettingsStore.GatewayRegistry(
+            activeStableID: fixture.stableID, entries: fixture.profileRows)
+        var profileReads = 0
+        fixture.nextProfilesRead = { profileReads += 1 }
+        let target = try #require(SettingsProTab.gatewayAccessSessionTarget(in: registry, ingress: ingress))
+        #expect(target.origin == fixture.application.origin)
+        #expect(profileReads == 0)
+    }
+
+    @Test @MainActor
     func `a stale displayed Access origin cannot sign out its profile replacement`() async throws {
         let fixture = try IngressTestHarness()
         let storage = IngressOriginStorage()

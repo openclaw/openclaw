@@ -18,7 +18,7 @@ import {
   resolveChatAbortRequester,
 } from "./chat-abort-authorization.js";
 import { descendantAbortError } from "./chat-abort-descendants.js";
-import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
+import type { ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import {
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
@@ -259,6 +259,8 @@ export function respondChatSendRetry(
       errorShape(ErrorCodes.UNAVAILABLE, "Chat input is being admitted; retry the same request.", {
         retryable: true,
       }),
+      // Log-only metadata: ties this refusal to its session in the Gateway log.
+      { sessionKey: session.sessionKey },
     );
     return true;
   }
@@ -400,8 +402,10 @@ export async function runChatSendPreAdmission(
         throw error;
       }
     };
-    let res: Awaited<ReturnType<typeof abortChatRunsForSessionKeyWithPartials>>;
+    let res: ChatSessionAbortResult;
     try {
+      // Load before the retry and routing checks so cancellation uses their current decision.
+      const { abortChatRunsForSessionKeyWithPartials } = await import("./chat-abort-runtime.js");
       if (await respondPreparedChatSendRetry(params, true)) {
         return false;
       }
@@ -417,6 +421,7 @@ export async function runChatSendPreAdmission(
         sessionKeyAliases: sessionKey === rawSessionKey ? undefined : [rawSessionKey],
         agentId: selectedAgent.agentId,
         sessionId: entry?.sessionId,
+        requiredSessionId: request.targetPrecondition?.requiredSessionId,
         session: {
           ok: true,
           value: {
@@ -429,6 +434,7 @@ export async function runChatSendPreAdmission(
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
         stopReason: "stop",
+        diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
         // The controller keeps the selected store locator; persistence uses its physical DB.

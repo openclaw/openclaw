@@ -54,7 +54,7 @@ function rows(fieldsByName: Record<string, Partial<SessionEntry>>) {
     ]),
   );
 }
-function list(store: Record<string, SessionEntry>, opts: SessionsListParams = {}, config = cfg) {
+function list(store: Record<string, SessionEntry>, opts: SessionsListParams, config = cfg) {
   return listSessionFixture({ cfg: config, storePath, store, opts });
 }
 function projectionFixture(
@@ -141,6 +141,42 @@ it.each([true, false])("pages owner-first rows with full-roster facets (ordered=
       ],
     });
   }
+});
+
+it("stops ordered activity pages at expiry and keeps snoozed pin wakeups", () => {
+  const cutoff = now - 60_000;
+  const projection = projectionFixture({
+    store: rows({
+      oldest: { lastActivityAt: cutoff - 2, snoozedUntil: now + 10 },
+      expired: { lastActivityAt: cutoff - 1 },
+      current: { lastActivityAt: now },
+      boundary: { lastActivityAt: cutoff },
+    }),
+  });
+  const opts = { ...activityOpts, activeMinutes: 1 };
+  const select = (ordered: boolean, at: number, personalPins?: ReadonlyMap<string, number>) => {
+    const prepared = prepareSessionRowSelection(projection, opts, { ordered, now: at });
+    const getTarget = vi.fn(prepared.getTarget);
+    const page = selectSessionEntries({
+      ...prepared,
+      entriesSorted: ordered,
+      personalPins,
+      getTarget,
+    });
+    return { page, getTarget };
+  };
+
+  const first = select(true, now);
+  expect(first.page.entries.map(([key]) => key)).toEqual([sessionKey("current")]);
+  expect(first.page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+  expect(first.getTarget).not.toHaveBeenCalledWith(sessionKey("oldest"));
+  expect(select(false, now).page).toMatchObject({ totalCount: 2, activityExpiresAt: now });
+
+  const pins = new Map([[sessionKey("oldest"), 1]]);
+  expect(select(true, now + 1, pins).page).toMatchObject({
+    totalCount: 1,
+    activityExpiresAt: now + 9,
+  });
 });
 
 it("reports the age boundary of people outside the selected profile and returned page", async () => {

@@ -51,6 +51,7 @@ import {
 } from "../plugins/stale-local-bundled-plugin-install-records.js";
 import { normalizeOptionalTrimmedStringRecord } from "../shared/collection-input.js";
 import { shortenHomePath } from "../utils.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import {
   resolveDoctorPluginNpmRoots,
   listPluginOpenClawHostLinkIssues,
@@ -621,9 +622,9 @@ export function pluginRegistryIssueToRepairEffect(
  * complete inventory is rediscovered and compared in the form the store keeps; raw discovery
  * carries build metadata the store drops, which made every healthy run rewrite the registry.
  */
-async function checkPluginRegistryRepairPending(
+export async function checkPluginRegistryRepairPending(
   input: PluginRegistryDoctorRepairParams,
-): Promise<"none" | "work" | "undecidable"> {
+): Promise<DoctorMaintenancePending> {
   const params = resolveControlPlaneRegistryParams(input);
   const cache = createPluginCache();
   try {

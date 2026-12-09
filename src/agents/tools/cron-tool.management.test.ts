@@ -187,7 +187,7 @@ describe("refuses full-definition calls the turn's authority does not cover", ()
     ["wake", { text: "wake up", mode: "now", sessionKey: "agent:main:main" }],
     ["status", {}],
     ["runs", { jobId, runId: "run-1" }],
-    ["scratch_get", { jobId }],
+    ["scratch_get", { jobId, maxChars: 100 }],
     ["scratch_set", { jobId, content: "notes", expectedRevision: 0 }],
     ["record_result", { jobId, outcome: "success" }],
     ["next_check", { in: "15m" }],

@@ -25,7 +25,6 @@ import type {
   CommandArgs,
   NativeCommandSpec,
 } from "./commands-registry.types.js";
-import { parseSlashCommandOrNull } from "./reply/commands-slash-parse.js";
 
 export { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 
@@ -230,12 +229,16 @@ export function isActiveRunSafeCommandTurn(params: {
       channel: params.provider ?? "",
     });
   }
-  return (
-    command?.activeRunSafe === true ||
-    (command?.key === "acp" &&
-      parseSlashCommandOrNull(commandTurn.body ?? "", "/acp")?.action === "cancel") ||
-    (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
-  );
+  const policy = command.activeRunSafe;
+  if (policy === undefined) {
+    return false;
+  }
+  if (policy === true) {
+    return true;
+  }
+  // Argument-scoped safety needs the typed arguments; a body that is not this command is not safe.
+  const typed = resolveTextCommand(commandTurn.body ?? "", params.cfg);
+  return typed?.command.key === command.key && policy(typed.args ?? "");
 }
 
 /** Parses raw command arguments according to the command definition. */

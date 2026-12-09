@@ -1,4 +1,4 @@
-// Compile both runtime roots before the retention child's bounded heap measurement.
+// Compile the runtime root before the retention child's bounded heap measurement.
 const currentModuleUrl = import.meta.url;
 
 export const sessionTitleRetentionEntrypoints = {
@@ -6,10 +6,5 @@ export const sessionTitleRetentionEntrypoints = {
     currentModuleUrl,
     sourceWorkerName: "session-transcript-title-reader.worker",
     distWorkerPath: "gateway/session-transcript-title-reader.worker.js",
-  },
-  sessionUtils: {
-    currentModuleUrl,
-    sourceWorkerName: "session-utils-core",
-    distWorkerPath: "gateway/session-utils-core.js",
   },
 } as const;

@@ -5,7 +5,7 @@ import type { SessionsPageRequestScope } from "./request-scope.ts";
 // Transcript search applies its UTF-16 limit after trimming the submitted query.
 export const TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH = 4096;
 
-export type TranscriptSearchResult = Awaited<ReturnType<typeof searchVisibleSessionTranscripts>>;
+type TranscriptSearchResult = Awaited<ReturnType<typeof searchVisibleSessionTranscripts>>;
 export type TranscriptSearchState = {
   transcriptSearchQuery: string;
   transcriptSearch: Promise<TranscriptSearchResult | null> | null;

@@ -5,7 +5,6 @@ import { createApplicationConfigCapability } from "../app/config.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import { createSidebarAttentionStore } from "../app/sidebar-attention-store.ts";
-import { hiddenScopeUpgradeCapability } from "../test-helpers/application-context.ts";
 import type { SidebarHealthAttention } from "./sidebar-attention-health.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 
@@ -16,6 +15,7 @@ export async function readSidebarOpenClawIdAttention(client: GatewayBrowserClien
     client,
     () => true,
     true,
+    () => null,
     () => null,
     null,
     (attention) => {
@@ -35,7 +35,7 @@ export async function readSidebarOpenClawIdAttention(client: GatewayBrowserClien
 
 export type CompactCronPage = CronJobsListResult<CronCompactJob>;
 
-export function cronPage(id?: string): CompactCronPage {
+export function cronPage(id?: string, status: "ok" | "error" = "error"): CompactCronPage {
   const jobs = id
     ? [
         {
@@ -49,7 +49,7 @@ export function cronPage(id?: string): CompactCronPage {
           lastRunAt: null,
           lastRunAtMs: null,
           lastRunError: null,
-          lastRunStatus: "error" as const,
+          lastRunStatus: status,
         },
       ]
     : [];
@@ -58,7 +58,7 @@ export function cronPage(id?: string): CompactCronPage {
     snapshotRevision: id ?? "empty",
     total: jobs.length,
     offset: 0,
-    limit: 50,
+    limit: 200,
     hasMore: false,
     nextOffset: null,
   };
@@ -92,22 +92,16 @@ export function createStore(
       subscribe: () => () => undefined,
     } as unknown as ApplicationContext["agents"],
     overlays,
-    scopeUpgrade: hiddenScopeUpgradeCapability,
     connectionBootstrap,
   });
 }
 
 export function inventoryRequest(
   list: (params?: unknown) => unknown,
-  jobs = 1,
   auth: () => unknown = () => ({ ts: 1, providers: [] }),
 ) {
   return vi.fn(async (method: string, params?: unknown) =>
-    method === "cron.list"
-      ? list(params)
-      : method === "cron.status"
-        ? { enabled: true, triggersEnabled: true, jobs }
-        : auth(),
+    method === "cron.list" ? list(params) : auth(),
   );
 }
 

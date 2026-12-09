@@ -17,6 +17,7 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
+import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -72,6 +73,63 @@ it.each(["ECONNREFUSED"])(
     expect(sleepWithAbort).toHaveBeenCalledOnce();
   },
 );
+
+// Same rule as the Ollama plugin: a refused local socket with no HTTP status is a dead route.
+const localProviderOwner = {
+  id: "ollama",
+  classifyFailoverReason: (error) =>
+    error.errorType === "local_daemon_connection_refused" &&
+    error.status === undefined &&
+    error.code === "ECONNREFUSED"
+      ? "route_unavailable"
+      : undefined,
+} satisfies PreparedProviderFailoverOwner;
+
+async function countRequests(scenario: TransportDropScenario) {
+  const fixture = await recoverAfterTransportDrop(scenario);
+  let { recovery } = fixture;
+  let requests = 1;
+  while (recovery.action === "retry" && requests < 20) {
+    requests += 1;
+    recovery = await fixture.recover();
+  }
+  return { fixture, requests };
+}
+
+it.each([true, false])(
+  "sends one request to a refused local provider route (fallback configured: %s)",
+  async (fallbackConfigured) => {
+    const { fixture, requests } = await countRequests({
+      errorMessage: "Connection error.",
+      errorCode: "ECONNREFUSED",
+      errorType: "local_daemon_connection_refused",
+      diagnostics: [],
+      noTools: true,
+      replaySafe: true,
+      content: [],
+      providerOwner: localProviderOwner,
+      fallbackConfigured,
+    });
+    expect(requests).toBe(1);
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps retrying a local server that answers 503 while it loads the model", async () => {
+  const { requests } = await countRequests({
+    errorMessage: '503 {"error":{"message":"Loading model","type":"unavailable_error","code":503}}',
+    diagnostics: [],
+    noTools: true,
+    replaySafe: true,
+    content: [],
+    providerOwner: localProviderOwner,
+    fallbackConfigured: true,
+  });
+  expect(requests).toBeGreaterThan(1);
+  expect(sleepWithAbort).toHaveBeenCalled();
+});
 
 const unsettledBatches: Array<[string, TransportDropScenario]> = [
   ["a tool result is missing", { missingToolResult: true }],
@@ -226,37 +284,6 @@ describe("recoverEmbeddedRunAttempt", () => {
       );
     },
   );
-  it.each(
-    outputLimitScenarios.flatMap((scenario) =>
-      [true, false].map((noTools) => ({ scenario, noTools })),
-    ),
-  )(
-    "continues output-limited work without replay (no tools=$noTools)",
-    async ({ scenario, noTools }) => {
-      const fixture = await recoverAfterTransportDrop({
-        ...scenario,
-        noTools,
-        preToolText: noTools ? undefined : "The change is saved. I am checking its results.",
-      });
-
-      expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
-      expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledTimes(2);
-      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-        includeToolFailureInstruction: false,
-        messages: undefined,
-        unsettledTail: true,
-      });
-      expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
-      expectNoProfileFailure(fixture);
-      expect(fixture.onAgentEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          stream: "run_status",
-          data: expect.objectContaining({ phase: "retrying", reason: "output_limit" }),
-        }),
-      );
-    },
-  );
-
   it.each([outputLimitScenario, emptyLengthScenario])(
     "does not bypass the output-limit budget through empty-error retries",
     async (scenario) => {
@@ -275,9 +302,9 @@ describe("recoverEmbeddedRunAttempt", () => {
   );
 
   it.each(
-    outputLimitScenarios
-      .slice(0, 2)
-      .flatMap((scenario) => [true, false].map((noTools) => ({ scenario, noTools }))),
+    outputLimitScenarios.flatMap((scenario) =>
+      [true, false].map((noTools) => ({ scenario, noTools })),
+    ),
   )(
     "allows only one output-limit continuation after progress (no tools=$noTools)",
     async ({ scenario, noTools }) => {
@@ -427,6 +454,32 @@ describe("recoverEmbeddedRunAttempt", () => {
         compactionEnabled: true,
       }),
     ).rejects.toThrow("overflow compaction requested");
+  });
+
+  describe("a provider rejection of earlier history", () => {
+    const rejection = (rejectedEarlierItem?: string) =>
+      buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage:
+          '400 {"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}',
+        errorType: "invalid_request_error",
+        errorCode: "400",
+        content: [],
+        ...(rejectedEarlierItem ? { rejectedEarlierItem } : {}),
+      });
+    const scenario = { noTools: true, replaySafe: true, compactionEnabled: true } as const;
+
+    it("compacts when the transport names an earlier history item", async () => {
+      await expect(
+        recoverAfterTransportDrop({ ...scenario, assistant: rejection("messages.1") }),
+      ).rejects.toThrow("overflow compaction requested");
+    });
+
+    it("leaves an unattributed rejection terminal without compaction", async () => {
+      // The fixture throws if any recovery compaction starts.
+      const fixture = await recoverAfterTransportDrop({ ...scenario, assistant: rejection() });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
   });
 
   it.each([
@@ -608,22 +661,6 @@ describe("recoverEmbeddedRunAttempt", () => {
       // Rotation would resend the request on the same model.
       expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
       expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
-    });
-
-    it("keeps settled tool evidence across a tool-free rate-limit retry", async () => {
-      const first = await recoverAfterTransportDrop({
-        ...overCap,
-        errorMessage: "429 Too Many Requests: rate limit reached; Retry-After: 1 second",
-      });
-      const second = await recoverAfterTransportDrop({
-        ...overCap,
-        noTools: true,
-        priorToolAttempt: first.contextRecoveryState,
-      });
-      expect(second.recovery).toEqual({
-        action: "proceed",
-        transcriptContinuationFallback: { unsettledTail: false },
-      });
     });
 
     it.each<[string, TransportDropScenario]>([
@@ -956,6 +993,47 @@ describe("recoverEmbeddedRunAttempt", () => {
         },
       },
     });
+  });
+
+  it("retries mid-turn after settled tools on HTTP 401 wrapping upstream 503 overload without poisoning auth", async () => {
+    const auth503Message =
+      '401: authentication failed (status=503): {"error":"Too many concurrent requests"}';
+    const fixture = await recoverAfterTransportDrop({
+      errorMessage: auth503Message,
+      errorCode: "authentication_error",
+      diagnostics: [],
+      content: [],
+      replaySafe: false,
+    });
+
+    expect(fixture.recovery).toMatchObject({
+      action: "retry",
+      authRetryPending: false,
+      lastRetryFailoverReason: "overloaded",
+    });
+    expect(sleepWithAbort).toHaveBeenCalledOnce();
+    expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+      includeToolFailureInstruction: false,
+      messages: undefined,
+      unsettledTail: false,
+    });
+    expectNoProfileFailure(fixture);
+
+    const exhausted = await recoverAfterTransportDrop({
+      errorMessage: auth503Message,
+      errorCode: "authentication_error",
+      diagnostics: [],
+      content: [],
+      replaySafe: false,
+      retryAvailable: false,
+    });
+    expectNoContinuation(exhausted);
+    await expect(handleAssistantFailureAfterRecovery(exhausted)).resolves.toMatchObject({
+      action: "proceed",
+      assistantProfileFailureReason: null,
+    });
+    expectNoProfileFailure(exhausted);
   });
 
   it("bypasses prompt failover for an operation-scoped compaction failure", async () => {

@@ -42,8 +42,11 @@ vi.mock("../agents/agent-scope-config.js", async (importOriginal) => ({
   listAgentEntriesWithSource: () => [],
 }));
 
-const { maybeRepairSandboxImages, noteCodexBwrapNamespaceWarnings } =
-  await import("./doctor-sandbox.js");
+const {
+  checkSandboxImageRepairPending,
+  maybeRepairSandboxImages,
+  noteCodexBwrapNamespaceWarnings,
+} = await import("./doctor-sandbox.js");
 
 describe("sandbox health", () => {
   const mockRuntime: RuntimeEnv = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
@@ -103,6 +106,15 @@ describe("sandbox health", () => {
     await maybeRepairSandboxImages(cfg, mockRuntime, mockPrompter);
     expectNote('mode: "all" for agent "work") but Docker is not available');
     expectNote('set sandbox.mode to off for agent "work"');
+
+    vi.clearAllMocks();
+    runExec.mockImplementation(async (_command: string, args: string[]) => {
+      if (args[0] === "image") {
+        throw Object.assign(new Error("missing image"), { stderr: "No such image" });
+      }
+      return { stdout: "", stderr: "" };
+    });
+    await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("work");
   });
 
   it("names an agent's enabled mode before a role requirement and checks each image once", async () => {
@@ -188,6 +200,31 @@ describe("sandbox health", () => {
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await probeOnLinux(cfg);
     expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
+  });
+
+  it("has image work only when a configured image with a bundled build script is missing", async () => {
+    const missing = (image?: string) =>
+      runExec.mockImplementation(async (_command: string, args: string[]) => {
+        if (args[0] === "image" && args[2] === image) {
+          throw Object.assign(new Error("missing image"), { stderr: "No such image" });
+        }
+        return { stdout: "", stderr: "" };
+      });
+    const cfg = createSandboxConfig("all");
+    missing(DEFAULT_SANDBOX_IMAGE);
+    await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("work");
+    missing();
+    await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
+    // A custom image has no bundled script; the repair only warns about it.
+    const custom = createSandboxConfig("all");
+    custom.agents!.defaults!.sandbox!.docker = { image: "example/custom:1" };
+    missing("example/custom:1");
+    await expect(checkSandboxImageRepairPending(custom)).resolves.toBe("none");
+    runExec.mockRejectedValue(new Error("Docker not installed"));
+    await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
+    await expect(checkSandboxImageRepairPending(createSandboxConfig("off"))).resolves.toBe("none");
+    expect(runCommandWithTimeout).not.toHaveBeenCalled();
+    expect(note).not.toHaveBeenCalled();
   });
 
   it("validates the explicit Podman target before checking images", async () => {

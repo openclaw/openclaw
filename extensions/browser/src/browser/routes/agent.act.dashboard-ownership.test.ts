@@ -473,7 +473,7 @@ function stateRoute(tab: BrowserTab, route: string, beforeFocus?: () => Promise<
       focusTab: createProfileSelectionOps({
         profile,
         runtime: { profile, running: null },
-        getCdpControlPolicy: () => undefined,
+        getCdpControlPolicy: () => ({}),
         listTabs,
         openTab: async () => {
           throw new Error("Unexpected profile operation");

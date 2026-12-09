@@ -106,7 +106,7 @@ describe("visible session placement and authority", () => {
         callGateway,
         config: { tools: { swarm: true } },
       });
-      const [wireTool] = convertResponsesToolPayload([tool], { strict: true });
+      const [wireTool] = convertResponsesToolPayload([tool], { strict: false });
       expect(wireTool?.strict).toBe(false);
       const parameters = requireRecord(wireTool?.parameters, "Responses parameters");
       expect(parameters.required).not.toContain("placement");
@@ -502,6 +502,43 @@ describe("visible session placement and authority", () => {
     expect(callGateway.mock.calls[1]?.[1]).toEqual({ key, deviceId: "office-mac" });
     expect(result.details).toMatchObject({ status: "accepted", runId: "device-run", placement });
   });
+
+  it.each([
+    { kind: "device" as const, deviceId: "office-mac" },
+    { kind: "profile" as const, profileId: "office" },
+  ])(
+    "refuses a paired-device placement %j from a sandboxed requester before creating a child",
+    async (placement) => {
+      const callGateway = vi.fn();
+      const config = withSpawnTestModel({
+        session: { store: path.join(sessionDirs.make(), "sessions.json") },
+        agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {} } },
+        cloudWorkers: {
+          profiles: { office: { provider: "device", settings: { device: "office-mac" } } },
+        },
+      });
+      setRuntimeConfigSnapshot(config);
+      const tool = createSessionsSpawnTool({
+        config,
+        callGateway: callGateway as never,
+        registerRun: vi.fn(async () => {}),
+        countActiveRuns: () => 0,
+      });
+      const result = await withCloudGateway(() =>
+        tool.execute("sandboxed-device-spawn", {
+          task: "Read files on the office Mac",
+          visible: true,
+          worktree: true,
+          placement,
+        }),
+      );
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: "Sandboxed sessions cannot spawn unsandboxed sessions.",
+      });
+      expect(callGateway).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { kind: "device" as const, target: { deviceId: "office-mac" } },

@@ -18,9 +18,9 @@ scenario:
       codeMode:
         enabled: true
         timeoutMs: 60000
-  objective: Verify an authenticated root with a qa-channel reply route receives one ordinary resume input after each graceful Gateway replacement and delivers its final response to the original conversation.
+  objective: Verify a working qa-channel root receives one ordinary resume input after each graceful Gateway replacement and delivers its final response to the original conversation.
   successCriteria:
-    - One authenticated Gateway task reaches three pending Code Mode waits before graceful Gateway replacements.
+    - One authenticated task routed to qa-channel reaches three pending Code Mode waits before graceful Gateway replacements.
     - Each replacement appends one standard resume input to the same session without another inbound message.
     - Fresh turns inspect the transcript and continue the task, then deliver one final marker to the original conversation.
   docsRefs:
@@ -44,7 +44,7 @@ scenario:
       prompt: "Code Mode restart wait QA check. Original prompt marker: RESTART-CODE-MODE-PROMPT. After each standard Gateway resume input, inspect the transcript and advance to the next checkpoint without retrying an old wait. Complete three sequential checkpoints, then reply with exactly RESTART-CODE-MODE-WAIT-OK"
       promptMarker: RESTART-CODE-MODE-PROMPT
       finalMarker: RESTART-CODE-MODE-WAIT-OK
-      resumeNeedle: "The Gateway restarted while you were working. Resume your work:"
+      resumeNeedle: "The Gateway restarted while you were working. Resume without replaying the request."
 
 flow:
   steps:
@@ -70,16 +70,16 @@ flow:
         - set: resumeEventCursors
           value:
             expr: "[]"
-        # A synthetic channel sender has no saved requester; that case is refused.
-        # Submit this positive fixture through the authenticated Gateway instead.
-        - set: rootRunId
-          value: { expr: "randomUUID()" }
-        - set: root
-          value:
-            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.prompt, idempotencyKey: rootRunId, originatingChannel: 'qa-channel', originatingAccountId: transport.accountId, originatingTo: 'dm:' + conversationId, deliver: true })"
-        - assert:
-            expr: "root.runId === rootRunId"
-            message: expected one accepted authenticated root request
+        # The bus asserts sender IDs. Use the authenticated Gateway client for the task,
+        # and the real qa-channel conversation for delivery, not for operator authority.
+        - call: startAgentRun
+          saveAs: started
+          args:
+            - ref: env
+            - sessionKey: { ref: sessionKey }
+              message: { expr: config.prompt }
+              taskTracking: false
+              to: { expr: "`dm:${conversationId}`" }
         - forEach:
             items: [1, 2, 3]
             item: checkpoint
@@ -93,7 +93,7 @@ flow:
                   - expr: liveTurnTimeoutMs(env, 180000)
                   - 50
               - assert:
-                  expr: "checkpointTranscript.userMessageCount >= checkpoint && checkpointTranscript.eventCursor > 0 && (checkpointTranscript.probeTextEndLine ?? 0) > 0"
+                  expr: "checkpointTranscript.userMessageCount === checkpoint && checkpointTranscript.eventCursor > 0 && (checkpointTranscript.probeTextEndLine ?? 0) > 0"
                   message: pending work did not retain the original task transcript
               - call: restartGatewayWithConfigPatch
                 args:
@@ -144,7 +144,7 @@ flow:
             expr: "state.getSnapshot().messages.slice(startIndex).filter((candidate) => candidate.direction === 'inbound' && candidate.conversation.id === conversationId)"
         - assert:
             expr: "inboundMatches.length === 0 && finalTranscript.userMessageCount === 4"
-            message: expected only the original Gateway input and three resume inputs, with no channel replay
+            message: expected only the original request and three resume inputs, without any qa-channel follow-up
         - assert:
             expr: "resumeEventCursors.length === 3 && new Set(resumeEventCursors).size === 3"
             message: each graceful replacement must append one new resume input
@@ -160,4 +160,4 @@ flow:
         - call: assertNoGatewayLogSentinels
           args:
             - since: { ref: gatewayLogCursor }
-      detailsExpr: "`rootRunId=${rootRunId} session=${sessionKey} restarts=3 resumeInputs=${resumeEventCursors.length} finalDeliveries=${finalMatches.length}\n${outbound.text}`"
+      detailsExpr: "`originalRunId=${started.runId} session=${sessionKey} restarts=3 resumeInputs=${resumeEventCursors.length} finalDeliveries=${finalMatches.length}\n${outbound.text}`"

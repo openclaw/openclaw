@@ -74,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -145,11 +145,14 @@ function isExplicitPackageInstallSpec(value: string): boolean {
   );
 }
 
-function resolveNpmInstallScriptsAllowFlag(
+export function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,
-): string {
+): string[] {
+  if (policy === "unflagged") {
+    return [];
+  }
   const normalized = spec.trim();
   const unaliased = stripPrimaryPackageAlias(normalized);
   let identity =
@@ -210,7 +213,7 @@ function resolveNpmInstallScriptsAllowFlag(
       "npm cannot allow lifecycle scripts for this install target; use a package URL or local path without commas",
     );
   }
-  return `--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`;
+  return [`--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`];
 }
 
 function resolveNpmAliasPackageName(spec: string): string | null {
@@ -1123,9 +1126,7 @@ export function globalInstallArgs(
     resolved.command,
     "i",
     "-g",
-    ...(npmLifecyclePolicy !== "unflagged"
-      ? [resolveNpmInstallScriptsAllowFlag(spec, installCwd, npmLifecyclePolicy)]
-      : []),
+    ...npmInstallScriptsAllowArgs(spec, installCwd, npmLifecyclePolicy),
     ...(installPrefix ? ["--prefix", installPrefix] : []),
     spec,
     ...NPM_GLOBAL_INSTALL_QUIET_FLAGS,
@@ -1184,4 +1185,3 @@ export async function cleanupGlobalRenameDirs(params: {
   }
   return { removed };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

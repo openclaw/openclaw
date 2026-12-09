@@ -2457,6 +2457,7 @@ async function createChatPickerScenario(
       "sessions.fork",
       "sessions.groups.delete",
       "sessions.groups.list",
+      "sessions.groups.create",
       "sessions.groups.put",
       "sessions.groups.rename",
       "sessions.patch",

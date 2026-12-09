@@ -345,10 +345,10 @@ async function decideAndRecordMigration(params: {
   snapshot: LegacySourceSnapshot;
   emptyStub?: ArchivedEmptyLegacy;
 }): Promise<{
-  decision: MigrationDecision;
   message: string;
   removeSource: boolean;
   sourceKey: string;
+  decision: MigrationDecision;
 }> {
   const source = await openOpenClawStateDatabaseForDoctor({ env: params.env });
   const capturedLegacyFile =
@@ -433,7 +433,7 @@ async function decideAndRecordMigration(params: {
           : legacy.ok
             ? "Conflicting legacy exec approvals remain"
             : `Invalid legacy exec approvals (${legacy.error})`;
-        return { decision, message, removeSource, sourceKey };
+        return { message, removeSource, sourceKey, decision };
       },
       { env: params.env },
       { operationLabel: "state-migration.exec-approvals" },
@@ -562,7 +562,8 @@ async function migrateWithExclusiveStateOwnership(params: {
       warnings: [
         `${result.message}${restoreError ? ` Claim restore failed: ${restoreError}` : ""}`,
       ],
-      // Canonical policy remains authoritative only once the legacy file is safely retained.
+      // Canonical SQLite policy stays in force and the source is retained, so
+      // this conflict cannot block startup or later independent repairs.
       ...(!restoreError && result.decision === "canonical-preserved"
         ? { warningDisposition: "recoverable" as const }
         : {}),

@@ -34,7 +34,6 @@ import {
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import {
   normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildZaloNameIndex } from "./directory-index.js";
@@ -43,7 +42,11 @@ import {
   findZalouserGroupEntry,
   isZalouserGroupEntryAllowed,
 } from "./group-policy.js";
-import { createZalouserIngressMonitor } from "./ingress.js";
+import {
+  createZalouserIngressMonitor,
+  normalizeZalouserAllowEntry,
+  zalouserIngressIdentity,
+} from "./ingress.js";
 import { formatZalouserMessageSidFull, resolveZalouserMessageSid } from "./message-sid.js";
 import { getZalouserRuntime } from "./runtime.js";
 import { sendMessageZalouser } from "./send.js";
@@ -72,15 +75,6 @@ type ZalouserMonitorOptions = {
 const ZALOUSER_TEXT_LIMIT = 2000;
 
 type ZalouserCoreRuntime = ReturnType<typeof getZalouserRuntime>;
-
-function normalizeZalouserAllowEntry(entry: string): string {
-  return entry.replace(/^(zalouser|zlu):/i, "").trim();
-}
-
-function normalizeZalouserSender(value: string): string | null {
-  return normalizeOptionalLowercaseString(normalizeZalouserAllowEntry(value)) || null;
-}
-
 function logVerbose(core: ZalouserCoreRuntime, runtime: RuntimeEnv, message: string): void {
   if (core.logging.shouldLogVerbose()) {
     runtime.log(`[zalouser] ${message}`);
@@ -201,7 +195,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       if (!rawBody) {
         return;
       }
-      const commandBody = message.commandContent?.trim() || rawBody;
+      const commandBody = message.commandContent?.trim() ?? rawBody;
 
       const isGroup = message.isGroup;
       const chatId = message.threadId;
@@ -320,11 +314,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         await core.channel.inbound.ingress.resolveStable({
           channelId: "zalouser",
           accountId: account.accountId,
-          identity: {
-            normalize: normalizeZalouserSender,
-            sensitivity: "pii",
-            entryIdPrefix: "zalouser-entry",
-          },
+          identity: zalouserIngressIdentity,
           cfg: config,
           readStoreAllowFrom: async () => await pairing.readAllowFromStore(),
           subject: { stableId: senderId },
@@ -670,6 +660,12 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           to: normalizedTo,
           originatingTo: normalizedTo,
         },
+        channelContext: {
+          chat: {
+            commandSource: message.commandSource,
+            commandInvocationText: message.commandInvocationText ?? rawBody,
+          },
+        },
         message: {
           body: combinedBody,
           bodyForAgent,
@@ -904,5 +900,3 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
 
   return { stop };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

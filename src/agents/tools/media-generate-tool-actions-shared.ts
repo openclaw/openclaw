@@ -10,10 +10,6 @@ import type { AnyAgentTool } from "./common.js";
 import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
 import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
 
-/** Tool-description clause shared by image, video and music generation. */
-export const MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE =
-  "action=list shows example models, not the full catalog: any model id the provider serves works as provider/model. Use the provider and model the user named; if that fails, report the provider's error and ask before switching model or provider.";
-
 export type MediaGenerateActionResult = {
   content: Array<{ type: "text"; text: string }>;
   details: Record<string, unknown>;
@@ -180,6 +176,7 @@ export async function createMediaGenerateProviderListActionResult<
     const provider = params.providers[index]!;
     const authHints = details.authEnvVars;
     const capabilities = params.summarizeCapabilities(provider);
+    const modelLine = details.models.length > 0 ? details.models.join(", ") : "unknown";
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
@@ -208,10 +205,10 @@ export async function createMediaGenerateProviderListActionResult<
     });
     return [
       `${details.id}${details.defaultModel ? ` (default ${details.defaultModel})` : ""}`,
-      ...(details.models.length > 0 ? [`  examples: ${details.models.join(", ")}`] : []),
-      `  not a full list: any model id ${details.id} serves is accepted as ${details.id}/<model id>`,
+      `  models: ${modelLine}`,
       `  configured: ${details.configured ? "yes" : "no"}`,
       ...(authHint ? [`  auth: ${authHint}`] : []),
+      "  source: static",
       ...(capabilities ? [`  capabilities: ${capabilities}`] : []),
       ...modelCapabilityLines,
     ];

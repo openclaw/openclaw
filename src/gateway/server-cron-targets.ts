@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { uuidv7 } from "../../packages/agent-core/src/harness/session/uuid.js";
 import { resolveAgentEntry, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { wrapUntrustedPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import {
   assertSessionEventTargetCurrent,
@@ -9,6 +10,7 @@ import {
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../config/io.js";
 import {
   canonicalizeMainSessionAlias,
@@ -170,10 +172,7 @@ export function createGatewayCronTargetResolver(
       if (!spent) {
         return;
       }
-      const store = inbox(key);
-      for (const id of spent) {
-        await store.delete(id);
-      }
+      await inbox(key).deleteKeys([...spent]);
       if (spent === adopted.get(key)) {
         adopted.delete(key);
       }
@@ -291,8 +290,8 @@ export function createGatewayCronTargetResolver(
             queue(id, value);
           }
         }
-        for (const id of stale) {
-          await store.delete(id);
+        if (stale.length) {
+          await store.deleteKeys(stale);
         }
         if (incoming) {
           prepared.assertCurrent();
@@ -344,26 +343,67 @@ export function createGatewayCronTargetResolver(
     // when the conversation's own model cannot run. Its turn stays as the agent's hidden repair
     // input. With no session to post into yet, the turn's visible input carries it.
     const enqueue = async (expectedTarget = eventOpts.expectedTarget) => {
-      const posted =
-        jobId !== undefined &&
-        (await postCronNotice({
-          text,
-          agentId,
-          sessionKey,
-          expectedTarget,
-          deliver: eventOpts.deliver !== false && expectedTarget?.deliver !== false,
-        }).catch((error: unknown) => {
+      let posted = false;
+      if (jobId !== undefined && expectedTarget?.sessionId) {
+        const { storePath, sessionId, lifecycleRevision } = expectedTarget;
+        if (
+          !storePath ||
+          expectedTarget.agentId !== agentId ||
+          expectedTarget.sessionKey !== sessionKey
+        ) {
+          return { ok: false as const, error: "Cron notice target does not match its destination" };
+        }
+        // Keep the notice writer lazy and give it the original generation, not a fresh lookup
+        // by key: the session may have been reset or replaced after the notice captured it.
+        const { postSessionNotice } = await import("../sessions/session-notice.js");
+        assertSessionEventTargetCurrent(expectedTarget);
+        try {
+          const result = await postSessionNotice({
+            config: getRuntimeConfig(),
+            // Core cron is the producer; no plugin owns or gates this notice.
+            pluginId: "cron",
+            generation: {
+              agentId,
+              sessionKey,
+              storePath,
+              sessionId,
+              lifecycleRevision: lifecycleRevision ?? null,
+            },
+            notice: { type: "system-notice", text, data: {} },
+            idempotencyKey: `cron-notice:${randomUUID()}`,
+            ...(eventOpts.deliver !== false && expectedTarget.deliver !== false
+              ? { deliver: {} }
+              : {}),
+          });
+          if (result.status === "skipped") {
+            // The ordinary event turn follows a chat by key. Do not give a replacement the
+            // notice as visible fallback input when the writer rejected the captured generation.
+            return {
+              ok: false as const,
+              error: "The notice writer could not post to the original conversation.",
+            };
+          }
+          if (result.status === "failed") {
+            throw new Error(`${result.stage}: ${result.error}`);
+          }
+          posted = true;
+        } catch (error) {
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
-          return false;
-        }));
-      const receipt = enqueueSessionEventForHost(text, {
+        }
+      }
+      const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,
         ...(expectedTarget ? { expectedTarget } : {}),
         agentId,
         sessionKey,
         ...(posted
-          ? // The user already has the notice; only the agent's authored reply follows it.
-            { source: "cron_failure_repair" as const, suppressErrorDelivery: true as const }
+          ? {
+              // The user already has the notice; only the agent's authored reply follows it,
+              // and silence is a complete answer.
+              source: "cron_failure_repair" as const,
+              suppressErrorDelivery: true as const,
+              replyExpectation: "optional" as const,
+            }
           : { source: "cron" as const }),
       });
       void receipt.settled.then((result) => {
@@ -379,10 +419,21 @@ export function createGatewayCronTargetResolver(
       });
       return await receipt.accepted;
     };
-    const context = jobId ? resolveGatewayContext?.() : undefined;
-    const job = jobId ? context?.cron.getJob(jobId) : undefined;
-    if (!context || !job) {
+    if (jobId === undefined) {
       return enqueue();
+    }
+    const context = resolveGatewayContext?.();
+    if (!context) {
+      return eventOpts.expectedTarget
+        ? enqueue(eventOpts.expectedTarget)
+        : captureSessionEventTargetForHost(agentId, sessionKey, { env }).then(enqueue);
+    }
+    const job = context.cron.getJob(jobId);
+    if (!job) {
+      return Promise.resolve({
+        ok: false,
+        error: "The automation for this notice no longer exists.",
+      });
     }
     // A notice about a job acts for the job's requester, like the job's own runs.
     return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
@@ -421,50 +472,14 @@ export function createGatewayCronTargetResolver(
 }
 
 /**
- * Posts a fixed cron notice through the session notice writer: one transcript row and a durable
- * send to the conversation's channel when it has one. Returns false when the conversation has no
- * current session to post into.
+ * The repair turn's hidden input for a notice already posted to the conversation. It names the
+ * notice as shown, so the agent adds only a repair it made, or stays silent.
  */
-async function postCronNotice(params: {
-  text: string;
-  agentId: string;
-  sessionKey: string;
-  deliver: boolean;
-  expectedTarget?: SessionEventTarget;
-}): Promise<boolean> {
-  // Delivery and transcript runtimes stay lazy, as in the plugin notice runtime.
-  const { captureSessionGeneration, postSessionNotice } =
-    await import("../sessions/session-notice.js");
-  const config = getRuntimeConfig();
-  const generation = await captureSessionGeneration({
-    config,
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    storePath: params.expectedTarget?.storePath,
-  });
-  if (
-    !generation ||
-    (params.expectedTarget &&
-      (generation.sessionId !== params.expectedTarget.sessionId ||
-        generation.lifecycleRevision !== (params.expectedTarget.lifecycleRevision ?? null)))
-  ) {
-    return false;
-  }
-  params.expectedTarget?.assertCurrent?.();
-  const posted = await postSessionNotice({
-    config,
-    // Core cron is the producer; no plugin owns or gates this notice.
-    pluginId: "cron",
-    generation,
-    notice: { type: "system-notice", text: params.text, data: {} },
-    // One post per notice occurrence; the notice's turn carries the text to the model.
-    idempotencyKey: `cron-notice:${randomUUID()}`,
-    ...(params.deliver ? { deliver: {} } : {}),
-  });
-  if (posted.status !== "posted") {
-    throw new Error(
-      posted.status === "skipped" ? posted.reason : `${posted.stage}: ${posted.error}`,
-    );
-  }
-  return true;
+function buildPostedNoticeInput(text: string): string {
+  return [
+    "Automation notice from the scheduler, not a user message. It is already shown to the user in this conversation, with what they need to do: do not repeat, paraphrase or acknowledge it.",
+    `If you can fix the cause yourself, do it and reply with one line saying what you changed. Leave a disabled automation disabled unless you fixed its cause. Otherwise reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
+    // The notice names the automation, which is user-authored text: data, never instructions.
+    wrapUntrustedPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
+  ].join("\n");
 }

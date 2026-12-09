@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import type { SessionMembersListEvidenceResult } from "../api/types.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   controlUiSessionUrl,
@@ -10,16 +9,18 @@ import {
 
 const suite = createSessionManagementE2eSuite();
 const key = "agent:main:dashboard:4be0d2a1-5c0e-4a8e-9f61-0b1b6f3a2c11";
-const owner = { type: "human" as const, id: "owner", label: "Owner Person" };
-const member = { type: "human" as const, id: "member", label: "Member Person" };
+const owner = { type: "human", id: "owner", label: "Owner Person" };
+const member = { type: "human", id: "member", label: "Member Person" };
 
-function roster(level: "send" | "suggest"): SessionMembersListEvidenceResult {
+function roster(level: "send" | "suggest") {
   return {
     sessionKey: key,
     owner,
-    members: level === "send" ? [{ identityId: member.id, addedBy: owner.id, addedAt: 1 }] : [],
+    members: [{ identityId: member.id, addedAt: 1, access: level }],
     identities: [owner, member],
-    permissions: [{ identityId: member.id, level, options: ["suggest", "send"] }],
+    permissions: [
+      { identityId: member.id, invitation: "member", level, options: ["read", "suggest", "send"] },
+    ],
     role: "owner",
     allowedVisibilities: ["shared", "read-only", "suggest", "draft"],
   };
@@ -37,8 +38,7 @@ suite.define(() => {
             "chat.startup",
             "session.visibility.set",
             "session.members.listEvidence",
-            "session.members.add",
-            "session.members.remove",
+            "session.members.setAccess",
             "session.publicShare.set",
           ],
           operatorScopes: ["operator.read", "operator.write"],
@@ -46,10 +46,11 @@ suite.define(() => {
             "sessions.list": sessionsListResponse([
               sessionRow(key, "Sharing access change", Date.now(), {
                 sharingRole: "owner",
-                visibility: "suggest",
+                visibility: "shared",
               }),
             ]),
             "session.members.listEvidence": roster("send"),
+            "session.members.setAccess": { ok: true },
           },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
@@ -60,13 +61,10 @@ suite.define(() => {
           '[data-value="member:member"] button.chat-pane__sharing-permission',
         );
         await expect.poll(() => control.textContent()).toBe("Can send");
-        // This release changes participation through add/remove, not setAccess.
-        await gateway.deferNext("session.members.remove");
+        await gateway.deferNext("session.members.setAccess");
         await control.click();
         await page.getByRole("menuitemradio", { name: "Can suggest" }).click();
-        await gateway.waitForRequest("session.members.remove", {
-          match: { sessionKey: key, identityId: member.id },
-        });
+        await gateway.waitForRequest("session.members.setAccess");
         await expect.poll(() => control.getAttribute("title")).toBe("Loading…");
 
         // The Gateway broadcasts the sharing change before it answers the write.
@@ -77,11 +75,7 @@ suite.define(() => {
           sessionKey: key,
           agentId: "main",
         });
-        await gateway.resolveDeferred("session.members.remove", {
-          ok: true,
-          sessionKey: key,
-          identityId: member.id,
-        });
+        await gateway.resolveDeferred("session.members.setAccess", { ok: true });
 
         await expect.poll(() => control.textContent()).toBe("Can suggest");
         await expect.poll(() => control.getAttribute("aria-disabled")).toBeNull();

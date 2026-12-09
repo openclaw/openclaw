@@ -398,7 +398,7 @@ it.each(["success", "failed-write"])(
       interruption = startSessionControllerInterruption({
         scope: target.storePath,
         identities: [target.sessionKey, sessionId],
-        reason: termination.createAgentRunDirectAbortError(),
+        reason: termination.createAgentRunDirectAbortError("rpc"),
       });
       expect(registration.controller.signal.aborted).toBe(true);
       emitLifecycle({

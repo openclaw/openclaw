@@ -143,7 +143,16 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
       const { x, y, width, height, bottom, right } = element.getBoundingClientRect();
       return { x, y, width, height, bottom, right };
     };
+    const divider = document.querySelector(".sidebar-column__divider")!;
+    const line = getComputedStyle(divider, "::after");
+    const offset = new DOMMatrixReadOnly(line.transform === "none" ? undefined : line.transform);
+    const track = divider.getBoundingClientRect();
+    const x = track.x + Number.parseFloat(line.left) + offset.m41;
     return {
+      lineLeft: x,
+      lineRight: x + Number.parseFloat(line.width),
+      lineBottom:
+        track.y + Number.parseFloat(line.top) + offset.m42 + Number.parseFloat(line.height),
       toolbarFrame: bounds(".sidebar-region__header"),
       toolbar: bounds(".chat-pane__header"),
       tabs: bounds('[data-region-header="side"]'),
@@ -184,10 +193,16 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
   }
   if (dock === "bottom") {
     expect(boxes.tabs.y).toBeGreaterThanOrEqual(boxes.main.bottom);
+    expect(boxes.lineBottom).toBeCloseTo(boxes.tabs.y, 0);
   } else {
     expect(boxes.toolbar.y).toBeCloseTo(boxes.tabs.y, 0);
     expect(boxes.side.y).toBe(boxes.main.y);
     expect(boxes.side.x < boxes.main.x).toBe(dock === "left");
+    if (dock === "left") {
+      expect(boxes.lineLeft).toBeCloseTo(boxes.side.right, 0);
+    } else {
+      expect(boxes.lineRight).toBeCloseTo(boxes.side.x, 0);
+    }
   }
 }
 
@@ -610,7 +625,6 @@ suite.define(() => {
         await expectSideConversationFits(page);
         await openChatSidePanelType(page, "Terminal");
         const terminal = page.locator('[data-panel-slot="terminal"] openclaw-terminal-panel');
-        await terminal.locator(".tp-session.is-current").click();
         await terminal.locator(".tp-host canvas").waitFor();
         await expect.poll(() => gateway.getRequests("terminal.open")).toHaveLength(1);
         await layoutAndWait(page, "Expand Terminal", terminal, dashboard);
@@ -682,7 +696,6 @@ suite.define(() => {
         const terminalPanel = page.locator('[data-panel-slot="terminal"]');
         const terminal = terminalPanel.locator("openclaw-terminal-panel");
         const canvas = terminal.locator(".tp-host canvas");
-        await terminal.locator(".tp-session.is-current").click();
         await canvas.waitFor();
         expect(await terminalPanel.getAttribute("data-region")).toBe("main");
         const mountedCanvas = await canvas.elementHandle();

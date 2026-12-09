@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import Testing
@@ -8,7 +9,7 @@ import WebKit
 import XCTest
 @testable import OpenClaw
 
-/// The waits below have no deadline of their own; this limit bounds a lost signal (#161616).
+/// The waits below have no deadline of their own; this limit bounds a lost signal.
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubTests {
@@ -28,6 +29,62 @@ struct SettingsHubTests {
                 isDemoMode: testCase.demo,
                 isScreenshotMode: testCase.screenshot) == testCase.dashboard)
         }
+    }
+
+    @Test("Account header names the person and adds the email only when it is not the name")
+    func accountHeaderNamesPersonAndDistinctEmail() throws {
+        func profile(_ json: String) -> SettingsAccount.Answer {
+            SettingsAccount.Answer(selfProfile: Data(#"{"profile":\#(json)}"#.utf8))
+        }
+        let named = try #require(profile(#"""
+        {"id":"p1","displayName":" Avery Quinn ","emails":["avery@example.test"],
+         "githubIdentity":{"login":"avery","profileUrl":"u","avatarUrl":"a"},"hasAvatar":false}
+        """#).profile)
+        #expect(named.name == "Avery Quinn")
+        #expect(named.detail == "avery@example.test")
+        #expect(named.id == "p1")
+        let login = try #require(profile(
+            #"{"id":"p1","displayName":null,"emails":[],"githubIdentity":{"login":"avery"}}"#).profile)
+        #expect(login.name == "avery")
+        #expect(login.detail == nil)
+        let email = try #require(profile(#"{"id":"p1","displayName":"","emails":["avery@example.test"]}"#).profile)
+        #expect(email.name == "avery@example.test")
+        #expect(email.detail == nil)
+        // A token-only owner profile has nothing to show, so there is no header.
+        #expect(profile(#"{"id":"gateway-owner","displayName":null,"emails":[],"githubIdentity":null}"#) == .empty)
+        #expect(SettingsAccount.Answer(selfProfile: Data("{}".utf8)) == .unreadable)
+    }
+
+    @Test("External portrait revalidates even with a cached image")
+    func externalPortraitRevalidatesCachedImage() {
+        let external = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":false}}"#.utf8))
+        let uploaded = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":true}}"#.utf8))
+        let cached = Data([1])
+        #expect(external.profile?.avatarRevision == uploaded.profile?.avatarRevision)
+        #expect(external.shouldLoadAvatar(cached: cached))
+        #expect(!uploaded.shouldLoadAvatar(cached: cached))
+        #expect(uploaded.shouldLoadAvatar(cached: nil))
+    }
+
+    @Test("Account header shape hint follows readable answers per Gateway")
+    func accountHeaderShapeFollowsReadableAnswers() throws {
+        let suite = "SettingsHubTests.accountShape.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == nil)
+        SettingsAccount.remember(
+            .profile(.init(id: "p1", name: "Avery Quinn", detail: "avery@example.test", avatarRevision: nil)),
+            gatewayID: "gw-a",
+            defaults: defaults)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .nameAndDetail)
+        // A failed read keeps the last answer; an empty profile stops reserving space.
+        SettingsAccount.remember(.unreadable, gatewayID: "gw-a", defaults: defaults)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .nameAndDetail)
+        SettingsAccount.remember(.empty, gatewayID: "gw-a", defaults: defaults)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .empty)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-b", defaults: defaults) == nil)
     }
 
     @Test func `Access cookie resource rule admits only the Gateway authority`() async throws {
@@ -555,7 +612,7 @@ private final class AccessCookieInstallFixture {
 
 /// Re-reads signal-less WebKit and fixture state until it holds. No per-wait deadline: a cold
 /// WebContent launch on a loaded simulator took 47.8 s, so a fixed 10 s deadline failed working
-/// loads. Swift Testing suites bound a lost signal with their time limit (#161616). The CI step does
+/// loads. Swift Testing suites bound a lost signal with their time limit. The CI step does
 /// not enable XCTest time limits, so XCTest callers pass their test's one shared `deadline`.
 @MainActor
 private func waitForDashboardCondition(
@@ -700,7 +757,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
             let desktopURL = try XCTUnwrap(ControlUIHubPage.desktop(source: nil, session: nil).url(config: config))
             let terminalURL = try XCTUnwrap(ControlUIHubPage.terminal.url(config: config))
             let entryPoints: [(String, URL, AnyView)] = [
-                ("settings-hub", expectedURL, AnyView(SettingsHubScreen(navigationPath: .constant([]))
+                ("settings-advanced", expectedURL, AnyView(SettingsHubScreen(navigationPath: .constant([.advanced]))
                         .environment(model)
                         .environment(appearanceModel)
                         .environment(gatewayController)

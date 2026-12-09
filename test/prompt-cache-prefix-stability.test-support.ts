@@ -293,27 +293,7 @@ export function usePrefixStabilityJourney() {
           ...(typeof json.model === "string" ? { model: json.model } : {}),
         });
         if (result) {
-          // Replay omits provider item IDs. Keep the same shape and field order as the client.
-          const output = result.output.map((item) => {
-            if ("role" in item) {
-              return {
-                type: item.type,
-                role: item.role,
-                content: item.content,
-                status: item.status,
-              };
-            }
-            if ("call_id" in item) {
-              return {
-                type: item.type,
-                call_id: item.call_id,
-                name: item.name,
-                arguments: item.arguments,
-              };
-            }
-            return item;
-          });
-          storedResponses.set(result.id, { input: json.input as unknown[], output });
+          storedResponses.set(result.id, { input: json.input as unknown[], output: result.output });
         }
         if (targetRequests.at(-1) === wire) {
           targetResponses.push({ id: result?.id, previousResponseId });

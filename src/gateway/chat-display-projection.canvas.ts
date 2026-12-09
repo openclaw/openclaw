@@ -3,6 +3,7 @@ import {
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
@@ -49,6 +50,10 @@ export function projectToolResultDetails(
   }
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
+  if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
+    // Keep the outcome without exposing the local download path in chat history.
+    projected.browserDownload = true;
+  }
   const event = invocation.isError === false ? readAutomationToolCreation(name, record) : undefined;
   if (event) {
     projected.automationCreation = event;
@@ -112,6 +117,10 @@ export function projectToolResultDetails(
     if (reviews.length > 0) {
       projected.approvalReviews = reviews;
     }
+  }
+  const connect = readMcpConnectAction({ details: record });
+  if (connect) {
+    projected.mcpConnect = connect;
   }
   const reviewOutcome = record.approvalReviewOutcome;
   if (reviewOutcome === "approved" || reviewOutcome === "denied" || reviewOutcome === "reviewing") {

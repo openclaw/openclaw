@@ -8,12 +8,14 @@ import {
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
+import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import type { Model } from "../llm/types.js";
+import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import {
-  captureRemoteModelCatalogStartupSnapshot,
-  withRemoteModelCatalogSnapshot,
-} from "../model-catalog/remote-overlay.js";
+  decodeRemoteModelCatalogWorkerBytes,
+  readRemoteModelCatalogStartupPublication,
+} from "../model-catalog/remote-startup-snapshot.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import { restorePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
@@ -597,40 +599,38 @@ if (parentPort) {
   let activeRequest: PreparedModelCatalogWorkerInput | undefined;
   serveWorkerTasks(
     async (input, channel) => {
+      if (input === "retire") {
+        // Child exit callbacks must run in this isolate before its host terminates it.
+        await closeDefaultRetainedNativeWorkerSource();
+        return "retired";
+      }
       // SAFETY: The typed catalog host is the sole producer of this private task envelope.
-      const task = input as PreparedModelCatalogWorkerTask;
-      const { request, context } = task;
+      const { request, context, value: requestValue } = input as PreparedModelCatalogWorkerTask;
       let value: PreparedModelCatalogWorkerInput;
-      if ("pluginMetadataSnapshot" in task.value) {
-        value = task.value;
+      if ("pluginMetadataSnapshot" in requestValue) {
+        const captured = requestValue.remoteCatalog;
+        // Reuse only the captured source and content revision, including after the parent rotates.
+        const remoteCatalog =
+          captured &&
+          (readRemoteModelCatalogStartupPublication(captured) ??
+            Array.from(
+              contexts.values(),
+              ({ prepared }) => prepared.pluginGeneration.remoteCatalog,
+            ).find(
+              (catalog) =>
+                catalog?.sourceUrl === captured.sourceUrl && catalog.revision === captured.revision,
+            ) ??
+            ("sharedBytes" in captured
+              ? decodeRemoteModelCatalogWorkerBytes(captured.sharedBytes)
+              : captured));
+        value = { ...requestValue, remoteCatalog };
       } else {
         const retained = contexts.get(context.workspaceDir);
         if (retained?.fingerprint !== context.fingerprint) {
           throw new Error("Prepared model catalog worker context is unavailable");
         }
-        value = {
-          ...task.value,
-          remoteCatalog: retained.prepared.pluginGeneration.remoteCatalog,
-          pluginMetadataSnapshot: retained.prepared.pluginGeneration.pluginMetadataSnapshot,
-        };
-      }
-      if (value.remoteCatalog) {
-        // Transport clones share the publisher's content revision. Reuse an existing owner
-        // before registry callbacks capture the request scope; keep no extra revision cache.
-        const retained = [
-          captureRemoteModelCatalogStartupSnapshot(),
-          ...Array.from(
-            contexts.values(),
-            ({ prepared }) => prepared.pluginGeneration.remoteCatalog,
-          ),
-        ].find(
-          (catalog) =>
-            catalog?.sourceUrl === value.remoteCatalog?.sourceUrl &&
-            catalog?.revision === value.remoteCatalog?.revision,
-        );
-        if (retained) {
-          value = { ...value, remoteCatalog: retained };
-        }
+        const { remoteCatalog, pluginMetadataSnapshot } = retained.prepared.pluginGeneration;
+        value = { ...requestValue, remoteCatalog, pluginMetadataSnapshot };
       }
       activeRequest = value;
       let reportAfter = 0;

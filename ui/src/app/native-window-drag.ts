@@ -15,7 +15,12 @@ export function beginNativeWindowDrag(event: MouseEvent): void {
   if (event.button !== 0 || event.defaultPrevented) {
     return;
   }
-  for (const target of event.composedPath()) {
+  const path = event.composedPath();
+  // A portaled panel can bubble to its header in Solid without a hit on the header.
+  if (!event.currentTarget || !path.includes(event.currentTarget)) {
+    return;
+  }
+  for (const target of path) {
     if (target instanceof Element && target.matches(INTERACTIVE_TARGET_SELECTOR)) {
       return;
     }

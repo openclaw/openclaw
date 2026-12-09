@@ -289,7 +289,7 @@ export async function loadCodexBundleMcpThreadConfigCore(
   }
   // Enabled configured servers reach Codex through the user-server projection
   // and win a name collision there, as in the merged surface above. Sending the
-  // bundled copy too makes Codex merge both into one invalid entry (#194825).
+  // bundled copy too makes Codex merge both into one invalid entry.
   const bundleOnlyConfig = {
     mcpServers: Object.fromEntries(
       Object.entries(effectiveConfig.mcpServers).filter(

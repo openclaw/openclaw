@@ -747,6 +747,12 @@ receives editable input when needed; its current requirements are checked per
 request, including live extension-handler registration and removal. This flag
 does not change callback order or the adapter's replacement/null policy.
 
+`stripReasoningReplayPayload` removes unsupported reasoning fields, blocks, and
+effort controls from a mutable outbound payload, retaining visible content and
+an empty-content placeholder. Native Go and qualified ClawRouter Go K2 Chat routes
+share it through `provider-stream-shared`; callers own model and route eligibility.
+Do not apply it to stored conversation history.
+
 `applyOpenAICompletionsToolReasoning` shares the native tools/reasoning wire
 policy with pass-through adapters through that private seam. Callers qualify
 the endpoint and normalize vendor-prefixed model IDs before applying it.
@@ -879,3 +885,12 @@ results with the native plugin's untrusted-content marking and result metadata.
 The native plugins and ClawRouter use the same codecs. Callers own credentials,
 endpoint admission, SSRF policy, cancellation, response limits and caching; a
 codec does not grant permission to execute an offer or establish its billing.
+
+The same family exports `buildResponsesSearchRequest`, `buildResponsesSearchPayload`,
+`requireResponsesSearchTextAndCitations` and
+`requireResponsesSearchTextCitationsAndInline`, with `ResponsesSearchResponse`.
+Native xAI tools and ClawRouter share this Responses text/citation codec. The
+request builder preserves the caller's qualified model, effort and tools and
+sets `store:false`; it does not authorize those inputs. Callers own terminal
+status, byte limits and billing. Inline offsets are opt-in and must have a
+qualified unit/mapping contract; ClawRouter does not enable them.

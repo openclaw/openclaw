@@ -811,23 +811,6 @@ struct ChatViewModelSessionActionTests {
         #expect(await transport.createdParentKeys() == [key])
     }
 
-    @Test func `sidebar creation with active agent identity omits parent for an unscoped current key`() async throws {
-        let transport = SessionActionTransport()
-        let viewModel = OpenClawChatViewModel(
-            sessionKey: "main",
-            transport: transport,
-            activeAgentId: "worker")
-        let lease = try await viewModel.newSessionRouteLease()
-
-        await viewModel.startNewSession(
-            agentID: "worker",
-            worktree: false,
-            worktreeBaseRef: nil,
-            using: lease)
-
-        #expect(await transport.createdParentKeys() == [nil])
-    }
-
     @Test(arguments: ["worker", "other"])
     func `inheriting creation respects authoritative agent ownership`(agentID: String) async {
         let transport = SessionActionTransport(directCreateSupported: true)
@@ -875,7 +858,7 @@ struct ChatViewModelSessionActionTests {
     }
 
     @Test func `same-agent creation from a non-main session omits the parent through a route lease`() async throws {
-        // #189432: the selected conversation must not become the persisted parent of
+        // The selected conversation must not become the persisted parent of
         // an ordinary new chat; nested lineage hid the new session in the PWA sidebar.
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(
@@ -893,7 +876,7 @@ struct ChatViewModelSessionActionTests {
     }
 
     @Test func `plain new chat from a non-main session omits the parent on the direct transport path`() async throws {
-        // #189432: covers the lease-less call path (new-chat button, /new command).
+        // Cover the lease-less call path (new-chat button, /new command).
         let transport = SessionActionTransport(directCreateSupported: true)
         let viewModel = OpenClawChatViewModel(
             sessionKey: "agent:main:pinned-dashboard-thread",

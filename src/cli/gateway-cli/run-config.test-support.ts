@@ -1,3 +1,5 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 import { expect, it, vi, type Mock } from "vitest";
 import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import type {
@@ -117,6 +119,30 @@ export function registerGatewayRunConfigGuardTests({
         ).toEqual(configState.snapshot.config);
       },
     );
+  });
+
+  it("releases the selected config snapshot after startup hands off to the final config", async () => {
+    const {
+      selectGatewayRunEnvironment,
+      prepareGatewayRunBootstrap,
+      recheckGatewayRunBootstrap,
+      applyFinalGatewayRunConfigEnv,
+    } = await import("./pre-bootstrap.js");
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+    const params = { opts: {}, runtime };
+    configState.snapshot = completeGatewayRunSnapshot({ gateway: { mode: "local" } });
+    const selected = new WeakRef(configState.snapshot);
+    expect(await selectGatewayRunEnvironment(params)).toBe(true);
+    expect(await prepareGatewayRunBootstrap(params)).toBe(true);
+
+    const finalSnapshot = completeGatewayRunSnapshot({ gateway: { mode: "local" } });
+    configState.snapshot = finalSnapshot;
+    expect(await recheckGatewayRunBootstrap({ ...params, snapshot: finalSnapshot })).toBe(true);
+    expect(await applyFinalGatewayRunConfigEnv({ runtime, snapshot: finalSnapshot })).toBe(true);
+
+    await nextTurn();
+    queryObjects(WeakRef);
+    expect(selected.deref()).toBeUndefined();
   });
 
   it.each([null, "raw", "path"] as const)("guards invalid-config dev reset: %s", async (change) => {

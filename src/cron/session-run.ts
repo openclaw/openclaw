@@ -96,7 +96,7 @@ export async function runCronSessionTurn(
   };
   const restoreOperator = async (
     signal?: AbortSignal,
-  ): Promise<Pick<ScheduledSessionAutomation, "operatorAuthority" | "automationAdmin">> => {
+  ): Promise<Pick<ScheduledSessionAutomation, "operatorAuthority">> => {
     operator?.release();
     operator = undefined;
     const { restoreCronOperatorSource } = await import("../gateway/cron-operator-source.js");
@@ -120,10 +120,7 @@ export async function runCronSessionTurn(
       throw error;
     }
     assertCurrent();
-    return {
-      operatorAuthority: operator?.authority,
-      automationAdmin: operator?.automationAdmin ? true : undefined,
-    };
+    return { operatorAuthority: operator?.authority };
   };
   try {
     const delivery =
@@ -327,6 +324,7 @@ export async function runCronSessionTurn(
           ? (candidate) =>
               finalizeCronPromptForResolvedTools({
                 ...candidate,
+                execution: "conversation",
                 deliveryRequested: delivery.deliveryRequested,
                 resolvedDelivery: delivery.resolvedDelivery,
                 sourceDelivery: delivery.sourceDelivery,
@@ -349,6 +347,7 @@ export async function runCronSessionTurn(
           });
         },
         onExecutionPhase: params.onExecutionPhase,
+        onReplyCommitted: params.onReplyCommitted,
       },
       deliver: delivery
         ? Boolean(requestedChat && !deliveryError && !deliverySuppressionReason)

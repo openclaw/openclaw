@@ -16,6 +16,20 @@ export function isSubagentCancellationNotice(entry: SubagentRunRecord): boolean 
   );
 }
 
+/** Durable child lineage cannot fall back to owner/System authority after custody loss. */
+export function assertRequiredCompletionCustody(
+  entry: SubagentRunRecord,
+  custody: SubagentCompletionCustody["authority"] | undefined,
+): void {
+  if (entry.requiresCompletionAuthority) {
+    if (!custody?.operatorAuthority?.participationCeiling) {
+      throw new Error("Constrained completion requires current original-source custody.");
+    }
+    custody.signal.throwIfAborted();
+    custody.assertCurrent();
+  }
+}
+
 function sameCompletionAuthority(
   first: SubagentCompletionCustody["authority"] | undefined,
   source: SubagentCompletionCustody["authority"] | undefined,
@@ -23,6 +37,10 @@ function sameCompletionAuthority(
   return (
     source?.operatorAuthority?.source === first?.operatorAuthority?.source &&
     source?.operatorAuthority?.invocation === first?.operatorAuthority?.invocation &&
+    isDeepStrictEqual(
+      source?.operatorAuthority?.participationCeiling,
+      first?.operatorAuthority?.participationCeiling,
+    ) &&
     isDeepStrictEqual(source?.operatorAuthority?.scopes, first?.operatorAuthority?.scopes) &&
     isDeepStrictEqual(source?.scopes, first?.scopes)
   );
@@ -76,13 +94,19 @@ export function runWithSubagentCompletionBatchAuthority<T>(
   run: (authority?: SubagentCompletionCustody["authority"]) => T,
 ): T {
   const { batch, custodies } = params;
-  batch.forEach(params.assertCurrent);
+  batch.forEach((entry) => {
+    params.assertCurrent(entry);
+    assertRequiredCompletionCustody(
+      entry,
+      custodies.get(getSubagentRunRuntimeKey(entry))?.authority,
+    );
+  });
   const resultEntry = batch.find((entry) => !isSubagentCancellationNotice(entry));
   const anchor = resultEntry ?? batch[0];
   const first = anchor && custodies.get(getSubagentRunRuntimeKey(anchor))?.authority;
   const sources = batch.map((entry) => custodies.get(getSubagentRunRuntimeKey(entry))?.authority);
   // Cancellation notices need an operator source; ordinary results can retain
-  // source-less Gateway custody.
+  // source-less Gateway custody. Neither path may mix participant restrictions.
   const shared =
     first !== undefined &&
     (resultEntry !== undefined || first.operatorAuthority !== undefined) &&
@@ -90,6 +114,9 @@ export function runWithSubagentCompletionBatchAuthority<T>(
       (source) => source?.signal.aborted === false && sameCompletionAuthority(first, source),
     );
   if (!shared) {
+    if (sources.some((source) => source?.operatorAuthority?.participationCeiling)) {
+      throw new Error("Participant completion custody must stay current and separate.");
+    }
     return run();
   }
   // Mixed humans keep operator-owned delivery. Never select one member's

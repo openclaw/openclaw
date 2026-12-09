@@ -118,6 +118,47 @@ it("keeps bounded installation and redacted runtime logging", () => {
   expect(script).not.toContain('cat "$run_log"');
 });
 
+it("prints redacted hotpath failures outside the failed command's log", () => {
+  const root = mkTempRoot();
+  const log = path.join(root, "openclaw-npm-telegram-codex-install.log");
+  const redactor = writeFixture(
+    root,
+    "redactor.mjs",
+    'export const redactSensitiveText = (text) => text.replaceAll("fixture-secret", "***");',
+  );
+  const diagnostics = script
+    .slice(
+      script.search(/\ndump_(?:hotpath_logs|debug_logs)\(\) \{/u),
+      script.indexOf('\ntest -x "$sut_command"'),
+    )
+    .replaceAll("/tmp/openclaw-npm-telegram-", `${root}/openclaw-npm-telegram-`);
+  const result = spawnSync(
+    "/bin/bash",
+    [
+      "-c",
+      `set -Eeuo pipefail
+source scripts/lib/openclaw-e2e-instance.sh
+${diagnostics}
+openclaw_e2e_run_command /bin/sh -c 'echo "actionable failure fixture-secret"; exit 42' >"$FAILURE_LOG" 2>&1`,
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        FAILURE_LOG: log,
+        OPENCLAW_E2E_COMMAND_TIMEOUT: "0",
+        OPENCLAW_E2E_REDACTOR_MODULE: redactor,
+      },
+    },
+  );
+  expect(result.status).toBe(42);
+  expect(result.stderr).toContain("hot path failed with exit code 42");
+  expect(result.stderr).toContain("actionable failure ***");
+  expect(result.stderr).not.toContain("fixture-secret");
+  expect(read(log)).toBe("actionable failure fixture-secret\n");
+});
+
 it("uses unique direct-run output dirs by default", () => {
   const root = mkTempRoot();
   const firstDir = testing.resolvePackageTelegramOutputDir({}, root);
@@ -484,9 +525,12 @@ it("uses a measured context list for frozen help-only targets without enabling o
   const reportPath = "src/auto-reply/reply/commands-context-report.ts";
   const currentScenario = read(path.join(repoRoot, contextPath));
   const currentReport = read(path.join(repoRoot, reportPath));
-  assert.ok(currentReport.includes('if (!sub || sub === "help") {'));
+  const olderReport = currentReport.replace(
+    'if (sub === "help") {',
+    'if (!sub || sub === "help") {',
+  );
   const { sha, qualify } = frozenSource({
-    [reportPath]: currentReport,
+    [reportPath]: olderReport,
     [contextPath]: "target-only-untrusted-content",
     [scenarioPath]: trusted.replace(silent, explicit),
   });
@@ -505,23 +549,11 @@ it("uses a measured context list for frozen help-only targets without enabling o
   });
   expect(YAML.parse(currentScenario).scenario.execution.config).toEqual({
     commandText: "/context",
-    replyMarker: "/context list",
-    expectedDetails: "Inline shortcut",
-  });
-  const budgetReport = currentReport.replace(
-    'if (!sub || sub === "help") {',
-    'if (sub === "help") { /* Prompt budget */',
-  );
-  const budget = frozenSource({ [reportPath]: budgetReport });
-  const budgetOverlay = budget.qualify(budget.sha, false).OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO;
-  assert.ok(budgetOverlay);
-  expect(YAML.parse(read(budgetOverlay)).scenario.execution.config).toEqual({
-    commandText: "/context",
     replyMarker: "Prompt budget",
     expectedDetails: "/context list",
   });
-  const unknown = frozenSource({ [reportPath]: "unrecognized reporter" });
-  expect(unknown.qualify(unknown.sha, false)).toEqual({});
+  const current = frozenSource({ [reportPath]: currentReport });
+  expect(current.qualify(current.sha, false)).toEqual({});
   const { runs, result } = captureDocker({ OPENCLAW_NPM_TELEGRAM_CONTEXT_SCENARIO: overlay });
   expect(result.status, result.stderr).toBe(0);
   const base = runs[1]!.indexOf(`${repoRoot}/qa/scenarios:/app/qa/scenarios:ro`);
@@ -617,15 +649,10 @@ if (args[0] === 'run' && args.includes('-i') && process.env.CHECK_WRITABLE_PREFI
   const mode = fs.statSync(mount.slice(0, -':/npm-global'.length)).mode & 0o007;
   if (mode !== 0o007) throw new Error('npm prefix is inaccessible to the container user: ' + mode);
 }
-if (process.env.CHECK_OUTPUT_HANDOFF === '1' && args.includes('--cidfile')) {
-  const previous = fs.readFileSync(process.env.DOCKER_CALLS, 'utf8').trim().split('\\n').map(line => JSON.parse(line));
-  if (!previous.some(call => call.slice(-4).join(' ') === 'chown -h appuser:appuser /output')) {
-    throw new Error('artifact output is inaccessible to the container user');
-  }
-}
 fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify(args) + '\\n');
+if (args.includes('appuser:appuser')) process.exit(Number(process.env.OUTPUT_SETUP_EXIT_CODE || 0));
 if (args.includes('--cidfile')) process.exit(Number(process.env.SUITE_EXIT_CODE || 0));
-if (args.includes('find') && args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
+if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
 `,
   );
   const result = run({
@@ -647,22 +674,43 @@ if (args.includes('find') && args.includes('/output')) process.exit(Number(proce
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as string[])
-        .filter((args) => args[0] === "run" && !args.includes("appuser:appuser"))
+        .filter((args) => args[0] === "run")
     : [];
-  return { root, candidate, result, runs };
+  return {
+    root,
+    candidate,
+    result,
+    allRuns: runs,
+    runs: runs.filter((args) => !args.includes("appuser:appuser")),
+  };
 }
+
+it("hands the artifact directory to the non-root suite before using it", () => {
+  const { root, result, allRuns } = captureDocker();
+  expect(result.status, result.stderr).toBe(0);
+  const setup = allRuns[0]!;
+  expect(setup).toEqual(expect.arrayContaining(["--network", "none", "--user", "0:0"]));
+  expect(setup.flatMap((arg, index) => (arg === "-v" ? [setup[index + 1]] : []))).toEqual([
+    `${path.join(root, "output")}:/output`,
+  ]);
+  expect(setup.slice(-4)).toEqual(["chown", "-h", "appuser:appuser", "/output"]);
+  expect(setup.some((arg) => arg.startsWith("OPENCLAW_QA_CONVEX_SECRET_"))).toBe(false);
+  expect(allRuns.find((args) => args.includes("--cidfile"))).toContain(
+    `${path.join(root, "output")}:/app/.artifacts/qa-e2e/npm-telegram-live-output`,
+  );
+});
+
+it("does not start the suite when the output handoff fails", () => {
+  const { result, allRuns } = captureDocker({ OUTPUT_SETUP_EXIT_CODE: "23" });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Could not prepare Telegram artifacts for the container user.");
+  expect(allRuns.some((args) => args.includes("--cidfile"))).toBe(false);
+  expect(allRuns.at(-1)).toContain("find");
+});
 
 it("makes the disposable npm prefix writable to the container user", () => {
   const { result } = captureDocker({ CHECK_WRITABLE_PREFIX: "1" });
   expect(result.status, result.stderr).toBe(0);
-});
-
-it("hands the output to the suite user before execution and returns both mounts at cleanup", () => {
-  const { result, root, runs } = captureDocker({ CHECK_OUTPUT_HANDOFF: "1" });
-  expect(result.status, result.stderr).toBe(0);
-  const cleanup = runs.at(-1)!;
-  expect(cleanup).toContain(`${path.join(root, "output")}:/output`);
-  expect(cleanup.some((arg) => arg.endsWith(":/npm-global"))).toBe(true);
 });
 
 it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", (upgrade) => {

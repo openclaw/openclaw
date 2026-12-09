@@ -1,6 +1,5 @@
 import { logVerbose } from "../../../globals.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
-import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { PluginRuntimeCloseCompletedError } from "../../../plugins/runtime-close-error.js";
@@ -15,8 +14,6 @@ import {
 import type { RpcSourceRef } from "../../../sessions/session-controller.rpc-sources.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
-import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { matchesSubagentKillIntent } from "./subagent-control-kill-intent.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import {
@@ -50,9 +47,9 @@ type SubagentKillSettlementOwnerParams = {
 };
 
 /** Identifies the terminal state produced by an accepted subagent kill. */
-export function isKilledSubagentTarget(state: SubagentKillTargetState): boolean {
+export function isKilledSubagentTarget(state: SubagentKillTargetState | undefined): boolean {
   return (
-    state.state === "terminal" &&
+    state?.state === "terminal" &&
     state.task.status === "cancelled" &&
     state.task.error === SUBAGENT_KILL_TASK_ERROR
   );
@@ -138,18 +135,8 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
         reason: "killed",
         suppressTaskDelivery: params.suppressTaskDelivery,
         context: params.stateContext,
-        assertCurrent: () => {
-          params.assertState();
-          if (!isCurrent()) {
-            throw new Error("Subagent kill settlement lost its original claim.");
-          }
-        },
-        assertPublicationCurrent: () => {
-          params.assertState();
-          if (!isCurrent()) {
-            throw new Error("Subagent kill publication lost its original claim");
-          }
-        },
+        assertCurrent: assertClaimCurrent,
+        assertPublicationCurrent: assertClaimCurrent,
         onPublished: (count) => {
           marked = count;
         },
@@ -272,26 +259,4 @@ export async function settleSubagentKillSources(params: {
         },
       }
     : {};
-}
-
-// Run after native cleanup and outcome ownership checks, before releasing the registry witness.
-export function retireAcknowledgedSubagentKillReceipt(
-  entry: SubagentRunRecord,
-  requesterAgentId: string | undefined,
-): void {
-  const caller = getGatewayToolCallerIdentity();
-  const instance = caller?.operationalRunInstance;
-  if (
-    caller &&
-    instance &&
-    instance.runId === entry.requesterTurnRunId &&
-    caller.sessionKey === entry.requesterSessionKey &&
-    caller.agentId === requesterAgentId &&
-    getActiveAgentRunDelegatedAuthority(instance)?.operationalRunInstance === instance
-  ) {
-    retireAcceptedSessionSpawnCompletionForRun(instance, {
-      runId: entry.taskRunId ?? entry.runId,
-      childSessionKey: entry.childSessionKey,
-    });
-  }
 }

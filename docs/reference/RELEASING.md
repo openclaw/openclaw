@@ -52,10 +52,12 @@ and live-authority gates.
 
 Normally publish beta, validate, then promote stable. Core and every published
 official npm plugin must have `beta` at least as new as `latest`; preserve a newer
-beta. Prereleases precede their same-base final. Final versions require stable
+beta. Prereleases precede their same-base final. Final versions normally require stable
 validation even when first published to beta.
 
 ## Release validation
+
+Normal releases follow these validation requirements.
 
 - Stable/final publication requires stable or full validation, longer soak,
   and blocking performance checks; beta-profile evidence is insufficient.
@@ -71,12 +73,11 @@ validation even when first published to beta.
   package integrity, and all Linux/Windows/macOS Gateway checks, including
   Windows packaged install/upgrade in Release Checks. All-group qualification
   includes all nine Gateway install/upgrade combinations.
-- Selected `openclaw/ci-gate` must succeed unless checked-in exact-job grants
-  cover every failed cause. Missing, skipped, or cancelled required coverage
-  blocks. Exact failed live-provider/Telegram leaves and operator-accepted
-  `2026.11.5-beta.3`/candidate-bound `2026.11.4` jobs may use that policy;
-  candidate, job, version, and attempt restrictions still apply. **FRV must
-  conclude success; publishers cannot waive it.**
+- Selected `openclaw/ci-gate` must succeed unless it is itself waived. A matching
+  job waiver does not require a run; omit `jobName` to waive the entire child
+  role and all descendants without a run or receipt. Optional `step` limits a
+  job waiver to the first incomplete or failed step. Unwaived gaps block, and
+  waived is not passed. **FRV must conclude success.**
 - Coverage spans source CI, packages, plugins, Gateway installs/upgrades, and
   selected app, UI, Telegram, QA, and live-provider checks. Inspect recorded
   profile/OS coverage; skipped or deferred is not passed.
@@ -122,8 +123,8 @@ caller-specific approval reads.
 ### Resume activation while ClawHub recovery is independent
 
 For already-published core, recovery accepts `defer_clawhub=true`,
-`openclaw_npm_resume_run_id=<original-successful-run>`, and
-`wait_for_clawhub=false` only with direct `publish_openclaw_npm=true` and no
+`openclaw_npm_resume_run_id=<original-successful-run>` only with direct
+`publish_openclaw_npm=true` and no
 `prepared_plugins`. It authenticates original registry bytes/provenance, retains
 npm/source/artifact/approval/finalization gates, and neither republishes core
 nor plans/dispatches ClawHub work.
@@ -142,7 +143,8 @@ publication; retain existing `npm`/`clawhub` descriptors unchanged when present.
 Each entry supplies `packageName`, `version`, `sourceSha`, `reason`, and original
 Actions job URL `evidence`. Allowed reasons: `npm-eneedauth` or
 `npm-trusted-publisher-exchange-http-404` (verified token-exchange failure,
-not arbitrary registry 404). Human-approved parent receipts bind source/tooling run.
+not arbitrary registry 404). The protected `npm-release` approval receipt binds
+the source and tooling run.
 
 Verify the complete original roster/artifacts, including deferrals; publish
 all nondeferred packages before core. Readback retains failures and deferred
@@ -227,11 +229,10 @@ changed bytes. This change authorizes no dispatch/publication.
 publication selection, including plugin subsets, and rechecks live authority.
 Only authenticated direct admission qualifies evidence for publication.
 Unadmitted historical manifests, including v3, require new admitted
-qualification; ancestry alone is not admission. Receipt-backed aggregate recovery
-is retired for every profile, including beta. Normal authenticated qualification
-and reuse remain available, and C, Q, and P may remain independent. Existing
-waiver, profile, soak, and performance rules apply. Historical manifest parsing
-remains available for diagnostic summaries, not qualification or publication.
+qualification; ancestry alone is not admission. Use [receipt-only recovery](/reference/full-release-validation/evidence#receipt-backed-aggregate-recovery)
+to reseal existing qualification without rerunning any wave. A separately admitted,
+signed ledger can add candidate-scoped job or whole-child waivers. Recovery cannot replace unwaived receipts or qualify unwaived
+failures. C, Q, and P may remain independent.
 
 ### Frozen qualification identity
 
@@ -314,7 +315,18 @@ Documentation updates do not rebuild/replace packages.
 
 Beta notes freeze each beta's changelog/contribution record against npm's
 prepublication `beta` selection—even stable when beta/latest coincide—not
-necessarily the last GitHub prerelease. Stable notes accumulate since previous stable.
+necessarily the last GitHub prerelease. Stable notes accumulate since the previous
+published regular stable release, captured from npm latest before publication or
+supplied as its previously captured tag. Divergent release branches are supported:
+the shipped tag remains the semantic base, with canonical backport deduplication;
+a main-closeout commit is never a substitute for the shipped boundary. A stable
+candidate on a new branch must carry every fix the previous stable shipped, or
+its contribution record names each one it leaves out with a reason. Recovery
+reuses that tag without consulting a moving registry selector. Extended-stable
+uses the previous published release on its own maintenance line. Missing legacy
+records produce diagnostics and retain uncertain contributions; stale legacy
+historical totals warn rather than replace explicit PR rows. Malformed selected
+or canonical historical records and unsupported exclusions remain errors.
 
 [Dependency locking](/gateway/security/dependency-locking) covers review;
 release archives carry npm-format locks separately from tarballs.

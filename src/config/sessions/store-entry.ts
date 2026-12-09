@@ -246,7 +246,7 @@ export function resolveSessionEntryCandidates(params: {
     }
   }
   // An exact (opaque-preserving-normalized) entry always wins over any folded
-  // legacy alias, regardless of freshness (openclaw#75670). Only when no exact
+  // legacy alias, regardless of freshness. Only when no exact
   // entry exists do we fall back to a confirmed legacy alias.
   const exactEntry = entries.get(normalizedKey);
   const usableExactEntry = hasMismatchedCaseSensitiveDeliveryProof(exactEntry?.entry, normalizedKey)

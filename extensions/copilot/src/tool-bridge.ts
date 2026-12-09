@@ -23,6 +23,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   boundAgentHarnessToolResult,
+  getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
   type AgentHarnessToolSurfaceRuntime,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
@@ -56,6 +57,7 @@ type CopilotToolCompletion = {
   parentToolCallId?: string;
   args: Record<string, unknown>;
   result?: unknown;
+  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
   isError: boolean;
   error?: string;
   startedAt: number;
@@ -303,6 +305,7 @@ async function buildOpenClawCodingToolsOptions(
   return {
     agentId: input.agentId,
     policyAgentId: a.sandboxAgentId ?? input.agentId,
+    spillOwner: resolveCopilotSpillOwner(input),
     ...buildEmbeddedAttemptToolRunContext(a),
     exec: {
       ...a.execOverrides,
@@ -374,7 +377,14 @@ function resolveCopilotSpill(input: CopilotToolBridgeInput) {
   const sandbox = input.sandbox;
   return sandbox?.enabled && sandbox.fsBridge
     ? { sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge } }
-    : undefined;
+    : { owner: resolveCopilotSpillOwner(input) };
+}
+
+function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
+  return {
+    agentId: input.agentId,
+    sessionKey: input.attemptParams.sessionKey?.trim() || input.sessionId,
+  };
 }
 
 function convertOpenClawToolToSdkTool(
@@ -427,6 +437,7 @@ function convertOpenClawToolToSdkTool(
       toolName: sourceTool.name,
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? executedArgs),
+      resultContentSource: getInternalToolResultContentSource(error),
       isError: true,
       error: errorMessage,
       startedAt,
@@ -506,6 +517,7 @@ function convertOpenClawToolToSdkTool(
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? preparedArgs),
       result: sanitizedResult,
+      resultContentSource: getInternalToolResultContentSource(rawResult),
       isError: resultIsError,
       ...(resultError ? { error: resultError } : {}),
       startedAt,
@@ -515,7 +527,11 @@ function convertOpenClawToolToSdkTool(
 
   return {
     description: sourceTool.description,
-    defer: sourceTool.catalogMode === "direct-only" ? "never" : undefined,
+    // Copilot has no on-demand promotion; on-demand tools keep their direct contract here.
+    defer:
+      sourceTool.catalogMode === "direct-only" || sourceTool.catalogMode === "on-demand"
+        ? "never"
+        : undefined,
     handler: (args, invocation) =>
       scheduleToolExecution(sourceTool.executionMode, () => executeOnce(args, invocation)),
     name: sourceTool.name,

@@ -1709,4 +1709,3 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
     vi.useRealTimers();
   }
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

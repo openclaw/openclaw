@@ -180,10 +180,8 @@ describe("subagent session-effect ownership", () => {
   });
 });
 
-// Detached lifecycle work runs on real timers; vi.waitFor's 1s default is shorter than a
-// loaded CI shard can take to reach the next settled state. A missing effect still fails.
 function waitForLifecycleState<T>(assertion: () => T | Promise<T>): Promise<T> {
-  return vi.waitFor(assertion, { interval: 1, timeout: 10_000 });
+  return vi.waitFor(assertion, { interval: 1 });
 }
 
 const completionDeliveryMocks = vi.hoisted(() => ({
@@ -673,8 +671,8 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
     });
 
-    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
-    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+    await completeRun(controller, entry, { triggerCleanup: true });
+    await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
 
     expect(runSubagentAnnounceFlow.mock.calls[0]?.[0]?.requesterAgentId).toBe("beta");
   });
@@ -904,7 +902,7 @@ describe("subagent registry lifecycle hardening", () => {
   );
 
   it("hands a failed cleanup retry to descendant settlement after a late empty final", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers();
     const entry = createRunEntry({
       endedAt: Date.now() - 1_000,
       expectsCompletionMessage: true,
@@ -942,13 +940,9 @@ describe("subagent registry lifecycle hardening", () => {
       },
     });
 
-    const joinCleanup = observeRootWork();
     try {
       controller.startSubagentAnnounceCleanupFlow(entry);
-      // The failed attempt must publish its reset and schedule the retry before
-      // the late reply updates the run or the test advances the retry clock.
-      await joinCleanup(true);
-      expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
+      await waitForLifecycleState(() => expect(readLifecycleRun(entry).cleanupHandled).toBe(false));
       expect(completionDeliveryMocks.settleSubagentCompletionInHistory).toHaveBeenCalledOnce();
       await completeRun(controller, entry, {
         endedAt: Date.now(),
@@ -960,16 +954,19 @@ describe("subagent registry lifecycle hardening", () => {
       expect(readLifecycleRun(entry).wakeOnDescendantSettle).toBe(true);
 
       await vi.advanceTimersByTimeAsync(1_000);
-      await joinCleanup(true);
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
       pendingDescendants = 0;
-      await finishCleanup(controller, child, {
+      await controller.completeCleanupBookkeeping({
+        runId: child.runId,
+        entry: child,
+        cleanup: "keep",
         completedAt: Date.now(),
         preserveTranscript: true,
         skipRequesterSettleWake: true,
       });
-      await joinCleanup();
-      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+      await waitForLifecycleState(() =>
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
+      );
     } finally {
       controller.clearRuntimeState();
       vi.useRealTimers();
@@ -2403,7 +2400,7 @@ describe("subagent registry lifecycle hardening", () => {
     expect(retained?.completion?.resultText).toBe("raw collector result");
     expect(readLifecycleRun(entry).completion?.required).toBe(false);
     expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
-    expect(readLifecycleRun(entry).retireAfterRequesterTurn).toBeUndefined();
+    expect(readLifecycleRun(entry).retireAfterSettle).toBeUndefined();
   });
 
   it.each(["tool-only success", "provider failure", "missing output"] as const)(
@@ -3632,8 +3629,8 @@ describe("requester settle wake trigger", () => {
       expect(readLifecycleRun(entry).requesterSettleWake).toEqual({
         status: "pending",
         attemptCount: 0,
-        retireAfterSettle: true,
       });
+      expect(readLifecycleRun(entry).retireAfterSettle).toBe(true);
       expect(settleWake).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           requesterSessionKey: "agent:main:main",
@@ -3681,7 +3678,7 @@ describe("requester settle wake trigger", () => {
         });
         expect(beforeWrite).toHaveBeenCalledOnce();
         if (retirement === "settle") {
-          expect(readLifecycleRun(entry).requesterSettleWake?.retireAfterSettle).toBe(true);
+          expect(readLifecycleRun(entry).retireAfterSettle).toBe(true);
           runs.delete(entry.runId);
         }
         expect(runs.has(entry.runId)).toBe(false);
@@ -3983,7 +3980,7 @@ describe("requester settle wake trigger", () => {
       const capability = createCronCreatorAuthorityCapability(
         requesterTurnRunId,
         { kind: "unknown" },
-        { source: "control-ui-admin" },
+        { source: "operator" },
       )!;
       try {
         await runWithCronCreatorAuthorityCapability(capability, () =>
@@ -4158,11 +4155,8 @@ describe("requester settle wake trigger", () => {
         // The child cannot wake its requester while that exact requester turn owns it.
         expect(readLifecycleRun(entry).completion?.resultText).toBe("delete-mode findings");
         expect(runs.has(entry.runId)).toBe(true);
-        expect(readLifecycleRun(entry).requesterSettleWake).toMatchObject({
-          status: "pending",
-          retireAfterSettle: true,
-        });
-        expect(readLifecycleRun(entry).retireAfterRequesterTurn).toBeUndefined();
+        expect(readLifecycleRun(entry).requesterSettleWake).toMatchObject({ status: "pending" });
+        expect(readLifecycleRun(entry).retireAfterSettle).toBe(true);
         expect(settleWake).not.toHaveBeenCalled();
         requesterTurn.end("run-requester");
         await settleRequesterTurn(controller, entry, false);
@@ -4448,6 +4442,6 @@ describe("requester settle wake trigger", () => {
   registerCleanupBurstAuthorityTest({
     createRunEntry,
     createLifecycleController,
+    waitForLifecycleState,
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

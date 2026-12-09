@@ -1,19 +1,12 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import type * as NodeServiceModule from "../../daemon/node-service.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { finishParams } from "./update-command-maintenance-fixtures.test-support.js";
 import { completePostUpdateMaintenance } from "./update-command-post-update-maintenance.js";
-
-vi.mock("./update-command-service.js", async (original) => ({
-  ...(await original<typeof import("./update-command-service.js")>()),
-  tryInstallShellCompletion: vi.fn(async () => undefined),
-}));
-vi.mock("./update-command-owed.js", async (original) => ({
-  ...(await original<typeof import("./update-command-owed.js")>()),
-  retryOwedUpdateSteps: vi.fn(async () => []),
-}));
 
 // Final result guidance consumes captured ownership; it must not reopen native inspection.
 vi.mock("../../daemon/node-service.js", async (original) => ({
@@ -21,6 +14,15 @@ vi.mock("../../daemon/node-service.js", async (original) => ({
   resolveNodeService: () => {
     throw new Error("Result guidance must not inspect services");
   },
+}));
+// Shell setup and persisted retries are separate from result guidance.
+vi.mock("./update-command-service.js", async (original) => ({
+  ...(await original<typeof import("./update-command-service.js")>()),
+  tryInstallShellCompletion: async () => undefined,
+}));
+vi.mock("./update-command-owed.js", async (original) => ({
+  ...(await original<typeof import("./update-command-owed.js")>()),
+  retryOwedUpdateSteps: async () => [],
 }));
 afterEach(() => vi.restoreAllMocks());
 
@@ -35,12 +37,10 @@ function fixture(json = true) {
     steps: [],
     durationMs: 1,
   };
-  const params: Parameters<typeof completePostUpdateMaintenance>[0] & {
-    result: UpdateRunResult;
-  } = {
+  return finishParams({
     root,
     result,
-    installKindChanged: false,
+    configSnapshot: createTestConfigSnapshot({}),
     opts: { json, run: { runId: "node-only-update", env: { OPENCLAW_PROFILE: "work" } } },
     preManagedServiceStop: {
       stopped: false,
@@ -49,8 +49,7 @@ function fixture(json = true) {
       running: false,
       serviceUpdateVerdict: { kind: "absent" },
     },
-  };
-  return params;
+  });
 }
 
 it.each([false, true])(
@@ -84,9 +83,7 @@ it.each(["failure", "git", "uninspected"] as const)(
       delete params.preManagedServiceStop;
     }
     await completePostUpdateMaintenance(params, params.result, () => {}, { root: params.root });
-    expect(
-      params.result.steps.find((step) => step.name === "advisory:node-restart"),
-    ).toBeUndefined();
+    expect(params.result.steps.some((step) => step.name === "advisory:node-restart")).toBe(false);
   },
 );
 

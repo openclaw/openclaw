@@ -7,9 +7,10 @@ import {
   type DiagnosticMemoryPressureEvent,
   type DiagnosticMemoryUsage,
 } from "../infra/diagnostic-events.js";
+import { freezeOwnedDiagnosticSnapshot } from "../infra/diagnostic-value-snapshot.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { getOldGenerationAfterGcBytes } from "../infra/gc-observer.js";
-import { captureDelegatedMemoryPressureReader } from "../infra/host-memory.js";
+import { readProcessMemory, type ProcessMemory } from "../infra/host-memory.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { getWorkerMessageMetrics } from "../infra/worker-message-metrics.js";
 import { createSubsystemLogger } from "./subsystem.js";
@@ -24,7 +25,6 @@ const memoryPressure = channel("openclaw.memory.critical");
 // Bun's compatibility probe walks the heap and does not describe a V8 allocation limit.
 let defaultHeapSizeLimitBytes: number | undefined;
 let defaultProcessMemoryLimitBytes: number | undefined;
-type DelegatedMemoryPressureReader = ReturnType<typeof captureDelegatedMemoryPressureReader>;
 const DEFAULT_PHYSICAL_MEMORY_BYTES = totalmem();
 const DEFAULT_IS_BUN_RUNTIME = typeof process.versions.bun === "string";
 
@@ -67,7 +67,6 @@ async function readProcessFootprint(): Promise<ProcessFootprint> {
 
 /** One pending OS read must never hold the heartbeat's liveness or pressure checks. */
 export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
-  const readDelegated = captureDelegatedMemoryPressureReader();
   let pending = false;
   const sampleMemory = (
     emitSample: boolean,
@@ -82,7 +81,7 @@ export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
     const memory = emitDiagnosticMemorySample(
       { emitSample: emitSample && !linuxSample },
       true,
-      readDelegated,
+      readProcessMemory,
     );
     if (!linuxSample || pending) {
       return;
@@ -114,16 +113,19 @@ export function createDiagnosticMemorySampler(isCurrent: () => boolean) {
   };
   return {
     sampleMemory,
-    checkPressure: () => emitDiagnosticMemorySample(undefined, false, readDelegated),
+    checkPressure: () => emitDiagnosticMemorySample(undefined, false, readProcessMemory),
   };
 }
 
 function publishMemorySample(memory: DiagnosticMemoryUsage, uptimeMs: number): void {
   emitDiagnosticEvent({
     type: "diagnostic.memory.sample",
-    memory: {
-      ...memory,
-      heapSpaces: DEFAULT_IS_BUN_RUNTIME ? undefined : getHeapSpaceStatistics(),
+    // The dispatcher reads payload fields only after finding an interested listener.
+    get memory() {
+      return freezeOwnedDiagnosticSnapshot({
+        ...memory,
+        heapSpaces: DEFAULT_IS_BUN_RUNTIME ? undefined : getHeapSpaceStatistics(),
+      });
     },
     uptimeMs,
   });
@@ -335,7 +337,7 @@ export function emitDiagnosticMemorySample(
     emitSample?: boolean;
   },
   collectDiagnostics = true,
-  readDelegated?: DelegatedMemoryPressureReader,
+  readMemory?: () => ProcessMemory,
 ): DiagnosticMemoryUsage {
   const now = options?.now ?? Date.now();
   const memory = normalizeMemoryUsage(
@@ -347,23 +349,23 @@ export function emitDiagnosticMemorySample(
     ? undefined
     : (options?.heapSizeLimitBytes ??
       (defaultHeapSizeLimitBytes ??= getHeapStatistics().heap_size_limit));
-  const delegated = readDelegated?.();
-  const processLimitBytes = delegated
-    ? delegated.limitBytes
+  // Node/Linux accounts for cgroup charges that RSS does not include. Unconstrained
+  // hosts and other runtimes do not provide this same remaining-allowance signal.
+  const linuxNode = !isBun && process.platform === "linux";
+  const measured = linuxNode ? readMemory?.() : undefined;
+  const processLimitBytes = measured
+    ? measured.limitBytes
     : (options?.processMemoryLimitBytes ??
       (defaultProcessMemoryLimitBytes ??= process.constrainedMemory()));
   const physicalMemoryBytes = options?.physicalMemoryBytes ?? DEFAULT_PHYSICAL_MEMORY_BYTES;
   const memoryLimits = [processLimitBytes, physicalMemoryBytes].filter(isPositiveMemoryLimit);
-  // Node/Linux accounts for cgroup charges that RSS does not include. Unconstrained
-  // hosts and other runtimes do not provide this same remaining-allowance signal.
   const availableMemoryBytes =
-    !isBun &&
-    process.platform === "linux" &&
+    linuxNode &&
     isPositiveMemoryLimit(processLimitBytes) &&
     isPositiveMemoryLimit(physicalMemoryBytes) &&
     processLimitBytes < physicalMemoryBytes
-      ? delegated
-        ? delegated.availableBytes
+      ? measured
+        ? measured.availableBytes
         : process.availableMemory()
       : undefined;
   const processMemory =

@@ -122,17 +122,12 @@ export function registerAccessRequestSpawnCases(
         },
       });
       const bound = await options.createBoundParent(source.authority);
-      await upsertSessionEntryCore(
-        { storePath: bound.storePath, sessionKey: options.parentSessionKey },
-        {
-          cyberAccessProgram:
-            selection === "inherited"
-              ? program
-              : selection === "standard"
-                ? "daybreak_blue"
-                : undefined,
-        },
-      );
+      if (selection === "inherited" || selection === "standard") {
+        await upsertSessionEntryCore(
+          { storePath: bound.storePath, sessionKey: options.parentSessionKey },
+          { cyberAccessProgram: selection === "inherited" ? program : "daybreak_blue" },
+        );
+      }
       const runtimeMocks = getPreparedModelRuntimeMocks();
       Object.assign(runtimeMocks.pluginMetadataSnapshot.index, { diagnostics: [] });
       const access = [

@@ -24,6 +24,8 @@ export type AgentCoreCompletionRuntimeDeps = Pick<
 > & {
   /** Internal host sink for usage from auxiliary model completions. */
   internalUsageSink?: (usage: Usage) => void;
+  /** Same-model provider calibration of the host’s local history estimate. */
+  internalSummaryInputTokenScale?: number;
 };
 
 function missingRuntimeDep(name: keyof AgentCoreRuntimeDeps): Error {

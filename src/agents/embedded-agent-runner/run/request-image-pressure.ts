@@ -1,6 +1,4 @@
-import { usesNativeOpenAICodexResponsesBackend } from "@openclaw/ai/transports";
 import type { Model } from "@openclaw/llm-core";
-import { supportsNativeOpenAIResponsesEndpoint } from "../../../../packages/ai/src/transports/openai-responses-endpoint.js";
 import { readImageMetadataFromHeader } from "../../../media/image-header-metadata.js";
 import { IMAGE_BLOCK_TOKENS } from "../../runtime/index.js";
 import {
@@ -45,22 +43,5 @@ const astra = {
 const generic = { image: () => IMAGE_BLOCK_TOKENS, message: estimateMessageTokenPressure };
 
 export function requestImagePressure(model: Model | undefined) {
-  if (model?.id !== "gpt-6-astra" || !model.input.includes("image")) {
-    return generic;
-  }
-  if (supportsNativeOpenAIResponsesEndpoint(model)) {
-    return astra;
-  }
-  // The general transport predicate also admits noncanonical endpoints. Only
-  // discount screenshots on an actual native HTTPS subscription request.
-  const endpoint = URL.parse(model.baseUrl);
-  return model.api === "openai-chatgpt-responses" &&
-    endpoint?.origin === "https://chatgpt.com" &&
-    !endpoint.username &&
-    !endpoint.password &&
-    !endpoint.search &&
-    !endpoint.hash &&
-    usesNativeOpenAICodexResponsesBackend(model)
-    ? astra
-    : generic;
+  return model?.imageTokenProfile === "openai-astra-patches" ? astra : generic;
 }

@@ -89,9 +89,7 @@ export function finalizeUpdatedJob(params: {
 
   const previousScript = job.payload.kind === "script" ? job.payload.script : undefined;
   const nextScript = nextJob.payload.kind === "script" ? nextJob.payload.script : undefined;
-  if (!isDeepStrictEqual(job.trigger, nextJob.trigger) || previousScript !== nextScript) {
-    // Trigger and payload scripts share one durable state slot. Exact persisted
-    // definitions own it, matching in-flight ownership; explicit replacements win.
+  if (job.trigger?.script !== nextJob.trigger?.script || previousScript !== nextScript) {
     for (const field of [
       "triggerState",
       "triggerEvalCount",
@@ -113,13 +111,14 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
-  // The occurrence is still due. Let admission check the edited window and own
-  // its next backoff, without resetting the waiting episode or the schedule.
+  // The occurrence is still due. Recheck admission under the edited policy
+  // without resetting the waiting episode or the schedule.
   const deferred = nextJob.state.admissionDeferred;
   if (
     deferred &&
     nextJob.schedule.kind === "at" &&
-    !isDeepStrictEqual(job.activeHours, nextJob.activeHours)
+    (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
+      (job.idleOnly && !nextJob.idleOnly))
   ) {
     deferred.retryAtMs = now;
   }
@@ -132,7 +131,7 @@ export function finalizeUpdatedJob(params: {
   if (schedulingInputsChanged) {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
-    // the old one and looks perpetually stale against the new slots (#91944).
+    // the old one and looks perpetually stale against the new slots.
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
@@ -168,6 +167,13 @@ export function finalizeUpdatedJob(params: {
         Object.assign(nextJob.state, { runningAtMs: undefined, runningReceiptId: undefined });
         delete nextJob.state.runningScheduleChangeId;
       }
+    }
+    if (
+      !isDeepStrictEqual(job.schedule, nextJob.schedule) ||
+      nextJob.state.nextRunAtMs !== undefined ||
+      (isJobEnabled(nextJob) && nextJob.schedule.kind === "on-exit")
+    ) {
+      delete nextJob.state.oneShotEnded;
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);

@@ -38,7 +38,7 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
         } = await import("./shared.js");
         const file = opts.file;
         const agent = resolveCapabilityAgentOption(actionCommand, opts.agent);
-        const { getModelsCommandSecretTargetIds } = await import("../command-secret-targets.js");
+        const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
         const { describeVideoFile, runMediaFileWithModel, transcribeAudioFile } =
           await import("../../media-understanding/runtime.js");
         const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
@@ -78,10 +78,12 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
               "Audio transcription is disabled (tools.media.audio.enabled is false).",
             );
           }
-          if (audio && result.decision?.outcome === "skipped") {
+          if (result.decision?.outcome === "skipped") {
             const reason = findDecisionReason(result.decision, "skipped");
             if (reason) {
-              throw new Error(`Cannot transcribe ${filePath}: ${reason.replace(/^\w+: /u, "")}`);
+              throw new Error(
+                `Cannot ${actionCommand.name()} ${filePath}: ${reason.replace(/^\w+: /u, "")}`,
+              );
             }
           }
           throw new Error(

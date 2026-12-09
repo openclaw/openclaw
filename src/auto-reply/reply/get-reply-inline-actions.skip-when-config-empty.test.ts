@@ -142,7 +142,7 @@ async function routeSender(ctx: ReturnType<typeof buildTestCtx>, isGroup: boolea
 
 function toolFixture<T = { content: string }>(
   name: "spawn_subagent" | "set_profile" | "send_status" | "list_sessions",
-  execute?: () => Promise<T>,
+  execute: () => Promise<T>,
   extra: Partial<
     Pick<
       Parameters<typeof createInlineToolDispatchFixture>[0],
@@ -166,7 +166,7 @@ function toolFixture<T = { content: string }>(
   return createInlineToolDispatchFixture<T | { content: string }>({
     body: `/${name} ${args}`,
     toolName,
-    execute: execute ?? (async () => ({ content: "sent" })),
+    execute,
     skill,
     sourceFilePath: `/tmp/plugin/commands/${name.replaceAll("_", "-")}.md`,
     ...extra,

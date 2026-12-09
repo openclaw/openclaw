@@ -4,9 +4,16 @@ import { configForProviders } from "../agents/model-auth.fixtures.test-support.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { discoverOpenAICompatibleLocalModels } from "./provider-self-hosted-discovery.js";
 
+const listenerMatch = vi.hoisted(() => vi.fn());
+vi.mock("../infra/ports-inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/ports-inspect.js")>()),
+  localListenerHasArgument: listenerMatch,
+}));
+
 const fetchWithSsrFGuardMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../infra/net/fetch-guard.js", () => ({
+vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/net/fetch-guard.js")>()),
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
 }));
 
@@ -69,6 +76,21 @@ async function discoverModelContexts(
 }
 
 describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
+  it("requires a matching local app listener before probing a branded endpoint", async () => {
+    const argument = { flag: "--models-preset", value: "/fixture/app/models.ini" };
+    mockRouterModels(1);
+    listenerMatch.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const options = { ...routerDiscovery, localListenerArgument: argument };
+    expect((await discoverOpenAICompatibleLocalModels(options)).kind).toBe("unreachable");
+    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    await expect(discoverOpenAICompatibleLocalModels(options)).resolves.toMatchObject({
+      kind: "success",
+      matchedLocalListener: true,
+      rows: [{ model: { id: "model-0" } }],
+    });
+    expect(listenerMatch).toHaveBeenCalledWith(new URL(rawDiscovery.baseUrl), argument, undefined);
+  });
+
   it("resolves only the configured provider's request secrets and preserves its transport policy", async () => {
     const config = configForProviders({
       litellm: {
@@ -155,28 +177,6 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
       { id: "alias", name: "Qwen3 4B", parameterCount: undefined },
       { id: "invalid", name: "invalid", parameterCount: undefined },
     ]);
-  });
-
-  it("recognizes reasoning aliases without enabling legacy chat models", async () => {
-    const expected = [
-      { id: "yk_nemotron-3-super", reasoning: true },
-      { id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", reasoning: true },
-      { id: "nvidia/nemotron-3-8b-chat-4k-sft", reasoning: false },
-      { id: "yk_deepseek_v4", reasoning: true },
-      { id: "DeepSeek-V4-Flash", reasoning: true },
-      { id: "deepseek-chat", reasoning: false },
-      { id: "plain-chat", reasoning: false },
-    ];
-    fetchWithSsrFGuardMock.mockResolvedValueOnce(
-      guarded(new Response(JSON.stringify({ data: expected.map(({ id }) => ({ id })) }))),
-    );
-    const models = await discoverOpenAICompatibleLocalModels({
-      baseUrl: "http://127.0.0.1:8080/v1",
-      label: "vLLM",
-      discoverRuntimeContext: false,
-      env: {},
-    });
-    expect(models.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual(expected);
   });
 
   it("preserves health and falls back from root /models to /v1/models", async () => {

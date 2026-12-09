@@ -1034,7 +1034,7 @@ class ChatMessageViewsTest {
   @Test
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun queuedPhotoReassemblyRunsOnTheDecodeDispatcher() {
-    // Fails on 9a45be72: the stored-chunk loader ran on Main and only the decode moved off it.
+    // The stored-chunk loader ran on Main and only the decode moved off it.
     val bitmap = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
     val jpeg =
       java.io

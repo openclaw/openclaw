@@ -207,9 +207,10 @@ export default {
           }
         };
         try {
+          const runtime = createTestRuntime();
           const exitCode = await withPluginCache(parent, () =>
             runDoctorLintCliInProcess(
-              createTestRuntime(),
+              runtime,
               { json: true, onlyIds: [check.id] },
               { commandStartedAtMs: Date.now() },
             ),
@@ -228,6 +229,7 @@ export default {
           expect(captureRoot).toMatch(/^openclaw-plugin-captures-[a-f0-9]{32}-/);
           expect(binary.startsWith(`${fs.realpathSync(state.stateDir)}${path.sep}`)).toBe(false);
           expect(binary.startsWith(`${privateStateDir}${path.sep}`)).toBe(false);
+          expect(runtime.error).not.toHaveBeenCalled();
           expect(fs.existsSync(privateStateDir)).toBe(false);
           if (metadata === "prepared") {
             expect(fs.readFileSync(binary, "utf8")).toBe("native fixture bytes");

@@ -72,7 +72,7 @@ import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.j
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import { openPrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
+import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 import {
   getGatewayToolCallerIdentity,
@@ -208,6 +208,7 @@ export async function runExecProcess({
   ...opts
 }: {
   command: string;
+  spillOwner?: SpillOwner;
   durable?: DurableExecOptions;
   sessionId?: string;
   // Execute this instead of `command` (which is kept for display/session/logging).
@@ -381,7 +382,7 @@ export async function runExecProcess({
       session.cursorKeyMode = sequence === "?1h" ? "application" : "normal";
     } else if (
       (usingPty || (opts.sandbox && opts.usePty)) &&
-      (sequence === "\x1bc" || /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence))
+      /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence)
     ) {
       session.bracketedPasteEnabled = sequence.endsWith("h");
     } else if (usingPty && (sequence === "6n" || sequence === "?6n")) {
@@ -628,12 +629,14 @@ export async function runExecProcess({
     }
   };
 
-  // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
-  if (!opts.sandbox && !opts.durable) {
-    session.outputFile = openPrivateTempFileStream("openclaw-exec", EXEC_OUTPUT_FILE_MAX_BYTES);
-  }
   try {
     releaseOperatorAuthority = operatorAuthority?.retain?.();
+    // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
+    if (!opts.sandbox && !opts.durable) {
+      session.outputFile = openPrivateTempFileStream("openclaw-exec", EXEC_OUTPUT_FILE_MAX_BYTES, {
+        owner: opts.spillOwner,
+      });
+    }
     const spawnSpec = await prepareSpawnSpec();
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {

@@ -123,7 +123,7 @@ function isSafeLiveModelId(value: string): boolean {
 }
 
 // Weak evidence only: a listed ID without capability fields that names a non-text family is
-// unlikely chat, never declared non-chat (#198288 hid such rows; #199998 kept the ID rule).
+// unlikely chat, never declared non-chat: a name alone must not block a listed chat model.
 const NON_TEXT_MODEL_ID_PATTERN =
   /(?:^|[/_:.-])(?:embed(?:ding)?|rerank(?:er)?|whisper|transcri(?:be|ption)|tts|speech|realtime|moderation|guard|(?:audio|image|video)(?!-text-to-text)|dall-e|flux|sdxl|stable-diffusion|imagen|veo|sora|babbage|davinci|gpt-3[.]5-turbo-instruct)(?:$|[/_:.-])/i;
 

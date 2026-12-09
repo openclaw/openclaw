@@ -17,7 +17,7 @@ import type { prepareGatewayOperatorRunAuthority } from "./operator-run-authorit
 import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import { prepareSessionSystemTurnAuthority } from "./session-system-turn-authority.js";
+import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { formatForLog } from "./ws-log.js";
 
 type OperatorRunCancellationContext = Pick<
@@ -44,6 +44,11 @@ export async function retainGatewayOperatorRun(
   const authority = captured?.authority;
   const signal = authority?.signal;
   try {
+    if (!params.systemTurn && authority && params.entry && isRpcSourceRegistered(params.entry)) {
+      // Direct agent inputs can reach model preparation before binding tool participants.
+      // Their existing source owner retains the actual caller, never a session-owner fallback.
+      params.entry.adapter.admittedOperatorAuthority = authority;
+    }
     if (
       !params.systemTurn &&
       authority &&
@@ -134,7 +139,6 @@ function createGatewayOperatorRunCancellation(params: {
     // owner before yielding; its producer saves the partial, and children keep their source.
     const { aborted } = abortChatRunById(createChatAbortOps(context), {
       runId,
-      sessionKey,
       stopReason: "rpc",
       diagnosticReason: "authority-revoked",
       expectedEntry: entry,

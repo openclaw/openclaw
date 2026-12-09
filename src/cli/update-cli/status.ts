@@ -29,6 +29,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readGatewayLastInstallationReplacementAsync } from "../../infra/gateway-boot-lifecycle.js";
 import { withSqliteDatabaseAdmissionWait } from "../../infra/sqlite-worker-database-admission-relay.js";
 import {
+  channelToNpmTag,
   normalizeUpdateChannel,
   resolveUpdateChannelDisplay,
 } from "../../infra/update-channels.js";
@@ -38,15 +39,20 @@ import {
   type UpdateCheckResult,
 } from "../../infra/update-check.js";
 import { projectUpdateRunHistory } from "../../infra/update-run-history-projection.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { formatUpdateRunOmittedSteps } from "../../infra/update-run-omission.js";
-import { formatUpdateOwedStep, listUpdateOwedSteps } from "../../infra/update-run-owed-step.js";
+import { formatUpdateOwedStep } from "../../infra/update-run-owed-step.js";
 import { readUpdateRunReportHealth } from "../../infra/update-run-report-health.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
-import { readUpdateRunStatusWithOwedSteps } from "../../infra/update-run-status.js";
+import {
+  formatUpdateStatusInspectionError,
+  readUpdateRunStatusWithOwedSteps,
+} from "../../infra/update-run-status.js";
+import { updateRunWarningMessages } from "../../infra/update-run-step.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-inspection-snapshot.js";
+import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -99,7 +105,8 @@ async function inspectUpdateStatus(
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;
-  // Installation, Git, and service inspections consume integer milliseconds.
+  // RPC and child-process timeouts require integer milliseconds; a fractional
+  // remainder is rejected by the channels.status schema (`at /timeoutMs: must be integer`).
   const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
   const inspect = async <T>(
     section: string,
@@ -116,7 +123,7 @@ async function inspectUpdateStatus(
       );
     } catch (error) {
       const message = sanitizeTerminalText(
-        redactSensitiveText(formatErrorMessage(error), { mode: "tools" }),
+        redactSensitiveText(formatUpdateStatusInspectionError(error), { mode: "tools" }),
       );
       inspectionErrors.push({ section, message });
       onError?.(message);
@@ -173,7 +180,7 @@ async function inspectUpdateStatus(
         ]),
       })).catch((error: unknown) => {
         const message = sanitizeTerminalText(
-          redactSensitiveText(formatErrorMessage(error), { mode: "tools" }),
+          redactSensitiveText(formatUpdateStatusInspectionError(error), { mode: "tools" }),
         );
         inspectionErrors.push({ section: "state database", message });
         migrationWarningErrors[0] = message;
@@ -295,6 +302,8 @@ async function inspectUpdateStatus(
       ] as const);
   const runStatus = retainedRunStatus ?? inspectedRunStatus;
   const activeRun = "activeRun" in runStatus ? runStatus.activeRun : undefined;
+  const progressUnavailable =
+    "runStatusPending" in runStatus && runStatus.runStatusPending === "offline-maintenance";
   const updateInProgress =
     !("runStatusError" in runStatus) && activeRun && !runStatus.staleRun && !runStatus.abandonedRun;
 
@@ -373,7 +382,15 @@ async function inspectUpdateStatus(
   ].map(safeMessage);
   const migrationWarningsError = migrationWarningErrors.filter(Boolean).join("\n");
   const { releaseStatus, packageActivation, packageActivationError, packageReleases, releaseRows } =
-    await inspectUpdateReleaseStatus({ root, config, update, inspect, remainingMs, safeMessage });
+    await inspectUpdateReleaseStatus({
+      root,
+      config,
+      update,
+      progressUnavailable,
+      inspect,
+      remainingMs,
+      safeMessage,
+    });
 
   if (opts.json) {
     defaultRuntime.writeJson({
@@ -405,6 +422,13 @@ async function inspectUpdateStatus(
     });
     return;
   }
+
+  const packageRoot = update.root ?? root;
+  const packageNotWritable =
+    packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
+  const automaticUpdateHint = packageNotWritable
+    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+    : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
@@ -474,15 +498,20 @@ async function inspectUpdateStatus(
         ]
       : []),
     ...(gitLabel ? [{ Item: "Git", Value: gitLabel }] : []),
+    ...(progressUnavailable && releaseStatus?.notice
+      ? [{ Item: "Release notice", Value: releaseStatus.notice }]
+      : []),
     {
       Item: "Update",
-      Value: activeRun
-        ? updateInProgress
-          ? `in progress · ${activeRun.phase}`
-          : "needs attention · see run details below"
-        : updateAvailability.available && !releaseStatus?.notice && !releaseStatus?.trial
-          ? theme.warn(`available · ${updateLine}`)
-          : updateLine,
+      Value: progressUnavailable
+        ? "progress temporarily unavailable during offline maintenance"
+        : activeRun
+          ? updateInProgress
+            ? `in progress · ${activeRun.phase}`
+            : "needs attention · see run details below"
+          : updateAvailability.available && !releaseStatus?.notice && !releaseStatus?.trial
+            ? theme.warn(`available · ${updateLine}`)
+            : updateLine,
     },
   ];
 
@@ -552,9 +581,7 @@ async function inspectUpdateStatus(
     const { lastRun, staleRun, abandonedRun, advisories, owedSteps } = runStatus;
     const run = activeRun ?? lastRun;
     for (const advisory of advisories ?? []) {
-      if (advisory.runId !== run?.runId) {
-        defaultRuntime.log(advisory.message);
-      }
+      defaultRuntime.log(advisory.message);
     }
     if (run) {
       if (!activeRun) {
@@ -580,33 +607,29 @@ async function inspectUpdateStatus(
               undefined,
             )
           : undefined;
-      const report = renderUpdateRunReport(
-        run,
+      const summary = renderUpdateRunSummary(
         refusedRestartRecovery
-          ? { nextAction: refusedRestartRecovery }
-          : run.status === "failed"
-            ? { currentHealth: currentRunHealth }
-            : {},
+          ? { ...run, origin: { ...run.origin, nextAction: refusedRestartRecovery } }
+          : run,
       );
       const historical =
         currentRunHealth?.kind === "responding"
           ? projectUpdateRunHistory(run, currentRunHealth)
           : null;
       if (!abandonedRun && !staleRun) {
-        defaultRuntime.log(historical ?? report.headline);
+        defaultRuntime.log(historical ?? summary);
+      }
+      for (const warning of updateRunWarningMessages(run.steps)) {
+        printWarning(safeMessage(`Warning: ${warning}`));
       }
       const omission = historical ? formatUpdateRunOmittedSteps(run.steps) : undefined;
-      for (const line of historical ? (omission ? [omission] : []) : report.lines) {
+      for (const line of historical && omission ? [omission] : []) {
         defaultRuntime.log(line);
       }
       defaultRuntime.log("");
     }
-    // The displayed run's report already lists what that run owes.
-    const reported = new Set(run ? listUpdateOwedSteps(run).map((step) => step.id) : []);
     for (const step of owedSteps ?? []) {
-      if (!reported.has(step.id)) {
-        printWarning(safeMessage(`Warning: ${formatUpdateOwedStep(step)}`));
-      }
+      printWarning(safeMessage(`Warning: ${formatUpdateOwedStep(step)}`));
     }
   }
 
@@ -631,7 +654,11 @@ async function inspectUpdateStatus(
     }
   }
 
-  const updateHint = activeRun || releaseStatus?.notice ? null : formatUpdateAvailableHint(update);
+  const updateHint =
+    automaticUpdateHint ??
+    (activeRun || progressUnavailable || releaseStatus?.notice
+      ? null
+      : formatUpdateAvailableHint(update));
   if (updateHint) {
     printWarning(updateHint);
   }

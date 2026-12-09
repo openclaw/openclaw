@@ -15,7 +15,7 @@ const registrySchema = z.record(
   z.record(
     z.string(),
     z.strictObject({
-      owner: z.string().regex(/^src\/(?:[\w-]+\/)*[\w.-]+\.ts$/u),
+      owner: z.string().regex(/^(?:src|extensions\/[\w-]+\/src)\/(?:[\w-]+\/)*[\w.-]+\.ts$/u),
       start: z.enum(["eager", "lazy"]),
       retire: z.string().trim().min(1),
       memory: z.strictObject({
@@ -193,7 +193,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)): number
     const registry = registrySchema.parse(JSON.parse(current.get(registryPath)!));
     const stagedFiles = args.staged
       ? new Set(
-          execFileSync("git", ["ls-files", "-z", "--", "src"], {
+          execFileSync("git", ["ls-files", "-z", "--", "src", "extensions"], {
             cwd: root,
             encoding: "utf8",
             maxBuffer: 8 * 1024 * 1024,

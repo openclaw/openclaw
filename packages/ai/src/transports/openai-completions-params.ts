@@ -4,7 +4,6 @@ import {
   estimateStringChars,
 } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { getAiTransportHost } from "../host.js";
 import { convertMessages } from "../openai-completions-messages.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import {
@@ -34,7 +33,10 @@ import {
   prepareOpenAITools,
   reconcileOpenAICompletionsToolChoice,
 } from "../providers/openai-tool-projection.js";
-import { normalizeOpenAIStrictToolParameters } from "../providers/openai-tool-schema.js";
+import {
+  normalizeOpenAIToolParameters,
+  resolveOpenAIStrictToolSetting,
+} from "../providers/openai-tool-schema.js";
 import { withPreparedToolSchemaNormalization } from "../providers/tool-schema-normalization-cache.js";
 import { normalizeToolSchema } from "../providers/tool-schema-normalization.js";
 import { shortHash } from "../utils/hash.js";
@@ -57,10 +59,7 @@ import {
   flattenCompletionMessagesToStringContent,
   stripCompletionMessagesToRoleContent,
 } from "./openai-completions-string-content.js";
-import {
-  getCompat,
-  resolveOpenAIStrictToolFlagWithDiagnostics,
-} from "./openai-transport-params.js";
+import { getCompat } from "./openai-transport-params.js";
 import {
   log,
   resolvePromptCacheKey,
@@ -165,22 +164,7 @@ function convertTools(
   const prepared = mode === "managed" ? prepareOpenAITools(tools) : undefined;
   const projection = prepared?.projection ?? projectOpenAITools(tools);
   const convert = () => {
-    const strict =
-      mode === "direct"
-        ? compat.supportsStrictMode
-          ? false
-          : undefined
-        : resolveOpenAIStrictToolFlagWithDiagnostics(
-            projection,
-            getAiTransportHost().resolveOpenAIStrictToolSetting(model, {
-              transport: "stream",
-              supportsStrictMode: compat?.supportsStrictMode,
-            }),
-            {
-              transport: "completions",
-              model,
-            },
-          );
+    const strict = resolveOpenAIStrictToolSetting(compat);
     return {
       projection,
       tools: sortTransportToolsByName(projection.tools).map((tool) => {
@@ -190,9 +174,7 @@ function convertTools(
         return prepareOpenAIFunctionTool(
           tool.name,
           tool.description,
-          mode === "direct"
-            ? parameters
-            : normalizeOpenAIStrictToolParameters(parameters, strict === true, model.compat),
+          mode === "direct" ? parameters : normalizeOpenAIToolParameters(parameters, model.compat),
           strict,
           mutableParameters,
         ).completions;
@@ -298,6 +280,7 @@ export function buildOpenAICompletionsRequest(
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
     supportsTools,
+    strictMessageKeys: managedCompat?.strictMessageKeys,
     // Deferred tools stay callable without a declaration; only unavailable history becomes text.
     // A request that offers no tools has no catalog to reconcile, so its history stays native.
     declaredToolNames: converted?.projection.inputToolCount
@@ -374,7 +357,7 @@ export function buildOpenAICompletionsRequest(
   }
   let directToolProjection: ReturnType<typeof projectOpenAITools> | undefined;
   // An empty tools array is never sent: OpenAI accepts its absence, and some
-  // servers reject `[]` (#53472). A request without tools says nothing about tools.
+  // servers reject `[]`. A request without tools says nothing about tools.
   if (supportsTools && converted) {
     if (policy.mode === "direct") {
       directToolProjection = converted.projection;

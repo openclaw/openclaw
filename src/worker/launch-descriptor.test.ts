@@ -93,8 +93,17 @@ describe("worker launch descriptor", () => {
       expectInvalidDescriptor(withAssignment({ prompt: [invalidImage] }, descriptor));
     }
     for (const prompt of [
+      "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES),
+      [{ type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) }, image],
+    ]) {
+      const candidate = withAssignment({ prompt }, descriptor);
+      expect(parseWorkerLaunchDescriptor(candidate)).toEqual(candidate);
+    }
+    for (const prompt of [
       "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES + 1),
       [{ type: "text", text: "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES + 1) }, image],
+      "x".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES),
+      [{ type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) }, image],
       [{ ...image, data: "x".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) }],
     ]) {
       expectInvalidDescriptor(withAssignment({ prompt }, descriptor));

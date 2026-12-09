@@ -8,6 +8,7 @@ import {
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
+import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
   controlUiE2eBuiltModuleRequest,
   controlUiE2eRouteStylesheetRequest,
@@ -234,6 +235,35 @@ async function installDockedScenario(
 }
 
 suite.define(() => {
+  it.each(["Files", "Where"] as const)(
+    "recovers %s in place after a failed download",
+    async (view) => {
+      await suite.withPage(pageOptions, async ({ page }) => {
+        const files = view === "Files";
+        const composer = await installDockedScenario(page, undefined, files ? "chat" : "new");
+        const documents = observeDocuments(page);
+        const chunk = controlUiE2eBuiltModuleRequest(
+          files
+            ? "ui/src/pages/chat/chat-pane-files-panel.tsx"
+            : "ui/src/pages/new-session/where-picker-content.tsx",
+        );
+        const failed = page.waitForEvent("requestfailed", (request) => chunk.test(request.url()));
+        await page.route(chunk, (route) => route.abort("internetdisconnected"), { times: 1 });
+        if (files) {
+          await openChatSidePanelType(page, "Files");
+        } else {
+          await page.locator("#new-session-where-trigger").click();
+        }
+        await failed;
+        await page
+          .locator(files ? "openclaw-chat-files-panel" : ".new-session-page__environment-list")
+          .waitFor();
+        expect(await composer.inputValue()).toBe("Keep working");
+        expect(documents()).toBe(0);
+      });
+    },
+  );
+
   it("recovers the login gate after its chunk fails without loading it during admission", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const failure = await installChunkFailure(page, "ui/src/components/login-gate-solid.tsx");

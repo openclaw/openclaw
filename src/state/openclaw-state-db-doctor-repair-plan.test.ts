@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { OLDER_OPERATOR_APPROVAL_SCHEMA_SQL } from "../gateway/operator-approval-store.older-reader.test-support.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { corruptSqliteIndexKey } from "../infra/sqlite-index-corruption.test-support.js";
 import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import {
@@ -67,7 +66,7 @@ afterEach(() => {
 
 /** Holds the store open as the serving Gateway does, so its WAL sidecars exist. */
 function holdOpen(databasePath: string): DatabaseSync {
-  const gateway = openNodeSqliteDatabase(databasePath);
+  const gateway = new DatabaseSync(databasePath);
   gateway.prepare("SELECT count(*) FROM sqlite_schema").get();
   handles.push(gateway);
   return gateway;

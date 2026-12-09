@@ -360,7 +360,7 @@ describe("Claude native stdio boundary", () => {
   );
 
   it("retires the process after a failed turn instead of keeping it warm", async () => {
-    // Regression for #210214: a turn that ended in an error result (for example a usage
+    // A turn that ended in an error result (for example a usage
     // limit) was kept warm for the 10-minute idle window like a successful one, so repeated
     // failures piled up idle `claude` processes.
     const context = await createContext("foreground-error");
@@ -840,6 +840,24 @@ describe("Claude native stdio boundary", () => {
       expect(detail.injectedContext).toEqual(expected);
       expect(detail.injectedRerunContext).toEqual(hook ? expected : undefined);
       expect(injection.isAvailable()).toBe(false);
+    },
+  );
+
+  it.each([
+    { text: "look at this", textBlocks: [{ type: "text", text: "look at this" }] },
+    { text: "", textBlocks: [] },
+  ])(
+    "sends same-turn images as native image blocks (text: '$text')",
+    async ({ text, textBlocks }) => {
+      const { running, injection } = await startInjection("steer-merged");
+      expect(injection.acceptsImages).toBe(true);
+      await injection.queueMessage(text, async (submit) => submit(), {
+        images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+      });
+      expect(resultDetail(await running).user).toEqual([
+        ...textBlocks,
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+      ]);
     },
   );
 

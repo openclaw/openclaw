@@ -292,6 +292,10 @@ const TalkCatalogProviderSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
   configured: Type.Boolean(),
+  // Unconfigured because the saved sign-in doesn't cover voice; an API key would.
+  apiKeyRequired: Type.Optional(Type.Literal(true)),
+  // Read-only auth route for ordinary browser Talk with this provider's effective model.
+  authRoute: Type.Optional(stringLiteralUnion(["api-key", "chatgpt-sign-in"])),
   aliases: Type.Optional(Type.Array(NonEmptyString)),
   models: Type.Optional(Type.Array(Type.String())),
   voices: Type.Optional(Type.Array(Type.String())),
@@ -336,17 +340,25 @@ const TalkCatalogProviderGroupSchema = closedObject(TalkCatalogProviderGroupProp
 const TalkCatalogTranscriptionGroupSchema = closedObject({
   ...TalkCatalogProviderGroupProperties,
   // Which path Talk transcription uses: a streaming transcription provider
-  // named by the Voice Call streaming config (`streaming`) or picked
-  // automatically from configured keys (`streaming-auto`), the
-  // `agents.defaults.voiceModel` default, or the media-understanding audio
-  // models (`tools.media`). Optional: older Gateways and the projection for
-  // callers without operator.read omit it.
+  // named by `talk.transcription.provider` (`talk`), by the Voice Call
+  // streaming config (`streaming`) or picked automatically from configured
+  // keys (`streaming-auto`), the `agents.defaults.voiceModel` default, or the
+  // media-understanding audio models (`tools.media`). Optional: older Gateways
+  // and the projection for callers without operator.read omit it.
   source: Type.Optional(
-    stringLiteralUnion(["streaming", "streaming-auto", "voice-model", "media-understanding"]),
+    stringLiteralUnion([
+      "talk",
+      "streaming",
+      "streaming-auto",
+      "voice-model",
+      "media-understanding",
+    ]),
   ),
   // Readiness of the media-understanding audio providers (voice notes) when
   // Talk uses another path; on that path they are `providers` already.
   mediaProviders: Type.Optional(Type.Array(TalkCatalogProviderSchema)),
+  // Streaming choices remain available while Talk uses media-understanding.
+  streamingProviders: Type.Optional(Type.Array(TalkCatalogProviderSchema)),
 });
 
 export const TalkCatalogResultSchema = closedObject({

@@ -519,7 +519,9 @@ describe("handleMessageUpdate current-source message-tool previews", () => {
   it("holds delta-only continuation fragments and releases one full divergent snapshot", () => {
     const state = {
       currentSourceMessagingToolHeldPartial: undefined as string | undefined,
-      currentSourceMessagingToolSentTextsNormalized: ["qa-msteams-dm-ok"],
+      currentSourceMessagingToolSentTexts: [
+        { text: "QA-MSTEAMS-DM-OK", normalized: "qa-msteams-dm-ok" },
+      ],
     };
 
     const partial = (text: string) =>
@@ -546,7 +548,9 @@ describe("handleMessageUpdate current-source message-tool previews", () => {
       onPartialReply,
       sourceReplyDeliveryMode: "automatic",
       state: {
-        currentSourceMessagingToolSentTextsNormalized: [sentText.toLowerCase()],
+        currentSourceMessagingToolSentTexts: [
+          { text: sentText, normalized: sentText.toLowerCase() },
+        ],
       },
     });
 

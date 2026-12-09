@@ -60,6 +60,7 @@ git_release_checkout() {
   # Read-only object sharing avoids copying the host's unrelated history. All
   # refs, index, worktrees, installs, and builds belong to this Linux container.
   git init --bare "$git_upstream"
+  git -C "$git_upstream" config uploadpack.allowFilter true
   printf '%s\n' /tmp/openclaw-source.git/objects >"$git_upstream/objects/info/alternates"
   if [[ "$baseline_version" == *-beta.* ]]; then
     local original_candidate="$CANDIDATE_SPEC"
@@ -82,7 +83,7 @@ git_release_checkout() {
   git -C "$git_checkout" config user.name 'Upgrade survivor'
   git -C "$git_checkout" config user.email 'upgrade-survivor@example.invalid'
   git -C "$git_checkout" remote add origin "$git_upstream"
-  git -C "$git_checkout" fetch origin
+  git -C "$git_checkout" fetch --filter=blob:none origin
   git -C "$git_checkout" checkout -b main --track origin/main
   git -C "$git_checkout" cat-file -e "$CANDIDATE_SPEC^{commit}"
   # A baseline off the candidate's history (a release tag, a newer main) is checked out
@@ -655,7 +656,16 @@ run_git_release_baseline() {
     phase git-baseline-hop-observe git_release_request baseline-hop pass
   fi
   phase git-find-candidate git_release_find_candidate
-  if [ "${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}" != first-hop ]; then
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}" = first-hop ]; then
+    local git_release_root="$git_release_driver_root" refusal=0
+    git -C "$git_release_root" switch --no-track -c local-review
+    git_release_cli config set update.channel stable
+    git_release_cli update --channel dev --sha "$CANDIDATE_SPEC" --no-restart --yes \
+      >"$ARTIFACT_ROOT/pinned-refusal.log" 2>&1 || refusal=$?
+    [ "$refusal" -eq 1 ]
+    grep -F -- 'tracks an upstream branch' "$ARTIFACT_ROOT/pinned-refusal.log"
+    [ "$(git_release_cli config get update.channel)" = stable ]
+  else
     git_release_candidate_steps
   fi
 }

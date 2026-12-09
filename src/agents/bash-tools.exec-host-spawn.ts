@@ -3,6 +3,7 @@ import { omitGatewayCredentialEnv } from "../infra/host-env-security.js";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
+import { carryShellScript } from "../infra/shell-script-carrier.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getShellConfig } from "./shell-utils.js";
@@ -47,7 +48,7 @@ export async function prepareHostExecSpawn(params: {
       cwd: params.workdir,
       env,
     });
-    const shellArgv = [shell, ...shellArgs, commandWithShellSnapshot];
+    const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
       argv: params.githubProfileDir

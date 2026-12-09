@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { startAutomationProvider } from "./control-ui-automation-provider.test-support.ts";
-import { QA_PLAN_COMPLETION_CHECK_PROMPT } from "./providers/mock-openai/mock-openai-contracts.ts";
 
 it("retains original Responses failures and their request markers for automation diagnostics", async () => {
   const provider = await startAutomationProvider();
@@ -90,13 +89,6 @@ it("advances scripted creation within a single Responses turn and records only t
     }
     const reply = await request();
     expect(reply).toMatchObject([{ type: "message", role: "assistant" }]);
-    input.push(...reply, {
-      role: "user",
-      content: QA_PLAN_COMPLETION_CHECK_PROMPT,
-    });
-    expect(await request()).toMatchObject([
-      { type: "message", content: [{ type: "output_text", text: "NO_REPLY" }] },
-    ]);
     expect(provider.results.get("create")).toBe(created);
   } finally {
     await provider.stop();

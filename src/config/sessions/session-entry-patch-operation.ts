@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
 import type { SkillLibraryAuthoringPresentation } from "../../skills/library/authoring-presentation.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
@@ -64,6 +65,16 @@ export type SessionEntryBookkeepingReducer =
 /** Closed internal operations; arbitrary updater callbacks retain prepare/CAS. */
 type SessionEntryPatchStep = (
   | { kind: "fields"; patch: Partial<SessionEntry> }
+  | {
+      kind: "shell-call";
+      runId: string;
+      call?: { callId: string; key: string };
+      notice?: NonNullable<SessionEntry["pendingShellCalls"]>["notice"];
+      acknowledged?: {
+        marker: NonNullable<SessionEntry["resumeAfterRestart"]>;
+        pending: NonNullable<SessionEntry["pendingShellCalls"]>;
+      };
+    }
   | {
       kind: "writer-claim";
       expected: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
@@ -132,7 +143,12 @@ export type SessionEntryPatchOperation =
   | SessionEntryPatchStep
   | { kind: "compound"; operations: readonly SessionEntryPatchStep[] };
 
-type SessionEntryPatchWriteIntent = { authoringPresentationMutation?: true };
+/** An accepted pin/archive write can invalidate Undo even when the entry data stays equal. */
+export type SessionEntryPatchWriteIntent = {
+  invalidateArchiveUndo?: true;
+  shellCallMutation?: true;
+  authoringPresentationMutation?: true;
+};
 
 /** Shared by ordinary cron writes and the atomic reset-boundary owner. */
 export function projectCronSessionEntry(
@@ -164,7 +180,6 @@ export function projectCronSessionEntry(
 export function projectSessionEntryPatch(
   params: Omit<Parameters<typeof mergeSessionEntryPatch>[0], "patch"> & {
     operation: SessionEntryPatchOperation;
-    writeIntent?: SessionEntryPatchWriteIntent;
     onLifecycleProjection?: (effects: SessionLifecyclePatchEffects | undefined) => void;
   },
 ): SessionEntry | undefined {
@@ -183,10 +198,23 @@ export function projectSessionEntryPatch(
     if (patch === null) {
       continue;
     }
+    if (params.writeIntent && operation.kind === "shell-call") {
+      params.writeIntent.shellCallMutation = true;
+    }
     if (params.writeIntent && operation.kind === "writer-claim" && operation.presentation) {
       params.writeIntent.authoringPresentationMutation = true;
     }
-    next = mergeSessionEntryPatch({ ...params, existing, writeBase, patch });
+    next = mergeSessionEntryPatch({
+      ...params,
+      existing,
+      writeBase,
+      patch,
+      // Bookkeeping reducers can project a complete row, but do not own its pin or archive.
+      writeIntent:
+        operation.kind === "fields" || operation.kind === "public-fields"
+          ? params.writeIntent
+          : undefined,
+    });
     if (next) {
       existing = writeBase = next;
     }
@@ -254,6 +282,39 @@ export function reduceSessionEntryPatch(
     return null;
   }
   switch (operation.kind) {
+    case "shell-call": {
+      const { call, runId } = operation;
+      if (!existingEntry || entry.incognito || entry.archivedAt !== undefined) {
+        return null;
+      }
+      const pending = entry.pendingShellCalls;
+      const previous = pending?.runId === runId ? pending : undefined;
+      if (operation.acknowledged) {
+        if (
+          !previous ||
+          !isDeepStrictEqual(previous, operation.acknowledged.pending) ||
+          !isDeepStrictEqual(entry.resumeAfterRestart, operation.acknowledged.marker)
+        ) {
+          throw new Error("The interrupted shell no longer owns this restart marker");
+        }
+        return { pendingShellCalls: undefined, resumeAfterRestart: undefined };
+      }
+      if (!call) {
+        return pending?.runId === runId ? { pendingShellCalls: pending } : null;
+      }
+      if (!call.callId || call.callId.length > 1024) {
+        throw new Error("The shell invocation ID cannot be saved; the command was not started.");
+      }
+      if (previous?.calls.some((item) => item.callId === call.callId)) {
+        throw new Error("This shell invocation was already admitted; it was not repeated.");
+      }
+      // A steer with a different requester or destination cannot inherit the first sender's channel.
+      const notice =
+        !previous || isDeepStrictEqual(previous.notice, operation.notice)
+          ? operation.notice
+          : undefined;
+      return { pendingShellCalls: { runId, calls: [...(previous?.calls ?? []), call], notice } };
+    }
     case "writer-claim": {
       const patch: Partial<SessionEntry> = { activeWriterRunId: operation.runId };
       if (operation.presentation && !entry.incognito) {
@@ -397,17 +458,24 @@ export function mergeSessionEntryPatch(params: {
   sessionKey: string;
   replaceEntry?: boolean;
   preserveActivity?: boolean;
+  writeIntent?: SessionEntryPatchWriteIntent;
 }): SessionEntry | undefined {
-  const { existing, writeBase, patch, sessionKey } = params;
-  // A fallback supplies identity, not an existing node's immutable creation policy.
-  const creationPatch = !existing && patch ? { ...writeBase, ...patch } : patch;
-  if (!creationPatch) {
+  const { existing, writeBase, sessionKey, patch, writeIntent } = params;
+  if (!patch) {
     return undefined;
+  }
+  if (
+    writeIntent &&
+    (params.replaceEntry || Object.hasOwn(patch, "pinnedAt") || Object.hasOwn(patch, "archivedAt"))
+  ) {
+    writeIntent.invalidateArchiveUndo = true;
   }
   if (params.replaceEntry) {
     // SAFETY: The existing replaceEntry updater contract supplies a complete entry.
     return structuredClone(patch as SessionEntry);
   }
+  // A fallback supplies identity, not an existing node's immutable creation policy.
+  const creationPatch = !existing ? { ...writeBase, ...patch } : patch;
   const merged = params.preserveActivity
     ? mergeSessionEntryPreserveActivity(existing, creationPatch)
     : mergeSessionEntry(existing, creationPatch);

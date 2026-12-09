@@ -38,6 +38,7 @@ import {
   extractMessagingToolSourceReplyPayload,
   isAsyncStartedToolResult,
   readAsyncStartedTaskIds,
+  readToolExecutionRefusal,
   normalizeAcceptedSessionSpawnResult,
   recordAgentHarnessMessagingDelivery,
   recordAgentHarnessToolResultMedia,
@@ -371,7 +372,10 @@ export async function buildAgentsApiToolSurface(
         }
       };
       const dispatchAfterHook = (result?: unknown, error?: string) => {
-        if (afterHookDispatched) {
+        if (
+          afterHookDispatched ||
+          readToolExecutionRefusal(entry?.tool.execute)?.pureGate === true
+        ) {
           return;
         }
         afterHookDispatched = true;
@@ -535,6 +539,7 @@ export async function buildAgentsApiToolSurface(
                     const mediaUrls = collectMessagingMediaUrlsFromRecord(args);
                     recordAgentHarnessMessagingDelivery({
                       facts: delivery,
+                      messageAction: tool.name === "message" ? args.action : undefined,
                       target: pending ? extractMessagingToolSendResult(pending, raw) : undefined,
                       text,
                       mediaUrls,

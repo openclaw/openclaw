@@ -26,6 +26,7 @@ const allowedTags = [
   "li",
   "ol",
   "openclaw-person-reference",
+  "openclaw-template-artwork",
   "p",
   "pre",
   "s",

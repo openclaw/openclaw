@@ -359,7 +359,7 @@ export function DisplayChoices(props: StatusFilterProps) {
         labelKey="filterSort"
         options={[
           ["position", "sortPosition", "chevronsUpDown", "sortPositionHint"],
-          ["created", "sortCreated", "calendarClock", "sortCreatedHint"],
+          ["created", "sortCreated", "clock", "sortCreatedHint"],
           ["updated", "sortUpdated", "penLine", "sortUpdatedHint"],
         ]}
       />

@@ -8,6 +8,8 @@ import {
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
+import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";
+import { isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
@@ -16,7 +18,20 @@ import {
   optionalStringEnum,
   stringEnum,
 } from "../schema/typebox.js";
+import type { CronToolOptions } from "./cron-tool.types.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
+
+/** Only config and session facts shape the listing; execution enforces each turn's authority. */
+export function resolveCronToolListing(
+  opts: CronToolOptions | undefined,
+  config: CronToolOptions["config"],
+) {
+  const callerScoped = !isCronModelManagementAllowed(config);
+  const selfRemoveOnly =
+    Boolean(opts?.selfRemoveOnlyJobId?.trim()) &&
+    (!opts?.agentSessionKey?.trim() || isCronSessionKey(opts.agentSessionKey));
+  return { callerScoped, selfRemoveOnly };
+}
 
 export const CRON_CREATION_PLAN_MAX_SLOTS = 24;
 export const CronCreationSlotsSchema = Type.Array(
@@ -40,7 +55,7 @@ export const CRON_TOOL_LIST_MAX_LIMIT = 200;
 // Spell out job properties for the model-facing schema; runtime validation
 // still happens in normalizeCronJob* to avoid nested union schemas. One object
 // schema serves both add (full job) and update (partial patch; null clears) so
-// the near-duplicate shape ships once per prompt instead of twice (#121606).
+// the near-duplicate shape ships once per prompt instead of twice.
 
 const CRON_ACTIONS = [
   "status",
@@ -547,7 +562,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       offset: optionalNonNegativeIntegerSchema({
         description:
-          'Offset for action="list" or action="runs"; use nextOffset to load the next page',
+          "Use nextOffset for the next list, runs, or scratch_get page (scratch_get also requires expectedRevision).",
       }),
       job,
       toolsAllowMode: Type.Optional(
@@ -560,6 +575,10 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       id: Type.Optional(Type.String()),
       content: Type.Optional(Type.Union([Type.String({ maxLength: 262144 }), Type.Null()])),
       expectedRevision: optionalNonNegativeIntegerSchema(),
+      maxChars: optionalPositiveIntegerSchema({
+        description:
+          "scratch_get: smaller page size in UTF-16 units for retrying a cut read at the same offset.",
+      }),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
       in: Type.Optional(
@@ -599,15 +618,15 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
   if (options?.selfRemoveOnly) {
     return Type.Pick(schema, [
       "action",
-      "gatewayUrl",
-      "gatewayToken",
       "timeoutMs",
       "includeDisabled",
       "jobId",
       "id",
       "in",
       "runId",
-      ...(options.activeRun ? ["content", "expectedRevision", "outcome", "summary"] : []),
+      ...(options.activeRun
+        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
+        : []),
     ]);
   }
   return schema;

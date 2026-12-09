@@ -10,6 +10,7 @@ import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import {
   readCollectedSubagentCompletions,
   readCollectionErrorCount,
+  SUBAGENT_COMPLETION_OUTCOMES,
 } from "../shared/subagent-completion.js";
 import { TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS } from "../trajectory/paths.js";
 
@@ -36,7 +37,7 @@ const activityDetails = z
           runId: correlationId,
           sessionKey: correlationId,
           label: z.string().optional(),
-          outcome: z.enum(["failed", "killed", "timeout"]).optional(),
+          outcome: z.enum(SUBAGENT_COMPLETION_OUTCOMES).optional(),
         }),
       )
       .optional(),

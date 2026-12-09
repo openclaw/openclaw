@@ -270,16 +270,9 @@ export class AcpGatewayAgent {
     });
     const boundKey = binding?.sessionKey ?? params.sessionId;
     const sessionKey = await this.resolveSessionKeyFromMeta({ meta, fallbackKey: boundKey });
-    const ledgerSessionId = binding?.sessionKey === sessionKey ? binding.sessionId : undefined;
-    const ledgerReplay = ledgerSessionId
-      ? await this.sessionUpdates.readLedgerReplay({ sessionId: ledgerSessionId, sessionKey })
-      : { complete: false, events: [] };
     const [sessionSnapshot, chunks] = await Promise.all([
       this.sessionState.getSnapshot(sessionKey),
-      (ledgerReplay.complete
-        ? Promise.resolve([])
-        : readSessionReplayChunks(this.gateway, sessionKey)
-      ).catch(async (err: unknown) => {
+      readSessionReplayChunks(this.gateway, sessionKey).catch(async (err: unknown) => {
         this.log(`session transcript read failed for ${sessionKey}: ${String(err)}`);
         throw (await loadAcpSdkModule()).RequestError.internalError(
           undefined,
@@ -290,7 +283,7 @@ export class AcpGatewayAgent {
     const session = this.sessionStore.createSession({
       sessionId: params.sessionId,
       sessionKey,
-      ledgerSessionId,
+      ledgerSessionId: binding?.sessionKey === sessionKey ? binding.sessionId : undefined,
       cwd: params.cwd,
     });
     // Only a new route needs a stored binding, so a later resume by ACP ID can find it.
@@ -298,25 +291,15 @@ export class AcpGatewayAgent {
       await this.sessionUpdates.startLedgerSession(session, { complete: false });
     }
     this.log(`loadSession: ${session.sessionId} -> ${session.sessionKey}`);
-    const replaySessionId = session.sessionId;
-    if (ledgerReplay.complete) {
-      for (const event of ledgerReplay.events) {
-        await this.sessionUpdates.emit({
-          sessionId: replaySessionId,
-          update: event.update,
-          record: false,
-        });
-      }
-    } else {
-      for (const chunk of chunks) {
-        await this.sessionUpdates.emit({
-          sessionId: replaySessionId,
-          update: {
-            sessionUpdate: chunk.sessionUpdate,
-            content: { type: "text", text: chunk.text },
-          },
-        });
-      }
+    // The Gateway transcript holds every client's turns; controls come from the current snapshot.
+    for (const chunk of chunks) {
+      await this.sessionUpdates.emit({
+        sessionId: session.sessionId,
+        update: {
+          sessionUpdate: chunk.sessionUpdate,
+          content: { type: "text", text: chunk.text },
+        },
+      });
     }
     return await this.publishSessionSnapshot(session, sessionSnapshot, false);
   };

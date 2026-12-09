@@ -336,15 +336,31 @@ export async function resolveOllamaDiscoveryResult(params: {
               if (!sameEndpoint) {
                 return [];
               }
+              const usesNativeApi = (configured.api ?? api) === "ollama";
               const thinkingLevelMap =
-                (configured.api ?? api) === "ollama" && configured.thinkingLevelMap === undefined
+                usesNativeApi && configured.thinkingLevelMap === undefined
                   ? model.thinkingLevelMap
                   : undefined;
-              return thinkingLevelMap || model.parameterCount !== undefined
+              const contextWindow =
+                usesNativeApi && configured.contextWindow === undefined
+                  ? model.contextWindow
+                  : undefined;
+              const contextTokens =
+                usesNativeApi &&
+                configured.contextTokens === undefined &&
+                model.contextTokens !== undefined
+                  ? Math.min(model.contextTokens, configured.contextWindow ?? model.contextTokens)
+                  : undefined;
+              return thinkingLevelMap ||
+                model.parameterCount !== undefined ||
+                contextWindow !== undefined ||
+                contextTokens !== undefined
                 ? [
                     {
                       ...configured,
                       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+                      ...(contextWindow !== undefined ? { contextWindow } : {}),
+                      ...(contextTokens !== undefined ? { contextTokens } : {}),
                       ...(model.parameterCount !== undefined
                         ? { parameterCount: model.parameterCount }
                         : {}),

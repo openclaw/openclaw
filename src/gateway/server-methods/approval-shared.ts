@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   ApprovalChannelReviewer,
@@ -18,6 +17,10 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import {
+  canResolveParticipationExecApproval,
+  participationApprovalTurnActor,
+} from "../exec-approval-participation.js";
 import type { OperatorApprovalTerminalReason } from "../operator-approval-store.js";
 import type { OperatorApprovalStoreGuard } from "../operator-approval-store.types.js";
 import {
@@ -30,11 +33,12 @@ import {
   respondPendingApprovalLookupError,
   respondUnknownOrExpiredApproval,
 } from "./approval-record-lookup.js";
-import type { ApprovalRequestAuthority } from "./approval-request-authority.js";
+import { approvalReviewer, type ApprovalRequestAuthority } from "./approval-request-authority.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
 
 export {
+  bindApprovalReviewerDeviceIds,
   listVisiblePendingApprovalRequests,
   resolvePendingApprovalRecord,
   respondPendingApprovalLookupError,
@@ -55,6 +59,7 @@ type RequestedApprovalEvent<
 > = {
   approvalKind?: TKind;
   id: string;
+  canDecide?: boolean;
   request: TPayload;
   createdAtMs: number;
   expiresAtMs: number;
@@ -100,16 +105,6 @@ export function bindApprovalRequesterMetadata<TPayload>(params: {
   params.record.requestedByDeviceTokenAuth = params.client?.isDeviceTokenAuth === true;
 }
 
-export function bindApprovalReviewerDeviceIds<TPayload>(params: {
-  record: ExecApprovalRecord<TPayload>;
-  deviceIds?: readonly string[] | null;
-}): void {
-  const deviceIds = normalizeUniqueTrimmedStringList(params.deviceIds);
-  if (deviceIds.length > 0) {
-    params.record.approvalReviewerDeviceIds = deviceIds;
-  }
-}
-
 export function respondApprovalStorageUnavailable(params: {
   context: GatewayRequestContext;
   respond: RespondFn;
@@ -133,10 +128,13 @@ export function buildRequestedApprovalEvent<
   record: ExecApprovalRecord<TPayload>,
   approvalKind?: TKind,
 ): RequestedApprovalEvent<TPayload, TKind> {
+  const turnActor = participationApprovalTurnActor(record);
   return {
     ...(approvalKind ? { approvalKind } : {}),
     id: record.id,
-    request: record.request,
+    // Participation delivery admits only the exact creator/admin, not ordinary reviewers.
+    ...(record.participation ? { canDecide: true } : {}),
+    request: turnActor ? { ...record.request, turnActor } : record.request,
     createdAtMs: record.createdAtMs,
     expiresAtMs: record.expiresAtMs,
   };
@@ -178,8 +176,15 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
       approvalKind: params.approvalKind,
       excludeConnId: params.excludeConnId,
       record: params.record,
-      filter: (client) => isApprovalRecordVisibleToClient({ record: params.record, client }),
-    }) ?? null
+      filter: (client) =>
+        (params.approvalKind === "exec"
+          ? canResolveParticipationExecApproval(params.record, client)
+          : undefined) ??
+        isApprovalRecordVisibleToClient({
+          record: params.record,
+          client,
+        }),
+    }) ?? (params.record.participation ? new Set<string>() : null)
   );
 }
 
@@ -340,7 +345,7 @@ export async function handlePendingApprovalRequest<
     const suppressDelivery = params.suppressDelivery === true;
     // Cron/automation cards go only to connected approval surfaces (Control
     // UI, TUI): chat runtimes and turn-source routes would recreate the
-    // per-occurrence spam #128031 removed, while an approval client can end
+    // per-occurrence spam, while an approval client can end
     // the recurrence with one allow-always (standing grant).
     const approvalClientsOnly = !suppressDelivery && params.deliverToApprovalClientsOnly === true;
     const approvalClientConnIds = suppressDelivery
@@ -509,6 +514,7 @@ export async function handleApprovalResolve<
     resolvedBy: string | null;
     snapshot: ExecApprovalRecord<TPayload>;
     resolver?: { kind: "channel"; id: string };
+    operatorReview: { reviewerId?: string };
     guard: OperatorApprovalStoreGuard;
   }) => Promise<boolean>;
   forwardResolved?: (event: ResolvedApprovalEvent<TPayload>) => Promise<void> | void;
@@ -553,6 +559,7 @@ export async function handleApprovalResolve<
     client: params.client,
     exposeAmbiguousPrefixError: params.exposeAmbiguousPrefixError,
     recordFilter,
+    resolving: true,
   };
   let resolved: ApprovalRecordLookupResult<TPayload>;
   try {
@@ -600,7 +607,10 @@ export async function handleApprovalResolve<
   // Admission: resolving needs invite access to the approval's session, checked once here.
   if (
     !params.authority.isCurrent() ||
-    !retainedSessionAccess.canAccessInvited(readApprovalRequestSource(resolved.snapshot))
+    !(
+      canResolveParticipationExecApproval(resolved.snapshot, params.client) ??
+      retainedSessionAccess.canAccessInvited(readApprovalRequestSource(resolved.snapshot))
+    )
   ) {
     respondUnknownOrExpiredApproval(params.respond);
     return;
@@ -622,6 +632,7 @@ export async function handleApprovalResolve<
   const resolvedBy =
     params.client?.connect?.client?.displayName ?? params.client?.connect?.client?.id ?? null;
   const resolver = custody ? ({ kind: "channel", id: custody.resolverId } as const) : undefined;
+  const operatorReview = approvalReviewer(params.client, Boolean(custody));
   const sourceSessionKey = resolved.snapshot.request.sessionKey;
   const sourceAgentId = resolved.snapshot.request.agentId;
   const guard: OperatorApprovalStoreGuard = {
@@ -647,6 +658,7 @@ export async function handleApprovalResolve<
           resolvedBy,
           snapshot: resolved.snapshot,
           resolver,
+          operatorReview,
           guard,
         })
       : resolver
@@ -657,11 +669,12 @@ export async function handleApprovalResolve<
               resolver,
               resolvedBy,
               "operator",
-              { guard },
+              { guard, operatorReview },
             )
           ).outcome === "resolved"
         : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, {
             guard,
+            operatorReview,
           });
   } catch (err) {
     respondFailure(err);

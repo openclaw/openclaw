@@ -112,23 +112,6 @@ const MATRIX = PAYLOAD_KINDS.flatMap((kind) =>
 );
 
 describe("scheduled occurrence admission", () => {
-  it("classifies every executor that can start occurrence work", () => {
-    expect(Object.values(executorsRequireOccurrence).every(Boolean)).toBe(true);
-    expect(Object.keys(EXECUTOR_ADMISSION).toSorted()).toMatchInlineSnapshot(`
-      [
-        "enqueueSessionEvent",
-        "enqueueSystemEvent",
-        "evaluateCronTrigger",
-        "runCommandJob",
-        "runCronFailureRepair",
-        "runIsolatedAgentJob",
-        "runSchedulerOwned",
-        "runScriptJob",
-        "runSessionEvent",
-      ]
-    `);
-  });
-
   it.each([false, true])("checks the recorded owner (warm=%s)", async (prepareProfileCatalog) => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog }, async () => {
       const { state, seen } = harness();

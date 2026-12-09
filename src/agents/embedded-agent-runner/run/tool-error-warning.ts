@@ -32,6 +32,16 @@ export function buildFailureWarning(params: {
   }
   const includeDetails = params.verboseLevel === "full";
   const toolName = params.lastToolError.dispatchedToolName ?? params.lastToolError.toolName;
+  const { errorCode, meta } = params.lastToolError;
+  if (
+    !includeDetails &&
+    toolName === "knowledge_remember" &&
+    errorCode === "knowledge_publication_conflict" &&
+    meta?.length === 36 &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(meta)
+  ) {
+    return `⚠️ Knowledge save failed. Inspect request ${meta} with knowledge_mutation.`;
+  }
   const validationErrorSummary = summarizeToolValidationError(params.lastToolError);
   const failureVerb =
     params.lastToolError.executionStarted === false && !validationErrorSummary

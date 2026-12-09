@@ -360,14 +360,9 @@ it("worker placement cancellation preserves controller-less embedded work", asyn
   expect(sessions.loadSessionEntry({ ...target, readConsistency: "latest" })).toEqual(before);
 });
 
-it.each([
-  ["forbidden", "session"],
-  ["allowed", "session"],
-  ["forbidden", "exact"],
-  ["allowed", "exact"],
-] as const)(
-  "chat.abort enforces session access before embedded Stop effects (%s, %s)",
-  async (access, selection) => {
+it.each(["forbidden", "allowed"] as const)(
+  "chat.abort enforces session access before embedded Stop effects (%s)",
+  async (access) => {
     const owner = roleClient("none", "embedded-session-owner");
     const client = access === "allowed" ? owner : roleClient("none", "embedded-session-outsider");
     using accessScope = await prepareStopAccess(client);
@@ -385,7 +380,6 @@ it.each([
       client,
       createDirectChatContext({ getRuntimeConfig: () => cfg }),
       respond,
-      selection === "exact" ? { runId } : {},
     );
     expect(respond).toHaveBeenCalledOnce();
     const after = sessions.loadSessionEntry({ ...target, readConsistency: "latest" });
@@ -907,9 +901,10 @@ it("a second Stop right after a successful one says nothing was stopped", async 
   const first = vi.fn();
   const second = vi.fn();
   try {
-    await requestStop("chat.abort", adminClient(), context, first, { runId });
-    await requestStop("chat.abort", adminClient(), context, second, { runId });
-    expect(abort).toHaveBeenCalledOnce();
+    await insideRun(runId, async () => {
+      await requestStop("chat.abort", adminClient(), context, first);
+      await requestStop("chat.abort", adminClient(), context, second);
+    });
     expectStopResponse(first, { ok: true, aborted: true, runIds: [runId] });
     expectStopResponse(second, { ok: true, aborted: false, runIds: [] });
   } finally {

@@ -62,7 +62,8 @@ export const execSchema = Type.Object({
   ),
   timeoutSeconds: Type.Optional(
     Type.Number({
-      description: "Process lifetime in seconds; 0 disables.",
+      description:
+        "Seconds before this call returns; 0 disables the timeout. With awaitResults, on node hosts, or without the process tool, the command is stopped at that time; otherwise it keeps running in the background until the configured exec timeout (default 1800) and you get a handle. Larger values extend that limit. With background, it is the service lifetime.",
     }),
   ),
   pty: Type.Optional(

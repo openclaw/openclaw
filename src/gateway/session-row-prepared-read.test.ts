@@ -584,6 +584,7 @@ it.each(["child", "parent"] as const)(
       membership: {
         prepare: prepareMembership,
         needsPreparation: (queries) => queries(cfg).some(({ key }) => key === dirtyKey),
+        published: true,
       },
       isActive: () => true,
       projection: () => projection,

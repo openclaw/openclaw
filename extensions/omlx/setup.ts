@@ -71,7 +71,7 @@ function setupResult(
         providers: {
           [OMLX_PROVIDER_ID]: {
             ...provider,
-            models: listing.chatModels,
+            models: listing.setupModels,
             // Auth patches deep-merge; explicit undefined removes prior endpoint credentials.
             auth: provider.auth,
             authHeader: provider.authHeader,
@@ -281,7 +281,7 @@ export async function configureOmlxNonInteractive(
   }
   config.models.providers.omlx = {
     ...listing.provider,
-    models: listing.chatModels,
+    models: listing.setupModels,
     auth: credential?.keyRef ? "api-key" : listing.provider.auth,
     apiKey:
       credential?.keyRef ??
@@ -305,6 +305,7 @@ async function listOmlxModels(params: {
   agentDir?: string;
   signal?: AbortSignal;
   strict?: boolean;
+  captureServingLimits?: boolean;
 }) {
   params.signal?.throwIfAborted();
   const configured = params.config.models?.providers?.[OMLX_PROVIDER_ID];
@@ -374,6 +375,7 @@ async function listOmlxModels(params: {
       label: "oMLX",
       discoverRuntimeContext: false,
       rawResult: true,
+      captureServingLimits: params.captureServingLimits,
       signal: params.signal,
     });
     params.signal?.throwIfAborted();
@@ -399,12 +401,22 @@ async function listOmlxModels(params: {
       result.rows.map(({ model }) => model),
       provider,
     );
+    const chatModels = provider.models.filter(
+      (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
+    );
+    const authored = existing?.models ?? [];
     return {
       provider,
       rows: result.rows,
-      chatModels: provider.models.filter(
-        (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
-      ),
+      chatModels,
+      // Replace mode opts out of discovery. Ordinary setup owns only the connection.
+      setupModels:
+        params.config.models?.mode === "replace"
+          ? [
+              ...authored,
+              ...chatModels.filter((model) => !authored.some(({ id }) => id === model.id)),
+            ]
+          : authored,
     };
   } catch (error) {
     params.signal?.throwIfAborted();
@@ -428,7 +440,12 @@ export async function discoverOmlxProvider(ctx: ProviderCatalogContext) {
   const result = await runLiveProviderCatalog({
     providerId: OMLX_PROVIDER_ID,
     run: async () => {
-      const listing = await listOmlxModels({ ...ctx, apiKey: auth?.discoveryApiKey, strict: true });
+      const listing = await listOmlxModels({
+        ...ctx,
+        apiKey: auth?.discoveryApiKey,
+        strict: true,
+        captureServingLimits: true,
+      });
       if (!listing) {
         throw new Error("oMLX model discovery unavailable");
       }

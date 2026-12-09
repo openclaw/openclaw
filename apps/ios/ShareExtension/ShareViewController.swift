@@ -1,4 +1,5 @@
 import Foundation
+import Intents
 import OpenClawKit
 import OpenClawProtocol
 import os
@@ -17,13 +18,14 @@ final class ShareViewController: UIViewController {
     /// thumbnails without re-decoding base64 content.
     private struct LoadedAttachment {
         var payload: ShareAttachment
-        var preview: UIImage
+        var preview: UIImage?
     }
 
     private struct ExtractedShareContent {
         var payload: SharedContentPayload
         var attachments: [LoadedAttachment]
         var attachmentSummary: ShareAttachmentSummary
+        var documentTooLarge: Bool = false
         var attachmentError: ShareImageProcessor.ProcessError?
     }
 
@@ -64,15 +66,27 @@ final class ShareViewController: UIViewController {
     private func prepareDraft() async {
         ShareGatewayRelaySettings.saveLastEvent("Share opened.")
         self.composeView.apply(.preparing)
+        if let intent = self.extensionContext?.intent {
+            do {
+                let recipient = try Self.addressedSuggestion(intent, config: ShareGatewayRelaySettings.loadConfig())
+                self.composeView.setRecipientName(recipient.contact.name)
+            } catch {
+                self.composeView.apply(.blocked(error.localizedDescription))
+                return
+            }
+        }
         let extracted = await self.extractSharedContent()
         let payload = extracted.payload
         self.pendingAttachments = extracted.attachments.map(\.payload)
         self.attachmentBlockReason = ShareAttachmentBlockReason.resolve(
             hasImageProcessingError: extracted.attachmentError != nil,
+            documentTooLarge: extracted.documentTooLarge,
             summary: extracted.attachmentSummary)
         let message = ShareDraftComposer.compose(from: payload)
         self.composeView.setDraft(message)
-        self.composeView.setAttachmentPreviews(extracted.attachments.map(\.preview))
+        self.composeView.setAttachmentPreviews(
+            extracted.attachments.compactMap(\.preview),
+            documentName: extracted.attachments.first { $0.payload.type == "file" }?.payload.fileName)
         self.composeView.focusDraft()
         if let blockReason = self.attachmentBlockReason {
             self.applyAttachmentBlockReason(blockReason)
@@ -96,7 +110,7 @@ final class ShareViewController: UIViewController {
             return
         }
         let trimmed = self.composeView.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty || !self.pendingAttachments.isEmpty else {
             ShareGatewayRelaySettings.saveLastEvent("Share blocked: message is empty.")
             self.composeView.apply(.failed(NSLocalizedString(
                 "Message is empty.",
@@ -146,6 +160,7 @@ final class ShareViewController: UIViewController {
                 comment: "Share extension invalid gateway error"))
         }
 
+        let addressed = try self.extensionContext?.intent.map { try Self.addressedSuggestion($0, config: config) }
         let gateway = GatewayNodeSession()
         defer {
             Task { await gateway.disconnect() }
@@ -186,11 +201,12 @@ final class ShareViewController: UIViewController {
 
         let deliveryChannel = config.deliveryChannel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let deliveryTo = config.deliveryTo?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canDeliverToRoute = (deliveryChannel?.isEmpty == false) && (deliveryTo?.isEmpty == false)
+        let canDeliverToRoute = addressed == nil && (deliveryChannel?.isEmpty == false) &&
+            (deliveryTo?.isEmpty == false)
 
         let params = AgentRequestPayload(
             message: message,
-            sessionKey: config.sessionKey,
+            sessionKey: addressed?.contact.sessionKey ?? config.sessionKey,
             thinking: "low",
             deliver: canDeliverToRoute,
             attachments: attachments.isEmpty ? nil : attachments,
@@ -206,6 +222,26 @@ final class ShareViewController: UIViewController {
         let nodeEventParams = String(bytes: eventData, encoding: .utf8)!
         let result = try await gateway.request(method: "node.event", paramsJSON: nodeEventParams, timeoutSeconds: 25)
         try ShareSendAdmissionError.requireAccepted(result)
+        if let addressed {
+            addressed.donate()
+        } else if let suggestion = IOSShareSuggestion(config),
+                  config.sessionKey == suggestion.contact.sessionKey || !config.sessionKey.hasPrefix("agent:")
+        {
+            suggestion.donate()
+        }
+    }
+
+    private static func addressedSuggestion(
+        _ intent: INIntent,
+        config: ShareGatewayRelayConfig?) throws -> IOSShareSuggestion
+    {
+        guard let suggestion = IOSShareSuggestion(intent: intent, config: config)
+        else {
+            throw self.gatewayError(13, message: NSLocalizedString(
+                "This suggestion is out of date. Tap Cancel, then share to OpenClaw instead.",
+                comment: "A stale share suggestion; choose the app from the share sheet instead"))
+        }
+        return suggestion
     }
 
     private static func gatewayError(_ code: Int, message: String) -> NSError {
@@ -239,10 +275,18 @@ final class ShareViewController: UIViewController {
             }
         }
         attachmentSummary.acceptedImageCount = attachments.count
+        for document in providerContent.documents {
+            attachments.append(LoadedAttachment(payload: ShareAttachment(
+                type: "file",
+                mimeType: document.mimeType,
+                fileName: document.fileName,
+                content: document.data.base64EncodedString()), preview: nil))
+        }
         return ExtractedShareContent(
             payload: providerContent.payload,
             attachments: attachments,
             attachmentSummary: attachmentSummary,
+            documentTooLarge: providerContent.documentTooLarge,
             attachmentError: attachmentError)
     }
 
@@ -272,6 +316,10 @@ final class ShareViewController: UIViewController {
 
     private func applyAttachmentBlockReason(_ blockReason: ShareAttachmentBlockReason) {
         switch blockReason {
+        case .documentTooLarge:
+            self.composeView.apply(.blocked(NSLocalizedString(
+                "This file is larger than 5 MB. Share a smaller file.",
+                comment: "Share extension document size limit")))
         case .imageProcessingFailed:
             ShareGatewayRelaySettings.saveLastEvent("Share blocked: image processing failed.")
             self.composeView.apply(.blocked(NSLocalizedString(

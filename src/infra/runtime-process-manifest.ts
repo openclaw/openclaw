@@ -20,6 +20,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
 
   return {
     workerThreadLoader: loaderFreeEntrypoint("infra/runtime-worker-loader"),
+    launchAgentOperatorDisable: runtimeProcessEntrypoint("daemon/launchd-operator-disable.worker"),
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
@@ -487,6 +488,10 @@ export function createPluginRuntimeProcessEntrypoint<
 export const runtimeProcessDeployManifest = {
   worker: { source: "src/worker/worker-deploy-entry.ts", split: true },
   "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: false },
+  "code-mode-quickjs.worker": {
+    source: "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+    split: false,
+  },
   "client-credential.worker": {
     source: "src/worker/worker-deploy-client-credentials.ts",
     split: false,
@@ -503,10 +508,7 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
-  "session-transcript.worker": {
-    source: "src/worker/worker-deploy-session-transcript.ts",
-    split: true,
-  },
+  "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
   "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
@@ -534,12 +536,6 @@ export const runtimeProcessHelperManifest = {
     sealed: true,
   },
 } as const;
-
-type RuntimeProcessEntrypointName = keyof ReturnType<typeof createRuntimeProcessEntrypoints>;
-type SealedTarget =
-  | keyof typeof runtimeProcessDeployManifest
-  | keyof typeof runtimeProcessHelperManifest
-  | RuntimeProcessEntrypointName;
 
 // Each sealed bootstrap selects only the sibling entries it owns.
 export const runtimeProcessSealedManifest = {
@@ -578,7 +574,14 @@ export const runtimeProcessSealedManifest = {
   string,
   {
     ownerSource: string;
-    entries: readonly (readonly [RuntimeProcessEntrypointName, SealedTarget])[];
+    entries: readonly (readonly [
+      keyof ReturnType<typeof createRuntimeProcessEntrypoints>,
+      (
+        | keyof typeof runtimeProcessDeployManifest
+        | keyof typeof runtimeProcessHelperManifest
+        | keyof ReturnType<typeof createRuntimeProcessEntrypoints>
+      ),
+    ])[];
   }
 >;
 

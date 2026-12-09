@@ -71,6 +71,7 @@ import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../operator-model-policy.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
@@ -356,6 +357,25 @@ export async function resolveEmbeddedModelSelection(params: {
   if (normalizedChannelOverride && !hasEffectiveStoredOverride) {
     provider = normalizedChannelOverride.provider;
     model = normalizedChannelOverride.model;
+  }
+  // A subagent completion continues on its spawning run's model where only the agent default
+  // applied. The registry answers only for a child this session spawned.
+  const requesterSessionKey = params.sessionKey;
+  const producingRunModel = requesterSessionKey
+    ? params.opts.internalEvents
+        ?.map((event) =>
+          subagentRuns.getCompletionProducingRunModel(requesterSessionKey, event.childSessionKey),
+        )
+        .find(Boolean)
+    : undefined;
+  if (
+    producingRunModel &&
+    !normalizedChannelOverride &&
+    !hasEffectiveStoredOverride &&
+    !isModelSelectionLocked(sessionEntry)
+  ) {
+    provider = producingRunModel.provider;
+    model = producingRunModel.model;
   }
   if (storedModelOverride) {
     const candidateProvider = storedProviderOverride || defaultProvider;
@@ -648,11 +668,14 @@ export async function resolveEmbeddedModelSelection(params: {
   if (!primaryThinking.supported) {
     const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
     const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
-    // A machine-selected preference (Talk consult) falls back to a supported level per candidate.
+    const closestOnce =
+      params.opts.thinkingOnceClosest === true && params.thinkOnce && !params.thinkOverride;
+    // Machine-selected preferences fall back to a supported level per candidate.
     if (
       explicitThink &&
       !isSubagentSpawnRun &&
-      params.opts.normalizeThinkingLevelOverride !== true
+      params.opts.normalizeThinkingLevelOverride !== true &&
+      !closestOnce
     ) {
       throw new Error(
         `Thinking level "${primaryThinking.requestedLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,

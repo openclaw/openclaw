@@ -254,7 +254,7 @@ describe("Codex participant native admission", () => {
               expect(request).toMatchObject({ config: disabledDelegation });
             } else {
               for (const key of Object.keys(disabledDelegation)) {
-                expect(request).not.toHaveProperty(["config", key], false);
+                expect(request).not.toHaveProperty(["config", key]);
               }
             }
             if (hooks === "optional") {
@@ -413,9 +413,9 @@ describe("Codex native hook Gateway fallback", () => {
       await run.waitForTurnAccepted();
       expect(registered.mock.calls[0]?.[1]?.supportsCrossProfileSteering).toBe(true);
       const request = harness.requests.find(({ method }) => method === "thread/start")?.params;
-      expect(request).toMatchObject({ config: { "features.multi_agent": false } });
-      expect(request).not.toHaveProperty(["config", "features.multi_agent_v2"], false);
-      expect(request).not.toHaveProperty(["config", "agents.enabled"], false);
+      for (const key of Object.keys(disabledDelegation)) {
+        expect(request).not.toHaveProperty(["config", key]);
+      }
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
       await run;
     } finally {

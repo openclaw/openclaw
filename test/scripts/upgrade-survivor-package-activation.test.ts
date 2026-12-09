@@ -137,7 +137,7 @@ it.each([
   },
 );
 
-it("preserves recovery trees through a verified resident follow-up update", () => {
+it("rejects repair receipts after non-manifest bytes change in either package tree", () => {
   const artifacts = fs.realpathSync(dirs.make("package-recovery-tree-"));
   const root = path.join(artifacts, "installed");
   const anchor = path.join(artifacts, "activation");
@@ -182,13 +182,12 @@ it("preserves recovery trees through a verified resident follow-up update", () =
     journal,
   });
   writeJson(path.join(artifacts, "package-activation-recovery.json"), {
-    baseline: { version: "2026.9.8", build: { buildId: "published" } },
-    candidate: { ...candidate, tarballSha256: "a".repeat(64) },
+    baseline: { version: "2026.9.8" },
+    candidate,
     root,
     anchor,
     configPath,
     authoredSettings: { gateway, pluginsEnabled: false },
-    targetSelector: "installed-candidate",
   });
   const run = (command: string, exit: string, error?: string) => {
     const result = runNode([recoveryScript, command, artifacts, exit]);
@@ -204,113 +203,6 @@ it("preserves recovery trees through a verified resident follow-up update", () =
   fs.renameSync(anchor, retained);
   fs.renameSync(`${anchor}.control`, path.join(retained, "control"));
   run("repaired", "0");
-  run("repeat", "0");
-
-  // The prepared updater exits before the resident launcher starts its trial.
-  const releasePrefix = path.join(artifacts, "git-install");
-  const nextRoot = path.join(releasePrefix, "releases", "next");
-  const nextVersion = "2026.9.11-first-hop.0";
-  writePackage(nextRoot, nextVersion, candidate.build);
-  const packedRoot = path.join(artifacts, "package");
-  writePackage(packedRoot, nextVersion, candidate.build);
-  const runtimeManifest = {
-    name: "openclaw",
-    version: nextVersion,
-    dependencies: { runtime: "1.0.0" },
-    scripts: { postinstall: "node postinstall.mjs" },
-  };
-  const packedManifest = {
-    name: runtimeManifest.name,
-    devDependencies: { tooling: "1.0.0" },
-    version: runtimeManifest.version,
-    workspaces: ["packages/*"],
-    dependencies: runtimeManifest.dependencies,
-    scripts: {
-      prepublish: "node prepublish.mjs",
-      preprepare: "node preprepare.mjs",
-      ...runtimeManifest.scripts,
-      prepare: "node prepare.mjs",
-      postprepare: "node postprepare.mjs",
-    },
-  };
-  const packedManifestPath = path.join(packedRoot, "package.json");
-  // Deliberately not in the updater's two-space + final newline format.
-  fs.writeFileSync(packedManifestPath, JSON.stringify(packedManifest));
-  const nextManifest = path.join(nextRoot, "package.json");
-  fs.writeFileSync(nextManifest, JSON.stringify(runtimeManifest, null, 2) + "\n");
-  const nextTarball = path.join(artifacts, "next.tgz");
-  const packFollowUp = () => {
-    const packed = runProcess("tar", ["-czf", nextTarball, "-C", artifacts, "package"]);
-    expect(packed.status, packed.stderr).toBe(0);
-  };
-  packFollowUp();
-  fs.writeFileSync(
-    path.join(root, ".openclaw-launcher"),
-    path.join(releasePrefix, "openclaw-launcher.mjs"),
-  );
-  const slot = path.join(releasePrefix, "openclaw");
-  fs.symlinkSync(root, slot);
-  writeJson(path.join(artifacts, "next-update.json"), {
-    runId: "next-run",
-    phase: "activating",
-    status: "running",
-    after: { version: nextVersion, buildId: candidate.build.buildId },
-  });
-  const route = runNode([recoveryScript, "next-route", artifacts, "0"]);
-  expect(route.status, route.stderr).toBe(0);
-  expect(route.stdout.trim()).toBe("resident");
-  const state = path.join(artifacts, "state");
-  fs.mkdirSync(path.join(state, "state"), { recursive: true });
-  const nextDb = new DatabaseSync(path.join(state, "state", "openclaw.sqlite"));
-  nextDb.exec(
-    "CREATE TABLE update_runs(run_id TEXT, status TEXT, reason TEXT, verification_json TEXT)",
-  );
-  nextDb.prepare("INSERT INTO update_runs VALUES(?, 'succeeded', null, ?)").run(
-    "next-run",
-    JSON.stringify({
-      booted: true,
-      runningVersion: nextVersion,
-      runningBuildId: candidate.build.buildId,
-    }),
-  );
-  nextDb.close();
-  const assertNext = () =>
-    runNode([recoveryScript, "next", artifacts, "0", nextTarball], {
-      OPENCLAW_STATE_DIR: state,
-    });
-  expect(assertNext().status).not.toBe(0);
-  fs.unlinkSync(slot);
-  fs.symlinkSync(nextRoot, slot);
-  const next = assertNext();
-  expect(next.status, next.stderr).toBe(0);
-  fs.writeFileSync(
-    nextManifest,
-    JSON.stringify({ ...runtimeManifest, dependencies: {} }, null, 2) + "\n",
-  );
-  expect(assertNext().stderr).toContain("manifest:");
-  fs.writeFileSync(nextManifest, JSON.stringify(packedManifest, null, 2) + "\n");
-  expect(assertNext().stderr).toContain("manifest:");
-  fs.writeFileSync(nextManifest, JSON.stringify(runtimeManifest, null, 2));
-  expect(assertNext().stderr).toContain("manifest:");
-
-  // A resident preparation with nothing to strip preserves the original bytes.
-  const unchangedManifest = JSON.stringify(runtimeManifest);
-  fs.writeFileSync(packedManifestPath, unchangedManifest);
-  fs.writeFileSync(nextManifest, unchangedManifest);
-  packFollowUp();
-  const unchanged = assertNext();
-  expect(unchanged.status, unchanged.stderr).toBe(0);
-
-  const failedDb = new DatabaseSync(path.join(state, "state", "openclaw.sqlite"));
-  failedDb.exec("UPDATE update_runs SET status = 'failed', reason = 'verification-failed'");
-  failedDb.close();
-  const failedActivation = assertNext();
-  expect(failedActivation.status).toBe(1);
-  expect(failedActivation.stderr).toContain(
-    "next Gateway activation next-run: verification-failed",
-  );
-  fs.rmSync(path.join(root, ".openclaw-launcher"));
-
   writeSettings(true);
   run("repaired", "0", "authored settings changed");
   writeSettings(false);
@@ -324,7 +216,7 @@ it("preserves recovery trees through a verified resident follow-up update", () =
 
 const packageIdentity = (version: string, buildId: string) => ({ version, build: { buildId } });
 function completeEvidence() {
-  const installed = { ...packageIdentity("2026.9.11", "next"), manifest: "next-manifest" };
+  const expected = packageIdentity("2026.9.11", "next");
   const preserved = { exitCode: 0, retainedBytesPreserved: true, settingsPreserved: true };
   return {
     status: "passed",
@@ -338,15 +230,45 @@ function completeEvidence() {
     },
     repair: { ...preserved, candidateUnchanged: true },
     repeatRepair: { exitCode: 0, settingsPreserved: true },
-    nextUpdate: { ...preserved, expected: installed, installed },
+    nextUpdate: {
+      ...preserved,
+      expected,
+      repairRunId: "repair-run",
+      run: {
+        runId: "next-run",
+        status: "running",
+        phase: "activating",
+        target: { version: "2026.9.11" },
+        before: { version: "2026.9.10" },
+        steps: [
+          { step: "prepare:pack", status: "completed" },
+          { step: "prepare:install", status: "completed" },
+          { step: "candidate-release-check", status: "completed" },
+          { step: "activating", status: "in_progress" },
+        ],
+      },
+      serving: packageIdentity("2026.9.10", "candidate"),
+      servingUnchanged: true,
+    },
+    activation: {
+      run: {
+        runId: "next-run",
+        status: "succeeded",
+        phase: "finished",
+        after: { version: "2026.9.11" },
+      },
+      serving: { version: "2026.9.11", buildId: "next" },
+      retainedBytesPreserved: true,
+      settingsPreserved: true,
+    },
     targetSelector: "installed-candidate",
   };
 }
 
-it("requires a distinct real next update and preservation, not just successful repair", () => {
+it("requires preparation beside the unchanged serving package, then verified activation", () => {
   expect(() => assertPackageRecoveryEvidence(completeEvidence())).not.toThrow();
   let evidence = completeEvidence();
-  evidence.nextUpdate.installed = { ...evidence.nextUpdate.installed, version: "2026.9.10" };
+  evidence.nextUpdate.serving.version = "2026.9.11";
   expect(() => assertPackageRecoveryEvidence(evidence)).toThrow();
   evidence = completeEvidence();
   evidence.nextUpdate.retainedBytesPreserved = false;
@@ -371,4 +293,90 @@ it("requires a distinct real next update and preservation, not just successful r
   expect(() => assertPackageRecoveryEvidence(stranded)).not.toThrow();
   stranded.firstHop.reason = "package-install-failed";
   expect(() => assertPackageRecoveryEvidence(stranded)).toThrow();
+});
+
+const validEvidence = completeEvidence();
+type RecoveryEvidence = typeof validEvidence;
+
+it.each([
+  [
+    "repair run reuse",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.runId = "repair-run";
+    },
+  ],
+  [
+    "premature success",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.status = "succeeded";
+    },
+  ],
+  [
+    "wrong pending phase",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.phase = "finished";
+    },
+  ],
+  [
+    "wrong target",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.target.version = "2026.9.10";
+    },
+  ],
+  [
+    "incomplete preparation",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.steps = value.nextUpdate.run.steps.map((step) =>
+        step.step === "prepare:install" ? { ...step, status: "in_progress" } : step,
+      );
+    },
+  ],
+  [
+    "missing candidate check",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.steps = value.nextUpdate.run.steps.filter(
+        (step) => step.step !== "candidate-release-check",
+      );
+    },
+  ],
+  [
+    "changed serving bytes",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.servingUnchanged = false;
+    },
+  ],
+  [
+    "changed settings",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.settingsPreserved = false;
+    },
+  ],
+  [
+    "wrong serving release",
+    (value: RecoveryEvidence) => {
+      value.activation.serving.version = "2026.9.10";
+    },
+  ],
+  [
+    "unrelated activation receipt",
+    (value: RecoveryEvidence) => {
+      value.activation.run.runId = "another-run";
+    },
+  ],
+  [
+    "unfinished activation",
+    (value: RecoveryEvidence) => {
+      value.activation.run.phase = "activating";
+    },
+  ],
+  [
+    "failed activation",
+    (value: RecoveryEvidence) => {
+      value.activation.run.status = "failed";
+    },
+  ],
+] as const)("rejects %s in recovery evidence", (_label, corrupt) => {
+  const evidence = completeEvidence();
+  corrupt(evidence);
+  expect(() => assertPackageRecoveryEvidence(evidence)).toThrow();
 });

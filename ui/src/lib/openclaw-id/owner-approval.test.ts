@@ -430,7 +430,7 @@ describe("local original-D SAS approval", () => {
       memberDevice: { accountId: "alice", peerKey: f.peerKey },
     });
     expect(owner.read().requests[0]?.error).toContain("member’s devices in Access");
-    expect(owner.read().requests[0]?.error).not.toContain("Your devices");
+    expect(owner.read().requests[0]?.error).not.toContain("Signed-in devices");
   });
   it("never presents a claim for a nonmember", async () => {
     const f = await setup(false, "member", undefined, "stranger");
@@ -659,7 +659,6 @@ describe("owner approval across transport failures", () => {
       }
       return result;
     });
-    return original;
   };
 
   // The first sealed send fails as the connection drops; the claw has already applied the change.

@@ -1312,8 +1312,7 @@ const isLegacyAuthWarning = (finding) =>
 const otherFindings = findings.filter((finding) => !isLegacyAuthWarning(finding));
 let exactLegacyWarnings = findings.length === 1 && otherFindings.length === 0;
 const [dreaming] = otherFindings;
-if (["2026.12.1", "2026.12.2", "2026.12.3"].includes(process.argv[7]) &&
-    findings.length === 2 && otherFindings.length === 1 &&
+if (process.argv[7] === "2026.12.1" && findings.length === 2 && otherFindings.length === 1 &&
     dreaming?.checkId === "core/doctor/cron-inference-accounts" && dreaming?.severity === "warning" &&
     dreaming?.requirement === "cron-inference-account") {
   // Only accept the same ownerless Dreaming job already present in the released baseline.
@@ -1702,14 +1701,9 @@ activate_pending_update() {
   start_gateway || return "$?"
   node "$fixture" wait "$receipt" "$OPENCLAW_STATE_DIR" || return "$?"
   local cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs")
-  # The fixture must observe post-ready plugin work before stopping the Gateway.
-  # The existing offline assertion still verifies the install and its artifact.
-  local maintenance_deadline=$((SECONDS + 12 * 60)) status_check
-  while true; do
-    openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
-      >"$status_json" || return "$?"
-    status_check=0
-    node --input-type=module - "$receipt" "$status_json" "$settled_json" "${OPENCLAW_CLAWHUB_URL:-}" "$SCENARIO" <<'NODE' || status_check=$?
+  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
+    >"$status_json" || return "$?"
+  node --input-type=module - "$receipt" "$status_json" "$settled_json" <<'NODE' || return "$?"
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
@@ -1717,29 +1711,8 @@ const original = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const { lastRun } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 assert.equal(lastRun?.runId, original.runId, "activation settled a different update");
 assertTerminalUpdateReceipt(lastRun, "succeeded");
-if (process.argv[5]) {
-  const plugins = lastRun.steps.find(({ step }) => step === "plugins");
-  if (plugins?.status !== "completed" && plugins?.status !== "failed") {
-    process.exit(75); // Maintenance for this run is not terminal yet.
-  }
-  if (process.argv[6] === "base" && plugins.status === "failed") {
-    console.error("Resident plugin maintenance failed for the first-hop update:", plugins.detail);
-    process.exit(1);
-  }
-}
 fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
 NODE
-    case "$status_check" in
-      0) break ;;
-      75) ;;
-      *) return "$status_check" ;;
-    esac
-    if [ "$SECONDS" -ge "$maintenance_deadline" ]; then
-      echo "Timed out waiting for plugin maintenance on the activated update run." >&2
-      return 1
-    fi
-    sleep 1
-  done
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" gateway probe \
     --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
     >"$probe_json" 2>"${probe_json}.err" || return "$?"
@@ -1749,6 +1722,14 @@ NODE
     cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
   fi
   last_update_restart_route=resident
+  # Core readiness does not join the post-ready plugin install that later
+  # prepublish assertions check, so wait for it in every scenario. Only the base
+  # fixture requires success; other scenarios assert their own plugin outcome.
+  if [ -n "${OPENCLAW_CLAWHUB_URL:-}" ]; then
+    local maintenance_status=0
+    await_resident_plugin_maintenance first-hop "$receipt" "${cli[@]}" || maintenance_status=$?
+    [ "$SCENARIO" != base ] || [ "$maintenance_status" -eq 0 ] || return "$maintenance_status"
+  fi
   # Retain offline checks before the lane's normal serving probes.
   stop_gateway
 }
@@ -2295,8 +2276,8 @@ repair_update_restart_auth() {
     if [ "${last_update_restart_route:-}" = resident ]; then
       # A resident Gateway finishes the core run before its watcher records plugin
       # maintenance; the plugin assertions below read that terminal result.
-      phase await-recovery-plugin-maintenance await_update_plugin_maintenance \
-        "$ARTIFACT_ROOT/recovery-update.json" "$ARTIFACT_ROOT/recovery-plugin-status" "recovery update" || return "$?"
+      phase await-recovery-plugin-maintenance await_resident_plugin_maintenance \
+        recovery "$ARTIFACT_ROOT/recovery-update.json" openclaw || return "$?"
     fi
     if [ "$membership_mode" = absent ] && [ "${last_update_restart_route:-}" != resident ]; then
       phase recovery-membership-warning assert_managed_membership_warning || return "$?"
@@ -2314,22 +2295,23 @@ repair_update_restart_auth() {
   fi
 }
 
-await_update_plugin_maintenance() {
-  local receipt="$1" status_path="$2" label="$3" state
-  local status_json="$status_path.json"
+await_resident_plugin_maintenance() {
+  local hop="$1" receipt="$2" state
+  shift 2
+  local status_json="$ARTIFACT_ROOT/$hop-plugin-status.json"
   local deadline=$((SECONDS + ${RECOVERY_PLUGIN_MAINTENANCE_TIMEOUT_SECONDS:-720}))
   while :; do
     state=pending
-    if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
-      >"$status_json" 2>"$status_path.err"; then
-      state="$(node --input-type=module - "$receipt" "$status_json" "$label" <<'NODE'
+    if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "$@" update status --json \
+      >"$status_json" 2>"$ARTIFACT_ROOT/$hop-plugin-status.err"; then
+      state="$(node --input-type=module - "$receipt" "$status_json" <<'NODE'
 import fs from "node:fs";
 const read = (file) => {
   const text = fs.readFileSync(file, "utf8");
   return JSON.parse(text.slice(text.indexOf("{")));
 };
 const { runId } = read(process.argv[2]);
-if (!runId) throw new Error(process.argv[4] + " receipt has no runId");
+if (!runId) throw new Error("update receipt has no runId");
 let status;
 try {
   status = read(process.argv[3]);
@@ -2340,7 +2322,7 @@ try {
 const step = status.lastRun?.runId === runId
   ? status.lastRun.steps?.find((entry) => entry.step === "plugins")
   : undefined;
-if (step?.detail) console.error(process.argv[4] + " plugin maintenance: " + step.detail);
+if (step?.detail) console.error(`resident plugin maintenance: ${step.detail}`);
 process.stdout.write(step?.status === "completed" || step?.status === "failed" ? step.status : "pending");
 NODE
 )" || return "$?"
@@ -2348,12 +2330,12 @@ NODE
     case "$state" in
       completed) return 0 ;;
       failed)
-        echo "Resident plugin maintenance failed for the $label" >&2
+        echo "Resident plugin maintenance failed for the $hop update" >&2
         return 1
         ;;
     esac
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "Resident plugin maintenance did not finish for the $label" >&2
+      echo "Resident plugin maintenance did not finish for the $hop update" >&2
       openclaw_e2e_print_log "$status_json" >&2
       return 1
     fi
@@ -3073,9 +3055,7 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
   phase start-legacy-operator-mock start_legacy_operator_mock
 fi
 phase apply-baseline-config-recipe apply_baseline_config_recipe
-if [ "$SCENARIO" = "feishu-channel" ] &&
-  { [ "$baseline_version" = "2026.12.1" ] || [ "$baseline_version" = "2026.12.2" ] ||
-    [ "$baseline_version" = "2026.12.3" ]; }; then
+if [[ "$SCENARIO" == feishu-channel && "$baseline_version" == 2026.12.[1-5] ]]; then
   # This webhook was authored on a fresh baseline, not inherited from a legacy
   # listener. Let the baseline Doctor record that before the first update adds
   # historical-installation evidence and the launcher starts the candidate.
@@ -3226,7 +3206,7 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
   phase assert-legacy-pending-delivery node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
-    assert-legacy-operator-pending-delivery "$UPDATE_JSON" "$UPDATE_ERR" "$last_update_restart_route"
+    assert-legacy-operator-pending-delivery "$UPDATE_JSON" "$UPDATE_ERR" "${last_update_restart_route:-}"
 fi
 if [ "$native_assignment_enabled" = "1" ]; then
   phase assert-native-assignment-first-hop node scripts/e2e/lib/upgrade-survivor/native-assignments.mjs post-update "$candidate_version"
@@ -3256,8 +3236,7 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
   if [ "$UPDATE_RESTART_MODE" = auto-auth ] && [ "$last_update_restart_route" = resident ]; then
     # The update receipt only proves the new core is ready. The serving Gateway
     # records configured external plugin installs from its post-ready watcher.
-    phase await-legacy-plugin-maintenance await_update_plugin_maintenance \
-      "$UPDATE_JSON" "$ARTIFACT_ROOT/legacy-plugin-status" "legacy operator update"
+    phase await-legacy-plugin-maintenance await_resident_plugin_maintenance legacy "$UPDATE_JSON" openclaw
   fi
   phase assert-formerly-bundled-plugin node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
     assert-npm-plugin-install duckduckgo @openclaw/duckduckgo-plugin "$candidate_version" 1

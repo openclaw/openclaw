@@ -13,7 +13,7 @@ import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixt
 import { buildWorkerConnectParams } from "../worker/launch-descriptor.js";
 import { resolveWorkerConnectionTarget } from "../worker/worker-connection-endpoint.js";
 import { createWorkerConnection } from "../worker/worker-connection.js";
-import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-relay.js";
+import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import { testWorkerDescriptor } from "./node-worker-supervisor.test-support.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 

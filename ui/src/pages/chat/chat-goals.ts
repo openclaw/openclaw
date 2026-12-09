@@ -13,7 +13,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalMutationAction,
   ChatGoalRecovery,
@@ -298,18 +298,22 @@ export function bindChatGoalActions(
   host: ChatHost,
   goal: SessionGoal | null | undefined,
   isCurrentAgent: () => boolean,
-) {
+): ChatGoalActionHandler {
   const { sessionKey, currentSessionId } = host;
   const expectedResumeStatus = goal?.status;
   const presentedId = goal?.id;
-  return (goalId: string, action: ChatGoalAction) => {
+  return (goalId, action, note) => {
     if (
       isCurrentAgent() &&
       host.sessionKey === sessionKey &&
       host.currentSessionId === currentSessionId &&
       presentedId === goalId
     ) {
-      void mutateChatGoal(host, { action, goalId, expectedResumeStatus });
+      void mutateChatGoal(host, {
+        goalId,
+        expectedResumeStatus,
+        ...(action === "resume" ? { action, note } : { action }),
+      });
     }
   };
 }
@@ -468,6 +472,7 @@ export async function mutateChatGoal(
   if (operation?.retired && action) {
     return false;
   }
+  const note = action?.action === "resume" ? action.note : undefined;
   if (operation && action) {
     const params = operation.params;
     if (
@@ -476,6 +481,7 @@ export async function mutateChatGoal(
       ("action" in params ? params.action : "clear") !== action.action ||
       ((action.action === "edit" || action.action === "replace") &&
         (!("objective" in params) || params.objective !== action.objective)) ||
+      (action.action === "resume" && ("note" in params ? params.note : undefined) !== note) ||
       (action.action === "replace" &&
         (!("action" in params) ||
           params.action !== "replace" ||
@@ -537,7 +543,7 @@ export async function mutateChatGoal(
               }
             : action.action === "edit"
               ? { ...identity, action: "edit", objective: action.objective }
-              : { ...identity, action: action.action },
+              : { ...identity, action: action.action, ...(note ? { note } : {}) },
       pending: false,
     };
     const validate =

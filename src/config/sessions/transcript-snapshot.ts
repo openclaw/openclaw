@@ -23,7 +23,21 @@ export function freezeTranscriptSnapshot<T extends SessionTranscriptReadSnapshot
   if (isOwnedTranscriptPayload(snapshot)) {
     return snapshot;
   }
+  for (const event of snapshot.events) {
+    if (!event || typeof event !== "object" || isOwnedTranscriptPayload(event)) {
+      continue;
+    }
+    freezeTrustedJsonSnapshot(event);
+    retainOwnedTranscriptPayload(event);
+    if (isRecord(event) && event.type === "message" && isRecord(event.message)) {
+      retainOwnedTranscriptPayload(event.message);
+    }
+  }
+  Object.freeze(snapshot.events);
   for (const value of Object.values(snapshot)) {
+    if (value === snapshot.events) {
+      continue;
+    }
     if (value instanceof Map) {
       for (const member of value.values()) {
         freezeTrustedJsonSnapshot(member);
@@ -33,11 +47,6 @@ export function freezeTranscriptSnapshot<T extends SessionTranscriptReadSnapshot
       Object.freeze(value);
     } else {
       freezeTrustedJsonSnapshot(value);
-    }
-  }
-  for (const event of snapshot.events) {
-    if (isRecord(event) && event.type === "message" && isRecord(event.message)) {
-      retainOwnedTranscriptPayload(event.message);
     }
   }
   retainOwnedTranscriptPayload(snapshot.events);

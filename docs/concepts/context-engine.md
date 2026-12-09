@@ -262,7 +262,7 @@ Required members:
 
 Set `info.acceptedHostParams` to restrict the host-added lifecycle fields the
 engine receives. Current keys are `sessionKey`, `prompt`, `runtimeSettings`,
-`sessionTarget`, `runtimeContext`, `abortSignal`, and `onProgress`. OpenClaw
+`sessionTarget`, `runtimeContext`, `budget`, `abortSignal`, and `onProgress`. OpenClaw
 intersects the declaration with the fields available for each lifecycle method,
 so undeclared or unknown keys are never injected. `abortSignal` governs optional
 cooperative cancellation for `maintain()`; the existing compact-operation abort
@@ -333,6 +333,65 @@ before the current turn, with a token budget that reserves space for pending use
 and tool messages. The host appends those pending messages to the assembled history before
 the next model request, so they remain visible without entering the engine's store.
 
+To compact tool output from the active turn too, set
+`info.activeTurnProjection: "tool-results"`. For admitted turns, tool-loop
+`assemble()` then receives the accepted history followed by the active turn.
+Return the active turn last and in order, changing only the `content` of tool
+results. The host retains the original user, assistant, and runtime-context
+messages. If the projection changes other active-turn fields, the host logs a
+warning and falls back to the unassembled view. The active turn still reaches
+the engine’s store through `commitTurn()`. Rewriting tool output already sent to
+the provider changes the cached prefix; keep projections byte-stable afterwards.
+
+Engines that own compaction (`info.ownsCompaction: true`) get the tool-loop
+`assemble()` call, admitted or not. It also receives (engines that declare
+`info.acceptedHostParams` must list `runtimeContext` and `budget`):
+
+- `runtimeContext`: the same read-only context `afterTurn()` gets (session target,
+  token budget, prompt-cache telemetry, `llm.complete`). It has no
+  `rewriteTranscriptEntries`; transcript rewrites stay in `maintain()`. An
+  `llm.complete` call here delays the next model request, so keep it rare.
+- `budget`: the size of the next request, as the host measures it. The host
+  does not start any compaction from these numbers for an engine that owns
+  compaction; they are for the engine's own decisions:
+  - `contextWindowTokens`: the context window the host budgets this run with.
+  - `reserveTokens`: the compaction reserve from the session settings.
+  - `promptTokens`: the size of the next request before assembly. With
+    `source: "provider_context_usage"` it is the provider-reported size of the
+    last request of this model (`measuredTokens`: input including cached tokens,
+    plus output) plus an estimate of the messages added since. With
+    `source: "transcript_estimate"` no measurement exists yet and the whole
+    request is estimated. Both assume the engine keeps the history it returned
+    for the previous request.
+  - `compactionDeclined`: a compaction this engine requested earlier in this run
+    compacted nothing, so the host ignores `requestCompaction` for the rest of
+    the run.
+
+For an engine that owns compaction, the host calls `compact()` during a turn
+only for overflow recovery or when the engine asks. To ask, return
+`requestCompaction: true` from a tool-loop `assemble()`, for example after a
+plugin tool such as `context_compact` records the model's request in engine
+state. The host waits for the next settled tool boundary (every tool call has
+its result, no tool is still running or waiting for approval), calls
+`compact({ force: true, reason: "budget" })` before it sends the next request,
+and continues the same turn from the transcript; tool calls are not replayed.
+Return the flag on each assembly until `compact()` runs. A request the provider
+rejects as too large still goes to overflow recovery. Pre-turn assembly ignores
+this field. Engines that do not own compaction keep the host's automatic
+checkpoint at the request boundary and do not get this call.
+
+The tool-loop `tokenBudget` is in local estimate units. After a matching provider
+measurement, the host scales the budget by the measured-to-estimated ratio of
+the previous view, using the capped tool results the provider would see. The
+scale never raises the budget. Without active-turn projection, it also subtracts
+space for the pending exchange; with projection it covers the whole returned view.
+
+Tool-loop assembly runs before model requests in the turn. Keep its output
+byte-stable between requests: do not render `budget` numbers into the assembled
+messages, or each request breaks the provider prompt cache. If tool-loop assembly
+throws, OpenClaw logs a warning with the engine id and sends the unassembled
+history for that request; the turn continues.
+
 Without the full declaration and method, OpenClaw uses the legacy context path
 for the whole logical turn, including retries. The configured context-engine
 slot is not changed, and OpenClaw tries the configured engine again on the next
@@ -362,6 +421,9 @@ already crossed by a transcript cursor.
 </ParamField>
 <ParamField path="contextProjection" type="ContextEngineProjection">
   Optional projection lifecycle for hosts with persistent backend threads (for example Codex app-server). `mode: "thread_bootstrap"` with a stable `epoch` asks the host to inject the assembled context once per epoch and reuse the backend thread until the epoch changes, instead of re-projecting every turn. Omit this field for normal per-turn projection.
+</ParamField>
+<ParamField path="requestCompaction" type="boolean">
+  Tool-loop assembly only. Asks the host to compact at the next settled tool boundary and continue the same turn. See the tool-loop section above.
 </ParamField>
 
 `compact` returns a `CompactResult`. When compaction changes the active session
@@ -483,9 +545,11 @@ protects engines that would corrupt state if they ran in an unsupported host.
     the first, before sending it. When a request extends a matching measured
     prefix from the current run, the host anchors its estimate to that provider
     usage and counts the appended content. Otherwise, it estimates the actual system
-    prompt, messages, and tools afresh. Requests that exceed the host's prompt
-    budget enter recovery before reaching the provider. The engine's
-    `estimatedTokens` does not control this decision.
+    prompt, messages, and tools afresh. Assembled requests over the model’s
+    context window enter the existing bounded overflow recovery before reaching
+    the provider. Fitting requests do not trigger host maintenance based only on
+    reserve pressure; an engine can request it at a settled tool boundary.
+    The engine’s `estimatedTokens` does not control admission.
 
   </Accordion>
   <Accordion title="ownsCompaction: false or unset">
@@ -509,6 +573,27 @@ That means there are two valid plugin patterns:
 </Tabs>
 
 A no-op `compact()` is unsafe for an active non-owning engine because it disables the normal `/compact` and overflow-recovery compaction path for that engine slot.
+
+### Compaction requests
+
+Each `compact()` call describes why the host is asking and how far to go:
+
+| Field               | Meaning                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reason`            | Why the host requested compaction: `manual`, `preflight`, `overflow`, `budget`, or `timeout`. Absent when the caller does not classify the request. |
+| `force`             | Compact even when context is below the engine's normal trigger threshold.                                                                           |
+| `compactionTarget`  | `threshold` converges on the engine's compaction threshold; `budget` (default) only needs to fit the token budget.                                  |
+| `currentTokenCount` | The host's live prompt token count, when it has a fresh observation.                                                                                |
+
+`reason` values:
+
+- `manual`: an operator ran `/compact`. The host also sets `force: true` and `compactionTarget: "threshold"`.
+- `preflight`: the next prompt cannot be submitted until context shrinks.
+- `overflow`: the provider rejected a request for exceeding its context window.
+- `budget`: context crossed the host's compaction budget.
+- `timeout`: recovery after a model call timed out with large context.
+
+When a compaction does nothing, return `compacted: false` with a `reason` that says why. `/compact` shows that reason to the operator. Phrase known outcomes as `nothing to compact`, `already under target`, or `below threshold`, optionally followed by `: <details>`, so OpenClaw can classify the outcome and still show your details.
 
 ## Configuration reference
 

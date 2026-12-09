@@ -1,5 +1,6 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
+import type { ChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
@@ -32,7 +33,11 @@ export type TelegramChannelIngressResolver = (
 
 export type TelegramMessageContextOptions = {
   threadSpec?: TelegramThreadSpec;
+  /** Telegram delivered this request as one original message from an identified human. */
+  directUserMessage?: boolean;
   commandSource?: "text" | "native";
+  /** Raw joined text and protected ranges, before Telegram entity rendering. */
+  preparedCommandSource?: ChannelCommandSource;
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
   receivedAtMs?: number;
@@ -47,6 +52,8 @@ export type TelegramMessageContextOptions = {
   channelIngressResolvers?: readonly TelegramChannelIngressResolver[];
   /** A native plugin command that already ran and continued; the reply pipeline applies its result. */
   pluginCommandDispatch?: PluginCommandDispatch;
+  /** Batched messages an authorized Stop dropped from this sender's buffer before dispatch. */
+  cancelledQueuedCount?: number;
 };
 
 export type TelegramPromptContextEntry = NonNullable<
@@ -104,6 +111,6 @@ export type BuildTelegramMessageContextParams = {
   runtime?: TelegramMessageContextRuntimeOverrides;
   sessionRuntime?: TelegramMessageContextSessionRuntime;
   upsertPairingRequest?: typeof import("openclaw/plugin-sdk/conversation-runtime").upsertChannelPairingRequest;
-  /** Global (per-account) handler for sendChatAction 401 backoff (#27092). */
+  /** Global (per-account) handler for sendChatAction 401 backoff. */
   sendChatActionHandler: TelegramSendChatActionHandler;
 };

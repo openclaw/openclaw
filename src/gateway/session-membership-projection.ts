@@ -12,6 +12,7 @@ import { withPreparedSessionParticipants } from "../config/sessions/session-part
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
+import { notifyListeners } from "../shared/listeners.js";
 import { retainOpenClawAgentDatabaseReadCandidates } from "../state/openclaw-agent-db.js";
 
 type SessionMembershipProjectionTarget = {
@@ -26,7 +27,8 @@ type SessionMembershipProjectionTarget = {
 
 type Store = {
   target: SessionMembershipProjectionTarget;
-  revision: number;
+  /** Publications during the in-flight read replay over its snapshot. */
+  read?: { changes: Extract<SessionRowChange, { sessionKey: string }>[]; rerun: boolean };
   initial: boolean;
   all: boolean;
   dirty: Set<string>;
@@ -47,6 +49,9 @@ function freezeFact(fact: SessionMembershipFact): SessionMembershipFact {
   }
   Object.freeze(fact[3]);
   Object.freeze(fact[2]);
+  if (fact[5]) {
+    Object.freeze(fact[5]);
+  }
   return Object.freeze(fact);
 }
 
@@ -69,6 +74,21 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   let disposed = false;
   let pending: Promise<void> | undefined;
   let groups: ReadonlyMap<string, readonly GroupTarget[]> | undefined;
+  const listeners = new Set<(sessionKey?: string) => void>();
+  const publishMembership = (sessionKey?: string) => notifyListeners(listeners, sessionKey);
+  const replaceFact = (store: Store, key: string, fact?: SessionMembershipFact) => {
+    const previous = store.facts.get(key)?.[2] ?? noMembership;
+    const next = fact?.[2] ?? noMembership;
+    if (fact) {
+      store.facts.set(key, freezeFact(fact));
+    } else {
+      store.facts.delete(key);
+    }
+    return (
+      previous !== next &&
+      (previous.length !== next.length || previous.some((id, index) => id !== next[index]))
+    );
+  };
   const needsPreparation = () =>
     !disposed && [...stores.values()].some((store) => store.all || store.dirty.size > 0);
   function updateTargets(targets: readonly SessionMembershipProjectionTarget[]) {
@@ -86,7 +106,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         const previous = stores.get(target.identity);
         store = (previous?.target.birthtime === target.birthtime ? previous : undefined) ?? {
           target: { ...target },
-          revision: 0,
           initial: true,
           all: true,
           dirty: new Set<string>(),
@@ -143,12 +162,17 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         }
       }
       for (const store of matching(typeof change.scope === "string" ? {} : change.scope)) {
-        store.revision++;
         store.all = true;
         if (change.factsInvalidated) {
+          // Uncertain facts stay revoked: the in-flight snapshot may predate the write.
           store.facts.clear();
+          store.read = undefined;
+        } else if (store.read) {
+          // The in-flight read still publishes, then the whole store reads again.
+          store.read.rerun = true;
         }
       }
+      publishMembership();
     } else {
       const facts = change.facts;
       const prepared = readPreparedSessionEntryChange(change, change.sessionKey);
@@ -159,6 +183,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         return;
       }
       const publication = readPreparedSessionEntryPublicationSource(change);
+      let membershipChanged = false;
       for (const store of matching({ storePath: publication.canonicalPath ?? change.storePath })) {
         const source = prepared?.source;
         if (
@@ -172,18 +197,20 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         ) {
           continue;
         }
-        store.revision++;
+        store.read?.changes.push(change);
         if (!change.factsInvalidated && facts?.kind === "replacement" && prepared?.projection) {
-          store.facts.set(
-            change.sessionKey,
-            freezeFact(structuredClone(prepared.projection.membership)),
-          );
+          membershipChanged =
+            replaceFact(
+              store,
+              change.sessionKey,
+              structuredClone(prepared.projection.membership),
+            ) || membershipChanged;
           store.publishedSource = source;
           store.dirty.delete(change.sessionKey);
           continue;
         }
         if (change.factsInvalidated) {
-          store.facts.delete(change.sessionKey);
+          membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
           store.dirty.add(change.sessionKey);
           continue;
         }
@@ -196,7 +223,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           continue;
         }
         if (facts.kind === "removed") {
-          store.facts.delete(change.sessionKey);
+          membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
           store.dirty.delete(change.sessionKey);
           continue;
         }
@@ -213,12 +240,13 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
             previous[4] !== facts.sessionId) ||
           (facts.kind === "participants" && !facts.projection && facts.projectionChanged !== false)
         ) {
-          store.facts.delete(change.sessionKey);
+          membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
           store.dirty.add(change.sessionKey);
           continue;
         }
         let category = previous[1];
         let memberIds = previous[2];
+        let memberAccess = previous[5];
         let participants = previous[3];
         let sessionId = previous[4];
         if (facts.kind === "entry") {
@@ -226,8 +254,15 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           sessionId = facts.sessionId;
           if (facts.clearMembers) {
             memberIds = noMembership;
+            memberAccess = undefined;
           }
         } else if (facts.kind === "member") {
+          const levels = { ...memberAccess };
+          delete levels[facts.identityId];
+          if (facts.present && facts.access !== undefined) {
+            levels[facts.identityId] = facts.access;
+          }
+          memberAccess = Object.keys(levels).length ? levels : undefined;
           memberIds = facts.present
             ? [...new Set([...memberIds, facts.identityId])].toSorted(compareSessionKeys)
             : memberIds.filter((identity) => identity !== facts.identityId);
@@ -245,22 +280,30 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               : {}),
           };
         }
-        store.facts.set(
-          change.sessionKey,
-          freezeFact([change.sessionKey, category, memberIds, participants, sessionId]),
-        );
+        membershipChanged =
+          replaceFact(store, change.sessionKey, [
+            change.sessionKey,
+            category,
+            memberIds,
+            participants,
+            sessionId,
+            ...(memberAccess ? ([memberAccess] as const) : ([] as const)),
+          ]) || membershipChanged;
+      }
+      if (membershipChanged) {
+        publishMembership(change.sessionKey);
       }
     }
     groups = undefined;
   }
   async function refresh() {
-    while (needsPreparation()) {
+    if (needsPreparation()) {
       const selected = [...stores.values()].filter((store) => store.all || store.dirty.size > 0);
-      const requests = selected.map((store) => ({
-        store,
-        revision: store.revision,
-        keys: store.all ? undefined : [...store.dirty],
-      }));
+      const requests = selected.map((store) => {
+        const read: NonNullable<Store["read"]> = { changes: [], rerun: false };
+        store.read = read;
+        return { store, read, keys: store.all ? undefined : [...store.dirty] };
+      });
       const nativeReaders = retainOpenClawAgentDatabaseReadCandidates(
         selected.flatMap(({ target }) => [
           { path: target.storePath },
@@ -286,7 +329,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           })),
           async (owners) => {
             for (const [index, request] of requests.entries()) {
-              const { store, revision, keys } = request;
+              const { store, read, keys } = request;
               const continuation = continuations.find(
                 ({ receipt }) =>
                   receipt.identity === store.target.identity &&
@@ -300,13 +343,10 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               });
               await continuation?.prepareCurrent();
               continuation?.assertCurrent();
-              if (
-                disposed ||
-                stores.get(store.target.identity) !== store ||
-                store.revision !== revision
-              ) {
+              if (disposed || stores.get(store.target.identity) !== store || store.read !== read) {
                 continue;
               }
+              store.read = undefined;
               if (
                 result.identity !== undefined &&
                 (result.identity !== store.target.identity ||
@@ -316,18 +356,36 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               }
               if (keys === undefined) {
                 store.facts.clear();
+                store.dirty.clear();
               } else {
                 for (const key of keys) {
                   store.facts.delete(key);
+                  store.dirty.delete(key);
                 }
               }
               for (const fact of result.facts) {
                 store.facts.set(fact[0], freezeFact(fact));
               }
               store.initial = false;
-              store.all = false;
-              store.dirty.clear();
+              store.all = read.rerun;
               groups = undefined;
+              // Preparation can restore grants after an uncertain publication.
+              if (keys === undefined) {
+                publishMembership();
+              } else {
+                keys.forEach(publishMembership);
+              }
+              // Publications during the read may postdate the snapshot; reapply them per key.
+              // Each was accepted on arrival, so replay skips the store-wide revision filter.
+              const accepted = store.publishedSource;
+              store.publishedSource = undefined;
+              const readKeys = keys && new Set(keys);
+              for (const change of read.changes) {
+                if (!readKeys || readKeys.has(change.sessionKey)) {
+                  invalidate(change);
+                }
+              }
+              store.publishedSource = accepted;
             }
           },
           sessionStoreLane,
@@ -340,20 +398,20 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       }
     }
   }
-  function prepare(): Promise<void> {
+  function pass(): Promise<void> {
     if (!needsPreparation()) {
       return pending ?? Promise.resolve();
     }
-    return (pending ??= refresh().then(
-      () => {
-        pending = undefined;
-        return needsPreparation() ? prepare() : undefined;
-      },
-      (error: unknown) => {
-        pending = undefined;
-        throw error;
-      },
-    ));
+    return (pending ??= refresh().finally(() => {
+      pending = undefined;
+    }));
+  }
+  /**
+   * Join the in-flight read, then at most one read covering this call's start. Later
+   * invalidations wait for the next caller or the background drain.
+   */
+  function prepare(): Promise<void> {
+    return pending ? pending.then(pass) : pass();
   }
   function membership(storePath: string, sessionKey: string) {
     const store = aliases.get(storePath);
@@ -368,8 +426,16 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   return {
     updateTargets,
     invalidate,
+    onMembershipChange(this: void, listener: (sessionKey?: string) => void) {
+      listeners.add(listener);
+    },
     prepare,
     membership,
+    access(this: void, storePath: string, sessionKey: string, identityId: string) {
+      return !disposed
+        ? aliases.get(storePath)?.facts.get(sessionKey)?.[5]?.[identityId]
+        : undefined;
+    },
     ready,
     matchesSession(storePath: string, sessionKey: string, sessionId: string | undefined) {
       return (
@@ -379,6 +445,10 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     },
     get needsPreparation() {
       return needsPreparation();
+    },
+    /** Every admitted store has completed at least one read. */
+    get published() {
+      return !disposed && ![...stores.values()].some((store) => store.initial);
     },
     withPreparedParticipantRead<T>(consume: () => T): T {
       if (disposed) {
@@ -426,6 +496,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       disposed = true;
       stores.clear();
       aliases.clear();
+      listeners.clear();
       groups = undefined;
     },
   };

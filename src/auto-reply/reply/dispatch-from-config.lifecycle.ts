@@ -537,7 +537,7 @@ export function createDispatchReplyOperationCoordinator(
       return { status: "busy" };
     }
     // Mark both initial and replacement admissions before a sibling can mistake
-    // this recovery for the terminal predecessor it observed (#86827).
+    // this recovery for the terminal predecessor it observed.
     if (
       replyTurnKind === "visible" &&
       isRecoverableTerminalSessionStatus(params.operationSessionStoreEntry.entry?.status) &&

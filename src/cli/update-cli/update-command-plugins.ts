@@ -46,6 +46,7 @@ import { listPersistedBundledPluginLocationBridges } from "../../plugins/locatio
 import { isTrustedOfficialPluginInstallRecord } from "../../plugins/official-external-install-records.js";
 import { VERSION_BOUND_RUNTIME_PLUGIN_IDS } from "../../plugins/official-runtime-plugins.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import {
   withPluginLifecycleLease,
   type PluginLifecycleLeaseContext,
@@ -122,7 +123,8 @@ export async function updatePluginsAfterCoreUpdate(params: {
   }
   // Same-run migration receipts are facts from this lease. Keep their owner
   // continuously held from cohort planning through final index/config publication.
-  return await withPluginLifecycleLease({ assertCurrent: params.assertCurrent }, async (lease) => {
+  const leaseOptions = { ...pluginIndexWriteLeaseOptions, assertCurrent: params.assertCurrent };
+  return await withPluginLifecycleLease(leaseOptions, async (lease) => {
     const assertCurrent = () => {
       params.assertCurrent?.();
       lease.assertOwned();

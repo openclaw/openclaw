@@ -254,8 +254,12 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
   if (isConfigReadFailure(snapshot)) {
     throw createConfigReadError(snapshot);
   }
-  // Keep malformed source classified so the root CLI prints its unreported diagnostics.
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
+    if (command === "config schema") {
+      // Schema inspection can fall back to bundled metadata without a selected engine.
+      return false;
+    }
+    // Keep malformed source classified so the root CLI prints its unreported diagnostics.
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
   const [{ resolveDatabaseEngineSelection }, { installDatabaseEngineSelection }] =

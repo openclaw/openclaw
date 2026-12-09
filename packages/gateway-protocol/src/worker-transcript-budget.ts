@@ -7,7 +7,6 @@ import {
 import {
   checkWorkerProtocolJson,
   WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
-  WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
 } from "./schema/worker-protocol-primitives.js";
 import { isWorkerTextFrameWithinBudget } from "./worker-text-budget.js";
 
@@ -26,10 +25,14 @@ export function isWorkerTranscriptFrameWithinBudget(
   );
 }
 
-function transcriptImageData({ content }: WorkerTranscriptMessage): string[] {
-  return typeof content === "string"
-    ? []
-    : content.flatMap((part) => (part.type === "image" ? [part.data] : []));
+function isTranscriptBatchWithinTextBudget(
+  frame: WorkerTranscriptCommitRequestFrame,
+  messages: WorkerTranscriptMessage[],
+): boolean {
+  return isWorkerTextFrameWithinBudget(
+    { ...frame, params: { ...frame.params, messages } },
+    { messages, residual: "context" },
+  );
 }
 
 export function takeFittingWorkerTranscriptBatch(
@@ -41,20 +44,29 @@ export function takeFittingWorkerTranscriptBatch(
       JSON.stringify({ ...frame, params: { ...frame.params, messages: [] } }),
       "utf8",
     );
-    let imageBytes = 0;
     for (const message of frame.params.messages) {
       // JSON messages contribute their own bytes plus the comma between array entries.
       bytes += Buffer.byteLength(JSON.stringify(message), "utf8") + (batch.length > 0 ? 1 : 0);
-      for (const data of transcriptImageData(message)) {
-        imageBytes += Buffer.byteLength(JSON.stringify(data), "utf8") - 2;
-      }
-      if (
-        bytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES ||
-        bytes - imageBytes > WORKER_PROTOCOL_MAX_PAYLOAD_BYTES
-      ) {
+      if (bytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
         break;
       }
       batch.push(message);
+    }
+    // The Gateway also admits a transcript frame only within the worker text budget (per-message
+    // and context text, replay, non-image and residual ceilings). Every budget term grows with the
+    // prefix, so keep the longest transport-fitting prefix that also passes it.
+    if (batch.length > 0 && !isTranscriptBatchWithinTextBudget(frame, batch)) {
+      let fits = 0;
+      let exceeds = batch.length;
+      while (exceeds - fits > 1) {
+        const middle = Math.floor((fits + exceeds) / 2);
+        if (isTranscriptBatchWithinTextBudget(frame, batch.slice(0, middle))) {
+          fits = middle;
+        } else {
+          exceeds = middle;
+        }
+      }
+      batch.length = fits;
     }
   } catch {
     // Match frame admission: an unserializable message cannot join the batch.

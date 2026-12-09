@@ -403,7 +403,6 @@ export function createGatewayControlUiIngressFactory(params: {
         : principalSignal;
       const assertRequestCurrent = () => {
         requestSignal.throwIfAborted();
-        principalSnapshot.assertCurrent();
         if (host.resolveGatewayContext?.() !== context) {
           throw new GatewayControlUiIngressError("closed", "Gateway request owner was replaced.");
         }

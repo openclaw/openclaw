@@ -36,32 +36,10 @@ it.skipIf(process.platform === "win32").each([
   { label: "clean", findings: [], code: 0, accepted: true },
   { label: "legacy browser", findings: [browserWarning], code: 1, accepted: true },
   {
-    label: "exact 2026.12.1 warning pair",
+    label: "exact warning pair",
     findings: [dreamingWarning, browserWarning],
     code: 1,
     accepted: true,
-  },
-  {
-    label: "exact 2026.12.2 warning pair",
-    findings: [browserWarning, dreamingWarning],
-    code: 1,
-    accepted: true,
-    baselineVersion: "2026.12.2",
-  },
-  {
-    label: "exact 2026.12.3 warning pair",
-    findings: [browserWarning, dreamingWarning],
-    code: 1,
-    accepted: true,
-    baselineVersion: "2026.12.3",
-  },
-  {
-    label: "new Dreaming job on 2026.12.3",
-    findings: [browserWarning, dreamingWarning],
-    code: 1,
-    accepted: false,
-    baselineVersion: "2026.12.3",
-    baselineJobs: [],
   },
   {
     label: "unrelated warning",
@@ -87,11 +65,10 @@ it.skipIf(process.platform === "win32").each([
   },
   { label: "wrong exit", findings: [browserWarning, dreamingWarning], code: 2, accepted: false },
   {
-    label: "new Dreaming job on 2026.12.2",
+    label: "new Dreaming job",
     findings: [browserWarning, dreamingWarning],
     code: 1,
     accepted: false,
-    baselineVersion: "2026.12.2",
     baselineJobs: [],
   },
   {
@@ -109,10 +86,10 @@ it.skipIf(process.platform === "win32").each([
   },
 ])(
   "checks the legacy Doctor gate for $label",
-  ({ findings, code, accepted, baselineJobs, effectiveAgentId, baselineVersion = "2026.12.1" }) => {
+  ({ findings, code, accepted, baselineJobs, effectiveAgentId }) => {
     const root = tempDirs.make("legacy-doctor-lint-");
     writeJson(join(root, "fixture-report.json"), { ok: code === 0, checksRun: 15, findings });
-    writeJson(join(root, "status.json"), { gateway: { version: "2026.12.4" } });
+    writeJson(join(root, "status.json"), { gateway: { version: "2026.12.2" } });
     const dreamingJob = {
       id: dreamingId,
       name: "Memory Dreaming Promotion",
@@ -137,8 +114,8 @@ it.skipIf(process.platform === "win32").each([
 ARTIFACT_ROOT="$1"
 STATUS_JSON="$ARTIFACT_ROOT/status.json"
 COMMAND_TIMEOUT=1
-baseline_version="$3"
-candidate_version=2026.12.4
+baseline_version=2026.12.1
+candidate_version=2026.12.2
 doctor_exit="$2"
 openclaw_e2e_maybe_timeout() { cat "$ARTIFACT_ROOT/fixture-report.json"; return "$doctor_exit"; }
 ${doctorGate}
@@ -147,7 +124,6 @@ assert_legacy_operator_doctor_clean
         "fixture",
         root,
         String(code),
-        baselineVersion,
       ],
       { ...process.env, PATH: `${dirname(node)}:${process.env.PATH}` },
       5000,

@@ -6,3 +6,6 @@ export type GoalContinuation = Pick<SessionEntry, "sessionId" | "lifecycleRevisi
   workerGoal?: true;
   localCodexGoal?: true;
 };
+
+/** Internal plan follow-up; admission must still observe this exact transcript. */
+export type PlanFollowup = Pick<SessionEntry, "sessionId" | "lifecycleRevision">;

@@ -114,7 +114,7 @@ const SessionsHistoryOutputSchema = Type.Union([
       pendingInputs: Type.Optional(
         Type.Object(
           {
-            ...ChatPendingInputsPageSchema.properties,
+            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput"]).properties,
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,
@@ -297,6 +297,7 @@ function measureHistoryPayload(payload: { bytes: number }): number {
 }
 
 export function createSessionsHistoryTool(opts?: {
+  historyAfter?: (key: string) => number | undefined;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
@@ -337,7 +338,9 @@ export function createSessionsHistoryTool(opts?: {
         throw new ToolInputError("sessionId requires messageId");
       }
       // Keep redundant model arguments out of the strict Gateway pagination contract.
-      const paginationOffset = messageId || cursor ? undefined : offset;
+      // A Scribe needs the tail page's pagination metadata before checkpointing it.
+      const paginationOffset =
+        messageId || cursor ? undefined : (offset ?? (opts?.sessionReadAgentOnly ? 0 : undefined));
       const conversationOnly = params.conversationOnly === true;
       const includeTools = !conversationOnly && Boolean(params.includeTools);
       const {
@@ -421,7 +424,7 @@ export function createSessionsHistoryTool(opts?: {
       });
       // An agent-qualified key already names its owner; repeating the same id
       // only re-gates the read against the native roster and rejects configured
-      // ACP store owners (#164847).
+      // ACP store owners.
       const resolvedKeyAgentId = parseAgentSessionKey(resolvedKey)?.agentId;
       const historyAgentId =
         resolvedKeyAgentId &&
@@ -464,6 +467,7 @@ export function createSessionsHistoryTool(opts?: {
         expectedSessionId: access.expectedSessionId,
         targetSessionKey: resolvedKey,
         run: async () => {
+          const after = messageId ? undefined : opts?.historyAfter?.(displayKey);
           let pageLimit = limit;
           let initialVisibleCount: number | undefined;
           let windowReset = false;
@@ -491,9 +495,17 @@ export function createSessionsHistoryTool(opts?: {
               readOffset = page.offset ?? 0;
             }
             const raw = page.messages;
+            // Already learned text cannot clip or consume the new Scribe window's budget.
+            const windowMessages =
+              after === undefined
+                ? raw
+                : raw.filter((message) => {
+                    const stamp = asOptionalRecord(message)?.timestamp;
+                    return typeof stamp !== "number" || stamp > after;
+                  });
             const visible = includeTools
-              ? raw
-              : stripToolMessages(raw, { allResultRoles: conversationOnly });
+              ? windowMessages
+              : stripToolMessages(windowMessages, { allResultRoles: conversationOnly });
             const sanitized = visible.map((message) =>
               sanitizeHistoryMessage(message, {
                 maxChars,
@@ -506,12 +518,21 @@ export function createSessionsHistoryTool(opts?: {
             const pageOffset = messageId || cursor ? undefined : (page.offset ?? readOffset);
             initialVisibleCount ??= visible.length;
             const droppedMessages = visible.length < initialVisibleCount;
-            const olderCursor = page.olderCursor;
+            const oldest = asOptionalRecord(raw[0])?.timestamp;
+            const reachedCheckpoint =
+              after !== undefined &&
+              typeof oldest === "number" &&
+              oldest <= after &&
+              !droppedMessages &&
+              !contentTruncated;
+            const olderCursor = reachedCheckpoint ? undefined : page.olderCursor;
             const hasMore = pageCursor
               ? Boolean(pageCursor.direction === "older" ? olderCursor : page.newerCursor)
               : messageId
                 ? undefined
-                : page.hasMore;
+                : reachedCheckpoint
+                  ? false
+                  : page.hasMore;
             const payload = {
               sessionKey: displayKey,
               messages: sanitized.map((item) => item.message),

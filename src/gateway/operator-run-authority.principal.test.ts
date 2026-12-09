@@ -1,5 +1,8 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import { resolveGatewayToolOperatorSelection } from "../agents/tools/gateway-caller-context.js";
@@ -7,10 +10,13 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
+import * as eventHandoff from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import {
   configureEventState,
   openEventToolHost,
   runEventFixture,
+  startEmbeddedTurn,
 } from "../auto-reply/reply/session-event.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -19,7 +25,14 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { cronTestDeps } from "../cron/service.fixture-builders.test-support.js";
+import { CronService } from "../cron/service.js";
+import {
+  withPluginRuntimeGatewayContextResolver,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { owe } from "../sessions/owed.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -40,6 +53,10 @@ import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-s
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture as createPrFixture } from "./control-ui-session-pr-access.test-support.js";
 import { createControlUiSessionPrRead } from "./control-ui-session-pr-read.js";
+import {
+  captureGatewayDeviceRevocation,
+  invalidateGatewayDeviceRevocation,
+} from "./device-revocation.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
 import {
@@ -51,7 +68,12 @@ import {
   resolveOperatorRolePolicyForAssignment,
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
-import { recoveryFixture } from "./operator-run-recovery.test-support.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
+import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
+import { cronWakeHandler } from "./server-methods/cron-wake.js";
+import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
@@ -281,7 +303,7 @@ it("admits the recorded Gateway owner without roles and never substitutes it for
     const other = ensureProfileForEmail("roleless@example.test");
     await expect(
       prepareSessionPrincipalRunAuthority({ ...params, profileId: other.id }),
-    ).rejects.toThrow("no current run authority");
+    ).rejects.toThrow("Your role on this Gateway does not allow it");
   }));
 
 it.for([
@@ -372,70 +394,153 @@ it.for([
   },
 );
 
-it.for([
-  { source: "device", owner: false },
-  // A host-authored, unattributed event keeps the session person's grant.
-  { source: "node", owner: true },
-] as const)(
-  "a source-less $source event turn runs as owner: $owner",
-  async ({ source, owner }, { signal, onTestFinished }) => {
-    await runEventFixture("event-device-authority", onTestFinished, async (state) => {
-      const policy = structuredClone(config);
-      policy.gateway.roles.definitions.writer.scopes = ["operator.admin"];
+it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
+  "retains only the manual wake writer’s authority: %s",
+  async (scenario, { onTestFinished, signal }) => {
+    await runEventFixture("manual-wake-writer", onTestFinished, async (state) => {
       const cfg = await configureEventState(state, {
-        ...policy,
+        gateway: {
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: { scopes: writerScopes, agents: "*", sessions: { others: "write" } },
+              reader: config.gateway.roles.definitions.reader,
+              chatOnly: {
+                scopes: ["operator.sessions.write"],
+                agents: "*",
+                sessions: { others: "write" },
+              },
+            },
+          },
+        },
         tools: { profile: "coding", codeMode: false, toolSearch: false },
       });
-      const { profile: principal } = fixture(cfg);
+      const { profile } = fixture(cfg);
+      const owner = ensureGatewayOwnerProfile("Gateway owner");
       assignSessionOwner(scope, {
-        owner: { type: "human", id: principal.id },
-        assignedBy: { type: "system", id: "device-authority-fixture" },
+        owner: { type: "human", id: owner.id },
+        assignedBy: { type: "system", id: "fixture" },
       });
-      const observed: Array<{ senderIsOwner?: boolean; gated?: unknown }> = [];
+      await prepareUserProfileCatalog();
+      const client = createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] });
+      client.internal = { authenticatedOperator: true };
+      const contextParams = makeContextParams();
+      const context = createGatewayRequestContext(contextParams);
+      context.getRuntimeConfig = context.getCommittedRuntimeConfig = () => cfg;
+      const resolveGatewayContext = () => context;
+      const adapter = createGatewayCronTargetResolver(
+        state.env,
+        { warn: vi.fn() },
+        resolveGatewayContext,
+      );
+      contextParams.runtime.runtimeState.cronState.cron = new CronService(
+        cronTestDeps({
+          storePath: state.stateDir + "/jobs.json",
+          ...adapter,
+          resolveSessionEventTarget: adapter.resolveCronTarget,
+        }),
+      );
+      const connection = new AbortController();
+      const request = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "wake-writer", role: "operator" },
+        () => !connection.signal.aborted,
+        connection.signal,
+        scenario === "opaque" ? undefined : { isCurrent: () => true, subscribe: () => () => {} },
+      );
+      const firstStarted = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const observed: unknown[] = [];
       vi.mocked(runEmbeddedAgent)
         .mockReset()
+        .mockImplementationOnce(async (params) => {
+          await startEmbeddedTurn(params, "hold destination");
+          firstStarted.resolve();
+          await releaseFirst.promise;
+          return { payloads: [{ text: "Handled first" }], meta: { durationMs: 1 } };
+        })
         .mockImplementation(async (params) => {
-          const { tools, close } = await openEventToolHost(params, "device authority", {
-            includeOpenClawTools: true,
-          });
+          const { admittedRunContext, tools, close } = await openEventToolHost(
+            params,
+            "manual wake",
+            { includeOpenClawTools: true },
+          );
           try {
-            // Owner-only tools stay listed; the gate refuses a turn without owner authority.
-            const gateway = tools.find((tool) => tool.name === "gateway")!;
-            // An owner turn would reach the Gateway config; only refusal needs an executed call.
-            const result = owner
-              ? undefined
-              : await gateway.execute("owner-only-read", {
-                  action: "config.get",
-                  path: "gateway.auth.mode",
-                });
+            const auth = readAdmittedRunOperatorAuthority(admittedRunContext);
             observed.push({
-              senderIsOwner: params.senderIsOwner,
-              gated: (result?.details as { gated?: unknown } | undefined)?.gated,
+              profileId: auth?.profileId,
+              scopes: auth?.scopes,
+              owner: params.senderIsOwner,
             });
+            const roleChange = await tools
+              .find((t) => t.name === "gateway")!
+              .execute("restricted-wake-role", {
+                action: "users.setRole",
+                profileId: profile.id,
+                role: "reader",
+              });
+            expect(roleChange).toMatchObject({ details: { gated: true } });
           } finally {
             close();
           }
-          return { payloads: [{ text: "Notification handled" }], meta: { durationMs: 1 } };
+          return { payloads: [{ text: "Handled" }], meta: { durationMs: 1 } };
         });
-      // The node event handler captures its target with no originating caller.
-      const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
-      const context = principalContext(cfg);
-      const receipt = withPluginRuntimeGatewayContextResolver(
-        () => context,
-        () =>
-          enqueueSessionEventForHost("Notification posted: third-party text", {
-            ...scope,
-            source,
-            expectedTarget: target,
-            abortSignal: signal,
-            deliver: false,
-          }),
-      );
-      await expect(receipt.settled).resolves.toMatchObject({
-        status: "completed",
-        executionStarted: true,
+      const first = enqueueSessionEventForHost("Hold this lane", {
+        ...scope,
+        source: "task",
+        abortSignal: signal,
+        deliver: false,
       });
-      expect(observed).toEqual([{ senderIsOwner: owner, gated: owner ? undefined : true }]);
+      const params = { mode: "now", text: "inspect access", sessionKey: scope.sessionKey };
+      const respond = vi.fn();
+      const rpcScope = {
+        context,
+        client,
+        resolveGatewayContext,
+        hasCurrentClientAuthority: request.isCurrent,
+        isWebchatConnect: () => false,
+      };
+      using handoff = vi.spyOn(eventHandoff, "enqueueSessionEventForHost");
+      try {
+        await expect(first.accepted).resolves.toEqual({ ok: true });
+        await withinTest(firstStarted.promise, signal);
+        await withPluginRuntimeGatewayRequestScope(rpcScope, () =>
+          cronWakeHandler({
+            ...rpcScope,
+            req: { type: "req", id: "manual", method: "wake", params },
+            respond,
+            params,
+          }),
+        );
+        expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+      } finally {
+        request.release();
+        connection.abort();
+        if (scenario === "revoked") {
+          invalidateGatewayDeviceRevocation(context, "wake-writer", "operator");
+        } else if (scenario === "narrowed") {
+          setUserProfileRole(profile.id, "chatOnly");
+        }
+        releaseFirst.resolve();
+      }
+      await expect(withinTest(first.settled, signal)).resolves.toMatchObject({
+        status: "completed",
+      });
+      const handedOff = handoff.mock.results[0];
+      expect.assert(handedOff?.type === "return");
+      const receipt = handedOff.value;
+      const outcome = await withinTest(receipt.settled, signal);
+      if (scenario !== "disconnected") {
+        expect(outcome).toMatchObject({ status: "failed", executionStarted: false });
+        expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+        expect(observed).toEqual([]);
+        return;
+      }
+      expect(observed).toEqual([
+        { profileId: profile.id, scopes: ["operator.write"], owner: false },
+      ]);
+      expect(outcome).toMatchObject({ status: "completed", executionStarted: true });
+      expect(ensureProfileForEmail("resume-principal@example.test").role).not.toBe("reader");
     });
   },
 );
@@ -625,3 +730,116 @@ describe("canonical membership role admission", () => {
     });
   });
 });
+
+// Durable exec wake after a restart: the requester's recorded source, admitted again. A requester
+// without session write (guest) is refused at start; the owed row then ends with a visible cause.
+it.each([
+  { requester: "admin", scopes: ["operator.admin"], owner: true },
+  { requester: "writer", scopes: ["operator.read", "operator.write"], owner: false },
+  { requester: "member", scopes: ["operator.sessions.write"], owner: false },
+  { requester: "guest", scopes: ["operator.read"], owner: undefined },
+])("wakes a durable exec result after a restart as its $requester requester", (cell) =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const owner = ensureProfileForEmail("session-owner@example.test");
+    const requester = ensureProfileForEmail("exec-requester@example.test");
+    const exec = await recoveryFixture(stateDir, requester.id, {
+      device: pairedOperator(),
+      scopes: cell.scopes,
+    });
+    // Another person's session: the session principal is not the command's requester.
+    await patchSessionEntryCore(
+      exec.target,
+      () => ({ createdActor: { type: "human", source: "profile", id: owner.id } }),
+      { skipMaintenance: true },
+    );
+    await owe({
+      id: "exec:durable-requester",
+      to: chatRef(exec.target),
+      kind: "exec",
+      text: "Exec completed (durable, code 0)",
+      originFacts: {
+        operatorSource: captureQueuedOperatorRecoverySource(exec.sourceAuthority),
+      },
+    });
+    using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+    await continueSessionQueuedInputs(exec.context, exec.target, {
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+    });
+    const target = wake.mock.calls[0]?.[1]?.expectedTarget;
+    const authority = target && readSessionEventTargetOperatorAuthority(target);
+    expect(authority && { profileId: authority.profileId, owner: authority.grant.owner }).toEqual(
+      cell.owner === undefined ? undefined : { profileId: requester.id, owner: cell.owner },
+    );
+    expect(wake).toHaveBeenCalledTimes(cell.owner === undefined ? 0 : 1);
+  }),
+);
+
+it.for([
+  { source: "device", owner: false },
+  // A host-authored, unattributed event keeps the session person's grant.
+  { source: "node", owner: true },
+] as const)(
+  "a source-less $source event turn runs as owner: $owner",
+  async ({ source, owner }, { signal, onTestFinished }) => {
+    await runEventFixture("event-device-authority", onTestFinished, async (state) => {
+      const policy = structuredClone(config);
+      policy.gateway.roles.definitions.writer.scopes = ["operator.admin"];
+      const cfg = await configureEventState(state, {
+        ...policy,
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      const { profile: principal } = fixture(cfg);
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: principal.id },
+        assignedBy: { type: "system", id: "device-authority-fixture" },
+      });
+      const observed: Array<{ senderIsOwner?: boolean; gated?: unknown }> = [];
+      vi.mocked(runEmbeddedAgent)
+        .mockReset()
+        .mockImplementation(async (params) => {
+          const { tools, close } = await openEventToolHost(params, "device authority", {
+            includeOpenClawTools: true,
+          });
+          try {
+            // Owner-only tools stay listed; the gate refuses a turn without owner authority.
+            const gateway = tools.find((tool) => tool.name === "gateway")!;
+            // An owner turn would reach the Gateway config; only refusal needs an executed call.
+            const result = owner
+              ? undefined
+              : await gateway.execute("owner-only-read", {
+                  action: "config.get",
+                  path: "gateway.auth.mode",
+                });
+            observed.push({
+              senderIsOwner: params.senderIsOwner,
+              gated: (result?.details as { gated?: unknown } | undefined)?.gated,
+            });
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Notification handled" }], meta: { durationMs: 1 } };
+        });
+      // The node event handler captures its target with no originating caller.
+      const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+      const context = principalContext(cfg);
+      const receipt = withPluginRuntimeGatewayContextResolver(
+        () => context,
+        () =>
+          enqueueSessionEventForHost("Notification posted: third-party text", {
+            ...scope,
+            source,
+            expectedTarget: target,
+            abortSignal: signal,
+            deliver: false,
+          }),
+      );
+      await expect(receipt.settled).resolves.toMatchObject({
+        status: "completed",
+        executionStarted: true,
+      });
+      expect(observed).toEqual([{ senderIsOwner: owner, gated: owner ? undefined : true }]);
+    });
+  },
+);

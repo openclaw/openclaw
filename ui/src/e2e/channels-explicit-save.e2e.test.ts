@@ -41,12 +41,14 @@ const schema = configSchema(
       telegram: objectSchema("Telegram", {
         botToken: { type: "string", title: "Bot Token" },
         textChunkLimit: { type: "integer", title: "Text chunk limit" },
+        allowFrom: { type: "array", uniqueItems: true, items: { type: "string" } },
       }),
     }),
   }),
   {
     "channels.telegram.botToken": { sensitive: true, advanced: false },
     "channels.telegram.textChunkLimit": { advanced: false },
+    "channels.telegram.allowFrom.*": { advanced: false },
   },
 );
 
@@ -123,14 +125,10 @@ suite.define(() => {
       expect(await writes()).toBe(0);
 
       await detail.getByRole("button", { name: "Close", exact: true }).click();
-      const confirmation = page.getByRole("dialog", {
-        name: "Save changes to Telegram?",
-        exact: true,
-      });
-      await expect
-        .poll(() => confirmation.textContent())
-        .toContain("Your changes to Telegram aren’t saved. Discarding removes them.");
-      await choose(page, "Keep editing");
+      await expect.poll(() => detail.count()).toBe(0);
+      const editedRow = page.locator(".channels-item").filter({ hasText: "Telegram" }).first();
+      expect(await editedRow.textContent()).toContain("Unsaved changes");
+      await editedRow.click();
       expect(await token.inputValue()).toBe(PARTIAL);
       expect(await writes()).toBe(0);
 
@@ -162,41 +160,43 @@ suite.define(() => {
   });
 
   for (const gesture of ["Escape", "backdrop"] as const) {
-    it(`keeps the dialog open after ${gesture} and Keep editing, and closes it on Discard`, async () => {
+    it(`parks edits on ${gesture} and discards them only explicitly`, async () => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
         const { gateway, detail, token } = await openChannels(page);
-        const dismiss = async () => {
-          if (gesture === "Escape") {
-            await token.press("Escape");
-          } else {
-            // Outside the 680px dialog, on the backdrop.
-            await page.mouse.click(12, 450);
-          }
-        };
+        const limit = detail.getByRole("spinbutton");
         await token.fill(PARTIAL);
-
-        await dismiss();
-        await choose(page, "Keep editing");
-        await expect.poll(() => detail.isVisible()).toBe(true);
-        expect(await token.inputValue()).toBe(PARTIAL);
-        await token.fill(`${PARTIAL}2`);
-        expect(await token.inputValue()).toBe(`${PARTIAL}2`);
-
-        await dismiss();
-        await choose(page, "Discard");
+        await limit.fill("1.5"); // Invalid integer: the native control, not the config draft, owns it.
+        const original = await limit.elementHandle();
+        const add = detail.locator(".cfg-array button[aria-controls]");
+        await add.click();
+        const nextEntry = detail.locator("[data-collection-draft-value]");
+        await nextEntry.fill("not added yet");
+        if (gesture === "Escape") {
+          await limit.press("Escape");
+        } else {
+          await page.mouse.click(12, 450);
+        }
         await expect.poll(() => detail.count()).toBe(0);
         const row = page.locator(".channels-item").filter({ hasText: "Telegram" }).first();
-        expect(await row.textContent()).not.toContain("Unsaved changes");
+        expect(await row.textContent()).toContain("Unsaved changes");
         await row.click();
-        await token.waitFor();
-        expect(await token.inputValue()).not.toContain(PARTIAL);
+        expect(await token.inputValue()).toBe(PARTIAL);
+        expect(await limit.inputValue()).toBe("1.5");
+        expect(await limit.evaluate((el, previous) => el === previous, original)).toBe(true);
+        expect(await nextEntry.inputValue()).toBe("not added yet");
+        await detail.getByRole("button", { name: "Discard", exact: true }).click();
+        expect(await token.inputValue()).toBe("");
+        expect(await limit.inputValue()).toBe("");
+        expect(await nextEntry.count()).toBe(0);
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+        await detail.getByRole("button", { name: "Close", exact: true }).click();
+        expect(await row.textContent()).not.toContain("Unsaved changes");
       });
     });
   }
 
   it.each(["Save", "Discard"] as const)(
-    "closes on %s before the follow-up read finishes",
+    "resolves a rejected save on %s before the follow-up read finishes",
     async (choice) => {
       await suite.withPage(
         { viewport: { width: 1120, height: 800 }, reducedMotion: "reduce" },
@@ -207,26 +207,25 @@ suite.define(() => {
           const row = page.locator(".channels-item").filter({ hasText: "Telegram" }).first();
           await limit.fill("3000");
           await gateway.deferNext("config.patch");
-          await close.click();
-          await choose(page, "Save");
+          await detail.getByRole("button", { name: "Save", exact: true }).click();
           const patch = await gateway.waitForRequest("config.patch");
           expect(JSON.parse((patch.params as { raw: string }).raw)).toEqual({
             channels: { telegram: { textChunkLimit: 3000 } },
           });
-          expect(await detail.isVisible()).toBe(true);
+          await gateway.rejectDeferred("config.patch", {
+            code: "INVALID_REQUEST",
+            message: "Invalid text chunk limit",
+          });
+          await expect
+            .poll(() => detail.getByRole("alert").textContent())
+            .toContain("Invalid text chunk limit");
+          expect(await limit.inputValue()).toBe("3000");
           const followup = choice === "Save" ? "channels.status" : "config.get";
-          if (choice === "Discard") {
-            await gateway.rejectDeferred("config.patch", {
-              code: "INVALID_REQUEST",
-              message: "Invalid text chunk limit",
-            });
-            await expect
-              .poll(() => detail.getByRole("alert").textContent())
-              .toContain("Invalid text chunk limit");
-            expect(await limit.inputValue()).toBe("3000");
-          }
           const after = await gateway.deferNext(followup);
           if (choice === "Save") {
+            await gateway.deferNext("config.patch");
+            await close.click();
+            await choose(page, "Save");
             const saved = configSnapshot(
               { channels: { telegram: { ...config.channels.telegram, textChunkLimit: 3000 } } },
               "channel-config-2",
@@ -261,7 +260,7 @@ suite.define(() => {
           await expect.poll(() => error.textContent()).toContain("Refresh unavailable");
           expect(await detail.getByRole("status").textContent()).toBe("Unsaved changes");
           expect(await limit.inputValue()).toBe("2000");
-          expect(await gateway.getRequests("config.patch")).toHaveLength(1);
+          expect(await gateway.getRequests("config.patch")).toHaveLength(choice === "Save" ? 2 : 1);
         },
       );
     },
@@ -270,13 +269,15 @@ suite.define(() => {
   it("asks before Run setup, and starts setup once the edits are saved", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const { gateway, detail, token } = await openChannels(page);
-      const runSetup = detail.getByRole("button", { name: "Run setup", exact: true });
       await token.fill(PARTIAL);
-
+      await detail.getByRole("button", { name: "Close", exact: true }).click();
+      // Starting a different channel's setup must still protect the parked Telegram draft.
+      const runSetup = page.getByRole("button", { name: /^Set up Slack$/iu });
       await runSetup.click();
       await choose(page, "Keep editing");
-      await expect.poll(() => detail.isVisible()).toBe(true);
-      expect(await token.inputValue()).toBe(PARTIAL);
+      expect(
+        await page.locator(".channels-item").filter({ hasText: "Telegram" }).first().textContent(),
+      ).toContain("Unsaved changes");
       expect(await gateway.getRequests("wizard.start")).toHaveLength(0);
 
       await runSetup.click();

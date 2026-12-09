@@ -89,13 +89,16 @@ suite.define(() => {
       await expect.poll(() => row.textContent()).toContain("Ada Lovelace asked to join");
       expect(await row.textContent()).toContain("3d left to decide");
       await capture(page, "inbox");
+      const requestUrl = new URL(
+        "plugin?plugin=openclaw-id-access&id=access&p.request=member%3Aada",
+        suite.server.baseUrl,
+      ).href;
       await row.locator("a").click();
-      await expect
-        .poll(() => new URL(page.url()).search)
-        .toBe("?plugin=openclaw-id-access&id=access");
+      await expect.poll(() => page.url()).toBe(requestUrl);
 
       await page.reload();
       await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready);
+      expect(page.url()).toBe(requestUrl);
       await page.locator("openclaw-sidebar-attention:visible .sidebar-issues-button").click();
       await expect.poll(() => row.count()).toBe(1);
       // Later holds across reloads until another request arrives.

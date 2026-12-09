@@ -19,6 +19,7 @@ import type { SharedAuthStoreOwnership } from "../src/agents/auth-profiles/types
 import { resetAgentEventsForTest } from "../src/infra/agent-events.js";
 import { loggingState } from "../src/logging/state.js";
 import { clearNamedPluginRuntimeStoresForTest } from "../src/plugin-sdk/runtime-store-registry.js";
+import { clearNativeRepositorySourceModulesForTest } from "../src/plugins/native-module-require.js";
 import {
   isGatewayWorkAdmissionClosed,
   markGatewayRestartDraining,
@@ -34,6 +35,7 @@ import {
   trackCustomElementRegistry,
 } from "./jsdom-custom-elements.ts";
 import { type JsdomResourceTracking, trackJsdomResources } from "./jsdom-resources.ts";
+import { trackNativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 import { repositoryTestApiPublications } from "./repository-test-api-publications.ts";
 import {
   drainSqliteTestAgentOwner,
@@ -486,9 +488,13 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
   override importFile(...args: Parameters<TestRunner["importFile"]>) {
     // Vitest does not await onCollectStart's queue notification. Track resources
     // before setup or collection can evaluate their source modules.
-    if (!this.config.isolate) {
-      installCustomElementTracking();
+    // The Control UI unit project observes per-test leaks even under CI's --isolate.
+    if (!this.config.isolate || this.config.name === "unit") {
       installDomResourceTracking();
+    }
+    if (!this.config.isolate) {
+      trackNativeSdkTestGraph(this.config.root);
+      installCustomElementTracking();
     }
     return super.importFile(...args);
   }
@@ -698,6 +704,15 @@ export default class OpenClawNonIsolatedRunner extends TestRunner {
         ["document body", resetSharedDocumentBody],
         ["Gateway admission", resetGatewayWorkAdmission],
         ["module mocks", () => internals.moduleRunner?.mocker?.reset?.()],
+        // Retained SQLite custody keeps this generation, including its native copies.
+        [
+          "native source modules",
+          () => {
+            if (!hasRetainedSqliteTestCustody()) {
+              clearNativeRepositorySourceModulesForTest(this.config.root);
+            }
+          },
+        ],
         ["evaluated modules", () => resetEvaluatedModules(modules, executions, testFiles)],
       ] as const) {
         clean(phase, run);

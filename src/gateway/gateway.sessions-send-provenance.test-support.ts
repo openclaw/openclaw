@@ -23,6 +23,7 @@ import {
 } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
+import type { QueueConfig } from "../config/types.messages.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetAgentEventsForTest } from "../infra/agent-events.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
@@ -427,9 +428,6 @@ beforeAll(async () => {
     gateway: { auth: { mode: "token", token } },
     hooks: { enabled: false },
     logging: { consoleLevel: "error", audit: { enabled: false, executionIdentity: false } },
-    // Keep the refusal scenarios on the strict preset. The default queues a separate
-    // follow-up rather than admitting the source into the incumbent's turn.
-    messages: { queue: { collaborativeSteeringFallback: "reject" } },
     models: {
       mode: "replace",
       providers: {
@@ -622,10 +620,20 @@ export async function updateSenderPolicies(policies: Record<string, { deny: stri
   );
 }
 
-export function configureProofCollaboration(allow: boolean | undefined, bobDenied = false) {
+export function configureProofCollaboration(
+  queue:
+    | Pick<QueueConfig, "allowCollaborativeSteering" | "collaborativeSteeringFallback">
+    | undefined,
+  bobDenied = false,
+) {
   return patchProofConfig(
     {
-      messages: { queue: { allowCollaborativeSteering: allow ?? null } },
+      messages: {
+        queue: {
+          allowCollaborativeSteering: queue?.allowCollaborativeSteering ?? null,
+          collaborativeSteeringFallback: queue?.collaborativeSteeringFallback ?? null,
+        },
+      },
       tools: {
         toolsBySender: {
           "id:alice": { deny: null },
@@ -635,6 +643,7 @@ export function configureProofCollaboration(allow: boolean | undefined, bobDenie
     },
     [
       "messages.queue.allowCollaborativeSteering",
+      "messages.queue.collaborativeSteeringFallback",
       "tools.toolsBySender.id:alice.deny",
       ...(!bobDenied ? ["tools.toolsBySender.id:bob.deny"] : []),
     ],

@@ -37,7 +37,7 @@ import {
   restoreRetiredExactWorktree,
   requireExactWorktreeRepository,
 } from "./removal-git.js";
-import { resolveRepository, type ResolvedRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository, type ResolvedRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { removeFailedWorktree, withWorktreeSources } from "./service-preparation.js";
@@ -127,7 +127,7 @@ export async function restoreManagedWorktreeSnapshot(
   if (!(await worktreePathExists(preparedRecord.repoRoot))) {
     throw new Error(`source repository no longer exists: ${preparedRecord.repoRoot}`);
   }
-  const repository = await resolveRepository(preparedRecord.repoRoot);
+  const repository = await resolveRegisteredRepository(preparedRecord.repoRoot);
   return await withWorktreeSources(env, async (retainRepository) => {
     const retainSources = await retainRepository({
       ...input,

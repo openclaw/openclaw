@@ -810,6 +810,23 @@ describe("backupVerifyCommand", () => {
   });
 
   it.each([
+    ["truncated", '{"schemaVersion":1,'],
+    ["empty", ""],
+  ])(
+    "reports malformed manifest JSON without leaking parser internals (%s)",
+    async (_name, manifestContent) => {
+      const archivePath = await createArchiveWithManifestContent({ manifestContent });
+      const runtime = createTestRuntime();
+      await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.toThrow(
+        `Backup archive verification failed: ${archivePath}. Backup manifest is not valid JSON.`,
+      );
+      await expect(backupVerifyCommand(runtime, { archive: archivePath })).rejects.not.toThrow(
+        /position|Unexpected|Expected|SyntaxError/u,
+      );
+    },
+  );
+
+  it.each([
     { name: "non-array roots", agentRoots: {}, error: /agentRoots must be an array/u },
     {
       name: "an extra ownership field",

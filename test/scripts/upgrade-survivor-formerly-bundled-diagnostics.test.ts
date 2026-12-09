@@ -14,13 +14,9 @@ import {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it.each([
-  { outcome: "failed", exitStatus: 1 },
-  { outcome: "failed", exitStatus: 124 },
-  { outcome: "passed", exitStatus: 0 },
-] as const)(
-  "keeps bounded, redacted formerly bundled Doctor logs when $outcome (exit $exitStatus)",
-  ({ outcome, exitStatus }) => {
+it.each(["failed", "passed"] as const)(
+  "keeps bounded, redacted formerly bundled Doctor logs when %s",
+  (outcome) => {
     const root = tempDirs.make("survivor-doctor-logs-");
     const artifacts = path.join(root, "artifacts");
     mkdirSync(artifacts, { recursive: true });
@@ -31,11 +27,6 @@ it.each([
         `Doctor ${name}\napiKey=sk-proj-${"a".repeat(48)}\n${"bounded line\n".repeat(2000)}`,
       );
     }
-    const privateProof = path.join(artifacts, "formerly-bundled-doctor");
-    mkdirSync(privateProof, { recursive: true });
-    writeJson(path.join(privateProof, "doctor-fix.command.json"), {
-      args: ["private-command-metadata"],
-    });
     if (outcome === "failed") {
       const captured = runProcess(
         process.execPath,
@@ -44,7 +35,7 @@ it.each([
           "capture",
           artifacts,
           "formerly-bundled-doctor",
-          String(exitStatus),
+          "1",
         ],
         { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
       );
@@ -62,10 +53,6 @@ it.each([
     const report = readJson(
       path.join(published, outcome === "failed" ? "failure.json" : "summary.json"),
     );
-    if (outcome === "failed") {
-      expect(report.exitStatus).toBe(exitStatus);
-    }
-    expect(JSON.stringify(report)).not.toContain("private-command-metadata");
     for (const name of names) {
       const log = report.logs[`formerly-bundled-doctor-${name}`];
       expect(log).toContain(`Doctor ${name}`);

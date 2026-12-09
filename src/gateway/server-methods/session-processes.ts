@@ -104,8 +104,13 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
   try {
     assertCurrent();
     const owner = placement?.placement;
-    if (placement?.move || placement?.pendingResult) {
+    if (placement?.move) {
       throw new Error("Session execution is moving; retry after the move completes.");
+    }
+    if (placement?.pendingResult) {
+      throw new Error(
+        "The worker's workspace result is pending. Retry after it is saved or recovered.",
+      );
     }
     let result: SessionsProcessesListResult | SessionsProcessesStopResult;
     if (owner && owner.state !== "local" && owner.state !== "reclaimed") {

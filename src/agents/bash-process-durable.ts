@@ -1,4 +1,4 @@
-import { mkdir, open, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { resolveStateDir } from "../config/paths.js";
@@ -36,13 +36,14 @@ import {
 } from "./bash-process-registry.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
-import { maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
+import { captureExecRequesterSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
 import {
   buildExecExitOutcome,
   buildExecRuntimeErrorOutcome,
   hasExitWake,
 } from "./bash-tools.exec-output.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
+import { recordOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
 let store: ReturnType<typeof createDurableProcessStore> | undefined;
@@ -60,6 +61,26 @@ async function forgetLog(file: string) {
       throw error;
     }
   });
+}
+async function registerDurableLog(record: DurableProcessRecord): Promise<void> {
+  // Adopt only the exact supervisor log, never an arbitrary stored path or a directory grant.
+  const expected = path.join(
+    resolveStateDir(),
+    "processes",
+    `${supervisor().unitName(record.id)}.log`,
+  );
+  if (record.logPath !== expected) {
+    return;
+  }
+  try {
+    if ((await lstat(expected)).isFile()) {
+      await recordOwnSpillFile(record, expected);
+    }
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      warn();
+    }
+  }
 }
 async function observe() {
   for (const session of sessions()) {
@@ -116,6 +137,8 @@ const ordinaryExitWakeRecorder = {
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
+      // The lost-process notice wakes the chat as the requester who started the command.
+      operatorSource: captureExecRequesterSource(session.notifySessionTarget),
     };
     ordinaryRecords.set(session, record);
     writeOrdinary(session.id, () => persistence.upsert(record));
@@ -199,7 +222,7 @@ async function settleLostOrdinaryProcess(
   });
 }
 
-/** Restore registry entries, never requester continuations or a second process manager. */
+/** Restore registry entries, never a second process manager; exits admit saved requesters again. */
 export async function initializeDurableProcesses(
   options: {
     assertCurrent?: () => void;
@@ -262,6 +285,7 @@ export async function initializeDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    await registerDurableLog(record);
     const run = bind(session, record, current);
     addSession(session);
     void run
@@ -342,6 +366,8 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
+    // The exit after a restart wakes the chat as the requester who started the command.
+    operatorSource: captureExecRequesterSource(session.notifySessionTarget),
   };
   const assertCurrent = () => {
     persistence.assertCurrent();
@@ -374,6 +400,7 @@ export async function startDurableExecProcess(
       "Durable launch was not confirmed. Check this process and the systemd user manager or launchd before repeating work.\n",
     );
   }
+  await registerDurableLog(record);
   const run = bind(session, record, persistence);
   setDurableProcessObserver(observe);
   return run;
@@ -411,6 +438,7 @@ function bind(
         throw error;
       }
     });
+    session.logPath = file ? record.logPath : undefined;
     if (file) {
       try {
         const size = (await file.stat()).size,
@@ -529,6 +557,7 @@ function bind(
       void cancel("manual-cancel", assertSource).catch(warn);
     },
     remove: () => {
+      delete session.logPath;
       void enqueue(async () => {
         await release();
         await persistence.remove(record.id);

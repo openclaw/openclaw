@@ -128,8 +128,7 @@ Some providers accept additional or alternate API key env vars. See
 individual [provider pages](#related) for details.
 
 Run `video_generate action=list` to inspect available providers, models, and
-runtime modes at runtime. The models it prints are examples, not the provider's
-full catalog: pass any model id the provider serves as `<provider>/<model id>`.
+runtime modes at runtime.
 
 ### Capability matrix
 
@@ -259,7 +258,8 @@ such as size-to-aspect-ratio when a fallback provider exposes a different
 control surface. Truly unsupported overrides are ignored on a best-effort
 basis and reported as warnings in the tool result. Hard capability limits
 (such as too many reference inputs) fail before submission. Tool results
-report applied settings; `details.normalization` captures any
+report applied settings. If OpenClaw uses a different aspect ratio than you
+requested, the result names both ratios. `details.normalization` captures any
 requested-to-applied translation.
 </Note>
 

@@ -13,10 +13,12 @@ import {
   getGatewayRestartDrainSignal,
   isGatewayRestartDrainError,
 } from "../../process/gateway-work-admission.js";
+import { observeSessionControllerProtectionReleases } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
 import { captureAgentDatabaseAdmission } from "../../state/agent-database-admission.js";
+import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import {
   isIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
@@ -26,6 +28,10 @@ import {
   captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
+import {
+  captureOpenClawDatabaseMaintenanceResource,
+  getOpenClawDatabaseMaintenanceScope,
+} from "../../state/openclaw-state-db-async-lifecycle.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../state-dir.js";
 import { readPreparedSessionEntryPublicationSource } from "./session-accessor.sqlite-entry-cache-publication-state.js";
@@ -42,7 +48,6 @@ import {
   updateSessionEntryMaintenanceAgeFact,
   type SessionEntryMaintenanceAgeFact,
 } from "./session-accessor.sqlite-maintenance-age.js";
-import { createSessionEntryMaintenanceRegistrations } from "./session-accessor.sqlite-maintenance-registrations.js";
 import {
   finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort,
   readSessionEntryMaintenanceAgeAfterWriterRelease,
@@ -152,22 +157,22 @@ export function kickSessionEntryMaintenanceAfterWrite(
   if (!identity && !isIncognitoOpenClawAgentSqlitePath(databasePath, options)) {
     return;
   }
-  const registrations = createSessionEntryMaintenanceRegistrations({
-    agentId: options.agentId,
-    retire: () => retireMaintenanceOwner(databasePath, created),
-    close: async () => {
-      retireMaintenanceOwner(databasePath, created);
-      await created.retirement;
-    },
-    onProtectionReleased,
-  });
+  const storePaths = new Set<string>();
+  const resourcePaths = new Set<string>();
+  const maintenanceScope = getOpenClawDatabaseMaintenanceScope();
+  const unregister: Array<() => void> = [];
   const created: SessionEntryMaintenanceOwner = {
     ...params,
     key,
-    storePaths: registrations.storePaths,
-    registerPaths: registrations.registerPaths,
-    get maintenanceResource() {
-      return registrations.maintenanceResource;
+    storePaths,
+    registerPaths(path, storePath) {
+      registerResourcePath(path);
+      if (!storePaths.has(storePath)) {
+        unregister.push(
+          observeSessionControllerProtectionReleases(storePath, onProtectionReleased),
+        );
+        storePaths.add(storePath);
+      }
     },
     scope,
     activeSessionKeys: new Set([params.activeSessionKey]),
@@ -204,6 +209,28 @@ export function kickSessionEntryMaintenanceAfterWrite(
     rejections: 0,
   };
   maintenanceByStore.set(key, created);
+  function registerResourcePath(resourcePath: string) {
+    if (resourcePaths.has(resourcePath)) {
+      return;
+    }
+    const unregisterResource = registerOpenClawAgentDatabaseAsyncResource({
+      agentId: options.agentId,
+      path: resourcePath,
+      revoke: () => retireMaintenanceOwner(databasePath, created),
+      close: async () => {
+        retireMaintenanceOwner(databasePath, created);
+        await created.retirement;
+      },
+    });
+    unregister.push(unregisterResource);
+    if (maintenanceScope) {
+      created.maintenanceResource ??= captureOpenClawDatabaseMaintenanceResource(
+        unregisterResource,
+        maintenanceScope,
+      );
+    }
+    resourcePaths.add(resourcePath);
+  }
   function onProtectionReleased() {
     if (
       created.noCandidates ||
@@ -230,16 +257,16 @@ export function kickSessionEntryMaintenanceAfterWrite(
       scheduleMaintenanceAfterWriteQuiet(databasePath, created);
     }
   }
-  created.unregisterClose = registrations.close;
+  created.unregisterClose = () => unregister.forEach((release) => release());
   try {
     const drainListener = addAbortListener(getGatewayRestartDrainSignal(), () =>
       retireMaintenanceOwner(databasePath, created),
     );
-    registrations.add(() => drainListener[Symbol.dispose]());
+    unregister.push(() => drainListener[Symbol.dispose]());
     created.registerPaths(databasePath, params.storePath);
     if (identity) {
-      registrations.registerDatabasePath(identity.canonicalPath);
-      registrations.add(
+      registerResourcePath(identity.canonicalPath);
+      unregister.push(
         observeSessionEntryMaintenanceAgeChanges(identity.key.slice(5), (change) => {
           const previousFact = created.ageFact;
           created.ageFact = updateSessionEntryMaintenanceAgeFact(created.ageFact, change);
@@ -290,7 +317,7 @@ export function kickSessionEntryMaintenanceAfterWrite(
           }
         }),
       );
-      registrations.add(
+      unregister.push(
         sessionChanges.subscribeFacts((change) => {
           if (
             change.factsInvalidated !== true &&
@@ -307,7 +334,7 @@ export function kickSessionEntryMaintenanceAfterWrite(
               : change.storePath;
           if (
             source.identity !== identity.key.slice(5) &&
-            (!storePath || !registrations.hasDatabasePath(storePath))
+            (!storePath || !resourcePaths.has(storePath))
           ) {
             return;
           }

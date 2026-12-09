@@ -1,5 +1,6 @@
 import path from "node:path";
 import { resolveStateDir } from "../config/state-dir.js";
+import { getNodeTrustedWritableAncestors } from "./node-filesystem-policy.js";
 import { getSealedRuntimeSecureTempRoot } from "./sealed-runtime-registry.js";
 
 /** Preferred shared OpenClaw temp root on POSIX systems when ownership and permissions are safe. */
@@ -23,8 +24,8 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   preferredDir?: string;
   /** Captured state fallback for filesystem work dispatched to another isolate. */
   stateDir?: string;
-  /** Coordination addresses must stay shared across profiles and updater versions. */
-  purpose?: "workspace" | "coordination";
+  /** Coordination roots stay shared. Worker scratch must pass the child process's strict admission. */
+  purpose?: "workspace" | "coordination" | "worker";
   tmpdir?: () => string;
   warn?: (message: string) => void;
 };
@@ -87,7 +88,17 @@ function assertSafeTempAncestors(
   }
   for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
-    if (stat.mode !== undefined && (stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0) {
+    const trustedAncestor =
+      options.purpose !== "worker" &&
+      getNodeTrustedWritableAncestors()?.includes(directory) &&
+      stat.isDirectory() &&
+      !stat.isSymbolicLink();
+    if (
+      stat.mode !== undefined &&
+      (stat.mode & 0o022) !== 0 &&
+      (stat.mode & 0o1000) === 0 &&
+      !trustedAncestor
+    ) {
       const home = process.env.HOME;
       const isHome = home && directory === (home.replace(/\/+$/, "") || "/");
       const quoted = isHome ? '"$HOME"' : `'${directory.replaceAll("'", "'\\''")}'`;
@@ -108,7 +119,8 @@ export function resolvePreferredOpenClawTmpDir(
   const resolveRoot = loadResolveSecureTempRoot();
   const rootOptions = {
     ...options,
-    preferredDir: options.preferredDir ?? DEFAULT_POSIX_TMP_ROOT,
+    preferredDir:
+      options.preferredDir ?? process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR ?? DEFAULT_POSIX_TMP_ROOT,
     fallbackPrefix: "openclaw",
     warningPrefix: "[openclaw]",
     unsafeFallbackLabel: "OpenClaw temp dir",
@@ -143,7 +155,7 @@ export function resolvePreferredOpenClawTmpDir(
       throw error;
     }
     throw new Error(
-      `No safe OpenClaw temp root is available. Default root: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
+      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
   }

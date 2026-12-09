@@ -54,13 +54,13 @@ export async function updateCommand(
   inputOpts: UpdateCommandOptions,
   executorOptions?: UpdateCommandExecutorOptions,
 ): Promise<void> {
-  if (!executorOptions && (await tryRunSystemServicePackageUpdate(inputOpts))) {
-    return;
-  }
   return await withSystemPackageOwnershipRun(() =>
     withDeferredDebugProxyCapture(async () => {
       const { tryRunImmutableUpdateCommand } = await import("./update-command-immutable.js");
       if (await tryRunImmutableUpdateCommand(inputOpts)) {
+        return;
+      }
+      if (!executorOptions && (await tryRunSystemServicePackageUpdate(inputOpts))) {
         return;
       }
       const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
@@ -101,7 +101,6 @@ async function updateCommandWithRuntime(
       ),
     );
   }
-  const reportHints: NonNullable<Parameters<typeof withUpdateAdmissionReporting>[3]> = {};
   return await withUpdateAdmissionReporting(
     inputOpts,
     async () => {
@@ -119,8 +118,6 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
-          // Late admission refusals retain the captured malformed-source report decision.
-          reportHints.writeArtifacts = !malformedConfig;
           if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
             return;
           }
@@ -185,7 +182,6 @@ async function updateCommandWithRuntime(
       );
     },
     "unknown",
-    reportHints,
   );
 }
 

@@ -2,6 +2,12 @@ import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
+import { resolveModelFallbackError } from "../agents/failover-error.js";
+import { findErrorProperty } from "../agents/failover/error.js";
+import {
+  hasLongWindowRateLimitEvidence,
+  resolveRetryAfterMs,
+} from "../agents/failover/retry-evidence.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
@@ -45,18 +51,11 @@ import {
   projectActivitySummaryEntry,
   subscribeActivitySummaryEntryReceipts,
 } from "./session-activity-summary-entry-receipts.js";
-import {
-  ACTIVITY_SUMMARY_OMISSION_NOTICE as OMISSION_NOTICE,
-  ACTIVITY_SUMMARY_SYSTEM_PROMPT as SYSTEM_PROMPT,
-} from "./session-activity-summary-prompt.js";
-import {
-  isTransientActivitySummaryFailure,
-  readActivitySummaryRetryAfter,
-} from "./session-activity-summary-retry.js";
+import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "./session-activity-summary-prompt.js";
 import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import {
-  activitySummaryModelRef,
   activitySummaryScope,
+  activitySummaryModelRef,
   createActivitySummaryStorePaths,
   prepareSessionActivitySummaryView,
   resolveActivitySummaryEventTarget,
@@ -68,7 +67,6 @@ import { readSessionListSelectionFacts } from "./session-list-target.js";
 import type { SessionObserverEvent } from "./session-observer-contract.js";
 import { defaultCompleteModel, defaultPrepareModel } from "./session-observer-model.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 const log = createSubsystemLogger("gateway/activity-summary");
 const RETRY_MS = 120_000;
@@ -78,6 +76,8 @@ const RETRY_BACKOFF = { initialMs: 30_000, maxMs: RETRY_MS, factor: 2, jitter: 0
 const MAX_CALLS_PER_HOUR = 40;
 const HOUR_MS = 3_600_000;
 const MODEL_TIMEOUT_MS = 20_000;
+const OMISSION_NOTICE = "(Some oversized messages were omitted.)";
+
 type Tracked = ActivitySummaryTarget & {
   sessionId: string;
   entry: ReturnType<typeof projectActivitySummaryEntry>;
@@ -387,11 +387,6 @@ export function createSessionActivitySummaries(deps: {
               cfg: deps.getConfig(),
               agentId: state.agentId,
               modelRef: ref,
-              sessionPrimary: resolveSessionUtilityPrimary(
-                deps.getConfig(),
-                state.agentId,
-                state.entry,
-              ),
               useUtilityModel: true,
             });
             assertRequestCurrent();
@@ -413,7 +408,7 @@ export function createSessionActivitySummaries(deps: {
               sessionId: state.sessionId,
               sessionKey: state.key,
               config: deps.getConfig(),
-              systemPrompt: SYSTEM_PROMPT,
+              systemPrompt: ACTIVITY_RECAP_SYSTEM_PROMPT,
               prompt: JSON.stringify({
                 previousRecap: text,
                 messages: notes,
@@ -493,13 +488,32 @@ export function createSessionActivitySummaries(deps: {
           publish(state, "stale");
           return;
         }
-        const transient = isTransientActivitySummaryFailure(error);
+        const failure = resolveModelFallbackError(error);
+        const reason = failure.kind === "failover" ? failure.error.reason : undefined;
+        const transient =
+          (reason === "overloaded" ||
+            reason === "server_error" ||
+            reason === "timeout" ||
+            reason === "rate_limit") &&
+          !findErrorProperty(error, (candidate) =>
+            hasLongWindowRateLimitEvidence(formatErrorMessage(candidate)) ? true : undefined,
+          );
         state.failures += 1;
         state.retryPending = transient && state.failures <= MAX_RETRIES;
         let delay = RETRY_MS;
         if (transient && ref) {
           const failures = (modelBackoffs.get(ref)?.failures ?? 0) + 1;
-          const retryAfter = readActivitySummaryRetryAfter(error, now);
+          const retryAfter =
+            findErrorProperty(error, (candidate) => {
+              const direct =
+                candidate && typeof candidate === "object"
+                  ? Object.getOwnPropertyDescriptor(candidate, "retryAfterMs")?.value
+                  : undefined;
+              const parsed = resolveRetryAfterMs(formatErrorMessage(candidate), now(), candidate);
+              return typeof direct === "number" && direct >= 0
+                ? Math.max(direct, parsed ?? 0)
+                : parsed;
+            }) ?? 0;
           // Long provider retry floors cannot become repeated billable attempts or overflow timers.
           state.retryPending &&= Number.isFinite(retryAfter) && retryAfter <= HOUR_MS;
           delay = Math.max(computeBackoff(RETRY_BACKOFF, failures), retryAfter);

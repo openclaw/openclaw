@@ -1,4 +1,5 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Response } from "playwright-core";
 import { getPageForTargetId } from "./pw-session.js";
@@ -7,6 +8,7 @@ import { matchBrowserUrlPattern } from "./url-pattern.js";
 
 export async function responseBodyViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   url: string;
   timeoutMs?: number;

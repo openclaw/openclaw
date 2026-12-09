@@ -19,12 +19,14 @@ import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
+import { clearsTurnScopedSystemUpdates } from "../../transcript-policy.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import { bindToolResultPromptProjectionKeys } from "../tool-result-projection-key.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
+import { buildAfterTurnRuntimeContext } from "./attempt-prompt-helpers.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
@@ -84,7 +86,7 @@ export async function prepareEmbeddedAttemptHistory(
   } = input.prepared.sessionRuntime;
   const { capabilityToolNames, replayAllowedToolNames } =
     input.prepared.toolCatalog.toolSearchRunPlan;
-  const { effectiveWorkspace, sessionAgentId } = input.setup;
+  const { effectiveCwd, effectiveWorkspace, sessionAgentId } = input.setup;
   const sandboxed = input.setup.sandbox?.enabled === true;
   const isSettledTurnFinalization = attempt.operation === "settled-tool-finalization";
   let explicitChatFork = false;
@@ -282,8 +284,10 @@ export async function prepareEmbeddedAttemptHistory(
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
-    clearsTurnScopedSystemUpdates:
-      transcriptPolicy.inHistorySystemUpdates && attempt.model.api === "anthropic-messages",
+    clearsTurnScopedSystemUpdates: clearsTurnScopedSystemUpdates(
+      transcriptPolicy,
+      attempt.model.api,
+    ),
     messages: activeSession.messages,
     availableTools: new Set(capabilityToolNames),
     citationsMode: attempt.config?.memory?.citations,
@@ -296,6 +300,19 @@ export async function prepareEmbeddedAttemptHistory(
       systemPrompt: systemPromptText,
       prompt,
     },
+    ...(activeContextEngine
+      ? {
+          runtimeContext: buildAfterTurnRuntimeContext({
+            attempt,
+            workspaceDir: effectiveWorkspace,
+            cwd: effectiveCwd,
+            agentDir: input.agentDir,
+            tokenBudget: attempt.contextTokenBudget,
+            activeAgentId: sessionAgentId,
+            contextEnginePluginId: input.resolveActiveContextEnginePluginId(),
+          }),
+        }
+      : {}),
     contextEngineHostSupport: OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
     providerId: attempt.provider,
     transcriptReadFence: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),

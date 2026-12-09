@@ -51,23 +51,18 @@ export function createCliRuntimeModelAuthEvaluator(
     configuredRuntimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>,
   ): ModelAuthAvailabilityEvaluation | undefined => {
     const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
-    const explicitRuntimeAuthPolicy = ref.runtimeId
-      ? resolveBundledCliBackendAuthPolicy(ref.runtimeId)
+    const explicitRuntimeId = ref.runtimeId === "auto" ? undefined : ref.runtimeId;
+    const explicitRuntimeAuthPolicy = explicitRuntimeId
+      ? resolveBundledCliBackendAuthPolicy(explicitRuntimeId)
       : undefined;
-    // A strict CLI must check plugin admission and select its own forwarded account.
+    // Strict CLIs own plugin admission and forwarded-account readiness. Other explicit CLIs
+    // can keep a usable provider account even without a route artifact.
     if (
-      ref.runtimeId === "openclaw" ||
+      explicitRuntimeId === "openclaw" ||
       (!explicitRuntimeAuthPolicy?.strictSelectedProfile &&
-        // Preserve a non-strict runtime's usable provider account even without a route artifact.
-        ((ref.runtimeId &&
-          ref.runtimeId !== "auto" &&
-          evaluation.availability === true &&
-          evaluation.selectedProfileId) ||
+        ((explicitRuntimeId && evaluation.availability === true && evaluation.selectedProfileId) ||
           (evaluation.routeResolution !== null &&
-            (!ref.runtimeId ||
-              ref.runtimeId === "auto" ||
-              selectedProfileId ||
-              evaluation.selectedProfileId))))
+            (!explicitRuntimeId || selectedProfileId || evaluation.selectedProfileId))))
     ) {
       return undefined;
     }
@@ -76,21 +71,20 @@ export function createCliRuntimeModelAuthEvaluator(
       return undefined;
     }
     // Direct CLI refs have no alias, but still own plugin and selected-account checks.
-    const runtimeProvider =
-      ref.runtimeId && ref.runtimeId !== "auto"
-        ? ref.runtimeId
-        : (resolveCliRuntimeExecutionProvider(
-            {
-              provider,
-              cfg: params.cfg,
-              agentId: params.agentId,
-              modelId: ref.modelId,
-              authProfileId: selectedProfileId,
-              metadataSnapshot: params.metadataSnapshot,
-              preparedAuthDirectories: params.preparedCliRuntimeAuthDirectories,
-            },
-            configuredRuntimePolicy,
-          ) ?? normalizedProvider);
+    const runtimeProvider = explicitRuntimeId
+      ? explicitRuntimeId
+      : (resolveCliRuntimeExecutionProvider(
+          {
+            provider,
+            cfg: params.cfg,
+            agentId: params.agentId,
+            modelId: ref.modelId,
+            authProfileId: selectedProfileId,
+            metadataSnapshot: params.metadataSnapshot,
+            preparedAuthDirectories: params.preparedCliRuntimeAuthDirectories,
+          },
+          configuredRuntimePolicy,
+        ) ?? normalizedProvider);
     const normalizedRuntimeProvider = normalizeProviderId(runtimeProvider);
     const binding = resolveCliRuntimeModelBackendBinding({ provider, runtime: runtimeProvider });
     const runtimeOwners =
@@ -174,7 +168,7 @@ export function createCliRuntimeModelAuthEvaluator(
       };
     }
     // Preparation probes the native login of every configured runtime; only routes found by
-    // later discovery wait for the full catalog's probe (#134463).
+    // later discovery wait for the full catalog's probe.
     configuredRuntimes ??= new Set(
       collectPreparedModelRuntimeProviderIds(
         params.cfg,

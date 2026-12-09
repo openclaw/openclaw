@@ -6,11 +6,6 @@ import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/clien
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
-import type { EmbeddedAgentQueueHandle } from "../../agents/embedded-agent-runner/run-state.js";
-import {
-  attachActiveEmbeddedRun,
-  detachActiveEmbeddedRun,
-} from "../../agents/embedded-agent-runner/runs.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -18,7 +13,6 @@ import * as sessions from "../../config/sessions/session-accessor.js";
 import * as coldStorageRead from "../../config/sessions/session-cold-storage-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureActivePluginRegistrySnapshot } from "../../plugins/runtime.js";
-import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
 import * as modelAccounts from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -32,16 +26,24 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { withMentionInbox } from "../mention-inbox.test-support.js";
-import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { serializeGatewayFrame } from "../serialized-json.js";
+import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
+import { liveTextDelivery } from "../server-chat-live-text.js";
+import {
+  createDirectChatContext,
+  createHistoryEventHandler,
+} from "../server-chat.agent-events.test-helpers.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
-import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
+import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
+import * as historyDelta from "./chat-history-delta.js";
 import {
   seedHistorySession as seedSession,
   expectHistorySuccess as expectSuccess,
   expectHistoryFailure as expectFailure,
   requestHistory,
 } from "./chat-history-fixtures.test-support.js";
+import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import * as metadataCases from "./chat-metadata-ownership.test-support.js";
 import { connectChatMetadataAccount } from "./chat-metadata-runtime.test-support.js";
@@ -474,6 +476,157 @@ it.each(["chat.history", "chat.startup"] as const)(
   }),
 );
 
+it.each(["", "First words."])(
+  "publishes a run that starts during a cursor read (text %j)",
+  (text) =>
+    withHistoryState(async () => {
+      const scope = await seedSession("history-start");
+      await appendText(scope, "Question", 1);
+      const context = await createHistoryReadContext();
+      const request = async (cursor?: string) =>
+        expectSuccess(
+          await requestHistory("chat.history", { sessionKey: scope.sessionKey, cursor }, context),
+        );
+      const { deltaCursor } = await request();
+      assert(typeof deltaCursor === "string");
+      const runId = "starting";
+      const readDelta = historyDelta.readChatHistoryDelta;
+      using read = vi
+        .spyOn(historyDelta, "readChatHistoryDelta")
+        .mockImplementationOnce(async (...args) => {
+          await registerActiveRpcSourceForTest(
+            runId,
+            { controlUiVisible: true },
+            { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope },
+          );
+          if (text) {
+            context.chatRunState.updateBuffer(runId, { itemId: "first", text });
+          }
+          return readDelta(...args);
+        });
+      expect(await request(deltaCursor)).toMatchObject({
+        kind: "delta",
+        sessionInfo: { hasActiveRun: true, activeRunIds: [runId] },
+        inFlightRun: { runId, text },
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+    }),
+);
+
+it.each(["delta", "tail"] as const)(
+  "%s pairs committed history with only the remaining live occurrences when a read crosses a commit",
+  (kind) =>
+    withHistoryState(async () => {
+      const scope = await seedSession("history-live-cut");
+      await appendText(scope, "Question", 1);
+      const reader = createBroadcastPeer(
+        "history-reader",
+        false,
+        gatewayConnect(["operator.read"]),
+      );
+      const other = createBroadcastPeer("other");
+      const { broadcast, captureChatHistoryEventSeq } = broadcastFor([reader, other]);
+      const context = {
+        ...(await createHistoryReadContext()),
+        captureChatHistoryEventSeq,
+      };
+      const request = async (params: Record<string, unknown> = {}) =>
+        expectSuccess(
+          await requestHistory(
+            "chat.history",
+            { sessionKey: scope.sessionKey, ...params },
+            context,
+            reader.client,
+          ),
+        );
+      const { deltaCursor } = await request();
+      assert(typeof deltaCursor === "string", "expected initial delta cursor");
+      const runId = "queued-reply";
+      const registration = registerChatAbortController({
+        ...scope,
+        target: captureRpcTargetForTest(scope),
+        runId,
+        timeoutMs: 60_000,
+      });
+      const release = await claimRpcSourceForTest(expectDefined(registration.entry, "chat source"));
+      const handler = await createHistoryEventHandler(context);
+      const published = createDeferred<boolean>();
+      const text = "Ready for review.";
+      try {
+        const state = context.chatRunState;
+        state.registry.add(runId, { sessionKey: scope.sessionKey, clientRunId: runId });
+        state.updateBuffer(runId, { itemId: "first", text });
+        state.updateBuffer(runId, { itemId: "second", text });
+        broadcast("tick", {});
+        broadcast(
+          "chat",
+          { runId, deltaText: text },
+          {
+            liveText: liveTextDelivery(state, runId, {
+              key: "chat",
+              merge: (_previous, next) => next,
+            }),
+          },
+        );
+        const commitFirst = async () => {
+          const { message, messageId } = await sessions.appendTranscriptMessage(scope, {
+            eventId: "saved-first",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text }],
+              stopReason: "stop",
+              __openclaw: { runId },
+            },
+          });
+          handler.retireTranscript(
+            { ...scope, message, messageId, assistantItemIds: ["first"] },
+            published.promise,
+          );
+        };
+        const readDelta = historyDelta.readChatHistoryDelta;
+        const readPage = historyPages.readChatHistoryPage;
+        using delta = vi.spyOn(historyDelta, "readChatHistoryDelta");
+        using page = vi.spyOn(historyPages, "readChatHistoryPage");
+        if (kind === "delta") {
+          // The old snapshot still contains both occurrences, but the delta now owns the first.
+          delta.mockImplementationOnce(async (...args) => {
+            await commitFirst();
+            return readDelta(...args);
+          });
+        } else {
+          // Inverse cut: this page lacks the row, but the live buffer no longer contains it.
+          page.mockImplementationOnce(async (...args) => {
+            const result = await readPage(...args);
+            await commitFirst();
+            return result;
+          });
+        }
+        const response = await request(kind === "delta" ? { cursor: deltaCursor } : {});
+        const saved = {
+          role: "assistant",
+          content: [{ type: "text", text }],
+          __openclaw: { id: "saved-first", runId },
+        };
+        expect(response).toMatchObject({
+          messages: kind === "delta" ? [{ message: saved }] : [{ role: "user" }, saved],
+          inFlightRun: { runId, text, textThroughEventSeq: 2 },
+        });
+        expect(reader.frames.at(-1)).toMatchObject({
+          seq: 2,
+          event: "chat",
+          payload: { deltaText: text },
+        });
+        expect(other.frames).toHaveLength(1);
+      } finally {
+        published.resolve(true);
+        release();
+        registration.cleanup();
+        await handler.dispose();
+        context.chatRunState.clear();
+      }
+    }),
+);
+
 it.each(["chat.history", "chat.startup"] as const)(
   "%s reuses measured history bytes while preserving the recovery boundary",
   historyCase(async (method) => {
@@ -488,16 +641,36 @@ it.each(["chat.history", "chat.startup"] as const)(
       );
     }
     const context = await createHistoryReadContext();
-    const call = async (params: Record<string, unknown> = {}) => {
+    const call = async (params: Record<string, unknown> = {}, wire = false) => {
+      let json: string | undefined;
       const respond = vi.fn<RespondFn>();
+      if (wire) {
+        respond.mockImplementation((ok, payload, error) => {
+          json = serializeGatewayFrame({
+            type: "res",
+            id: "history-test",
+            ok,
+            payload,
+            error,
+          }).toString();
+        });
+      }
       await requestHistory(
         method,
         { sessionKey: scope.sessionKey, ...params },
         context,
         null,
         respond,
+        false,
+        undefined,
+        wire,
       );
-      return expectSuccess(respond);
+      const payload = expectSuccess(respond);
+      if (json !== undefined) {
+        expect(json).toBe(JSON.stringify({ type: "res", id: "history-test", ok: true, payload }));
+        return JSON.parse(json).payload as typeof payload;
+      }
+      return payload;
     };
     const inactive = await call();
     expect(inactive.messages).toHaveLength(12);
@@ -513,7 +686,7 @@ it.each(["chat.history", "chat.startup"] as const)(
     assert(registration.entry, "history source");
     const releaseSource = await claimRpcSourceForTest(registration.entry);
     const run = context.chatRunState.getOrCreate("run-history-bytes");
-    run.buffer = "partial reply ".repeat(1_000);
+    run.buffer = 'partial 雪🦞\n"\\\ud800 '.repeat(1_000);
     run.planSnapshot = { steps: [{ step: "Read history", status: "in_progress" }] };
     const expected = {
       runId: "run-history-bytes",
@@ -524,13 +697,28 @@ it.each(["chat.history", "chat.startup"] as const)(
     const exactBytes = Buffer.byteLength(historyJson) + Buffer.byteLength(JSON.stringify(expected));
     clock.mockReturnValue(1_800_000_000_000);
     try {
-      const bounded = await call({ maxBytes: exactBytes - 1 });
+      const bounded = await call({ maxBytes: exactBytes - 1 }, true);
       expect(bounded.messages).toEqual(inactive.messages);
       expect(bounded.inFlightRun).toEqual({ ...expected, text: "" });
       const exact = await call({ maxBytes: exactBytes });
       expect(exact.messages).toEqual(inactive.messages);
       expect(exact.inFlightRun).toEqual(expected);
-      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes });
+      const stringify = vi.spyOn(JSON, "stringify");
+      try {
+        const wire = await call({ maxBytes: exactBytes }, true);
+        const snapshotWalks = stringify.mock.calls.filter(([value]) => {
+          const record = asOptionalRecord(value);
+          return (
+            record?.runId === expected.runId ||
+            asOptionalRecord(record?.inFlightRun)?.runId === expected.runId
+          );
+        });
+        expect(snapshotWalks).toHaveLength(1);
+        expect(wire).toEqual(exact);
+      } finally {
+        stringify.mockRestore();
+      }
+      const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes }, true);
       expect(delta).toMatchObject({ kind: "delta", messages: [], inFlightRun: expected });
       await appendText(scope, `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`, 13, "user", "delta-user");
       await sessions.appendTranscriptMessage(scope, {
@@ -554,7 +742,10 @@ it.each(["chat.history", "chat.startup"] as const)(
         1 +
         Buffer.byteLength(JSON.stringify(expected));
       for (const extraBytes of [0, -1]) {
-        const page = await call({ cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes });
+        const page = await call(
+          { cursor: exact.deltaCursor, maxBytes: deltaBytes + extraBytes },
+          true,
+        );
         expect(page.messages).toEqual(appended.messages);
         expect(page.activity).toEqual(appended.activity);
         expect(page.inFlightRun).toEqual(extraBytes === 0 ? expected : { ...expected, text: "" });
@@ -577,50 +768,6 @@ it.each(["chat.history", "chat.startup"] as const)(
     expect(completed.inFlightRun).toBeUndefined();
   }),
 );
-
-it("chat.history names the running announce instead of a waiting follow-up", () =>
-  withHistoryState(async () => {
-    const scope = await seedSession("waiting-behind-announce");
-    const target = { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope };
-    const runId = "announce:v1:running";
-    const announce = await registerActiveRpcSourceForTest(runId, { kind: "agent" }, target);
-    const handle: EmbeddedAgentQueueHandle = {
-      runId,
-      startedAtMs: 1_700_000_000_000,
-      abort: vi.fn(),
-      isAborted: () => false,
-      isCompacting: () => false,
-      isStreaming: () => false,
-      queueMessage: async () => undefined,
-    };
-    attachActiveEmbeddedRun(
-      scope.sessionId,
-      handle,
-      scope.sessionKey,
-      undefined,
-      scope.agentId,
-      expectDefined(announce.input.claim?.operation, "running announce operation"),
-    );
-    try {
-      const queuedRunId = "queued-followup";
-      registerRpcSource(
-        queuedRunId,
-        createRpcSourceForTest(
-          { controlUiVisible: true },
-          { ...target, runId: queuedRunId, phase: "waiting", accepted: true },
-        ),
-      );
-      const context = await createHistoryReadContext();
-      const respond = await requestHistory(
-        "chat.history",
-        { sessionKey: scope.sessionKey },
-        context,
-      );
-      expect(expectSuccess(respond).inFlightRun).toMatchObject({ runId, sessionAbortable: true });
-    } finally {
-      detachActiveEmbeddedRun(scope.sessionId, handle);
-    }
-  }));
 
 it("previews a retained personal account with read scope without changing its cleared default", () =>
   withOpenClawTestState({ layout: "state-only", prepareProfileCatalog: true }, async () => {

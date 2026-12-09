@@ -46,12 +46,8 @@ import {
   resolveSlackReplyBlocks,
   type PreparedSlackReply,
 } from "../reply-blocks.js";
-import {
-  sendMessageSlack,
-  updateMessageSlack,
-  type SlackSendIdentity,
-  type SlackSendResult,
-} from "../send.js";
+import type { SlackSendResult } from "../send-results.js";
+import { sendMessageSlack, updateMessageSlack, type SlackSendIdentity } from "../send.js";
 import { resolveSlackReplyThreadTs } from "../thread-ts.js";
 import type { SlackEventScope } from "./event-scope.js";
 import {

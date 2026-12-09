@@ -10,7 +10,11 @@ title: "PR wrapper tooling"
 ## Finalized task closeout
 
 Ordinary `scripts/pr gc [--pr <number>] [--dry-run]` discovers native `pr-*`
-worktrees. To close an already-authorized, completed task with a custom worktree
+worktrees. If worktree removal succeeds but local branch cleanup is refused, GC
+reports the removed worktree and incomplete branch cleanup. Scoped GC still
+exits nonzero, and the branch guards retain those refs.
+
+To close an already-authorized, completed task with a custom worktree
 name or root proof directories, select its exact resources:
 
 ```bash
@@ -62,8 +66,8 @@ promisor blobs even when only a few wrapper files were requested.
 
 - Supervised PR operations disable automatic Git maintenance through inherited process configuration, preserving repository settings. Explicit maintenance must still join before completion. PR source fetches also disable automatic maintenance: fetching one PR does not authorize repository-wide pruning of unrelated worktree metadata.
 
-- `scripts/pr` serializes review, prepare, and merge operations per PR across linked worktrees; `scripts/pr gc` skips active or indeterminate locks. Its subcommand classification table is the canonical wrapper trust boundary: a mismatched local wrapper may run only a classified `advisory` subcommand with `--dev-wrapper` or `OPENCLAW_PR_DEV_WRAPPER=1`; classified `landing` subcommands always require canonical/origin-main wrapper code. A worktree whose wrapper differs from origin/main (stale base or wrapper-editing branch) loudly substitutes the canonical checkout's wrapper when that checkout is clean and byte-identical to fetched `refs/remotes/origin/main`; it refuses only when no anchor-matching wrapper is available. A successful command return is the trusted synchronous-completion contract: every PR-state-mutating child must be joined before returning, and such work must never daemonize or explicitly escape both the operation group and lock-notification FD. Release on clean exit requires the leader's completion marker; an escaped descendant that merely holds the notify pipe then produces a loud warned release instead of retention (#124583). A failed command auto-releases while its explicit pre-side-effect validation marker remains active, or after side effects when it exits on its own (status 1-127, no signal) and the full drain observes its group dead and every notification-pipe holder gone; that leaves only the fd-closing escapee residual a clean exit already accepts. Interruptions, lingering group work, a still-open pipe, and controller loss stay locked because detached children cannot be disproved. After verifying no child tools remain, use the reported exact-OID `scripts/pr lock-recover` command. Never bypass or delete these refs manually.
-- Materialized wrappers pin selective third-party dependencies to their installed real package directories before handoff, not mutable top-level `node_modules` aliases. The anchored `pr-lib/materialize-dependencies.mjs` owns that set; the child completes it on handoff too, because an older parent may pin fewer packages. Reentry preserves already pinned installations. For anchors predating that helper, the parent performs the same setup against the extracted manifest; pre-#149585 anchors without a manifest retain their original four tooling dependencies. When installed packages are missing or differ from the anchored manifest, the current wrapper prepares the anchor’s own frozen installation before lock acquisition. It never installs into the canonical checkout, a selected tooling checkout, or another anchor’s installation; only selective third-party package directories are pinned. Keep the resolved package installation intact until the supervised command finishes; pinning paths does not copy or freeze package contents. `test/scripts/eager-import-closure.test.ts` checks archived eager imports against copied sources and pinned package exports; keep `pr-lib/wrapper-components.txt` current when that source closure changes. Run `pnpm test test/scripts/eager-import-closure.test.ts -t "PR wrapper inventory"` for the source-side inventory check before exercising extraction. It names missing eager runtime imports, forked children named through `resolveRuntimeProcessEntrypointUrl`, and stale deleted paths; existing shell-launched helpers, workers, and data assets remain explicit inventory roots.
+- `scripts/pr` serializes review, prepare, and merge operations per PR across linked worktrees; `scripts/pr gc` skips active or indeterminate locks. Its subcommand classification table is the canonical wrapper trust boundary: a mismatched local wrapper may run only a classified `advisory` subcommand with `--dev-wrapper` or `OPENCLAW_PR_DEV_WRAPPER=1`; classified `landing` subcommands always require canonical/origin-main wrapper code. A worktree whose wrapper differs from origin/main (stale base or wrapper-editing branch) loudly substitutes the canonical checkout's wrapper when that checkout is clean and byte-identical to fetched `refs/remotes/origin/main`; it refuses only when no anchor-matching wrapper is available. A successful command return is the trusted synchronous-completion contract: every PR-state-mutating child must be joined before returning, and such work must never daemonize or explicitly escape both the operation group and lock-notification FD. Release on clean exit requires the leader's completion marker; an escaped descendant that merely holds the notify pipe then produces a loud warned release instead of retention. A failed command auto-releases while its explicit pre-side-effect validation marker remains active, or after side effects when it exits on its own (status 1-127, no signal) and the full drain observes its group dead and every notification-pipe holder gone; that leaves only the fd-closing escapee residual a clean exit already accepts. Interruptions, lingering group work, a still-open pipe, and controller loss stay locked because detached children cannot be disproved. After verifying no child tools remain, use the reported exact-OID `scripts/pr lock-recover` command. Never bypass or delete these refs manually.
+- Materialized wrappers pin selective third-party dependencies to their installed real package directories before handoff, not mutable top-level `node_modules` aliases. The anchored `pr-lib/materialize-dependencies.mjs` owns that set; the child completes it on handoff too, because an older parent may pin fewer packages. Reentry preserves already pinned installations. For anchors predating that helper, the parent performs the same setup against the extracted manifest; older anchors without a manifest retain their original four tooling dependencies. When installed packages are missing or differ from the anchored manifest, the current wrapper prepares the anchor’s own frozen installation before lock acquisition. It never installs into the canonical checkout, a selected tooling checkout, or another anchor’s installation; only selective third-party package directories are pinned. Keep the resolved package installation intact until the supervised command finishes; pinning paths does not copy or freeze package contents. `test/scripts/eager-import-closure.test.ts` checks archived eager imports against copied sources and pinned package exports; keep `pr-lib/wrapper-components.txt` current when that source closure changes. Run `pnpm test test/scripts/eager-import-closure.test.ts -t "PR wrapper inventory"` for the source-side inventory check before exercising extraction. It names missing eager runtime imports, forked children named through `resolveRuntimeProcessEntrypointUrl`, and stale deleted paths; existing shell-launched helpers, workers, and data assets remain explicit inventory roots.
 
 Materialized anchors use `openclaw-pr-anchor-v3.<creator-pid>.<suffix>` directories.
 The creator owns retirement across its exec chain through the directory identity
@@ -112,7 +116,6 @@ The standalone CI watcher and Crabbox entrypoint resolve missing third-party
 packages from the same tooling root when their checkout has no `node_modules`,
 with the same explicit-root identity checks and exact package versions. They
 never link an installation or resolve workspace packages from another checkout.
-The line-cap ratchet uses this same no-link, third-party-only admission and runs the package-owned oxlint CLI with the same Node executable.
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private
@@ -443,8 +446,15 @@ use its reported exact-OID `lock-recover` command. Succession does not recover
 locks or infer quiescence. It requires the existing registered correction
 checkout, unchanged clean source, approved correction review, exact hosted
 publication authority, and no merge outcome, unresolved capture, or pending
-dispatch. The destination must be the authenticated current official main;
-unlanded code, arbitrary revisions, and admin admission flags are not accepted.
+dispatch. Select the destination from authenticated current official main.
+If main advances between destination review and invocation, during handoff, or
+during dependency preparation, the selected revision remains the destination
+only when it descends from the bound workflow, is an ancestor of the freshly
+fetched main, and their complete workflow inventories, file modes, and blob
+identities match.
+The fetched main remains the trust anchor; the binding retains the selected
+revision. Changed or missing workflow inputs refuse without replacing authority.
+Unlanded code, arbitrary revisions, and admin admission flags are not accepted.
 
 The normal supervisor and PR operation lock protect this transition. It retains
 and verifies preparation evidence, preserves `prep.env` and all review/source
@@ -464,6 +474,61 @@ It admits only exact-commit proof publication while NEEDS WORK and unresolved
 findings continue to block ordinary qualification and merge. This command
 does not change the candidate, publish it, waive CI/security/review requirements,
 or authorize a merge.
+
+### Upgrade an incoming READY review
+
+Before preparation starts, use the same exact-identity successor command with
+`--incoming-review`. Set `--expected-review` to the `.local/review.json` blob.
+The retained review must be ordinary READY in PR mode, and the unchanged clean
+local head must equal the live hosted head. No preparation branch or contributor
+commit signature is required beyond ordinary incoming review admission.
+
+This mode requires the existing registered checkout and preserves its source,
+index and review files. Preparation, publication, gate, correction, pending-proof
+or baseline records refuse admission. A pending review transition is refused
+before recovery can change the checkout; reconcile it through its original owner.
+Existing merge captures, outcomes, auto-merge and queue membership also refuse.
+
+The version-3 binding records `reviewKind: incoming` and links the fixed review
+inventory, including metadata, mode and review context. Earlier version-3 readers
+refuse this new discriminator. No preparation or proof is manufactured or carried
+forward. After success, run ordinary `scripts/pr prepare-run <PR>` with the selected
+workflow; all preparation, CI, review and merge requirements still apply.
+If interrupted, inspect the exact binding before continuing. Source and review
+remain unchanged on either side of the binding transaction.
+
+### Upgrade an ordinary READY preparation
+
+An already-published ordinary READY preparation can use the same command with
+`--ready-review`. Set `--expected-review` to the exact `.local/review.json` blob;
+the local, reviewed, preparation-source and hosted heads must be identical.
+Correction reviews, same-tree commit aliases, incoming-only reviews and
+`--for-proof` cannot be combined with this mode. The destination still must be
+freshly authenticated official main, with qualified source and dependencies.
+
+The owner validates the complete READY review and preparation identity, checks
+that the live PR is open without auto-merge or queue membership, and refuses
+missing authority fields. Existing merge captures, outcomes and pending dispatch
+remain with their reconciliation owners. The same complete-workflow comparison
+above applies when main advances; arbitrary reviewed revisions remain refused.
+
+Before invalidating gates, the transition archives and verifies the full fixed
+READY inventory: preparation context, PR metadata, review mode, READY review,
+completed preparation and optional publication receipts. The snapshot also
+records required absence of correction, pending-proof and baseline authority.
+The version-3 binding retains that inventory and the exact predecessor,
+workflow, candidate, tree and review identities. Its evidence tree links every
+present authoritative blob so Git retains the bytes, not only their textual IDs.
+Both completed-preparation heads must equal the candidate. Older readers refuse version 3;
+version-1 and correction version-2 records keep their existing behavior.
+
+Source, local refs and the published branch stay unchanged. An interruption
+before the binding transaction retains the predecessor; an interruption after
+it may leave the successor despite a failed return. Once gates are invalidated,
+neither state restores them or authorizes automatic replay. Inspect retained
+identity and evidence, then run fresh ordinary `prepare-gates` through the
+admitted workflow. Successful succession is not CI proof or merge permission;
+all review, retention and branch-deletion protections still apply.
 
 ## Reconcile a completed CI review
 
@@ -754,8 +819,9 @@ invoke Git, including after a read hash of identical bytes.
 
 `pnpm test:ci-failed <pr-number|run-id|run-or-pr-url>` reads failed CI jobs using
 the authenticated `gh` CLI and prints focused local proof. `--repo` defaults to
-`openclaw/openclaw`. A PR target selects the latest completed or in-progress
-`ci.yml` run for its current head SHA; a run target selects that exact run.
+`openclaw/openclaw`. A PR target selects the latest `ci.yml` run for its current
+head SHA, including queued runs; a run target selects that exact run. An unfinished
+run without selected failures is reported with its current status.
 
 The command fetches each failed or timed-out job's log once, with at most four
 requests in flight, processes failed jobs concurrently, and skips CI control jobs.

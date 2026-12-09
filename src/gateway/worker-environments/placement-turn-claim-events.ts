@@ -1,4 +1,5 @@
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { WorkerModelObservation } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type {
   WorkerTurnAdmissionParams,
   WorkerTurnAdmissionResult,
@@ -90,6 +91,7 @@ type BoundWorkerTurnOwner = {
     toolSurface?: WorkerGatewayToolRuntime;
     inference?: WorkerInferenceExecutor;
     admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
@@ -435,6 +437,7 @@ export function bindWorkerTurnCapabilities(
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     inference?: WorkerInferenceExecutor;
     admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
   },
 ): () => void {
@@ -506,6 +509,20 @@ export function assertWorkerTurnGitHubGrantCurrent(
   expected?.assertCurrent?.();
 }
 
+export function getWorkerTurnModelObserver(
+  identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
+) {
+  return resolveWorkerTurnRuntime(identity)?.observeModel;
+}
+
+export function getAdmittedWorkerTurnModelObserver(
+  identity: WorkerConnectionIdentity,
+  stage: WorkerModelObservation["stage"],
+) {
+  return admittedWorkerTurnRuntime(identity, stage === "cancelled" ? "settlement" : "execution")
+    ?.observeModel;
+}
+
 export function getWorkerTurnInference(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.inference;
 }
@@ -516,26 +533,33 @@ function assertWorkerTurnInputApproval(runtime: BoundWorkerTurnOwner["runtime"] 
   }
 }
 
-export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity): void {
-  const runtime = resolveWorkerTurnRuntime(identity);
+function admittedWorkerTurnRuntime(
+  identity: WorkerConnectionIdentity,
+  phase: "execution" | "settlement",
+) {
+  const runtime =
+    phase === "settlement"
+      ? resolveBoundWorkerTurnRuntime(identity)
+      : resolveWorkerTurnRuntime(identity);
   if (
     runtime?.admitTurn ||
     identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
   ) {
     assertWorkerTurnInputApproval(runtime);
-    runtime?.assertActive();
+    if (phase === "execution") {
+      runtime?.assertActive();
+    }
   }
+  return runtime;
+}
+
+export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity): void {
+  admittedWorkerTurnRuntime(identity, "execution");
 }
 
 /** Cancellation closes execution, but the exact claim retains its prior input decision. */
 export function assertWorkerTurnLiveEventInputAdmitted(identity: WorkerConnectionIdentity): void {
-  const runtime = resolveBoundWorkerTurnRuntime(identity);
-  if (
-    runtime?.admitTurn ||
-    identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
-  ) {
-    assertWorkerTurnInputApproval(runtime);
-  }
+  admittedWorkerTurnRuntime(identity, "settlement");
 }
 
 export async function admitWorkerTurnInput(

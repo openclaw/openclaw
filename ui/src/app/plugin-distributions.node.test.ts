@@ -8,6 +8,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { build, createServer, type Plugin } from "vite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { controlUiPluginDistributionsPlugin } from "../../config/control-ui-plugin-distributions.ts";
+import { extractControlUiStartupAssetPaths } from "../../config/control-ui-startup-assets.ts";
 import controlUiViteConfig from "../../vite.config.ts";
 
 let root: string;
@@ -21,7 +22,7 @@ afterEach(async () => {
 
 const readText = (...parts: string[]) => fs.readFile(path.join(...parts), "utf8");
 const at = (...parts: string[]) => path.join(root, ...parts);
-const revision = "090b805b36a98a3aaaba33328b9e0219d830d2e7f40a70a034994ecb26392bd1";
+const revision = "500b931e5b4a4ad3082568f00efb7a0e90cf7f93fbf3b196464ca1de9fb057d8";
 const viteOptions = {
   configFile: false as const,
   publicDir: false as const,
@@ -54,7 +55,9 @@ async function fixture() {
     ["chunk-1.js", "export const message = 'Deferred Workboard';"],
     ["index.css", ".workboard { color: green; }"],
     ["index.js", "export default { id: 'workboard', load: () => import('./chunk-1.js') };"],
-    ["large.js", `export const message = "${"Large workboard asset ".repeat(800)}";`],
+    // Keep two compressible scripts on opposite sides of the 24 KiB deferred floor.
+    ["large.js", `export const message = "${"Large workboard asset ".repeat(1200)}";`],
+    ["medium.js", `export const message = "${"Medium workboard asset ".repeat(800)}";`],
     ["small.css", ".workboard { color: green; }\n".repeat(8)],
   ] as const;
   const hash = createHash("sha256");
@@ -248,7 +251,9 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
       controlUi: {
         activation: "settings-only",
         entry: "dist/control-ui/source/index.js",
-        settingsViews: [placement],
+        settingsViews: [
+          { ...placement, settings: { [`plugin.${id}.example`]: { label: "Example" } } },
+        ],
       },
     },
   }));
@@ -256,7 +261,15 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     await sourcePlugin(id, manifest, `export default { pluginId: "${id}", settingsViews: [] };\n`);
   }
   await compile();
+  // Chat matches ordinary Gateway activations before Settings opens.
+  const boot = await Promise.all(
+    extractControlUiStartupAssetPaths(await readText(at("ui-output/index.html"))).map((file) =>
+      readText(at("ui-output", file)),
+    ),
+  );
+  expect(boot.join("\n")).toContain("@openclaw/workboard");
   for (const { id, manifest } of settings) {
+    expect(boot.join("\n")).not.toContain(id);
     const packaged = JSON.parse(await readText(at("dist/extensions", id, "openclaw.plugin.json")));
     expect(packaged.controlUi.settingsViews).toEqual(manifest.controlUi.settingsViews);
     expect(packaged.controlUi.activation).toBe("settings-only");

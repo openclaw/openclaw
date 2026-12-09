@@ -8,6 +8,8 @@ import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import {
+  backendGatewayClient,
+  expectRespondError,
   getAgentTestMocks,
   primeMainAgentRun,
   operatorWriteCliClient,
@@ -15,18 +17,40 @@ import {
   invokeAgent,
 } from "./agent.test-harness.js";
 
-export function admittedOwnerCliClient() {
-  const scopes = ["operator.admin"];
-  return {
-    ...operatorWriteCliClient(scopes),
-    internal: {
-      operatorRunAuthority: createTestOperatorAuthority({ profileId: "gateway-owner", scopes }),
-    },
-  };
-}
-
 export function registerAgentOwnerPolicyCases(): void {
   const mocks = getAgentTestMocks();
+  it.each(["admin", "in-process", "loopback writer"] as const)(
+    "admits explicit direct-user provenance by its producer: %s",
+    async (producer) => {
+      primeMainAgentRun();
+      const client =
+        producer === "admin"
+          ? operatorWriteCliClient(["operator.admin"])
+          : producer === "in-process"
+            ? createSyntheticPluginRuntimeClient()
+            : backendGatewayClient();
+      const inputProvenance = { kind: "external_user", sourceChannel: "voice" } as const;
+      const respond = await invokeAgent(
+        {
+          sessionKey: "agent:main:main",
+          message: "a direct request",
+          inputProvenance,
+          idempotencyKey: `origin-${producer}`,
+        },
+        { client },
+      );
+      if (producer === "loopback writer") {
+        expectRespondError(respond, {
+          code: "INVALID_REQUEST",
+          message: "system provenance fields require admin scope",
+        });
+        expect(mocks.agentCommand).not.toHaveBeenCalled();
+      } else {
+        expect((await waitForAgentCommandCall()).inputProvenance).toEqual(inputProvenance);
+      }
+    },
+  );
+
   type OriginOptions = {
     authenticatedProfile?: true;
     /** Profile of the admitted operator authority the caller already holds. */

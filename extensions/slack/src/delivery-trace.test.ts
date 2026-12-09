@@ -15,18 +15,24 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { mergeSlackAccountConfig } from "./accounts.js";
-import { createSlackClarificationIngress } from "./delivery-trace-clarification.test-support.js";
 import {
   BLOCKS_FINAL_PRESENTATION,
   BLOCKS_FINAL_TEXT,
   SHORT_FINAL_TEXT,
   assertSlackSteeringTransportTrace,
   collectSlackWireTexts,
+  createSlackHttpRecorder,
   createSlackTsNormalizer,
   assertSlackProgressMentionHttpTrace,
 } from "./delivery-trace.test-support.js";
 import { noteSlackDraftConversationMessage } from "./draft-message-boundaries.js";
-import { createSlackSessionStoreFixture } from "./monitor/message-handler/prepare.test-helpers.js";
+import { registerSlackMessageEvents } from "./monitor/events/messages.js";
+import { createSlackSystemEventTestHarness } from "./monitor/events/system-event-test-harness.js";
+import { createSlackMessageHandler } from "./monitor/message-handler.js";
+import {
+  createInboundSlackTestContext,
+  createSlackSessionStoreFixture,
+} from "./monitor/message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./monitor/message-handler/types.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { markSlackStreamsStopped } from "./streaming.js";
@@ -616,13 +622,45 @@ describe("slack delivery trace goldens", () => {
   const store = createSlackSessionStoreFixture("slack-compact-clarification-");
 
   it("keeps a human reply to active top-level compact progress in the originating session", async () => {
-    const { client, requests, send } = createSlackClarificationIngress({
-      storePath: store.makeTmpStorePath().storePath,
-      channelId: CHANNEL_ID,
-      userId: USER_ID,
-      runtimeError: traceRuntimeError.mockClear(),
-    });
+    const { client, requests } = createSlackHttpRecorder();
     traceState.client = client as unknown as Record<string, unknown>;
+    const ingress = createSlackSystemEventTestHarness();
+    const ctx = createInboundSlackTestContext({
+      app: Object.assign(ingress.ctx.app, { client }),
+      cfg: {
+        session: { store: store.makeTmpStorePath().storePath },
+        messages: { ackReactionScope: "off", inbound: { debounceMs: 0 } },
+        channels: {
+          slack: {
+            replyToMode: "off",
+            streaming: { mode: "progress", progress: { style: "compact" } },
+          },
+        },
+      },
+    });
+    ctx.readRuntimeContext = async () => ctx;
+    ctx.isRuntimePolicyCurrent = () => true;
+    ctx.resolveChannelName = async () => ({ name: "general", type: "channel" });
+    ctx.resolveUserName = async (id) => ({ name: id });
+    ctx.runtime.error = traceRuntimeError.mockClear();
+    const handle = createSlackMessageHandler({ ctx });
+    registerSlackMessageEvents({
+      ctx,
+      handleSlackMessage: (event, opts) => handle(event, { ...opts, awaitDispatch: true }),
+    });
+    const send = (text: string, ts: string, threadTs?: string) =>
+      ingress.getHandler("message")!({
+        body: { api_app_id: "A1", team_id: "T1" },
+        event: {
+          type: "message",
+          channel: CHANNEL_ID,
+          channel_type: "channel",
+          user: USER_ID,
+          text: `<@B1> ${text}`,
+          ts,
+          thread_ts: threadTs,
+        },
+      });
     const sessions: Array<string | undefined> = [];
     let rootTs: string | undefined;
     traceState.scriptTurn = async (turn) => {

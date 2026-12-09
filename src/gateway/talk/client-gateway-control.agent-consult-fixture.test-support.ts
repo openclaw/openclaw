@@ -15,17 +15,12 @@ import {
   type TalkAgentConsultAuthority,
 } from "./client-tool-authority.js";
 
-function readOnlyConsultAuthority() {
-  const client = sharingPolicyClient({ scopes: ["operator.read"] });
-  return resolveTalkAgentConsultAuthority(client.connect.scopes, client);
-}
-
 export function createConsultRunner(
   overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]> = {},
 ) {
   return createTalkClientAgentConsultRunner({
     config,
-    authority: readOnlyConsultAuthority(),
+    authority: resolveTalkAgentConsultAuthority(sharingPolicyClient({ scopes: ["operator.read"] })),
     context: { logGateway: createMockSubsystemLogger("gateway/test") },
     sessionTarget: {
       agentId: "researcher",
@@ -46,7 +41,7 @@ export function createRunner(
     Parameters<typeof createTalkClientAgentConsultRunner>[0]["registerRun"]
   > = vi.fn(async () => ({ release: vi.fn(), isCurrent: () => true })),
   authority: TalkAgentConsultAuthority = {
-    ...readOnlyConsultAuthority(),
+    ...resolveTalkAgentConsultAuthority(sharingPolicyClient({ scopes: ["operator.read"] })),
     senderIsOwner: false,
     toolsAllow: ["read"],
   },

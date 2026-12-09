@@ -279,7 +279,7 @@ describe("scheduled plugin command loaded-owner checks", () => {
             occurrence: TEST_SCHEDULED_OCCURRENCE,
             job,
             message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
-            deliveryAttemptFence: { beforeAttempt: vi.fn(), assertCurrent: vi.fn() },
+            deliveryAttemptFence: { assertCurrent: () => {} } as never,
           },
           cfg: {},
           agentId: "main",

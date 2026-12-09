@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../../api/types.ts";
 import { createSessionsListResult } from "../../../test-helpers/chat-model.ts";
 import { installModelPickerLayout } from "../../../test-helpers/model-picker-layout.ts";
@@ -49,7 +49,7 @@ async function pickerRows(
     modelCatalog: catalog,
     selectedSession,
     sessionsResult: sessions,
-    onModelSelect: vi.fn(async () => true),
+    onModelSelect: async () => true,
   };
   const { container } = mountSolid(() => <ChatModelControls {...props} />);
   flush();

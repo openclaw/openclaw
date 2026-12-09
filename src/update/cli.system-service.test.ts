@@ -7,8 +7,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { captureCliUncaughtExceptionListener } from "../cli/failure-output.test-support.js";
 import * as oneShotExit from "../cli/one-shot-exit.js";
 import { registerUpdateCli } from "../cli/update-cli.js";
+import * as immutableUpdate from "../cli/update-cli/update-command-immutable.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
+import * as installSource from "../infra/install-source-utils.js";
+import type * as registryTarget from "../infra/update-check-package-target.js";
 import { enableConsoleCapture } from "../logging/console.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -20,6 +23,7 @@ import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import type * as targetModule from "./target.js";
 
 const native = vi.hoisted(() => ({
   scope: vi.fn(),
@@ -27,8 +31,11 @@ const native = vi.hoisted(() => ({
   probe: vi.fn(),
   restart: vi.fn(),
   active: vi.fn(),
+  started: vi.fn(),
   install: vi.fn(),
   lookup: vi.fn(),
+  target: vi.fn<typeof targetModule.resolveTarget>(),
+  metadata: vi.fn(),
   root: "",
   engine: ">=24.0.0",
 }));
@@ -76,8 +83,12 @@ vi.mock("../process/exec.js", async (original) => {
 });
 vi.mock("../daemon/systemd-exec.js", async (original) => ({
   ...(await original<typeof import("../daemon/systemd-exec.js")>()),
-  execSystemctl: async (args: string[]) =>
-    args.includes("restart") ? native.restart() : native.active(),
+  execSystemctl: async (args: string[], env: NodeJS.ProcessEnv) =>
+    args.includes("restart")
+      ? native.restart()
+      : args.includes("show")
+        ? native.started(args, env)
+        : native.active(),
 }));
 vi.mock("../infra/package-update-steps.js", async (original) => ({
   ...(await original<typeof import("../infra/package-update-steps.js")>()),
@@ -92,14 +103,13 @@ vi.mock("../infra/update-global.js", async (original) => ({
     packageRoot: native.root,
   }),
 }));
+vi.mock("../infra/update-check-package-target.js", async (original) => ({
+  ...(await original<typeof registryTarget>()),
+  fetchNpmPackageTargetStatus: native.metadata,
+}));
 vi.mock("./target.js", async (original) => ({
-  ...(await original<typeof import("./target.js")>()),
-  resolveTarget: async () => ({
-    kind: "package",
-    spec: "openclaw@2026.11.29",
-    version: "2026.11.29",
-    engines: { node: native.engine },
-  }),
+  ...(await original<typeof targetModule>()),
+  resolveTarget: native.target,
 }));
 
 let home: TempHomeEnv;
@@ -118,8 +128,6 @@ function serviceAccountMismatch(account = "openclaw") {
     serviceUser: account,
     programArguments: [serviceNode, path.join(native.root, "dist", "index.js"), "gateway"],
     workingDirectory: "/",
-    selectors: { HOME: "/var/lib/openclaw", OPENCLAW_STATE_DIR: serviceState },
-    selectorsIncomplete: false,
   });
 }
 
@@ -154,6 +162,13 @@ beforeEach(async () => {
   native.scope.mockResolvedValue(unit);
   native.command.mockRejectedValue(serviceAccountMismatch());
   native.engine = ">=24.0.0";
+  native.target.mockImplementation(async () => ({
+    kind: "package",
+    spec: "openclaw@2026.11.29",
+    version: "2026.11.29",
+    engines: { node: native.engine },
+  }));
+  native.metadata.mockResolvedValue({ version: "2026.11.29", nodeEngine: ">=24.0.0" });
   native.probe.mockResolvedValue({ code: 0, stdout: "v24.22.1\n", stderr: "" });
   native.install.mockImplementation(async () => {
     await fs.writeFile(
@@ -169,6 +184,11 @@ beforeEach(async () => {
   });
   native.restart.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
   native.active.mockResolvedValue({ code: 0, stdout: "active", stderr: "" });
+  native.started.mockReset().mockResolvedValue({
+    code: 0,
+    stdout: new Date(Date.now() + 10_000).toISOString(),
+    stderr: "",
+  });
   process.exitCode = undefined;
 });
 afterEach(async () => {
@@ -213,6 +233,46 @@ it.each([
     expect(await fs.stat(callerState).catch(() => null)).toBeNull();
   },
 );
+
+it.each([
+  { name: "active after package publication", active: true, offsetMs: 10_000, restart: false },
+  { name: "inactive", active: false, offsetMs: 10_000, restart: true },
+  { name: "active before package publication", active: true, offsetMs: -10_000, restart: true },
+  { name: "unreadable start time", active: true, offsetMs: null, restart: true },
+])("recovers an already-current package with a unit that is $name", async (row) => {
+  native.install.mockResolvedValueOnce({
+    reason: "already-current",
+    steps: [],
+    failedStep: null,
+    afterVersion: "2026.11.28",
+    recovery: { serviceRestartSafe: true },
+  });
+  native.active.mockResolvedValueOnce({
+    code: row.active ? 0 : 3,
+    stdout: row.active ? "active" : "inactive",
+    stderr: "",
+  });
+  const installedAt = (await fs.lstat(native.root)).ctimeMs;
+  native.started.mockImplementationOnce((args: string[], env: NodeJS.ProcessEnv) => {
+    const utc = args.includes("--timestamp=us+utc") && env.LC_ALL === "C";
+    const start = new Date(installedAt + (row.offsetMs ?? 0) + (utc ? 0 : 19_800_000));
+    const timestamp = `${start.toUTCString().slice(0, 3)} ${start
+      .toISOString()
+      .replace("T", " ")
+      .replace("Z", utc ? "000 UTC" : "000 IST")}`;
+    return { code: 0, stdout: row.offsetMs === null ? "n/a" : timestamp, stderr: "" };
+  });
+
+  await updateCommand({ yes: true, json: true });
+
+  expect(native.restart).toHaveBeenCalledTimes(row.restart ? 1 : 0);
+  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: expect.stringContaining(row.restart ? "Unit active" : "Unit not restarted"),
+    }),
+  );
+  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+});
 
 it("refuses a root update before state work for an unrecognized other-account launcher", async () => {
   const mismatch = serviceAccountMismatch();
@@ -280,6 +340,7 @@ it("refuses a root update before state work for an unrecognized other-account la
     Object.assign(loggingState, previousLogging);
     process.argv = argv;
   }
+  expect(native.target).not.toHaveBeenCalled();
   expect(native.probe).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();
   expect(native.restart).not.toHaveBeenCalled();
@@ -371,5 +432,51 @@ it("refuses before probing when a numeric UID has no matching NSS login", async 
   await expect(updating).rejects.toThrow("Cannot resolve service UID 1001 to a login name");
   await expect(updating).rejects.toThrow("Select a compatible runtime");
   expect(native.probe).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+});
+
+it.each([">=26.0.0", null])(
+  "refuses extended-stable before replacement when registry engines are %s",
+  async (nodeEngine) => {
+    native.target.mockResolvedValue({
+      kind: "package",
+      spec: "openclaw@2026.11.29",
+      version: "2026.11.29",
+    });
+    native.metadata.mockResolvedValue({ version: "2026.11.29", nodeEngine });
+    await expect(updateCommand({ yes: true, channel: "extended-stable" })).rejects.toThrow(
+      nodeEngine ? "Select a compatible runtime" : "Node requirements",
+    );
+    expect(native.install).not.toHaveBeenCalled();
+  },
+);
+
+it("routes adopted immutable --sha updates before system-package updates", async () => {
+  vi.spyOn(immutableUpdate, "tryRunImmutableUpdateCommand").mockResolvedValue(true);
+  await updateCommand({ yes: true, sha: "a".repeat(40) });
+  expect(native.install).not.toHaveBeenCalled();
+  expect(native.scope).not.toHaveBeenCalled();
+});
+
+it("accepts a package-qualified --tag without treating it as an artifact", async () => {
+  const actual = await vi.importActual<typeof targetModule>("./target.js");
+  native.target.mockImplementation(actual.resolveTarget);
+  vi.spyOn(installSource, "packNpmSpecToArchive").mockRejectedValue(
+    new Error("A registry tag must not be packed as an artifact"),
+  );
+  await updateCommand({ yes: true, tag: "openclaw@latest" });
+  expect(native.install).toHaveBeenCalledWith(
+    expect.objectContaining({ installSpec: "openclaw@2026.11.29" }),
+  );
+});
+
+it("does not replace the package after the shared update deadline expires", async () => {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  native.probe.mockImplementationOnce(async () => {
+    now += 1_100;
+    return { code: 0, stdout: "v24.22.1\n", stderr: "" };
+  });
+  await expect(updateCommand({ yes: true, timeout: "1" })).rejects.toThrow("timed out");
   expect(native.install).not.toHaveBeenCalled();
 });

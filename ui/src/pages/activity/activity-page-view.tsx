@@ -8,7 +8,6 @@ import "../../styles/identity-avatar.css";
 import "../../styles/agent-row-chip.css";
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -77,13 +76,11 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
   });
   return (
     <Show when={Boolean(route() && location())} fallback={<LoadingState />}>
-      <ShellLayoutBoundary traits={{ activityPage: true }}>
-        <HubPageHeader
-          active="activity"
-          wide
-          docsUrl="https://docs.openclaw.ai/web/control-ui/settings#activity-tab"
-        />
-      </ShellLayoutBoundary>
+      <HubPageHeader
+        active="activity"
+        wide
+        docsUrl="https://docs.openclaw.ai/web/control-ui/settings#activity-tab"
+      />
       <SettingsWorkspace fillHeight>
         <Show when={route()?.mode !== "run"}>
           <HubTabs
@@ -127,6 +124,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                     sessionRoute()?.filters.personId ??
                     null,
                 }}
+                searchInputValue={new URLSearchParams(location()?.search).get("q") ?? ""}
                 presenceViewers={presence()}
                 presentationRevision={pageRevision() + presentationTime()}
                 result={state().sessionActivity.result}
@@ -193,6 +191,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
             <Match when={route()?.mode === "live"}>
               <div id="activity-live-panel">
                 <CurrentWork
+                  agents={pageProps.page.agents.read().agentsList?.agents}
                   basePath={state().context.basePath}
                   fallbackAgentId={resolveUiDefaultAgentId(sessionHost())}
                   mainKey={resolveUiConfiguredMainKey(sessionHost())}

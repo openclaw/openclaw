@@ -19,7 +19,10 @@ import type {
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
-import { copyInternalToolResultState } from "./internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  type ObservedToolResultContentSource,
+} from "./internal-hooks.js";
 import {
   type AgentCoreStreamRuntimeDeps,
   resolveAgentCoreStreamFn,
@@ -39,7 +42,6 @@ import type {
   AgentToolCall,
   AgentToolResult,
   StreamFn,
-  ToolResultContentSource,
 } from "./types.js";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
@@ -144,7 +146,7 @@ export async function emitToolResultMessage(
     toolCall: AgentToolCall;
     result: AgentToolResult<unknown>;
     isError: boolean;
-    resultContentSource?: ToolResultContentSource;
+    resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {
@@ -457,11 +459,23 @@ export async function streamAgentResponse(
                         code: DEGENERATE_OUTPUT_ERROR_CODE,
                       }),
                     );
+                    const block = message.content[event.contentIndex];
                     return await finalizeAssistantMessage({
                       ...message,
                       stopReason: "error",
                       errorCode: DEGENERATE_OUTPUT_ERROR_CODE,
                       errorMessage: DEGENERATE_OUTPUT_ERROR_MESSAGE,
+                      // The partial call is dropped; keep attribution without its arguments.
+                      diagnostics: [
+                        ...(message.diagnostics ?? []),
+                        {
+                          type: DEGENERATE_OUTPUT_ERROR_CODE,
+                          timestamp: Date.now(),
+                          details: {
+                            toolName: block?.type === "toolCall" ? block.name : undefined,
+                          },
+                        },
+                      ],
                     });
                   }
                   whitespaceRuns.set(event.contentIndex, run);

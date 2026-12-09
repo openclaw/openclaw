@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
+import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
 import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -19,8 +20,6 @@ export const MODEL_CHAT_REJECTED_TEXT =
   "The provider lists this model but rejected a chat request. It may not be a chat model, or it isn't enabled for this account. Choose another model.";
 /** Host-authored planner diagnostic that names a saved login; never provider reply copy. */
 export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
-/** The chosen route does not support the configured credential class. */
-export const AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE = "auth_route_incompatible";
 /** The host refused another warm CLI process because its free memory is low. */
 export const CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE = "cli_live_session_host_memory";
 /** The host refused another warm CLI process because every process slot is busy. */
@@ -57,6 +56,7 @@ export type FallbackAttemptRecord = {
   error?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitAccounts?: RateLimitAccountResets;
 };
 
 /** Structured error used to carry model fallback/failover metadata across layers. */
@@ -69,8 +69,9 @@ export class FailoverError extends Error {
   readonly status?: number;
   readonly code?: string;
   readonly rawError?: string;
-  /** Public guidance for the host-authored route incompatibility code only. */
   readonly userMessage?: string;
+  /** A provider-formatted notice can accompany its sanitized response diagnostics. */
+  readonly providerAuthoredUserMessage?: true;
   /** Controller-owned count exhaustion; zero means retries were disabled. Not a provider fact. */
   readonly rateLimitRetriesExhausted?: number;
   // Preserve the provider fact before the message becomes user-facing copy.
@@ -89,6 +90,8 @@ export class FailoverError extends Error {
   readonly soonestCooldownExpiry?: number | null;
   /** Absolute provider reset, preserved when diagnostics become user-facing text. */
   readonly rateLimitResetAt?: number;
+  /** Which account resets first when every account is limited; the reset above stays enforced. */
+  readonly rateLimitAccounts?: RateLimitAccountResets;
 
   constructor(
     message: string,
@@ -105,6 +108,7 @@ export class FailoverError extends Error {
     this.code = params.code;
     this.rawError = params.rawError;
     this.userMessage = params.userMessage;
+    this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;
     this.rateLimitRetriesExhausted = params.rateLimitRetriesExhausted;
     this.requestSizeCeiling = isProviderRequestSizeCeilingError(params.rawError ?? message);
     this.authProfileFailure = params.authProfileFailure;
@@ -117,13 +121,8 @@ export class FailoverError extends Error {
     this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
+    this.rateLimitAccounts = params.rateLimitAccounts;
   }
-}
-
-export function readAuthRouteUserMessage(error: unknown): string | undefined {
-  return error instanceof FailoverError && error.code === AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE
-    ? error.userMessage
-    : undefined;
 }
 
 export function assertModelSupportsChat(

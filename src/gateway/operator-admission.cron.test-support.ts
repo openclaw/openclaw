@@ -41,11 +41,9 @@ export async function runCronAdmissionCase(
   const c = fixture.current;
   assert(c && fixture.kernel);
   const context = fixture.kernel.gatewayRequestContext;
-  const scheduledOwner = scenario === "after-start";
-  const creatorScopes = scheduledOwner ? (["operator.admin", ...WRITER] as const) : WRITER;
   const operator = await prepareAdmissionOperator(fixture, c, {
     credential: "token",
-    scopes: kind === "cron-operator-source" ? [...creatorScopes] : ["operator.admin"],
+    scopes: kind === "cron-operator-source" ? WRITER : ["operator.admin"],
     ingress: "control-ui",
   });
   const self = await operator.request<{ profile: { id: string } }>("users.self", {});
@@ -78,10 +76,12 @@ export async function runCronAdmissionCase(
       ) {
         const authority = readAdmittedRunOperatorAuthority(params.attempt.admittedRunContext);
         assert(authority, "The real creator and scheduled tool runs must carry operator authority");
-        expect([...authority.scopes].toSorted()).toEqual([...creatorScopes].toSorted());
+        expect([...authority.scopes].toSorted()).toEqual([...WRITER].toSorted());
         if (isOccurrence) {
           expect(params.attempt.runId).not.toBe(creatorRunId);
-          expect(authority.requesterOwner).toBe(scheduledOwner);
+          // The same writer's fresh turn is not the owner; a parent-bound replay matches it.
+          expect(authority.grant.owner).toBe(false);
+          expect(params.attempt.senderIsOwner).toBe(false);
         } else {
           const tool = tools.toolsRaw.find((candidate) => candidate.name === AUTOMATIONS_TOOL_NAME);
           assert(params.attempt.admittedRunContext);
@@ -184,7 +184,7 @@ export async function runCronAdmissionCase(
       expect(job.operatorSource.source).toMatchObject({
         sessionKey: c.sessionKey,
         sourceRunId: creatorRunId,
-        snapshot: { scopes: expect.arrayContaining([...creatorScopes]) },
+        snapshot: { scopes: WRITER },
       });
       expect(job.owner?.sessionKey).toBe(c.sessionKey);
       expect(job.scheduledToolPolicy).toMatchObject({

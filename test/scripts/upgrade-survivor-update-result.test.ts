@@ -180,16 +180,16 @@ it.each<{
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
     const state = join(root, "state");
-    const expectedVersion = future ? "2100.1.0" : candidate;
-    const receipt = {
-      runId: "prepared-run",
-      phase: "activating",
-      status: "running",
-      after: { version: expectedVersion, buildId: "fixture-build" },
-      steps: [],
-    };
     const clock = join(root, "expired-clock.mjs");
     if (pendingActivation) {
+      const after = { version: candidate, buildId: "candidate-build" };
+      const receipt = {
+        runId: "prepared-run",
+        phase: "activating",
+        status: "running",
+        after,
+        steps: [],
+      };
       mkdirSync(join(state, "git-install", "releases"), { recursive: true });
       mkdirSync(join(state, "state"));
       writeFileSync(
@@ -200,6 +200,12 @@ it.each<{
       writeFileSync(
         join(root, "status-receipt.json"),
         JSON.stringify({ lastRun: { ...receipt, phase: "finished", status: settlement } }),
+      );
+      writeFileSync(
+        join(root, "gateway-probe.json"),
+        JSON.stringify({
+          targets: [{ url: "ws://127.0.0.1:18789", connect: { ok: true }, server: after }],
+        }),
       );
       const database = new DatabaseSync(join(state, "state", "openclaw.sqlite"));
       try {
@@ -212,10 +218,14 @@ it.each<{
       }
       writeFileSync(clock, "Date.now = (() => { let now = 0; return () => now += 720001; })();\n");
     }
-    const helper = survivorFunctions(
-      "is_extended_stable_release_version",
-      "replace_historical_mobile_pairing_candidate",
-    );
+    const helper = [
+      survivorFunctions(
+        "is_extended_stable_release_version",
+        "replace_historical_mobile_pairing_candidate",
+      ),
+      survivorFunctions("await_resident_plugin_maintenance", "assert_managed_membership_warning"),
+    ].join("\n");
+    const expectedVersion = future ? "2100.1.0" : candidate;
     writeFileSync(
       join(root, "config.json"),
       JSON.stringify({ update: { channel: persistedChannel } }),
@@ -241,8 +251,8 @@ if [ "$PLUGIN_FIXTURE" = 1 ]; then OPENCLAW_CLAWHUB_URL=http://127.0.0.1:1; fi
 UPDATE_RESTART_MODE=auto-auth
 [ "$PENDING_ACTIVATION" != 1 ] || UPDATE_RESTART_MODE=manual
 OPENCLAW_STATE_DIR="$ARTIFACT_ROOT/state"
-GATEWAY_AUTH_TOKEN_REF=fixture-token
 COMMAND_TIMEOUT=1
+GATEWAY_AUTH_TOKEN_REF=fixture-token
 ROOT_MANAGED_VPS=0
 baseline_spec="$9"
 baseline_version="$9"
@@ -267,20 +277,17 @@ stop_gateway() { printf 'gateway-stop\n' >>"$ARTIFACT_ROOT/events"; }
 openclaw_e2e_maybe_timeout() {
   if [ "$2" = node ] && [ "$3" = "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs" ]; then
     shift 3
+    printf '%s-%s\n' "$1" "$2" >>"$ARTIFACT_ROOT/events"
     case "$*" in
       "update status --json")
-        printf 'update-status\n' >>"$ARTIFACT_ROOT/events"
         if [ "$PLUGIN_FIXTURE" = 1 ] && [ "$(grep -c ^update-status$ "$ARTIFACT_ROOT/events")" -gt 1 ]; then
           "$FIXTURE_NODE" -e 'const f=require("node:fs"), j=JSON.parse(f.readFileSync(process.argv[1]));j.lastRun.steps.push({step:"plugins",status:"completed"});console.log(JSON.stringify(j));' "$ARTIFACT_ROOT/status-receipt.json"
         else
           cat "$ARTIFACT_ROOT/status-receipt.json"
         fi
         ;;
-      "gateway probe --url ws://127.0.0.1:18789 --token fixture-token --json")
-        printf 'gateway-probe\n' >>"$ARTIFACT_ROOT/events"
-        printf '{"targets":[{"url":"ws://127.0.0.1:18789","connect":{"ok":true},"server":{"version":"%s","buildId":"fixture-build"}}]}\n' "$EXPECTED_VERSION"
-        ;;
-      *) return 94 ;;
+      "gateway probe --url ws://127.0.0.1:18789 --token $GATEWAY_AUTH_TOKEN_REF --json") cat "$ARTIFACT_ROOT/gateway-probe.json" ;;
+      *) return 90 ;;
     esac
     return
   fi
@@ -294,8 +301,9 @@ openclaw_e2e_maybe_timeout() {
   [ "$OUTCOME" = success ]
 }
 node() {
-  if [ "$1" = --input-type=module ]; then "$FIXTURE_NODE" "$@"; return; fi
-  if [ "$1" = scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs ]; then "$FIXTURE_NODE" "$@"; return; fi
+  if [ "$1" = --input-type=module ] || [ "$1" = scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs ]; then
+    "$FIXTURE_NODE" "$@"; return
+  fi
   if [ "$1" = -e ]; then printf 1000; return; fi
   [ "$1" = scripts/e2e/lib/upgrade-survivor/assertions.mjs ] || return 90
   printf '%s|%s\n' "$2" "$4" >>"$ARTIFACT_ROOT/events"
@@ -327,7 +335,7 @@ exit "$result_status"
         future ? "1" : "0",
         replacement ? "1" : "0",
         repaired ? "1" : "0",
-        future ? "mobile-pairing-reconnect" : "legacy-operator-state",
+        pluginFixture ? "base" : future ? "mobile-pairing-reconnect" : "legacy-operator-state",
         expectedSpec,
         baseline,
         candidate,
@@ -391,8 +399,8 @@ exit "$result_status"
         ? [
             "gateway-ready",
             "update-status",
-            ...(pluginFixture ? ["update-status"] : []),
             "gateway-probe",
+            ...(pluginFixture ? ["update-status"] : []),
             "gateway-stop",
           ]
         : []),

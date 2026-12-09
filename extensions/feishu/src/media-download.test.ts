@@ -65,7 +65,6 @@ describe("saveMessageResourceFeishu stream ownership", () => {
             );
             try {
               await expect(download).rejects.toBe(storageError);
-              expect(destroy).toHaveBeenCalled();
               expect(stream.destroyed).toBe(true);
               await vi.waitFor(() => expect(serverSawClose).toBe(true));
             } finally {

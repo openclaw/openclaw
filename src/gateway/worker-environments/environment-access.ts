@@ -660,6 +660,10 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     },
     launchDesktopApp,
     list: () => store.list().map(project),
+    listForDisplay: () => {
+      const inventory = store.listForDisplay();
+      return { ...inventory, environments: inventory.environments.map(project) };
+    },
     observeDesktop,
     project,
     reconcileDesktopPolicy,

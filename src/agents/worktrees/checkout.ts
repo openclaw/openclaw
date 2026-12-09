@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -19,7 +20,7 @@ import {
 } from "./checkout-policy-key.js";
 import { takeWarmWorktree } from "./checkout-pool.js";
 import type { WorktreeSourceProfile } from "./checkout-profiles.js";
-import { hasWorktreeUnknownOutcome, releaseCheckoutTemplateReader } from "./errors.js";
+import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
@@ -675,9 +676,30 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   } catch (error) {
     outcome = { error };
   }
-  await timeWorktreePreparationPhase("templateRelease", () =>
-    releaseCheckoutTemplateReader(retainedTemplate?.record, outcome),
-  );
+  await timeWorktreePreparationPhase("templateRelease", async () => {
+    try {
+      await retainedTemplate?.record.release("error" in outcome ? outcome.error : undefined);
+    } catch (releaseError) {
+      const result = "result" in outcome ? outcome.result : undefined;
+      // Preserve native settlement and lease errors, even if their cause is a database lock.
+      if (
+        result?.termination === "exit" &&
+        result.code !== null &&
+        result.code !== 0 &&
+        result.cleanup !== "uncertain" &&
+        isSqliteLockError(releaseError) &&
+        !hasWorktreeUnknownOutcome(releaseError)
+      ) {
+        throw new Error(
+          `Git checkout exited with code ${result.code} and template reader release failed`,
+          {
+            cause: releaseError,
+          },
+        );
+      }
+      throw releaseError;
+    }
+  });
   const failures = "error" in outcome ? [outcome.error] : [];
   if (
     ("error" in outcome || outcome.result.code !== 0) &&

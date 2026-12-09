@@ -1072,5 +1072,3 @@ function joinDescriptionLinesWithinLimit(lines: string[], maxLength: number): st
   }
   return description;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

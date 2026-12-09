@@ -444,7 +444,7 @@ describe("talk realtime gateway relay", () => {
     expect(captured.bridge.sendUserMessage).not.toHaveBeenCalled();
   });
 
-  // Regression for #139278: forced consults must not disable interruption.
+  // Forced consults must not disable interruption.
   it.each([
     { forced: true, interrupt: undefined, expectedInterrupt: true },
     { forced: false, interrupt: undefined, expectedInterrupt: true },
@@ -535,7 +535,7 @@ describe("talk realtime gateway relay", () => {
       ...options,
     });
     await Promise.resolve();
-    return { session, captured, events, bridge, closed };
+    return { session, captured, events, closed };
   }
 
   async function createMockRelay(
@@ -3031,4 +3031,3 @@ describe("talk realtime gateway relay", () => {
     expect(terminalTypes).toEqual(["error", "close"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

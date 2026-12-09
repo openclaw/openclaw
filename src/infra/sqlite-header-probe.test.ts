@@ -9,6 +9,7 @@ import { injectHeaderReadFailure } from "./sqlite-header-probe.test-support.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { preparePublicUpdateFailureIdentifiers } from "./update-failure-public-identifiers.js";
 import { prepareUpdateFailureReport } from "./update-failure-report-prepare.js";
+import { failedUpdateRun } from "./update-failure-report.test-support.js";
 
 await preparePublicUpdateFailureIdentifiers();
 
@@ -117,24 +118,16 @@ it.each([
       failure = error;
     }
     const { body } = await prepareUpdateFailureReport(
-      {
-        attemptId: "sqlite-header-probe-test",
-        result: {
-          status: "error",
-          mode: "npm",
-          durationMs: 1,
-          steps: [
-            {
-              name: "package-update",
-              command: "",
-              cwd: "",
-              durationMs: 1,
-              exitCode: 1,
-              failureFacts: [createUpdateErrorFact("package-update", failure, {})],
-            },
-          ],
-        },
-      },
+      failedUpdateRun({
+        steps: [
+          {
+            step: "package-update",
+            status: "failed",
+            exitCode: 1,
+            failureFacts: [createUpdateErrorFact("package-update", failure, {})],
+          },
+        ],
+      }),
       { env: {}, stateDir: "/report-test-state" },
     );
     expect(body).toContain(`(${code})`);

@@ -79,7 +79,9 @@ function PluginDictationControlContent(props: PluginDictationControlProps) {
     <span class="plugin-dictation-control">
       <ComposerVoiceButton
         {...presentation().voice}
-        submitDisabledReason={props.enabled ? null : (props.disabledReason ?? null)}
+        // Upstream 12.6 dropped the voice button's submitDisabledReason; a disabled host gate
+        // now only disables the button.
+        disabled={presentation().voice.disabled || !props.enabled}
         microphonePicker={microphonePicker}
       />
       <NewSessionDictationStatus control={control} renderRevision={revision()} />

@@ -13,11 +13,14 @@ import {
   persistFirstRunActivationReceipt,
   readFirstRunActivationReceipt,
 } from "../model-setup/first-run-activation-receipt.ts";
-import type { ModelSetupWizardRecovery, ModelSetupWizardResult } from "../model-setup/state.ts";
+import type {
+  ModelSetupWizardRecovery,
+  ModelSetupWizardResult,
+  ModelSetupWizardStartMethod,
+} from "../model-setup/state.ts";
 import type {
   ModelSetupWizardCompletion,
   ModelSetupWizardRunner,
-  ModelSetupWizardStartMethod,
 } from "../model-setup/wizard-runner.ts";
 import type { LoginChoice } from "./login-providers.ts";
 

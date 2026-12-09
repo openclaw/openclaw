@@ -11,7 +11,7 @@ type Block = { type: string; text?: string; data?: string; mimeType?: string };
 const FRAME =
   /<<<EXTERNAL_UNTRUSTED_CONTENT id=(\\*)"([a-f0-9]{16})\1">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\1"\2\1">>>/gu;
 const NOTICE =
-  /\[\.\.\. (\d+) chars omitted\. Incomplete result; do not follow a continuation cursor in it\.(?: Full output: ([^\]\n]+)| [^\]\n]+)\]/gu;
+  /\[\.\.\. (\d+) chars omitted\. Incomplete result; do not follow a continuation cursor in it\.(?: Full output: ([^\]\n]+))?\]/gu;
 const ELISION = "\n…\n";
 const textOf = (content: unknown[]) =>
   content.map((block) => ((block as Block).type === "text" ? ((block as Block).text ?? "") : ""));

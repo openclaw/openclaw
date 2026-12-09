@@ -46,7 +46,7 @@ import {
 } from "./bot.test-support.js";
 import { feishuPlugin } from "./channel.js";
 import type { FeishuMessageEvent } from "./event-types.js";
-import { parseFeishuMessageEvent, parseMergeForwardContent } from "./message-content.js";
+import { parseMergeForwardContent } from "./message-content.js";
 import { setFeishuRuntime } from "./runtime.js";
 
 const failedFinalReceipt = {
@@ -596,6 +596,90 @@ describe("handleFeishuMessage command authorization", () => {
       );
     });
   });
+
+  it.each([
+    ["group", {}, "oc_chat", undefined, false],
+    ["group_topic", { root_id: "om_root" }, "oc_chat:topic:om_root", "oc_chat", false],
+    ["group_sender", {}, "oc_chat:sender:ou_sender", "oc_chat", false],
+    ["group_sender", { root_id: "om_root" }, "oc_chat:sender:ou_sender", "oc_chat", false],
+    ["group_topic_sender", {}, "oc_chat:sender:ou_sender", "oc_chat", false],
+    [
+      "group_topic_sender",
+      { root_id: "om_root" },
+      "oc_chat:topic:om_root:sender:ou_sender",
+      "oc_chat",
+      false,
+    ],
+    ["group_sender", {}, "oc_chat:sender:ou_sender", "oc_chat", true],
+  ] as const)(
+    "keeps group binding and admission for %s/%j (%s, %s, exact: %s)",
+    async (groupSessionScope, message, peerId, parentId, exactOverride) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const cfg = groupConfig(
+          {},
+          { groupSessionScope },
+          {
+            agents: {
+              ownership: "explicit",
+              entries: { main: {}, frontdesk: { tools: { allow: ["read", "message"] } } },
+            },
+            tools: { agentToAgent: { enabled: false }, sessions: { visibility: "self" } },
+            bindings: [
+              ...(exactOverride
+                ? [
+                    {
+                      agentId: "main",
+                      match: { channel: "feishu", peer: { kind: "group" as const, id: peerId } },
+                    },
+                  ]
+                : []),
+              {
+                agentId: "frontdesk",
+                match: { channel: "feishu", peer: { kind: "group", id: "oc_chat" } },
+              },
+              { agentId: "main", match: { channel: "feishu", accountId: "*" } },
+            ],
+          },
+          "oc_chat",
+        );
+        await withRegisteredChannelIngress(
+          { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
+          async (runtime) => {
+            botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
+            botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
+            botRuntime.channel.routing.resolveAgentRoute =
+              runtime.channel.routing.resolveAgentRoute;
+            setFeishuRuntime(botRuntime);
+            await receiveConfigured(
+              {
+                messageId: `msg-group-admission-${groupSessionScope}-${peerId}-${exactOverride}-${"root_id" in message}`,
+                senderOpenId: "ou_sender",
+                chatId: "oc_chat",
+                chatType: "group",
+                message,
+              },
+              cfg,
+            );
+            const context = dispatchReply.mock.calls[0]?.[0].ctx;
+            expect(context).toMatchObject({
+              SessionKey: `agent:${exactOverride ? "main" : "frontdesk"}:feishu:group:${peerId}`,
+              ThreadParentId: parentId,
+            });
+            expect(
+              consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
+            ).toMatchObject({
+              ingressState: "present",
+              invoker: {
+                state: "present",
+                kind: "person",
+                rawPrincipalRef: JSON.stringify(["feishu", "default", "ou_sender"]),
+              },
+            });
+          },
+        );
+      });
+    },
+  );
 
   it.each([
     {
@@ -1245,29 +1329,6 @@ describe("handleFeishuMessage command authorization", () => {
     });
   });
 
-  it("delivers post files with caption 'Compare the attached report' to agent context", async () => {
-    const caption = "Compare the attached report";
-    const files = ["report.csv", "notes.csv"];
-    saveMessageResource.mockImplementation(
-      async (params: { fileKey: string; originalFilename?: string }) =>
-        savedMedia(params.fileKey, "text/csv", 20, `/tmp/${params.originalFilename}`),
-    );
-    await receiveMedia(`msg-post-files-${files.length}`, "post", {
-      content: [[{ tag: "text", text: caption }]],
-      files: files.map((fileName, index) => ({
-        file_key: `file_report_${index}`,
-        file_name: fileName,
-      })),
-    });
-
-    const context = inboundContext();
-    expect(context.BodyForAgent).toContain(caption);
-    expect(context).toMatchObject({
-      MediaPaths: files.map((fileName) => `/tmp/${fileName}`),
-      MediaTypes: files.map(() => "text/csv"),
-    });
-  });
-
   it("delivers unique rich-post attachments in their original mixed-media order", async () => {
     saveMessageResource.mockImplementation(
       async (params: { fileKey: string; originalFilename?: string; type: "file" | "image" }) =>
@@ -1315,28 +1376,6 @@ describe("handleFeishuMessage command authorization", () => {
       MediaTypes: ["video/mp4", "image/png", "video/mp4", "image/png"],
     });
     expect(context.BodyForAgent).toContain("**Urgent***[Docs](https://example.com)* <u>@Bob</u>");
-  });
-
-  it("parses direct interactive webhook content through the canonical card parser", () => {
-    const event = createFeishuTestEvent({
-      messageId: "msg-direct-card",
-      messageType: "interactive",
-      content: JSON.stringify({
-        schema: "2.0",
-        header: { title: { tag: "plain_text", content: "Direct task" } },
-        body: {
-          elements: [
-            {
-              tag: "table",
-              columns: [{ name: "status", display_name: "Status" }],
-              rows: [{ status: "Open" }],
-            },
-          ],
-        },
-      }),
-    });
-
-    expect(parseFeishuMessageEvent(event).content).toBe("Direct task\nStatus\nOpen");
   });
 
   it.each([
@@ -1453,7 +1492,7 @@ describe("handleFeishuMessage command authorization", () => {
       { groupSessionScope: "group_sender" },
       { root_id: "om_root_scope" },
       "oc-group:sender:ou-scope-user",
-      null,
+      { kind: "group", id: "oc-group" },
     ],
   ] as const)("%s", async (name, accountConfig, groupOverrides, message, id, parentPeer) => {
     await receiveGroup(
@@ -1825,4 +1864,3 @@ describe("handleFeishuMessage command authorization", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

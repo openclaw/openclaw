@@ -15,4 +15,4 @@
 | `convert-service.ts`                   | The first update of a shipped install rebinds its service to the launcher one time.                    |
 
 - Fix release-update behavior here, not in the legacy update code. The legacy code and its limits are in [the bridge rules](../cli/update-cli/AGENTS.md).
-- When you fix the legacy code for a behavior that release updates also have, fix it here in the same PR. #203578 added a refusal for a node service that holds the state database to the legacy path only.
+- When you fix the legacy code for a behavior that release updates also have, fix it here in the same PR. For example, a node service holding the state database can block both update paths.

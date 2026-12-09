@@ -10,6 +10,7 @@ import {
   WorkerContextTextSchema,
   isWorkerFrameWithinBudget,
   WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
   checkWorkerProtocolJson,
   workerMessageSchemas,
   WORKER_TRANSCRIPT_MAX_CONTENT_PARTS,
@@ -216,7 +217,7 @@ const WorkerInferenceStreamEventSchema = Type.Union([
     contentSignature: OptionalInferenceTextSchema,
   }),
   inferenceContentEvent("toolcall_start", {
-    id: WorkerIdentifierSchema,
+    id: WorkerProviderIdSchema,
     toolName: WorkerIdentifierSchema,
   }),
   inferenceContentEvent("toolcall_delta", { delta: LiveTextSchema }),

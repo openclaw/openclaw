@@ -4,6 +4,12 @@ import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import type { WorkboardMutationScope } from "./store-inputs.js";
+import {
+  presentWorkboardBoard,
+  presentWorkboardBoards,
+  requireReadableSessionReferences,
+  type SessionReferenceGateway,
+} from "./sessions-board-references.js";
 import type { WorkboardStore } from "./store.js";
 import {
   askField,
@@ -19,6 +25,7 @@ import {
   withWorkboardOperatorAsk,
   workspaceField,
 } from "./tools-card-mutations.js";
+import { sessionsBoardScopeField } from "./tools-sessions-board-scope.js";
 import { resolveBoundBoardId, type VoiceBoardBinding } from "./voice-board-binding.js";
 
 const CardIdSchema = strictObject({
@@ -43,6 +50,7 @@ const toolSchemas = {
         description: "Board kind, set only at creation. Default cards.",
       }),
     ),
+    scope: sessionsBoardScopeField,
     name: Type.Optional(Type.String({ description: "Display name." })),
     description: Type.Optional(Type.String({ description: "Board description." })),
     icon: Type.Optional(Type.String({ description: "Short icon or label." })),
@@ -82,7 +90,7 @@ const toolSchemas = {
     boardId: Type.Optional(Type.String({ description: "Optional board id filter." })),
   }),
   specify: strictObject({
-    id: Type.String({ description: "Workboard card id." }),
+    id: cardIdField(),
     title: Type.Optional(Type.String({ description: "Clarified title." })),
     notes: Type.Optional(Type.String({ description: "Clarified notes or acceptance criteria." })),
     agentId: Type.Optional(Type.String({ description: "Assigned agent id." })),
@@ -103,7 +111,7 @@ const toolSchemas = {
     token: Type.Optional(Type.String({ description: "Claim token for claimed cards." })),
   }),
   decompose: strictObject({
-    id: Type.String({ description: "Parent Workboard card id." }),
+    id: cardIdField(),
     token: Type.Optional(Type.String({ description: "Claim token for claimed cards." })),
     summary: Type.Optional(Type.String({ description: "Decomposition summary." })),
     completeParent: Type.Optional(
@@ -203,8 +211,9 @@ export function createWorkboardOrchestrationTools(params: {
   voiceBoard?: VoiceBoardBinding;
   agentId?: string;
   interaction?: Omit<NonNullable<WorkboardMutationScope["interaction"]>, "at">;
+  gateway?: SessionReferenceGateway;
 }): AnyAgentTool[] {
-  const { store, ownerId, voiceBoard, agentId, interaction } = params;
+  const { store, ownerId, gateway, voiceBoard, agentId, interaction } = params;
   const { readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
     createWorkboardCardMutations(store, ownerId, params.runId, voiceBoard, agentId, interaction);
   return [
@@ -214,16 +223,26 @@ export function createWorkboardOrchestrationTools(params: {
       description:
         "List Workboard board namespaces with active, archived, and status counts, plus each cards board's classification palette (name and color, at most 10) that card labels draw from.",
       parameters: toolSchemas.boards,
-      execute: async () => jsonResult(await store.listBoards()),
+      execute: async () =>
+        jsonResult({
+          boards: await presentWorkboardBoards(gateway, (await store.listBoards()).boards),
+        }),
     },
     {
       name: "workboard_board_create",
       label: "Workboard Board Create",
       description:
-        "Create or update a Workboard board with persisted SQLite metadata. Choose kind sessions on creation for columns with rules over Gateway-owned session facts; card tools do not apply to Sessions boards. Board kind cannot change after creation.",
+        "Create or update a Workboard board with persisted SQLite metadata. Choose kind sessions and optionally set scope on creation to track matching sessions. Card tools do not apply to Sessions boards. Board kind cannot change after creation. Use workboard_sessions_board_update to edit an existing scope.",
       parameters: toolSchemas.board_create,
       execute: async (_toolCallId, rawParams) =>
-        jsonResult({ board: await store.upsertBoard(asNonArrayRecord(rawParams)) }),
+        jsonResult({
+          board: await presentWorkboardBoard(
+            gateway,
+            await store.upsertBoard(asNonArrayRecord(rawParams), (keys) =>
+              requireReadableSessionReferences(gateway, keys),
+            ),
+          ),
+        }),
     },
     {
       name: "workboard_board_archive",
@@ -232,13 +251,18 @@ export function createWorkboardOrchestrationTools(params: {
       parameters: toolSchemas.board_archive,
       execute: async (_toolCallId, rawParams) => {
         const record = asNonArrayRecord(rawParams);
-        return jsonResult({ board: await store.archiveBoard(record.id, record.archived) });
+        return jsonResult({
+          board: await presentWorkboardBoard(
+            gateway,
+            await store.archiveBoard(record.id, record.archived),
+          ),
+        });
       },
     },
     {
       name: "workboard_board_delete",
       label: "Workboard Board Delete",
-      description: "Delete an empty non-default Workboard board metadata record.",
+      description: "Delete a Workboard board that has no active or archived cards.",
       parameters: toolSchemas.board_delete,
       execute: async (_toolCallId, rawParams) =>
         jsonResult(await store.deleteBoard(asNonArrayRecord(rawParams).id)),
@@ -260,7 +284,8 @@ export function createWorkboardOrchestrationTools(params: {
       parameters: CardIdSchema,
       execute: async (_toolCallId, rawParams) => {
         const id = readStringParam(asNonArrayRecord(rawParams), "id", { required: true });
-        const result = await store.runs(id);
+        const card = await store.requireCardByIdOrPrefix(id);
+        const result = await store.runs(card.id);
         return jsonResult({ ...result, card: redactClaimToken(result.card) });
       },
     },

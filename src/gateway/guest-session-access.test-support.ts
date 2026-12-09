@@ -4,6 +4,8 @@ import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import * as lifecycleRuntime from "../cli/gateway-cli/lifecycle.runtime.js";
+import { prepareGatewayRestartIteration } from "../cli/gateway-cli/run-loop-startup.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -29,9 +31,20 @@ type GuestGatewayOptions = {
   origin?: string;
   others?: "none" | "view" | "invited";
   approvalOwnership?: boolean;
-  carolRole?: "invited" | "creator";
+  invitedScopes?: OperatorScope[];
+  maxInvitedAccess?: "read" | "suggest" | "send";
+  /** "creator" makes carol an uncapped non-admin writer instead of a capped invitee. */
+  carolRole?: "invited" | "creator" | "administrator";
+  /** Adds a second model on the same provider as the default model's fallback. */
+  fallbackModelId?: string;
+  invitedTools?: string[];
   cronEnabled?: boolean;
+  invitedAlsoAllow?: string[];
+  setupPlugins?: (
+    state: Awaited<ReturnType<typeof createOpenClawTestState>>,
+  ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
+  onInvitedEvent?: (event: GatewayEvent) => void;
 };
 
 async function startInvitedGuestGateway(
@@ -46,6 +59,7 @@ async function startInvitedGuestGateway(
       VITEST: process.env.VITEST,
       OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_SKIP_CRON: options.cronEnabled ? undefined : "1",
     },
     prepareProfileCatalog: true,
   });
@@ -110,11 +124,18 @@ async function startInvitedGuestGateway(
     await listenProvider(provider),
     "committed-mention",
   );
+  const fallback = options.fallbackModelId
+    ? buildMockOpenAiResponsesProvider(model.config.baseUrl, options.fallbackModelId)
+    : undefined;
+  const modelParams = {
+    agentRuntime: { id: "openclaw" },
+    params: { transport: "sse", openaiWsWarmup: false },
+  } as const;
   const scopes: OperatorScope[] = ["operator.admin"];
   const guestScopes: OperatorScope[] = options.approvalOwnership
     ? ["operator.read", "operator.write", "operator.approvals"]
     : ["operator.sessions.read", "operator.sessions.write"];
-  const invitedScopes: OperatorScope[] = [
+  const invitedScopes: OperatorScope[] = options.invitedScopes ?? [
     "operator.read",
     "operator.write",
     "operator.questions",
@@ -152,6 +173,7 @@ async function startInvitedGuestGateway(
     "x-forwarded-proto": "https",
   });
   const origin = options.origin ?? "https://control.example.test";
+  const plugins = await options.setupPlugins?.(state);
   const startup = {
     configPath: state.configPath,
     auth,
@@ -164,27 +186,31 @@ async function startInvitedGuestGateway(
     scopes: guestScopes,
     onEvent: (event) => events.guest.push(event),
     cfg: {
-      ...(options.cronEnabled ? { cron: { enabled: true } } : {}),
       agents: {
         defaults: {
           workspace: state.workspaceDir,
           skipBootstrap: true,
-          model: { primary: model.modelRef },
+          model: {
+            primary: model.modelRef,
+            ...(fallback ? { fallbacks: [fallback.modelRef] } : {}),
+          },
           models: {
-            [model.modelRef]: {
-              agentRuntime: { id: "openclaw" },
-              params: { transport: "sse", openaiWsWarmup: false },
-            },
+            [model.modelRef]: modelParams,
+            ...(fallback ? { [fallback.modelRef]: modelParams } : {}),
           },
         },
       },
       models: {
         mode: "replace",
         providers: {
-          [model.providerId]: { ...model.config, request: { allowPrivateNetwork: true } },
+          [model.providerId]: {
+            ...model.config,
+            ...(fallback ? { models: [...model.config.models, ...fallback.config.models] } : {}),
+            request: { allowPrivateNetwork: true },
+          },
         },
       },
-      plugins: { slots: { memory: "none" } },
+      plugins: plugins ?? { slots: { memory: "none" } },
       ...(options.approvalOwnership ? { session: { dmScope: "main" as const } } : {}),
       tools: options.tools ?? {
         profile: "minimal",
@@ -217,7 +243,12 @@ async function startInvitedGuestGateway(
             invited: {
               agents: ["main"],
               scopes: invitedScopes,
-              sessions: { others: options.others ?? "invited" },
+              sessions: {
+                others: options.others ?? "invited",
+                maxInvitedAccess: options.maxInvitedAccess,
+                invitedTools: options.invitedTools,
+                invitedAlsoAllow: options.invitedAlsoAllow,
+              },
             },
             guest: {
               agents: ["main"],
@@ -276,6 +307,7 @@ async function startInvitedGuestGateway(
   const connectInvited = () =>
     connectMember("carol@committed-mention.example.test", "invited-device", (event) => {
       events.invited.push(event);
+      options.onInvitedEvent?.(event);
     });
   let invited = await connectInvited();
   cleanup.defer(() => disconnectGatewayClient(invited));
@@ -300,10 +332,6 @@ async function startInvitedGuestGateway(
       });
       stopped = true;
       await whileStopped?.();
-      const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
-        import("../cli/gateway-cli/lifecycle.runtime.js"),
-        import("../cli/gateway-cli/run-loop-startup.js"),
-      ]);
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
       gateway = await startGatewayWithClient(startup);
       stopped = false;

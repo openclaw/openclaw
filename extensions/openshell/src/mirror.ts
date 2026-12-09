@@ -464,7 +464,7 @@ async function reconcileMirrorPath(params: {
         if (local === remote) {
           return "other";
         }
-        return local === base ? await reconcileDirectoryEntry() : "conflict";
+        return local === base && (await reconcileDirectoryEntry()) === "none" ? "none" : "conflict";
       };
     } else {
       const kept = await reconcileDirectoryEntry();

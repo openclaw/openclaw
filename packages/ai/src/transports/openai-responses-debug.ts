@@ -145,7 +145,7 @@ type ResponsesFailedEventSummary = {
   responseId?: string;
   // Structured provider error code (e.g. "server_error") preserved from
   // response.failed so downstream failover classification can route on it
-  // instead of guessing from the prose message (#117609).
+  // instead of guessing from the prose message.
   code?: string;
   observation?: ResponsesFailedNoDetailsObservation;
 };
@@ -269,14 +269,20 @@ export function normalizeResponsesFailedEvent(
 export class ResponsesStreamFailure extends Error {
   readonly responseId?: string;
   readonly response: unknown;
+  readonly headers?: Headers;
   readonly code?: string;
   readonly observation: ReturnType<typeof normalizeResponsesFailedEvent>["observation"];
 
-  constructor(failure: ReturnType<typeof normalizeResponsesFailedEvent>, response: unknown) {
+  constructor(
+    failure: ReturnType<typeof normalizeResponsesFailedEvent>,
+    response: unknown,
+    headers?: Headers,
+  ) {
     super(failure.message);
     this.name = "ResponsesStreamFailure";
     this.responseId = failure.responseId;
     this.response = response;
+    this.headers = headers;
     this.code = failure.code;
     this.observation = failure.observation;
   }

@@ -80,7 +80,7 @@ async function fixture({
     },
   };
   const opts = { json: true, yes: true, run };
-  const reportingRow = { status: "running", origin: {} };
+  const reportingRow = { status: "running", origin: {}, verification: {}, steps: [] };
   const assertCurrent = () => run.executorFence.assertCurrent();
   const restartContext = {
     refreshGatewayServiceEnv: false,
@@ -283,7 +283,6 @@ async function fixture({
   });
   const realNames = [
     "update-command-service",
-    "update-command-post-update-restart",
     "update-command-post-update",
     "update-command-mutable-signals",
     "update-command-execution-guards",
@@ -335,7 +334,6 @@ async function fixture({
     "../../shared/state-lease-loss-format",
     "../../shared/update-outcome",
     "../../state/openclaw-state-lease-error",
-    "../../infra/update-run-report",
     "../../infra/update-run-notice",
     "../quote-cli-arg",
     "../../infra/update-run-record",

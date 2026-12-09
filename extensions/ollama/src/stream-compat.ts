@@ -200,7 +200,9 @@ export function resolveOllamaThink(
   );
 }
 
-export function resolveOllamaConfiguredNumCtx(model: ProviderRuntimeModel): number | undefined {
+export function resolveOllamaConfiguredNumCtx(
+  model: Pick<ProviderRuntimeModel, "params">,
+): number | undefined {
   const raw = model.params?.num_ctx;
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
     return undefined;

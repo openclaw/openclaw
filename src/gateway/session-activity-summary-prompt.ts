@@ -1,6 +1,5 @@
-export const ACTIVITY_SUMMARY_OMISSION_NOTICE = "(Some oversized messages were omitted.)";
 /** Instructions for the Activity recap model call; static, so the prompt prefix stays cacheable. */
-export const ACTIVITY_SUMMARY_SYSTEM_PROMPT = [
+export const ACTIVITY_RECAP_SYSTEM_PROMPT = [
   "Write an Activity recap for someone scanning their tasks: what was done here, and where it stands now.",
   "Use one to three short, plain-language sentences (at most 450 characters). Lead with the concrete result or work performed; finish with whether it is done, still in progress, blocked, or waiting, only as supported by the conversation.",
   "Summarize the outcome, not the investigation log. Omit tool names, code symbols, test-command details, and lists of things that did not happen unless essential to the result or blocker.",

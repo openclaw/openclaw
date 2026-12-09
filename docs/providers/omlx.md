@@ -62,6 +62,27 @@ Chat model references use the `omlx/` prefix:
 openclaw models set "omlx/<chat-model-id>"
 ```
 
+## Refresh a model's serving limit
+
+After changing a model’s context window in oMLX, run:
+
+```bash
+openclaw models list --refresh --provider omlx --json
+```
+
+Use `contextTokens` when listed: it is the effective budget. A configured
+`contextWindow` can still show a higher native ceiling. Refresh does not edit
+configuration. New connections discover limits from the server; explicit
+`models.mode: "replace"` keeps a fixed inventory instead.
+
+Older versions copied discovered rows into `models.providers.omlx.models`. A
+saved limit is indistinguishable from one you set yourself. Refresh respects a
+lower serving limit and can recover up to the saved ceiling. To follow a server
+increase **above** that ceiling, remove just the copied `contextWindow` from the
+affected row. Keep any intentional `contextTokens` or `maxTokens` limits. If the
+entire row was generated and you want discovery to choose the output budget as
+well, remove that row, leaving the provider connection intact.
+
 ## Memory embeddings
 
 Choose an embedding model served by oMLX, then set its exact API-visible ID in

@@ -328,7 +328,7 @@ export class CliSessionHistoryIndex {
         ),
     );
     const candidates = () =>
-      this.db.selectFrom("messages").select(["id", "text", "metadata", "role"]);
+      this.db.selectFrom("messages").select(["id", "text", "metadata", "role", "external_key"]);
     const matchExternal = prepareSqliteQueryTakeFirstSync<string, HistoryMatch>(
       this.database,
       (parameter) =>
@@ -550,6 +550,29 @@ export class CliSessionHistoryIndex {
           .orderBy("ordinal")
           .limit(1),
       )?.ordinal ?? undefined
+    );
+  }
+
+  hasAmbiguousIds(start: number, end: number) {
+    return Boolean(
+      executeSqliteQueryTakeFirstSync(
+        this.database,
+        this.db
+          .selectFrom("messages as page")
+          .select("page.id")
+          .where("page.ordinal", ">=", start)
+          .where("page.ordinal", "<", end)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("messages as other")
+                .select("other.id")
+                .whereRef("other.message_id", "=", "page.message_id")
+                .whereRef("other.id", "!=", "page.id"),
+            ),
+          )
+          .limit(1),
+      ),
     );
   }
 }

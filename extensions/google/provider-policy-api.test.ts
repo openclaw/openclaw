@@ -244,8 +244,7 @@ describe("Google AI Ultra plan routes", () => {
 });
 
 describe("Google Fast mode", () => {
-  it("is not offered on the Google AI Ultra plan, which ignores the service tier", async () => {
-    const { resolveGoogleFastModeSupport } = await import("./provider-policy.js");
+  it("is not offered on the Google AI Ultra plan, which ignores the service tier", () => {
     const request = {
       provider: "google",
       modelId: "gemini-4-hydrogen",
@@ -256,7 +255,7 @@ describe("Google Fast mode", () => {
         allowsAnthropicServiceTier: false,
       },
     };
-    expect(resolveGoogleFastModeSupport({ ...request, authMode: "api_key" })).toBe(true);
-    expect(resolveGoogleFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
+    expect(resolveFastModeSupport({ ...request, authMode: "api_key" })).toBe(true);
+    expect(resolveFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
   });
 });

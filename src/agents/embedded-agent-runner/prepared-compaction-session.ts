@@ -1,5 +1,8 @@
 import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
-import { resolveOpenAIResponsesCompactEndpointPlan } from "@openclaw/ai/transports";
+import {
+  isOpenAIResponsesApi,
+  resolveOpenAIResponsesCompactEndpointPlan,
+} from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   compactFromSource,
@@ -112,19 +115,22 @@ export async function prepareEmbeddedCompactionSession(
   const settings = settingsManager.getCompactionSettings();
   // Preparation reads the whole active window in one worker task; it gets the compaction budget.
   const readTimeoutMs = resolveCompactionTimeoutMs(params.config);
+  // Rejected-history recovery prepares as `/compact` does and keeps only the newest turn,
+  // because the rejected row usually sits in the configured recent tail.
+  const manualPreparation = runtime.trigger === "manual" || accounting?.manualPreparation === true;
   const work = {
     itemId: runtime.diagId,
-    settings,
+    settings: accounting?.manualPreparation ? { ...settings, keepRecentTokens: 0 } : settings,
     // The SDK's explicit automatic-compaction entry point also prepares in manual mode.
     mode: "manual" as const,
     requestState:
       accounting?.pendingRequestState ??
       (runtime.trigger === "overflow" ? ("unresolved" as const) : undefined),
-    requestBudget: runtime.trigger === "manual" ? undefined : accounting?.requestBudget,
+    requestBudget: manualPreparation ? undefined : accounting?.requestBudget,
     requestFromEntryId: accounting?.requestFromEntryId,
     pendingUserEntryId: accounting?.pendingUserEntryId,
     requestRequiresCompaction: accounting?.requestRequiresCompaction,
-    contextWindow: runtime.trigger === "manual" ? runtime.contextTokenBudget : model.contextWindow,
+    contextWindow: manualPreparation ? runtime.contextTokenBudget : model.contextWindow,
     systemPrompt: systemPromptText.trim(),
     tools: runtime.effectiveTools.map(projectAgentToolDefinition),
   };
@@ -160,11 +166,7 @@ export async function prepareEmbeddedCompactionSession(
       modelApi: model.api,
       policy,
     }),
-    isOpenAIResponsesApi: [
-      "openai-responses",
-      "openai-chatgpt-responses",
-      "azure-openai-responses",
-    ].includes(model.api),
+    isOpenAIResponsesApi: isOpenAIResponsesApi(model.api),
     sessionId: params.sessionId,
     replayEnabled,
     historyLimit: getHistoryLimitFromSessionKey(params.sessionKey, params.config, {

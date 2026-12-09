@@ -944,5 +944,3 @@ export async function runMatrixQaE2eeHistoryExistsBackupEmptyScenario(
     },
   );
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

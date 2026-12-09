@@ -8,11 +8,52 @@ import {
   threadProps,
 } from "../pages/chat/components/chat-transcript.test-support.ts";
 import { render } from "../pages/chat/test-helpers/chat-transcript-native.tsx";
+import { mountSolid } from "../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
+import { PluginInlineView } from "./control-ui-inline-view.tsx";
 import { createViewRuntime, recordReplacement } from "./control-ui-view.test-support.ts";
 
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
+
+it("offers Retry without labeling a registered inline view unavailable", async () => {
+  const detail = recordReplacement("workspace", "Incident details");
+  const { context } = createViewRuntime(detail.view, { key: "review/incident@1" });
+  const registration = context.plugins.selectedReplacement("workspace");
+  Object.assign(context.plugins, {
+    registrations: () => [registration],
+    isLoading: () => false,
+    inlineViewLabel: () => "Incident",
+    errors: [],
+  });
+  const view = mountSolid(
+    () => (
+      <PluginInlineView
+        sessionKey="agent:main:incident"
+        block={{
+          type: "plugin_view",
+          pluginId: "review",
+          viewId: "incident",
+          version: 1,
+          toolName: "show_incident",
+          toolCallId: "incident-call",
+          payload: {},
+          summary: "Incident summary",
+        }}
+      />
+    ),
+    { wrapper: createSolidApplicationContextProvider(context).wrapper },
+  );
+  await waitForSolid(() => expect(view.getByText("Incident details")).toBeTruthy());
+  detail.contexts[0]!.reportError?.(new Error("Missing incident title"));
+  await waitForSolid(() =>
+    expect(view.getByRole("alert").textContent).toContain("Missing incident title"),
+  );
+  expect(view.queryByText(/This view is unavailable/)).toBeNull();
+  view.getByRole("button", { name: "Retry plugin view" }).click();
+  await waitForSolid(() => expect(view.getByText("Incident details")).toBeTruthy());
+});
 
 it.each([true, false])("uses the latest queued visibility from presented=%s", async (presented) => {
   const Observer = globalThis.IntersectionObserver;
