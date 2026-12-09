@@ -1,10 +1,11 @@
 import { isIP } from "node:net";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "@openclaw/normalization-core/string-coerce";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+  normalizeStringEntries,
+  uniqueStrings,
+} from "@openclaw/normalization-core/string-normalization";
+import { normalizeToolPolicyName } from "../agents/tool-policy-shared.js";
 import { resolveControlUiAllowedOrigins } from "../config/gateway-control-ui-origins.js";
 import { hasUnresolvedConfigPath, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
@@ -13,6 +14,7 @@ import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import { createGatewayCredentialPlan } from "../gateway/credential-planner.js";
 import { isInvalidGatewaySecret } from "../gateway/known-weak-gateway-secrets.js";
+import { resolveDefaultGatewayHttpDeny } from "../gateway/tool-resolution-authority.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { collectCoreInsecureOrDangerousFlags } from "./core-dangerous-config-flags.js";
 import { DEFAULT_GATEWAY_HTTP_TOOL_DENY } from "./dangerous-tools.js";
@@ -89,16 +91,22 @@ export function collectGatewayConfigFindings(
   const allowRealIpFallback = cfg.gateway?.allowRealIpFallback === true;
   const mdnsMode = cfg.discovery?.mdns?.mode ?? "minimal";
 
-  // HTTP /tools/invoke is intended for narrow automation, not session orchestration/admin operations.
-  // If operators opt-in to re-enabling these tools over HTTP, warn loudly so the choice is explicit.
   const gatewayToolsAllowRaw = Array.isArray(cfg.gateway?.tools?.allow)
     ? cfg.gateway?.tools?.allow
     : [];
-  const gatewayToolsAllow = new Set(
-    gatewayToolsAllowRaw.map((v) => normalizeOptionalLowercaseString(v) ?? "").filter(Boolean),
-  );
-  const reenabledOverHttp = DEFAULT_GATEWAY_HTTP_TOOL_DENY.filter((name) =>
-    gatewayToolsAllow.has(name),
+  const gatewayHttpDeny = new Set(resolveDefaultGatewayHttpDeny("http", gatewayToolsAllowRaw));
+  const reenabledOverHttp = DEFAULT_GATEWAY_HTTP_TOOL_DENY.filter(
+    (name) => !gatewayHttpDeny.has(name),
+  ).flatMap((name) =>
+    uniqueStrings(
+      gatewayToolsAllowRaw
+        .filter((allowed) => normalizeToolPolicyName(allowed) === normalizeToolPolicyName(name))
+        .map((allowed) =>
+          normalizeLowercaseStringOrEmpty(allowed) === name
+            ? name
+            : `${allowed.trim()} (→ ${name})`,
+        ),
+    ),
   );
   if (reenabledOverHttp.length > 0) {
     const extraRisk = bind !== "loopback" || tailscaleMode === "funnel";
