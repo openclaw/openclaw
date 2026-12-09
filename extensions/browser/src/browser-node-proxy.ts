@@ -24,6 +24,7 @@ import {
 } from "./browser-proxy-upload.js";
 import { BrowserServiceError, fetchBrowserJson } from "./browser/client-fetch.js";
 import { persistBrowserProxyResultFiles } from "./browser/proxy-files.js";
+import { getBrowserRequestScope } from "./browser/request-scope.js";
 import {
   parseBrowserSessionTabCloseResult,
   type BrowserSessionTabRoute,
@@ -121,6 +122,7 @@ export function createBrowserNodeProxyRequest(params: {
           {
             nodeId: proxyParams.nodeId,
             command,
+            sessionKey: getBrowserRequestScope()?.caller?.sessionKey,
             // Keep the browser action, node watchdog, and Gateway RPC on distinct
             // budgets so a detailed node timeout can cross both outer boundaries.
             timeoutMs: nodeInvokeTimeoutMs,

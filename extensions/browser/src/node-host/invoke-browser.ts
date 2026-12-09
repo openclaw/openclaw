@@ -1,5 +1,6 @@
 import fsPromises from "node:fs/promises";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
+import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   asNullableRecord,
   normalizeStringEntries,
@@ -38,6 +39,7 @@ import {
   normalizeBrowserRequestPath,
   resolveRequestedBrowserProfile,
 } from "../browser/request-policy.js";
+import { withBrowserRequestScope } from "../browser/request-scope.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import {
   createBrowserControlContext,
@@ -243,6 +245,7 @@ export async function runBrowserProxyCommand(
   paramsJSON?: string | null,
   command = BROWSER_PROXY_COMMAND,
   invocationSignal?: AbortSignal,
+  sessionKey?: string,
 ): Promise<string> {
   invocationSignal?.throwIfAborted();
   void ensureBrowserProxyUploadCleanup();
@@ -406,20 +409,27 @@ export async function runBrowserProxyCommand(
     await discardStagedBrowserProxyUpload(stagedUpload);
     throw new Error(formatBrowserProxyTimeoutMessage({ ...timeoutDetails, status: null }));
   }
+  const dispatch = (timeoutSignal?: AbortSignal) =>
+    dispatcher.dispatch({
+      method,
+      path,
+      query,
+      body,
+      signal: combineBrowserProxySignals(timeoutSignal, invocationSignal),
+      assertCurrent: async (profile) => {
+        assertCurrent(profile);
+      },
+    });
   let response;
   try {
     response = await withTimeout(
-      (timeoutSignal) =>
-        dispatcher.dispatch({
-          method,
-          path,
-          query,
-          body,
-          signal: combineBrowserProxySignals(timeoutSignal, invocationSignal),
-          assertCurrent: async (profile) => {
-            assertCurrent(profile);
-          },
-        }),
+      (signal) =>
+        sessionKey
+          ? withBrowserRequestScope(
+              { caller: { sessionKey, agentId: parseAgentSessionKey(sessionKey)?.agentId } },
+              () => dispatch(signal),
+            )
+          : dispatch(signal),
       remainingTimeoutMs,
       "browser proxy request",
     );

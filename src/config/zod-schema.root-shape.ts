@@ -257,6 +257,8 @@ export const OpenClawSchemaShape = {
       defaultProfile: z.string().optional(),
       /** Default snapshot options (applied by the browser tool/CLI when unset). */
       snapshotDefaults: BrowserSnapshotDefaultsSchema,
+      idleTimeoutSeconds: z.number().int().min(0).max(2_147_483).optional(),
+      hardTimeoutSeconds: z.number().int().min(0).max(2_147_483).optional(),
       /** SSRF policy for browser navigation/open-tab operations. */
       ssrfPolicy: SsrFPolicyConfigSchema.optional(),
       // An absent browser skips profile validation setup. Shape inspection shares the same schema.

@@ -55,3 +55,15 @@ describe.each(["lightpanda", "kitesurf"] as const)("%s browser engine config", (
     }
   });
 });
+
+it.each(["idleTimeoutSeconds", "hardTimeoutSeconds"])(
+  "validates managed browser %s in seconds",
+  (key) => {
+    for (const value of [0, 1, 1200, 2147483]) {
+      expect(OpenClawSchema.safeParse({ browser: { [key]: value } }).success).toBe(true);
+    }
+    for (const value of [-1, 0.5, 2147484]) {
+      expect(OpenClawSchema.safeParse({ browser: { [key]: value } }).success).toBe(false);
+    }
+  },
+);

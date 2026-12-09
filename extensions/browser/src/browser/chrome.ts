@@ -517,7 +517,10 @@ export async function isChromeCdpReady(
   return diagnostic.ok;
 }
 
-type ManagedBrowserLaunchOptions = ManagedBrowserHeadlessOptions & { signal?: AbortSignal };
+type ManagedBrowserLaunchOptions = ManagedBrowserHeadlessOptions & {
+  signal?: AbortSignal;
+  onSpawn?: (running: RunningChrome) => void;
+};
 
 async function waitForManagedLaunchPoll(delayMs: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
@@ -548,7 +551,7 @@ async function launchOpenClawChromeLocked(
   profile: ResolvedBrowserProfile,
   launchOptions: ManagedBrowserLaunchOptions,
 ): Promise<RunningChrome> {
-  const { signal, ...headlessOptions } = launchOptions;
+  const { signal, onSpawn, ...headlessOptions } = launchOptions;
   signal?.throwIfAborted();
   const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, headlessOptions);
   const missingDisplayError = getManagedBrowserMissingDisplayError(
@@ -785,6 +788,8 @@ async function launchOpenClawChromeLocked(
       const spawned = await spawnOnce(onStderr);
       proc = spawned.proc;
       releaseSpawnAbort = spawned.releaseAbort;
+      const running = runningForProcess(proc, spawned.pid);
+      onSpawn?.(running);
       const hasExited = () => spawned.proc.exitCode != null || spawned.proc.signalCode != null;
       const readyDeadline = performance.now() + resolved.localLaunchTimeoutMs;
       let launchHttpReachable = false;
@@ -941,7 +946,7 @@ async function launchOpenClawChromeLocked(
         `🦞 openclaw browser started (${exe.kind}) profile "${profile.name}" on 127.0.0.1:${profile.cdpPort} (pid ${pid})`,
       );
 
-      return runningForProcess(proc, pid);
+      return running;
     } catch (err) {
       if (proc) {
         const pid = proc.pid;

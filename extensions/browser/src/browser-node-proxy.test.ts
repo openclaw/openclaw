@@ -38,6 +38,7 @@ vi.mock("./browser-proxy-upload.js", async (load) => ({
 import { createBrowserNodeProxyRequest } from "./browser-node-proxy.js";
 import { browserArmFileChooser } from "./browser/client-actions.js";
 import { BrowserServiceError } from "./browser/client-fetch.js";
+import { withBrowserRequestScope } from "./browser/request-scope.js";
 
 function createSessionProxy(
   options: {
@@ -98,6 +99,17 @@ it.each([
     status: 403,
     ...expected,
   });
+});
+
+it("forwards the session on the node invocation, not from the browser payload", async () => {
+  await withBrowserRequestScope({ caller: { sessionKey: "agent:b:main" } }, () =>
+    createSessionProxy()({
+      method: "POST",
+      path: "/start",
+      body: { sessionKey: "agent:wrong:main" },
+    }),
+  );
+  expect(runtime.callGatewayTool.mock.lastCall?.[2]).toMatchObject({ sessionKey: "agent:b:main" });
 });
 
 it.each([false, true])("uses the request signal when present (override=%s)", async (override) => {

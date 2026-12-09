@@ -54,6 +54,7 @@ import {
   registerProfileHandle,
   releaseProfileHandle,
   scheduleAddressWarmupExpiry,
+  scheduleManagedBrowserExpiry,
   withProfileOperationLease,
   waitForProfileOperation,
 } from "./server-context.lifecycle.js";
@@ -454,6 +455,12 @@ export function createProfileAvailability({
     try {
       return await launchOpenClawChrome(current.resolved, profile, {
         ...(typeof options?.headless === "boolean" ? { headlessOverride: options.headless } : {}),
+        ...(current.resolved.hardTimeoutSeconds || current.resolved.idleTimeoutSeconds
+          ? {
+              onSpawn: (child: RunningChrome) =>
+                scheduleManagedBrowserExpiry(current, runtime, child),
+            }
+          : {}),
         signal,
       });
     } catch (err) {
@@ -592,6 +599,9 @@ export function createProfileAvailability({
           );
         }
         adoptRunning(launched, signal);
+        if (!actor.foreground?.size) {
+          actor.lifetime?.idle();
+        }
         if (actor.addressWarmupOnly) {
           scheduleAddressWarmupExpiry(current, runtime, launched, () =>
             readCdpPages(MANAGED_CDP_READY_HTTP_TIMEOUT_MS, signal),

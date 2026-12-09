@@ -59,6 +59,8 @@ export { parseBrowserHttpUrl as parseHttpUrl };
 
 export type ResolvedBrowserConfig = Omit<ResolvedBrowserConfigContract, "profiles"> & {
   headlessSource?: "config" | "default";
+  idleTimeoutSeconds?: number;
+  hardTimeoutSeconds?: number;
   profiles: Record<string, BrowserProfileConfig>;
   /** Explicit policy, including {}, suppresses request-scoped preview defaults. */
   ssrfPolicyConfigured?: boolean;
@@ -331,6 +333,8 @@ export function resolveBrowserConfig(
     attachOnly: cfg?.attachOnly === true,
     defaultProfile,
     profiles,
+    idleTimeoutSeconds: cfg?.idleTimeoutSeconds,
+    hardTimeoutSeconds: cfg?.hardTimeoutSeconds,
     tabCleanup: resolveBrowserTabCleanupConfig(cfg),
     ssrfPolicy: resolveBrowserSsrFPolicy(cfg),
     ssrfPolicyConfigured: cfg?.ssrfPolicy !== undefined,

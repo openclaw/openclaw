@@ -12,6 +12,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "CDP/DevTools endpoint URL used to attach to an externally managed browser instance. Use this for centralized browser hosts, tunnels, or existing-session attachment, and keep URL access restricted to trusted network paths.",
   "browser.executablePath":
     "Explicit browser executable path when auto-discovery is insufficient for your host environment. Use an absolute stable path, or a path starting with ~ for your OS home directory, so launch behavior stays predictable across restarts.",
+  "browser.idleTimeoutSeconds":
+    "Stop locally launched Chrome after this many seconds without foreground browser work from any agent sharing the profile. Zero or omitted disables the idle timeout.",
+  "browser.hardTimeoutSeconds":
+    "Stop locally launched Chrome after this many seconds from launch, even during active work. All agents sharing the profile are interrupted. Zero or omitted disables the hard timeout.",
   "browser.headless":
     "Local managed browsers run headless by default. Set false for a visible browser window. Existing-session, extension, remote, and attach-only browsers keep their externally selected mode.",
   "browser.noSandbox":

@@ -668,6 +668,7 @@ export function createBrowserTool(
       try {
         result = await withBrowserRequestScope(
           {
+            caller: { agentId: opts?.agentId, sessionKey: opts?.agentSessionKey },
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
             observed,

@@ -1,3 +1,4 @@
+import { isLocalManagedProfile } from "../config.js";
 import { resolveBrowserEngine } from "../engines/registry.js";
 import {
   admitBrowserInput,
@@ -5,7 +6,9 @@ import {
   isBrowserInputRoute,
   recordBrowserOperatorInput,
 } from "../operator-control.js";
+import { getBrowserRequestScope } from "../request-scope.js";
 import type { BrowserRouteContext } from "../server-context.js";
+import { withManagedBrowserUse } from "../server-context.lifecycle.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 import { getProfileContext, jsonError, toBoolean, toStringOrEmpty } from "./utils.js";
 
@@ -77,6 +80,22 @@ export function withBrowserProfileCapabilities(
           if (toBoolean(req.query.operatorInput) === true) {
             recordBrowserOperatorInput(ctx.state(), profileCtx.profile, connId);
           }
+        }
+        const caller = getBrowserRequestScope()?.caller;
+        if (
+          isLocalManagedProfile(profileCtx.profile) &&
+          !["/prewarm", "/screencast", "/stop", "/reset-profile"].includes(path) &&
+          (caller ||
+            (!["/", "/doctor", "/tabs", "/control"].includes(path) &&
+              toBoolean(req.query.operatorInput) !== false))
+        ) {
+          const state = ctx.state();
+          return await withManagedBrowserUse(
+            state,
+            state.profiles.get(profileCtx.profile.name),
+            caller,
+            () => handler(...args),
+          );
         }
       }
       return await handler(...args);

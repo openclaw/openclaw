@@ -74,6 +74,17 @@ same tab, document, and option family mark newly appeared ref-bearing elements
 with `[new]`. The first snapshot—and the first snapshot after navigation—sets
 an unmarked baseline. Existing-session snapshots omit deltas.
 
+### Managed browser process timeouts
+
+Set `browser.idleTimeoutSeconds` (for example, `1200` for 20 minutes) or
+`browser.hardTimeoutSeconds` to retire Chrome processes launched by OpenClaw.
+Both accept whole seconds; zero or omitted disables that limit. Idle time starts
+after the last foreground operation from **any** agent using the profile.
+Background status polling does not reset it. The hard cap runs from process
+launch and interrupts **all** agents using that process, even during active
+work. The browser log records the reason, profile, and known agent and session
+identifiers. Neither limit stops attached, remote, or personal browsers.
+
 ### Tab cleanup ownership
 
 Session tab cleanup applies only to tabs a session owns: tabs created by the

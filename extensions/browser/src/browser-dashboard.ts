@@ -431,7 +431,10 @@ export async function requestBrowserDashboard(
 ): Promise<BrowserDashboardResponse> {
   return await serializeDashboardOperation(request, authority, (definition, current) =>
     withBrowserRequestScope(
-      { assertCurrent: () => assertDefinitionCurrent(definition, current) },
+      {
+        caller: { sessionKey: definition.sessionKey, agentId: definition.agentId },
+        assertCurrent: () => assertDefinitionCurrent(definition, current),
+      },
       async () => await materialize(definition, request.resume === true, current),
     ),
   );
