@@ -631,4 +631,34 @@ describe("agentDir bootstrap diagnostics", () => {
     });
     expect(warnings).toEqual([]);
   });
+
+  it("does not warn when agentDir is a symlink to the workspace", async () => {
+    const workspaceDir = tempDirs.make("openclaw-bootstrap-ws-");
+    const linkDir = path.join(tempDirs.make("openclaw-agentdir-link-"), "agent");
+    await fs.symlink(workspaceDir, linkDir);
+    await fs.writeFile(path.join(workspaceDir, DEFAULT_SOUL_FILENAME), "workspace soul", "utf8");
+    const warnings: string[] = [];
+    await resolveBootstrapFilesForRun({
+      workspaceDir,
+      config: { agents: { entries: { main: { agentDir: linkDir } } } } as OpenClawConfig,
+      agentId: "main",
+      warn: (message) => warnings.push(message),
+    });
+    expect(warnings).toEqual([]);
+  });
+
+  it("does not re-warn for the execution project when the file is already loaded", async () => {
+    const workspaceDir = tempDirs.make("openclaw-bootstrap-ws-");
+    const executionWorkspaceDir = tempDirs.make("openclaw-exec-ws-");
+    await fs.writeFile(path.join(workspaceDir, DEFAULT_SOUL_FILENAME), "workspace soul", "utf8");
+    const warnings: string[] = [];
+    await resolveBootstrapFilesForRun({
+      workspaceDir,
+      executionWorkspaceDir,
+      config: { agents: { entries: { main: { agentDir: workspaceDir } } } } as OpenClawConfig,
+      agentId: "main",
+      warn: (message) => warnings.push(message),
+    });
+    expect(warnings).toEqual([]);
+  });
 });

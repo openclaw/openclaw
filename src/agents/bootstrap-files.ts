@@ -244,8 +244,19 @@ async function warnIgnoredAgentDirBootstrapFiles(
   try {
     const agentId = params.agentId ?? resolveDefaultAgentId(config);
     const agentDir = resolveAgentDir(config, agentId);
-    if (path.resolve(agentDir) === path.resolve(workspaceDir)) {
+    const resolvedAgentDir = resolveUserPath(agentDir);
+    const resolvedWorkspaceDir = resolveUserPath(workspaceDir);
+    if (path.resolve(resolvedAgentDir) === path.resolve(resolvedWorkspaceDir)) {
       return;
+    }
+    try {
+      // Directory aliases (symlinks, links) point at the same workspace the
+      // bootstrap loader actually reads, so those files are not ignored.
+      if ((await fs.realpath(resolvedAgentDir)) === (await fs.realpath(resolvedWorkspaceDir))) {
+        return;
+      }
+    } catch {
+      // realpath can fail for absent directories; fall through to the check below.
     }
     const ignored: string[] = [];
     for (const name of WORKSPACE_BOOTSTRAP_FILENAMES) {
@@ -274,12 +285,14 @@ async function warnIgnoredAgentDirBootstrapFiles(
 export async function resolveBootstrapFilesForPreparation(
   params: BootstrapFileResolutionParams,
 ): Promise<WorkspaceBootstrapFile[]> {
+  await warnIgnoredAgentDirBootstrapFiles(params);
   return resolveBootstrapFiles({ ...params, readOnlyState: true }, "none");
 }
 
 export async function resolveBootstrapFilesForRun(
   params: BootstrapFileResolutionParams,
 ): Promise<WorkspaceBootstrapFile[]> {
+  await warnIgnoredAgentDirBootstrapFiles(params);
   const bootstrapFiles = await resolveBootstrapFiles(params, "registered");
   const executionWorkspaceDir =
     params.executionWorkspaceDir && resolveUserPath(params.executionWorkspaceDir);
@@ -308,7 +321,6 @@ async function resolveBootstrapFiles(
   hooks: BootstrapHookApplication,
 ): Promise<WorkspaceBootstrapFile[]> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
-  await warnIgnoredAgentDirBootstrapFiles(params);
   const sessionKey = params.sessionKey ?? params.sessionId;
   const session = {
     sessionKey,
