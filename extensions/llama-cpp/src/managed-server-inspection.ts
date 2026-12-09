@@ -73,7 +73,6 @@ export async function inspectLlamaServerRuntime(params: {
     model: { id: params.modelId, ...(pathValue ? { path: pathValue } : {}) },
     capabilities: {
       vision: modalities?.vision === true,
-      // Managed draft companions are configured only in chat model sections.
       draft: false,
     },
     endpoints: {

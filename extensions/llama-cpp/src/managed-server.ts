@@ -923,8 +923,6 @@ export async function ensureManagedLlamaServerForChat(params: {
       : (params.model.contextTokens ?? DEFAULT_LLAMA_CPP_CONTEXT_SIZE);
   const draft = findLlamaCppModelRecipe(resolveLlamaCppModelSource(params.model))?.draft;
   const asset = findManagedLlamaServerAsset(params.provider.localService.command);
-  // Setup owns hardware qualification and download consent. Inference only keeps
-  // that preset selection while the target, pinned runtime and cached file match.
   const keepDraft =
     draft &&
     asset &&

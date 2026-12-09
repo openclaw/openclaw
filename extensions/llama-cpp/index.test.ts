@@ -420,7 +420,6 @@ describe("llama.cpp provider plugin", () => {
       const attempts: boolean[] = [];
       const wrapped = wrapChat("wrapStreamFn", config, model, async () => {
         if (targetLoads && attempts.length === 0) {
-          // A canceled retry restores the pairing after this turn prepared the target alone.
           const prepared = await fs.readFile(preset, "utf8");
           await fs.writeFile(
             preset,

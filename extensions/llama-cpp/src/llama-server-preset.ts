@@ -189,7 +189,6 @@ export function hasLlamaCppDraftOverride(
 }
 
 function resolveModelSectionName(sections: Map<string, string>, id: string): string {
-  // Native presets sort raw names before resolving quantization aliases.
   return (
     [...sections.keys()]
       .filter((candidate) => normalizePresetName(candidate) === normalizePresetName(id))
@@ -208,8 +207,6 @@ function removeManagedDraft(section: string): string {
     );
 }
 
-// Only replace the failed chat section. Embedding and sibling-model updates
-// can finish while the router is loading the candidate.
 export function resolveLlamaCppDraftChange(preset: string, id: string) {
   if (!preset.includes(CATALOG_DRAFT_MARKER)) {
     return undefined;
@@ -299,8 +296,6 @@ export function buildLlamaServerPreset(
   for (const model of models) {
     const hasDraftOverride = hasLlamaCppDraftOverride(existing, model.id, params.serviceSettings);
     const configureDraft = Boolean(model.draft?.path) && !hasDraftOverride;
-    // Only catalog-owned companions are removed here. Expert native settings stay
-    // untouched; a changed target or cache must not inherit a stale managed draft.
     for (const [name, section] of sections) {
       if (normalizePresetName(name) !== normalizePresetName(model.id)) {
         continue;

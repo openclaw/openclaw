@@ -34,7 +34,6 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
         const open = async () => {
           const stream = await send(...args);
           const iterator = stream[Symbol.asyncIterator]();
-          // The native router rejects a load before the first completion event.
           const first = await iterator.next();
           return {
             first: first.done ? undefined : first.value,
@@ -55,7 +54,6 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
           first?.type === "error" &&
           first.reason === "error" &&
           first.error.errorType === "server_error" &&
-          // The transport can redact the model name in this native router error.
           /^500 model name=\S+ failed to load(?:$|;)/u.test(first.error.errorMessage ?? "") &&
           !signal?.aborted &&
           (await setDraftEnabled(false));

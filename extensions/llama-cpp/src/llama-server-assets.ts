@@ -280,9 +280,6 @@ export function selectLlamaServerAsset(
         `The managed Linux CUDA build is qualified for a single NVIDIA L40S. Choose CPU setup or configure your own GPU server: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
-    // Require the toolkit's full driver level; minor-version compatibility does not
-    // guarantee PTX JIT support. Linux uses CUDA 12.8; Windows uses 12.4 Update 1.
-    // Checked 2026-12-07: https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html
     const driverMajor = platform === "linux" ? 570 : 551;
     const driverMinor = platform === "linux" ? 26 : 78;
     const compatible =
