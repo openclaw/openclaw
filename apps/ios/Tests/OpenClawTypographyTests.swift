@@ -159,8 +159,10 @@ struct OpenClawTypographyTests {
     @MainActor
     @Test func `Markdown prose uses the Inter font family`() {
         let context = EnvironmentValues().fontResolutionContext
+        let table = ChatMarkdownTable(header: ["Title"], alignments: [.leading], rows: [])
         for typography in [ChatMarkdownRenderer.Typography.response, .document, .thinking] {
-            let font = typography.proseFont.resolve(in: context).ctFont
+            let view = ChatMarkdownTableView(table: table, typography: typography, alwaysScrolls: false)
+            let font = view.typography.proseFont.resolve(in: context).ctFont
             #expect(CTFontCopyFamilyName(font) as String == "Inter")
         }
     }
@@ -236,22 +238,23 @@ struct OpenClawTypographyTests {
         let path = "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift"
         let source = """
         struct ChatMarkdownTableView: View {
-            let typography: ChatMarkdownRenderer.Typography
             private func cell(_ title: String, isHeader: Bool) -> some View {
-                let base = self.typography.proseFont
-                let font = isHeader ? base.weight(.semibold) : base
-                return Text(title).font(font)
+                let base: SwiftUI.Font = self.typography.proseFont
+                let font: Font = isHeader ? base.weight(.semibold) : base
+                return ChatMarkdownInlineChips.text(title, font: font).font(font)
             }
+            let typography: ChatMarkdownRenderer.Typography
         }
         """
         #expect(Self.unbrandedTextCallOffenders(in: source, relativePath: path).isEmpty)
-        let otherProducer = source.replacingOccurrences(of: "ChatMarkdownRenderer.Typography", with: "SystemTypography")
+        let shadow = "if let font = overrideFont, let styled = Optional(Text(title).font(font)) { _ = styled }"
         for unbranded in [
-            source + "\n" + otherProducer.replacingOccurrences(of: "ChatMarkdownTableView", with: "OtherView"),
-            otherProducer,
+            source.replacingOccurrences(of: "ChatMarkdownTableView", with: "OtherView"),
             source.replacingOccurrences(of: "self.typography.proseFont", with: "Font.body"),
             source.replacingOccurrences(of: ": base", with: ": .body"),
-            source.replacingOccurrences(of: "return Text", with: "return Group { let font = Font.body; Text") + "}",
+            source.replacingOccurrences(
+                of: "return ChatMarkdownInlineChips",
+                with: shadow + "\nreturn ChatMarkdownInlineChips"),
         ] {
             #expect(Self.unbrandedTextCallOffenders(in: unbranded, relativePath: path).count == 1)
         }
@@ -582,8 +585,9 @@ struct OpenClawTypographyTests {
         return cursor
     }
 
-    private static func isMarkdownTableCellFont(_ fontCall: String, before prefix: ArraySlice<UInt8>) -> Bool {
+    private static func isMarkdownTableCellFont(_ fontCall: String, in code: [UInt8], at offset: Int) -> Bool {
         guard let name = fontCall.wholeMatch(of: #/\.font\s*\(\s*(\w+)\s*\)/#)?.1 else { return false }
+        let prefix = code[..<offset]
         var scopes: [Int] = []
         for index in prefix.indices {
             switch prefix[index] {
@@ -596,16 +600,20 @@ struct OpenClawTypographyTests {
               let owner = String(bytes: prefix[..<scopes[0]], encoding: .utf8),
               owner.contains(#/\bstruct\s+ChatMarkdownTableView\s*:\s*View\s*\z/#),
               let members = String(bytes: prefix[(scopes[0] + 1)..<scopes[1]], encoding: .utf8),
-              members.prefix(while: { $0 != "{" && $0 != "#" })
-                  .contains(#/\blet\s+typography\s*:\s*ChatMarkdownRenderer\.Typography\s*\n/#),
-                  members.contains(#/\bprivate\s+func\s+cell\s*\([^{}]*\)\s*->\s*some\s+View\s*\z/#)
+              members.contains(#/\bprivate\s+func\s+cell\s*\([^{}]*\)\s*->\s*some\s+View\s*\z/#),
+              let scope = String(bytes: prefix[(scopes[1] + 1)...], encoding: .utf8)
         else { return false }
-        let scope = String(bytes: prefix[(scopes[1] + 1)...], encoding: .utf8)
-        let binding = scope?.prefixMatch(of: #/
-        \s*let\s+(\w+)\s*=\s*self\.typography\.proseFont\s+
-        let\s+(\w+)\s*=\s*\w+\s*\?\s*\1\.weight\(\.\w+\)\s*:\s*\1[ \t]*\n
+        let binding = scope.prefixMatch(of: #/
+        \s*let\s+(\w+)(?:\s*:\s*(?:SwiftUI\.)?Font)?\s*=\s*self\.typography\.proseFont\s+
+        let\s+(\w+)(?:\s*:\s*(?:SwiftUI\.)?Font)?\s*=\s*\w+\s*\?\s*\1\.weight\(\.\w+\)\s*:\s*\1[ \t]*\n
         /#)
-        return binding?.2 == name
+        guard let binding, binding.2 == name else { return false }
+        return scope[binding.range.upperBound...].matches(of: #/\breturn\s+ChatMarkdownInlineChips\.text\s*\(/#)
+            .contains { call in
+                let opening = scopes[1] + scope[..<call.range.upperBound].utf8.count
+                guard let closing = self.matchingParenthesis(in: code, openingAt: opening) else { return false }
+                return self.skippingWhitespace(in: code, after: closing) == offset
+            }
     }
 
     private static func hasAllowedBrandedFontParameter(
@@ -622,7 +630,7 @@ struct OpenClawTypographyTests {
             // Qualified values are composed here, then styled at the prose render boundary.
             fontCall.contains(".font(self.font)") || fontCall.contains(".font(font)")
         case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift":
-            self.isMarkdownTableCellFont(fontCall, before: code[..<offset])
+            self.isMarkdownTableCellFont(fontCall, in: code, at: offset)
         case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionManagementViews.swift":
             self.hasBrandedFormFont(code) &&
                 [".font(self.formFont)", ".font(self.formFont.weight(.medium))"].contains(fontCall)
