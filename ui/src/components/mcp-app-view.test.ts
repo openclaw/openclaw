@@ -89,7 +89,6 @@ describe("mcp-app-view localization", () => {
       this: HTMLIFrameElement,
       src,
     ) {
-      // Simulate proxy readiness without navigating, then lose the frame window before setup resumes.
       Object.defineProperty(this, "contentWindow", { configurable: true, value: window });
       queueMicrotask(() => {
         window.dispatchEvent(
