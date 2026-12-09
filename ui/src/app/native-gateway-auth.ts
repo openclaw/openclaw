@@ -3,23 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../i18n/index.ts";
 import { formatConnectionError } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import type {
-  ChallengeMessage,
-  NativeGatewayAuthorization,
-} from "./native-gateway-authorization.runtime.ts";
-
-export type NativeGatewayConnectAuth = (challenge: {
-  gatewayUrl: string;
-  nonce: string;
-  signedAt: number;
-  signal: AbortSignal;
-}) => Promise<NativeGatewayAuthorization>;
-
-// A current native grant can become available again after the app reconnects.
-// Retry through that same owner; malformed proofs and route violations stay terminal.
-export class NativeGatewayAuthUnavailableError extends Error {
-  retryAfterMs?: number;
-}
+import type { ChallengeMessage, NativeGatewayConnectAuth } from "./native-gateway-auth-contract.ts";
 
 type NativeAuthHost = Window & {
   OpenClawNativeGatewayAuth?: {
@@ -147,6 +131,7 @@ export function createNativeGatewayConnectAuth(
         return bridge.postMessage(JSON.stringify(request));
       }
       if (webkit) {
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- WKWebView bridge, not Window.postMessage.
         return webkit.postMessage(request);
       }
       const message = JSON.stringify(request);

@@ -1,7 +1,6 @@
 import {
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   gatewayCredentialScope,
-  type ConnectParams,
 } from "@openclaw/gateway-client/browser";
 import {
   normalizeGatewayClientId,
@@ -15,23 +14,12 @@ import { listen } from "../lib/reactive/listener.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
   NativeGatewayAuthUnavailableError,
+  type ChallengeMessage,
+  type NativeGatewayAuthorization,
   type NativeGatewayConnectAuth,
-} from "./native-gateway-auth.ts";
+} from "./native-gateway-auth-contract.ts";
 
 registerLocalErrorsEnglish();
-
-export type NativeGatewayAuthorization = {
-  client: ConnectParams["client"];
-  scopes: string[];
-  auth:
-    | { deviceToken: string; token?: never; password?: never }
-    | { token: string; deviceToken?: never; password?: never }
-    | { password: string; token?: never; deviceToken?: never }
-    | { deviceToken?: never; token?: never; password?: never };
-  device: NonNullable<ConnectParams["device"]>;
-};
-
-export type ChallengeMessage = { id: string; nonce: string; signedAt: number };
 
 // Transient refusals recover within the normal backoff. A document the app keeps
 // refusing still retries, but no longer every 15 seconds for hours. The count belongs
@@ -46,7 +34,7 @@ export function createNativeGatewayChallengeHandler(
     pending: Map<string, (reply: Record<string, unknown>) => void>;
     finish(id: string): boolean;
     send(request: ChallengeMessage): void | Promise<unknown>;
-    accept(reply: unknown): void;
+    accept(this: void, reply: unknown): void;
   },
 ): NativeGatewayConnectAuth {
   let refusals = 0;
