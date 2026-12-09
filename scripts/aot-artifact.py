@@ -66,7 +66,6 @@ def admit(root):
         output.write(json.dumps(host) + "\n")
     require(memory >= minimum, "Physical RAM is below the operator-selected build admission threshold")
     require(all(free >= 25 * GIB for free in disks.values()), "Internal and output volumes each require at least 25 GiB free")
-    # Pressure output is an observation, not a claim of exact free memory.
     print(f"Admitted {memory / GIB:.1f} GiB physical RAM; {disks}")
 
 
@@ -176,7 +175,6 @@ def measure(root, phase, command):
                 log.write(f"\nMeasurement failure: {failure}\n")
                 raise
             finally:
-                # SIGTERM must run cleanup; SIGKILL and host loss cannot do so.
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 if process is not None and (failure or process.poll() is None):
                     for action in (signal.SIGTERM, signal.SIGKILL):
