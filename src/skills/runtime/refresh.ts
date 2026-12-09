@@ -5,6 +5,7 @@ import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
+import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -128,7 +129,9 @@ function pool() {
         workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.skillsDiscovery),
         workerClass: "singleton",
       },
-      { retainOneIdleWorker: true },
+      getGatewayResourceProfile()?.profile === "standard"
+        ? { retainOneIdleWorker: true }
+        : undefined,
     ),
   ));
 }

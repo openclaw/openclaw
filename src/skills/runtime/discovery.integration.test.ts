@@ -15,9 +15,11 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as directoryWatch from "../../infra/directory-watch-host.js";
+import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
 import { getTrackedWorkerPoolSnapshot } from "../../infra/worker-cpu.js";
+import { resetGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import type { WorkspaceSkillSourceRequest } from "../loading/workspace-skill-sources.types.js";
@@ -267,18 +269,43 @@ it("retires idle discovery workers while retaining the catalog and explicit refr
   }
 }, 20_000);
 
-it("keeps the discovery worker warm across idle gaps", async () => {
+async function startsAfterIdleRefresh(profile: "standard" | "lean") {
+  initializeGatewayResourceProfile({ profile });
   const created = vi.spyOn(workerCpu, "createCpuTrackedWorker");
   const entry = String(resolveRuntimeProcessEntrypointUrl("skillsDiscovery"));
   const starts = () => created.mock.calls.filter(([url]) => String(url) === entry).length;
-  await write("Original");
-  expect(await descriptions(request(), false)).toEqual(["Original"]);
+  const refresh = async (description: string) => {
+    await write(description);
+    await refreshSkillsDiscovery({ workspaceDir: workspace });
+    expect(await descriptions(request(), false)).toEqual([description]);
+  };
+  await refresh("Original");
   expect(starts()).toBe(1);
   await vi.advanceTimersByTimeAsync(10 * 60_000);
-  await write("Edited");
-  await refreshSkillsDiscovery({ workspaceDir: workspace });
-  expect(await descriptions(request(), false)).toEqual(["Edited"]);
-  expect(starts()).toBe(1);
+  await refresh("Edited");
+  return { starts, refresh };
+}
+
+it("keeps the standard profile's discovery worker across idle gaps until memory pressure", async () => {
+  try {
+    const { starts, refresh } = await startsAfterIdleRefresh("standard");
+    expect(starts()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    channel("openclaw.memory.critical").publish(undefined);
+    await refresh("After pressure");
+    expect(starts()).toBe(2);
+  } finally {
+    await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.gatewayResourceProfile"));
+  }
+});
+
+it("retires the lean profile's idle discovery worker", async () => {
+  try {
+    const { starts } = await startsAfterIdleRefresh("lean");
+    expect(starts()).toBe(2);
+  } finally {
+    await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.gatewayResourceProfile"));
+  }
 });
 
 it("observes edits inside an admitted external symlink target", async () => {
