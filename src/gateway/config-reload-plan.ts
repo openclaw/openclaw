@@ -94,12 +94,19 @@ const AUTH_CREDENTIAL_PATHS = ["gateway.auth.token", "gateway.auth.password"];
 const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set(
   GATEWAY_CONFIG_SELECTION_ENV_KEYS,
 );
-const RESTART_REQUIRED_CONFIG_ENV_PREFIX = "OPENCLAW_";
+const RESTART_REQUIRED_CONFIG_ENV_PREFIXES = [
+  "OPENCLAW_",
+  // Voice-call and OTel plugins capture these credentials/flags during registration.
+  "TELNYX_",
+  "PLIVO_",
+  "NGROK_",
+  "TWILIO_",
+  "OTEL_",
+] as const;
 const CHANNEL_ENV_VAR_PREFIX_ALIASES: ReadonlyArray<readonly [prefix: string, channelId: string]> =
   [
     ["GOOGLE_CHAT_", "googlechat"],
     ["SYNOLOGY_", "synology-chat"],
-    ["TWILIO_", "sms"],
   ];
 const CHANNEL_ENV_VAR_ALIASES: ReadonlyMap<string, string> = new Map([["ZCA_PROFILE", "zalouser"]]);
 const SHARED_CHANNEL_PREFIXES = [
@@ -471,7 +478,7 @@ function extractConfigEnvKey(path: string): string | undefined {
 function isRestartRequiredConfigEnvKey(key: string): boolean {
   const upper = key.toUpperCase();
   return (
-    upper.startsWith(RESTART_REQUIRED_CONFIG_ENV_PREFIX) ||
+    RESTART_REQUIRED_CONFIG_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix)) ||
     RESTART_REQUIRED_CONFIG_ENV_KEYS.has(upper)
   );
 }

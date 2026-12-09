@@ -276,6 +276,11 @@ describe("Gateway core reload policy", () => {
       "env.vars.OPENCLAW_SSH_PORT",
       "env.vars.OPENCLAW_TAILNET_DNS",
       "env.vars.OPENCLAW_CLI_PATH",
+      "env.vars.TELNYX_API_KEY",
+      "env.vars.PLIVO_AUTH_TOKEN",
+      "env.vars.NGROK_AUTHTOKEN",
+      "env.vars.TWILIO_AUTH_TOKEN",
+      "env.vars.OTEL_SERVICE_NAME",
       "env.vars.HOME",
       "env.OPENCLAW_STATE_DIR",
     ].map((path) => ({ path, restart: true })),
@@ -343,7 +348,6 @@ describe("Gateway core reload policy", () => {
       "env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT",
       "env.vars.SYNOLOGY_ALLOWED_USER_IDS",
       "env.vars.SYNOLOGY_RATE_LIMIT",
-      "env.vars.TWILIO_AUTH_TOKEN",
       "env.vars.ZCA_PROFILE",
     ]) {
       expect(buildGatewayReloadPlan([path])).toMatchObject({
@@ -360,7 +364,6 @@ describe("Gateway core reload policy", () => {
       "slack",
       "googlechat",
       "synology-chat",
-      "sms",
       "zalouser",
     ] as const) {
       registry.channels.push({
@@ -393,7 +396,6 @@ describe("Gateway core reload policy", () => {
       ["env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT", "googlechat"],
       ["env.vars.SYNOLOGY_ALLOWED_USER_IDS", "synology-chat"],
       ["env.vars.SYNOLOGY_RATE_LIMIT", "synology-chat"],
-      ["env.vars.TWILIO_AUTH_TOKEN", "sms"],
       ["env.vars.ZCA_PROFILE", "zalouser"],
     ] as const) {
       const plan = buildGatewayReloadPlan([path]);
