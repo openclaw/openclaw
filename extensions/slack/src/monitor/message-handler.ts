@@ -8,6 +8,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSlackAccount } from "../accounts.js";
 import { isSlackAppContext } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
@@ -55,6 +56,7 @@ type QueuedSlackMessageOptions = Parameters<SlackMessageHandler>[1] & {
 };
 
 const RETRYABLE_FLUSH_MAX_ATTEMPTS = 3;
+const QUEUED_MESSAGE_READ_TIMEOUT_MS = 30_000;
 
 function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonitorContext["cfg"]) {
   const text = message.text ?? "";
@@ -365,14 +367,24 @@ export function createSlackMessageHandler(params: {
                               messages.push(message);
                               continue;
                             }
-                            const result = await readSlackMessages(message.channel, {
-                              messageId: message.ts,
-                              threadId:
-                                message.thread_ts !== message.ts ? message.thread_ts : undefined,
-                              accountId: ctx.accountId,
-                              token: runtimeContext.botToken,
-                              client: opts.eventScope?.client ?? runtimeContext.app.client,
-                            });
+                            const result = await raceWithTimeout(
+                              () =>
+                                readSlackMessages(message.channel, {
+                                  messageId: message.ts,
+                                  threadId:
+                                    message.thread_ts !== message.ts
+                                      ? message.thread_ts
+                                      : undefined,
+                                  accountId: ctx.accountId,
+                                  token: runtimeContext.botToken,
+                                  client: opts.eventScope?.client ?? runtimeContext.app.client,
+                                }),
+                              QUEUED_MESSAGE_READ_TIMEOUT_MS,
+                              () => {
+                                throw new Error("Slack queued message refresh timed out");
+                              },
+                              { signal: input.abortSignal },
+                            );
                             input.abortSignal.throwIfAborted();
                             const current = result.messages[0];
                             if (!current) {

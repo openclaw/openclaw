@@ -517,6 +517,54 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
+  it.each(["abort", "deadline"])("stops waiting for a queued source read on %s", async (mode) => {
+    const actions = await import("../actions.js");
+    const reading = createDeferred();
+    const blocked = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
+    vi.spyOn(actions, "readSlackMessages").mockImplementationOnce(() => {
+      reading.resolve();
+      return blocked.promise;
+    });
+    const prepared = {
+      ctxPayload: { agentText: "BLUE" },
+      isDirectMessage: true,
+      renderMessageBody: async (text: string) => text,
+    };
+    prepareMock.mockResolvedValueOnce(prepared);
+    await testHandler()(makeMessage("1.200", "BLUE", { channel: "D111", channel_type: "im" }));
+    await runOnFlush();
+    const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
+    if (!refresh) {
+      throw new Error("Missing queued source preparation");
+    }
+    const controller = new AbortController();
+    vi.useFakeTimers();
+    const settled = vi.fn();
+    const pending = refresh({ prompt: "BLUE", abortSignal: controller.signal }).then(
+      (value) => settled({ value }),
+      (error: unknown) => settled({ error }),
+    );
+    try {
+      await reading.promise;
+      if (mode === "abort") {
+        controller.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      await vi.waitFor(() =>
+        expect(settled).toHaveBeenCalledWith({
+          error: expect.objectContaining({
+            message: expect.stringContaining(mode === "abort" ? "aborted" : "timed out"),
+          }),
+        }),
+      );
+    } finally {
+      blocked.resolve({ messages: [{ ts: "1.200", text: "GREEN" }], hasMore: false });
+      await pending.catch(() => undefined);
+      vi.useRealTimers();
+    }
+  });
+
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });
 

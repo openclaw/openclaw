@@ -22,7 +22,8 @@ when queued. Editing one of those waiting command messages does not update that
 turn.
 
 This adds one exact-message Slack history or replies request per queued source
-message, including each message in an inbound batch. Read failures use the existing
+message, including each message in an inbound batch. Each read waits at most 30
+seconds and stops waiting if the turn is canceled. Read failures use the existing
 failed-turn handling rather than answering from stale text.
 
 ## Ack reactions
