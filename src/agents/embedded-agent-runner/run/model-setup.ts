@@ -1,4 +1,4 @@
-import { captureSessionEntryNativeMutationWitness } from "../../../config/sessions/session-entry-read-ordered.js";
+import { captureSessionEntryNativeMutationWitness } from "../../../config/sessions/session-entry-native-mutation-witness.js";
 import {
   withSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,

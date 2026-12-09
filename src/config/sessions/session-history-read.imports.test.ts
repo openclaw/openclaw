@@ -58,6 +58,11 @@ it.each([
     ],
   ],
   [
+    "entry read admission",
+    sessions("entry-read-runtime entry-read-request entry-read-writable entry-read-admitted"),
+    sessions("entry-read-runtime.execution entry-read-writable.execution entry-read-ordered"),
+  ],
+  [
     "lazy entry readers",
     [
       ...gateway("session-history-worker-reader"),

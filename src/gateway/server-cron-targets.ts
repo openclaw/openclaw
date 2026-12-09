@@ -25,6 +25,7 @@ import {
 } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
@@ -413,8 +414,7 @@ export function createGatewayCronTargetResolver(
           if (hasSqliteWorkerOutcomeUnknown(error)) {
             throw error;
           }
-          const { readSessionEntryReadOnlyInWorker } =
-            await import("../config/sessions/session-entry-read-runtime.js");
+
           const current = await readSessionEntryReadOnlyInWorker({
             agentId,
             sessionKey,

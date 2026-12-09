@@ -15,6 +15,7 @@ export function withPluginCliServiceScheduler<T>(instance: PluginInstanceHandle,
   const owner = instance.owner;
   let scheduler: PluginServiceSchedulerV1 | undefined;
   let lease: PluginRuntimeCapabilityLease | undefined;
+  let settlement: AbortController | undefined;
   const acceptedCalls = new WeakMap<object, Map<string, Promise<PluginServiceAcceptedCallWork>>>();
   // Programmatic registration can build a command tree without admitting timed work.
   const binding =
@@ -28,6 +29,8 @@ export function withPluginCliServiceScheduler<T>(instance: PluginInstanceHandle,
           if (!scheduler) {
             lease = createPluginRuntimeCapabilityLease("plugin CLI");
             const activeLease = lease;
+            const activeSettlement = new AbortController();
+            settlement = activeSettlement;
             scheduler = host.run(
               () =>
                 createPluginServiceScheduler(
@@ -37,9 +40,13 @@ export function withPluginCliServiceScheduler<T>(instance: PluginInstanceHandle,
             );
             const scope = scheduler;
             const close = async () => {
-              scope.beginClose();
-              await scope.stop();
-              activeLease.revoke();
+              try {
+                scope.beginClose();
+                await scope.stop();
+              } finally {
+                activeSettlement.abort();
+                activeLease.revoke();
+              }
             };
             host.adopt(scope, { release: close });
             instance.lifecycle.onDispose(close);
@@ -53,8 +60,10 @@ export function withPluginCliServiceScheduler<T>(instance: PluginInstanceHandle,
         ? async (serviceId) => {
             const current = binding();
             const activeLease = lease;
+            const settlementSignal = settlement?.signal;
             if (
               !activeLease ||
+              !settlementSignal ||
               !owner ||
               owner.revoked ||
               !owner.registry.services.some(
@@ -82,6 +91,7 @@ export function withPluginCliServiceScheduler<T>(instance: PluginInstanceHandle,
                   registry,
                   lease: activeLease,
                   signal: current.signal,
+                  settlementSignal,
                   isStopping: () => !instance.acceptingCalls,
                   resolveGatewayContext: () => context,
                 }),

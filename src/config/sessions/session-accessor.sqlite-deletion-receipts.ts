@@ -10,6 +10,7 @@ import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import type { memorySessionActorOwners } from "./session-actor-memory-owner.js";
+import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 
 export type MemorySessionDeletionSource = Pick<
   ReturnType<typeof memorySessionActorOwners.get>,
@@ -133,7 +134,7 @@ export async function prepareSqliteSessionReceiptDeletions(
           );
         }
         const { databaseOptions, database } = source;
-        const { withSessionStoreReaderInWorker } = await import("./session-entry-read-runtime.js");
+
         // Read the database this deletion wrote; legacy rows can carry another agent's key.
         const readScope = {
           agentId: databaseOptions.agentId,

@@ -7,7 +7,7 @@ import { runOpenClawAgentWriteAdmissions } from "../../state/openclaw-agent-writ
 import type { PhysicalStore } from "./legacy-main-session-migration.contract.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
-import { captureSessionEntryNativeMutationWitness } from "./session-entry-read-ordered.js";
+import { captureSessionEntryNativeMutationWitness } from "./session-entry-native-mutation-witness.js";
 import type {
   SessionRetirementReadOperation,
   SessionRetirementReadResult,

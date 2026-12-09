@@ -49,6 +49,11 @@ import {
   replaceTranscriptEvents,
 } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import {
+  assertHostAcceptedRequesterInput,
+  withAcceptedRequesterInput,
+  type HostAcceptedRequesterInput,
+} from "./session-pending-input-receipt-owner.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "./session-pending-input-receipts.js";
 import { dismissRetiredSessionPendingInputs } from "./session-pending-input-withdrawal.js";
 import {
@@ -235,6 +240,53 @@ it("keeps requester facts with exact accepted custody through projection edits",
   await receipt.settled?.();
   expect(() => receipt.run(() => {})).toThrow("ownership ended");
   expect(() => readSessionPendingInputRequesterOrigin(receipt)).toThrow("ownership ended");
+});
+
+it("lends exact accepted input through persistence and revokes the borrow on every exit", async () => {
+  const requesterOrigin = {
+    sessionKey: "agent:research:telegram:group:requesters",
+    messageProvider: "telegram",
+    senderId: "bob",
+  };
+  const receipt = await stage("requester-borrow", {
+    message: { ...message("requester-borrow"), __openclaw: { requesterOrigin } },
+  });
+  await expect(withAcceptedRequesterInput({ ...receipt }, async () => {})).rejects.toThrow(
+    "original host owner",
+  );
+  let captured: HostAcceptedRequesterInput | undefined;
+  const appended = await withAcceptedRequesterInput(receipt, async (input) => {
+    captured = input;
+    assertHostAcceptedRequesterInput(input);
+    expect(input).toMatchObject({
+      sessionKey,
+      sessionId,
+      inputId: receipt.inputId,
+      requesterOrigin,
+    });
+    expect(() => assertHostAcceptedRequesterInput({ ...input })).toThrow("not host-issued");
+    await Promise.resolve();
+    return append(receipt.message);
+  });
+  expect(appended).toMatchObject(appendResult(receipt.inputId));
+  const successfulClaim = captured;
+  assert(successfulClaim);
+  expect(() => assertHostAcceptedRequesterInput(successfulClaim)).toThrow("not host-issued");
+  await expect(
+    withAcceptedRequesterInput(receipt, async (input) => {
+      captured = input;
+      assertHostAcceptedRequesterInput(input);
+      throw new Error("consumer failed");
+    }),
+  ).rejects.toThrow("consumer failed");
+  const failedClaim = captured;
+  assert(failedClaim);
+  expect(() => assertHostAcceptedRequesterInput(failedClaim)).toThrow("not host-issued");
+  receipt.finish("interrupted", "failed");
+  await receipt.settled?.();
+  await expect(withAcceptedRequesterInput(receipt, async () => {})).rejects.toThrow(
+    "ownership ended",
+  );
 });
 
 it("mirrors a correlated input to another session without borrowing or consuming source custody", async () => {
@@ -639,11 +691,15 @@ it("revalidates every collected source after an await and rejects copied receipt
   const second = await stage("fence-b");
   const aggregate = bind([first, second], "fence-c");
   expect(bindSessionPendingInputSources([{ ...first }], message("forged-c"))).toBeUndefined();
-  const promotion = aggregate.run(async () => {
-    await Promise.resolve();
-    first.finish("cancelled", "failed");
-    return append(aggregate.message);
-  });
+  const promotion = withAcceptedRequesterInput(aggregate, (input) =>
+    aggregate.run(async () => {
+      assertHostAcceptedRequesterInput(input);
+      await Promise.resolve();
+      first.finish("cancelled", "failed");
+      expect(() => assertHostAcceptedRequesterInput(input)).toThrow("ownership ended");
+      return append(aggregate.message);
+    }),
+  );
   await expect(promotion).rejects.toThrow("custody ended");
   await expect(promotion).rejects.toBeInstanceOf(SessionPendingInputCustodyError);
   await first.settled?.();

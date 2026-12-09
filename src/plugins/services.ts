@@ -248,6 +248,11 @@ async function startPreparedPluginServices({
           }
         }
         const cleanupPromise = entry.stopping;
+        // A stop observer may time out and revoke execution while this exact drain still runs.
+        void cleanupPromise.then(
+          entry.closeAcceptedCallSettlement,
+          entry.closeAcceptedCallSettlement,
+        );
         // Track custody separately: an async wrapper can change a zero-budget deadline race.
         // The deadline path already reports the original cleanup rejection.
         void trackAsyncWork(() => cleanupPromise).catch(() => {});
@@ -472,6 +477,7 @@ async function startPreparedPluginServices({
       });
     const traceName = `sidecars.plugin-services.${encodeStartupTraceSegment(entry.pluginId)}.${encodeStartupTraceSegment(entry.id)}`;
     const lease = createPluginRuntimeCapabilityLease("plugin service");
+    const acceptedCallSettlement = new AbortController();
     const gatewayEvents = createPluginServiceGatewayEvents({
       pluginId: entry.pluginId,
       broadcast: broadcastPluginEvent,
@@ -495,6 +501,7 @@ async function startPreparedPluginServices({
       serviceId: entry.id,
       registry,
       signal: scheduling.scheduler.signal,
+      settlementSignal: acceptedCallSettlement.signal,
       lease,
       getCronService,
       resolveGatewayContext,
@@ -576,6 +583,7 @@ async function startPreparedPluginServices({
       registration: entry,
       registry,
       stopRequested: false,
+      closeAcceptedCallSettlement: () => acceptedCallSettlement.abort(),
       stopNodeInvocations: nodeInvoker?.stop,
       stopControlUiIngress: controlUiIngress?.stop,
       diagnosticsExporter: serviceContext.internalDiagnostics !== undefined,

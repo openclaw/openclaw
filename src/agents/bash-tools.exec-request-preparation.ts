@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
 import {
   isDangerousHostEnvOverrideVarName,
@@ -150,8 +151,7 @@ export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
       ) {
         return isSubagentEnvelopeSession(notifySessionKey);
       }
-      const { readSessionEntriesFromStoreInWorker } =
-        await import("../config/sessions/session-entry-read-runtime.js");
+
       const read = await readSessionEntriesFromStoreInWorker({
         agentId: notifyAgentSession.agentId,
         sessionKeys: [notifySessionKey],

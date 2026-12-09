@@ -10,6 +10,7 @@ import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.types.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
+import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
@@ -478,8 +479,7 @@ export async function commitPreparedSessionWorkspace(params: {
     if (prepared.worktree) {
       // A lost acknowledgement or post-commit error must not remove the accepted checkout.
       // If this read cannot establish ownership, preserve the allocation for recovery.
-      const { withSessionEntryReadOnlyInWorker } =
-        await import("../config/sessions/session-entry-read-runtime.js");
+
       const bound = await withSessionEntryReadOnlyInWorker(
         params.target,
         () => {},

@@ -4,6 +4,7 @@ import type {
   SessionTranscriptInstanceListOptions,
 } from "./session-accessor.sqlite-contract.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
+import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { listSessionTranscriptInstances } from "./session-history-read.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 
@@ -18,7 +19,7 @@ export async function listSessionTranscriptInstancesInWorker(
   ) {
     return listSessionTranscriptInstances({ ...scope, storePath }, options);
   }
-  const { withSessionStoreReaderInWorker } = await import("./session-entry-read-runtime.js");
+
   return withSessionStoreReaderInWorker(
     { ...scope, storePath },
     async ({ reader, database, logicalAgentId, continuation }) =>

@@ -4,10 +4,9 @@ import type {
   AcceptedCallPlacement,
   PluginServiceAcceptedCallWork,
 } from "./service-session-work.accepted-call.types.js";
-import type { createPluginServiceSessionWork } from "./service-session-work.js";
+import type { PluginServiceAcceptedCallOwner } from "./service-session-work.accepted-calls.js";
 import type { PluginServiceSessionWorkV1 } from "./service-session-work.types.js";
 
-type Owner = Parameters<typeof createPluginServiceSessionWork>[0];
 const state = resolveGlobalSingleton(Symbol.for("openclaw.privateAcceptedCallWork"), () => ({
   owners: new WeakMap<
     PluginServiceSessionWorkV1,
@@ -38,7 +37,7 @@ export function acceptPluginServiceCallPlacement(
 
 export function bindPluginServiceAcceptedCallOwner(
   service: PluginServiceSessionWorkV1,
-  owner: Owner,
+  owner: PluginServiceAcceptedCallOwner,
 ): void {
   let accepted: Promise<PluginServiceAcceptedCallWork> | undefined;
   state.owners.set(service, {

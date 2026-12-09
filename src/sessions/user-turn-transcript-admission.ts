@@ -4,7 +4,7 @@ import { createMessageInjectionAuthority } from "../auto-reply/reply/message-inj
 import {
   withAcceptedRequesterInput,
   type HostAcceptedRequesterInput,
-} from "../config/sessions/session-accessor.pending-inputs.js";
+} from "../config/sessions/session-pending-input-receipt-owner.js";
 import type { SessionPendingInputReceipt } from "../config/sessions/session-pending-input-receipt.types.js";
 import type { SessionReactionWrite } from "../config/sessions/session-reaction-store.types.js";
 import type {

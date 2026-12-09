@@ -61,7 +61,12 @@ import type {
 } from "./service-session-work.accepted-call.types.js";
 import type { createPluginServiceSessionWork } from "./service-session-work.js";
 
-type Owner = Parameters<typeof createPluginServiceSessionWork>[0];
+export type PluginServiceAcceptedCallOwner = Parameters<
+  typeof createPluginServiceSessionWork
+>[0] & {
+  /** Host cleanup custody, closed only after the original service drain settles. */
+  settlementSignal?: AbortSignal;
+};
 const log = createSubsystemLogger("plugins/accepted-calls");
 const outstanding = (record: AcceptedCallRecord): AcceptedCallObligation[] =>
   record.obligations
@@ -74,7 +79,9 @@ const initialObligations = (identity: AcceptedCallIdentity) =>
   ] as const;
 
 /** The existing service-work owner alone opens this private, non-expiring namespace. */
-export function createPluginServiceAcceptedCallWork(params: Owner): PluginServiceAcceptedCallWork {
+export function createPluginServiceAcceptedCallWork(
+  params: PluginServiceAcceptedCallOwner,
+): PluginServiceAcceptedCallWork {
   const inOwnerScope = AsyncLocalStorage.snapshot();
   const inheritedCall = new AsyncLocalStorage<AcceptedCallRecord>();
   let providerOwner:
@@ -98,6 +105,13 @@ export function createPluginServiceAcceptedCallWork(params: Owner): PluginServic
     if (params.isStopping()) {
       throw new Error("Accepted call service is stopping");
     }
+  };
+  const settlementSignal = params.settlementSignal ?? params.signal;
+  const assertSettlement = () => {
+    if (!params.settlementSignal) {
+      params.lease.assertActive("accepted call settlement");
+    }
+    settlementSignal.throwIfAborted();
   };
   const context = () => {
     assertService();
@@ -569,12 +583,12 @@ export function createPluginServiceAcceptedCallWork(params: Owner): PluginServic
       return Object.freeze({
         release,
         run: async (identity, consume) => {
-          assertCurrent();
-          if (used) {
-            throw new Error("Call continuation invocation was already consumed");
-          }
-          used = true;
           try {
+            assertCurrent();
+            if (used) {
+              throw new Error("Call continuation invocation was already consumed");
+            }
+            used = true;
             if (authority) {
               return await invocationScope(() =>
                 api.withFreshExecution(
@@ -1067,8 +1081,8 @@ export function createPluginServiceAcceptedCallWork(params: Owner): PluginServic
       return result.value;
     },
     async lookupCall(callId) {
-      const entries = await store().entries();
-      assertService();
+      const entries = await store(assertSettlement).entries();
+      assertSettlement();
       const found: AcceptedCallRecord[] = [];
       for (const { value } of entries) {
         try {
@@ -1092,8 +1106,8 @@ export function createPluginServiceAcceptedCallWork(params: Owner): PluginServic
       return found[0]?.identity;
     },
     async enumerateOutstanding() {
-      const entries = await store().entries();
-      assertService();
+      const entries = await store(assertSettlement).entries();
+      assertSettlement();
       const identities: AcceptedCallIdentity[] = [];
       let unreadable = 0;
       for (const { value } of entries) {
@@ -1112,14 +1126,14 @@ export function createPluginServiceAcceptedCallWork(params: Owner): PluginServic
       return identities;
     },
     async withSettlementClaim(identity, select, consume) {
-      await requireRecord(identity);
+      await requireRecord(identity, assertSettlement);
       return select(identity, async (selection) => {
         if (!isDeepStrictEqual(selection.identity, identity)) {
           throw new Error("Voice recovery selected another accepted call");
         }
         let active = true;
         const assertCurrent = () => {
-          assertService();
+          assertSettlement();
           if (!active) {
             throw new Error("Accepted call settlement claim closed");
           }
@@ -1138,7 +1152,7 @@ export function createPluginServiceAcceptedCallWork(params: Owner): PluginServic
             confirmedNotRetained: selection.kind === "not-retained",
             context: captureOpenClawStateWorkerContext(),
             assertCurrent,
-            signal: params.signal,
+            signal: settlementSignal,
           });
         };
         try {
@@ -1146,7 +1160,7 @@ export function createPluginServiceAcceptedCallWork(params: Owner): PluginServic
           const claim = {
             identity: record.identity,
             obligations: outstanding(record),
-            signal: params.signal,
+            signal: settlementSignal,
             assertCurrent,
             settle: update,
           };

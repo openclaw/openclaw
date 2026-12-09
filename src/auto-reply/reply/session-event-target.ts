@@ -1,9 +1,8 @@
-/** Captured destination identity and live generation facts for ordinary session events. */
-
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+/** Captured destination identity and live generation facts for ordinary session events. */
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
@@ -26,6 +25,7 @@ import {
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -204,8 +204,7 @@ export async function captureSessionEventTargetForHost(
   };
   try {
     assertCaptureCurrent();
-    const { withSessionEntryReadOnlyInWorker } =
-      await import("../../config/sessions/session-entry-read-runtime.js");
+
     await readAgentDeletionJournalStatusInWorker(agentId, { env });
     const deletion = { agentId, isBlocked: prepareAgentDeletionBlocked(agentId, { env }) };
     const entry = await withSessionEntryReadOnlyInWorker(

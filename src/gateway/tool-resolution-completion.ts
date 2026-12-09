@@ -19,6 +19,7 @@ import type {
   SessionEntryCurrentFacts,
   SessionEntryCurrentSource,
 } from "../config/sessions/session-entry-current.types.js";
+import { withSessionStoreReaderInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -117,8 +118,6 @@ export function createCompletionGrantLineageAdmission(params: CompletionGrantLin
   const authority = { assertCurrent() {}, authorize() {} };
   const admission: GatewayToolCallerReceiptAdmission = {
     async prepare() {
-      const { withSessionStoreReaderInWorker } =
-        await import("../config/sessions/session-entry-read-runtime.js");
       const reads: Array<{
         query: LineageRead;
         source: SessionEntryCurrentSource;

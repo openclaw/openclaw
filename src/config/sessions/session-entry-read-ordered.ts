@@ -4,18 +4,12 @@ import {
   getSqliteDatabaseAdmissionIdentityForPath,
   readSqliteDatabaseWriteTokenForPath,
 } from "../../infra/sqlite-database-admission.js";
-import { readSqliteNativeMutationRevision } from "../../infra/sqlite-schema-facts.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseGenerationClaim } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import { runOpenClawAgentWriteAdmissions } from "../../state/openclaw-agent-write-admission.js";
-import type {
-  SessionEntryReadScope,
-  SessionEntryTargetPatchScope,
-} from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
-import { assertSessionEntryCohortScope } from "./session-entry-cohort-scope.js";
+import { captureSessionEntryNativeMutationWitness } from "./session-entry-native-mutation-witness.js";
 import { SessionEntryChangedDuringReadError } from "./session-entry-read-errors.js";
 import {
   readSessionEntriesWithRetainedFacts,
@@ -45,28 +39,6 @@ type ReadSessionStore = <T>(
     assertCurrent: () => void;
   }) => Promise<T>,
 ) => Promise<T>;
-
-/** Data-only return; decisions/effects consume withRead's synchronous callback directly. */
-export async function readAdmittedSessionEntry(
-  reader: SessionEntryCohortReader,
-  input: SessionEntryReadScope,
-  assertCurrent: () => void,
-  onReadTarget?: (target: SessionEntryTargetPatchScope) => void,
-) {
-  assertCurrent();
-  const key = assertSessionEntryCohortScope(reader, input);
-  const read = await reader.readEntry(assertCurrent, input.projection);
-  assertCurrent();
-  reader.assertCurrent();
-  onReadTarget?.({
-    agentId: reader.logicalAgentId,
-    env: reader.database.env,
-    storePath: read.source.path,
-    readSource: { ...read.source },
-    target: { canonicalKey: key, storeKeys: [key] },
-  });
-  return read.entry;
-}
 
 /** Admission already owns this execution; the reader neither opens nor promotes storage. */
 export function createAdmittedSessionEntryCohortReader(params: {
@@ -200,29 +172,6 @@ export function createAdmittedSessionEntryCohortReader(params: {
       }
       return result.value;
     },
-  };
-}
-
-/** Capture under writer FIFO custody; validation grants no access to a released reader. */
-export function captureSessionEntryNativeMutationWitness(
-  databases: readonly PreparedSessionEntryWorkerRead["database"][],
-) {
-  const sources = databases.map((database) => {
-    const native = getOpenClawAgentDatabaseIfOpen(database);
-    return { database, native, revision: native && readSqliteNativeMutationRevision(native.db) };
-  });
-  return () => {
-    for (const { database, native, revision } of sources) {
-      if (
-        getOpenClawAgentDatabaseIfOpen(database) !== native ||
-        (native &&
-          (native.db.isTransaction ||
-            revision === undefined ||
-            readSqliteNativeMutationRevision(native.db) !== revision))
-      ) {
-        throw new SessionEntryChangedDuringReadError();
-      }
-    }
   };
 }
 

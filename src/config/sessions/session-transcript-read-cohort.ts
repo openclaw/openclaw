@@ -10,8 +10,8 @@ import type {
 } from "../../infra/sqlite-worker-identity.js";
 import { runOpenClawAgentPreparedWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
+import { captureSessionEntryNativeMutationWitness } from "./session-entry-native-mutation-witness.js";
 import { SessionEntryChangedDuringReadError } from "./session-entry-read-errors.js";
-import { captureSessionEntryNativeMutationWitness } from "./session-entry-read-ordered.js";
 import type { PreparedSessionEntryWorkerRead } from "./session-entry-read-runtime.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 

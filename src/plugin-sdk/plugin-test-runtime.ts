@@ -23,6 +23,7 @@ async function createTestPluginGatewayOwner(params: { pluginId: string; config: 
     projectionModule,
     projectionAccess,
     dispatchTestSupport,
+    resourceHostModule,
   ] = await Promise.all([
     import("../plugins/runtime/index.js"),
     import("../plugins/runtime/gateway-request-scope.js"),
@@ -30,6 +31,7 @@ async function createTestPluginGatewayOwner(params: { pluginId: string; config: 
     import("../gateway/session-row-projection.js"),
     import("../gateway/session-row-projection-access.js"),
     import("../gateway/server-plugin-in-process-dispatch.test-support.js"),
+    import("../plugins/legacy-sdk-resource-host.js"),
   ]);
   const gatewayContext: GatewayRequestContext = {
     ...dispatchTestSupport.createContext(),
@@ -44,9 +46,12 @@ async function createTestPluginGatewayOwner(params: { pluginId: string; config: 
   await projection.ensureMaterialized();
   const base = runtimeModule.createPluginRuntime().gateway;
   const resolveGatewayContext = () => gatewayContext;
+  const resources = new resourceHostModule.LegacyPluginSdkResourceHost();
+  resourceHostModule.bindLegacyPluginSdkResourceHost(resolveGatewayContext, resources);
   let closed = false;
   return {
     context: gatewayContext,
+    resources,
     resolveGatewayContext,
     gateway: {
       ...base,
@@ -72,6 +77,7 @@ async function createTestPluginGatewayOwner(params: { pluginId: string; config: 
         return;
       }
       closed = true;
+      await resources.close();
       await projection.ensureMaterialized();
       projection.dispose();
     },
@@ -108,6 +114,7 @@ async function startTestRegisteredPluginService(
   ]);
   const gatewayOwner = await createTestPluginGatewayOwner(params);
   const scheduler = schedulerModule.createTestGatewayScheduler("fake-timers");
+  gatewayOwner.resources.bindScheduler(scheduler);
   let handle: import("../plugins/service-lifecycle.types.js").PluginServicesHandle | undefined;
   let serviceContext: OpenClawPluginServiceContextV3 | undefined;
   let closed = false;
@@ -175,6 +182,12 @@ async function startTestRegisteredPluginService(
       gateway: gatewayOwner.gateway,
       registry: plugin.registry,
       run: plugin.run,
+      stop: (options?: Parameters<NonNullable<typeof handle>["stop"]>[0]) => {
+        if (!handle) {
+          throw new Error("Registered service did not start");
+        }
+        return handle.stop(options);
+      },
       close,
     };
   } catch (error) {

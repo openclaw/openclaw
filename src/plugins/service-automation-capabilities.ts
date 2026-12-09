@@ -12,6 +12,7 @@ export function createPluginServiceAutomationCapabilities(params: {
   serviceId: string;
   registry: PluginRegistry;
   signal: AbortSignal;
+  settlementSignal?: AbortSignal;
   lease: PluginRuntimeCapabilityLease;
   isStopping: () => boolean;
   resolveGatewayContext?: GatewayContextResolver;

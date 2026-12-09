@@ -65,6 +65,10 @@ import {
 } from "./session-pending-input-live-owner.js";
 import type { PendingInputCustodyGrant } from "./session-pending-input-operations.types.js";
 import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
+import {
+  readSessionPendingInputReceiptOwner,
+  registerSessionPendingInputReceiptOwner,
+} from "./session-pending-input-receipt-owner.js";
 import type { SessionPendingInputReceipt } from "./session-pending-input-receipt.types.js";
 import { preparePendingInputStore, type PendingInputScope } from "./session-pending-input-store.js";
 import {
@@ -83,70 +87,28 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 
 export { withSessionPendingInputRelocation };
 export { prepareForeignLiveSessionPendingInputEntries } from "./session-pending-input-live-read.js";
+export {
+  assertHostAcceptedRequesterInput,
+  withAcceptedRequesterInput,
+  type HostAcceptedRequesterInput,
+} from "./session-pending-input-receipt-owner.js";
 export type { SessionPendingInput, SessionPendingInputPage, SessionPendingInputReceipt };
 
-const receiptOwners = new WeakMap<SessionPendingInputReceipt, SessionPendingInputOwner>();
 const withdrawnOwners = new WeakSet<SessionPendingInputOwner>();
-const requesterInputClaims = new WeakSet<object>();
-
-/** A borrow of the exact host-owned input, not a serializable execution grant. */
-export type HostAcceptedRequesterInput = Readonly<{
-  agentId?: string;
-  sessionKey: string;
-  sessionId: string;
-  inputId: string;
-  requesterOrigin?: RequesterOrigin;
-  recoverySource?: origin.QueuedOperatorRecoverySource;
-  assertCurrent: () => void;
-}>;
-
-export function assertHostAcceptedRequesterInput(input: HostAcceptedRequesterInput): void {
-  if (!requesterInputClaims.has(input)) {
-    throw new SessionPendingInputCustodyError("Requester input claim is not host-issued");
-  }
-  input.assertCurrent();
-}
-
-export async function withAcceptedRequesterInput<T>(
-  receipt: SessionPendingInputReceipt,
-  consume: (input: HostAcceptedRequesterInput) => Promise<T>,
-): Promise<T> {
-  const owner = receiptOwners.get(receipt);
-  if (!owner) {
-    throw new SessionPendingInputCustodyError("Requester input requires its original host owner");
-  }
-  const assertCurrent = () => assertSessionPendingInputLifetimeCurrent(owner);
-  assertCurrent();
-  const input: HostAcceptedRequesterInput = Object.freeze({
-    agentId: owner.agentId,
-    sessionKey: owner.sessionKey,
-    sessionId: owner.sessionId,
-    inputId: owner.transcriptInputId,
-    requesterOrigin: owner.requesterOrigin,
-    recoverySource: owner.recoverySource,
-    assertCurrent,
-  });
-  requesterInputClaims.add(input);
-  try {
-    return await runWithSessionPendingInputPersistence(owner, () => consume(input));
-  } finally {
-    requesterInputClaims.delete(input);
-  }
-}
 
 /** Bind authority to the private accepted bytes, never a mutable receipt or imported transcript. */
 export function bindSessionPendingInputMentionInvitation(
   receipt: SessionPendingInputReceipt,
   prepare: (message: PersistedUserTurnMessage) => PreparedSessionMentionInvitation | undefined,
 ): void {
-  bindPendingInputMentionInvitation(receiptOwners.get(receipt), prepare);
+  bindPendingInputMentionInvitation(readSessionPendingInputReceiptOwner(receipt), prepare);
 }
 
 /** The private accepted bytes survive mutable receipt projections and replay preparation. */
 export function readSessionPendingInputRequesterOrigin(
   receipt: SessionPendingInputReceipt,
 ): RequesterOrigin | undefined {
-  const owner = receiptOwners.get(receipt);
+  const owner = readSessionPendingInputReceiptOwner(receipt);
   if (!owner) {
     return undefined;
   }
@@ -157,7 +119,7 @@ export function readSessionPendingInputRequesterOrigin(
 export function readWithdrawnSessionPendingInputId(
   receipt: SessionPendingInputReceipt | undefined,
 ): string | undefined {
-  const owner = receipt && receiptOwners.get(receipt);
+  const owner = receipt && readSessionPendingInputReceiptOwner(receipt);
   return owner && withdrawnOwners.has(owner) ? owner.inputId : undefined;
 }
 
@@ -191,7 +153,11 @@ function ownerReceipt(
     release: owner.release,
     relinquish: owner.relinquish,
   };
-  receiptOwners.set(receipt, owner);
+  registerSessionPendingInputReceiptOwner(receipt, {
+    owner,
+    assertCurrent: () => assertSessionPendingInputLifetimeCurrent(owner),
+    runWithPersistence: (persist) => runWithSessionPendingInputPersistence(owner, persist),
+  });
   return receipt;
 }
 
@@ -200,7 +166,7 @@ export function withSessionPendingInputPersistence<T>(
   receipt: SessionPendingInputReceipt,
   persist: () => T,
 ): T {
-  const owner = receiptOwners.get(receipt);
+  const owner = readSessionPendingInputReceiptOwner(receipt);
   return owner ? runWithSessionPendingInputPersistence(owner, persist) : receipt.run(persist);
 }
 
@@ -215,7 +181,7 @@ export function bindSessionPendingInputSources(
         if (receipt.state === "consumed") {
           throw new Error("Collected input has already been consumed");
         }
-        const owner = receiptOwners.get(receipt);
+        const owner = readSessionPendingInputReceiptOwner(receipt);
         // Committed replays already have a transcript entry and cannot be collected again.
         return owner && !owner.consumed ? (owner.sources ?? [owner]) : [];
       }),

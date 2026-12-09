@@ -2,6 +2,7 @@ import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -23,13 +24,11 @@ export async function usesSourceOnlyWorktreeGit(
     { assertCurrent() {}, authorize() {} },
   );
   const [
-    { readSessionEntryReadOnlyInWorker },
     { resolveSessionStorePathCore },
     { resolveSessionAgentId },
     { resolveSandboxRuntimeStatus },
     { hasLocalWorkspaceProjection },
   ] = await Promise.all([
-    import("../../config/sessions/session-entry-read-runtime.js"),
     import("../../config/sessions/paths.js"),
     import("../agent-scope.js"),
     import("../sandbox/runtime-status.js"),

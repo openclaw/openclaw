@@ -6,6 +6,7 @@ import type {
   SubagentSessionEffects,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import {
@@ -126,11 +127,8 @@ async function capturePluginSubagentSessionEffects(params: {
     params.admitted.entry?.sessionId === admittedSessionId
       ? { lifecycleRevision: params.admitted.entry.lifecycleRevision }
       : undefined;
-  const [{ captureSessionEntryCurrentRead }, { withSessionEntryReadOnlyInWorker }] =
-    await Promise.all([
-      import("../../config/sessions/session-entry-current-runtime.js"),
-      import("../../config/sessions/session-entry-read-runtime.js"),
-    ]);
+  const { captureSessionEntryCurrentRead } =
+    await import("../../config/sessions/session-entry-current-runtime.js");
   params.assertCurrent();
   const scope = {
     agentId: params.childAgentId,

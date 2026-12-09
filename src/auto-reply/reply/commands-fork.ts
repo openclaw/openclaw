@@ -5,6 +5,7 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { deliveryContextFromConversation } from "../../channels/route-projection.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
@@ -184,14 +185,14 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       const storePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
       const [
         { createGatewaySession },
-        { readSessionEntryReadOnlyInWorker },
+
         { isSessionControllerWorkActive },
         { acquireTranscriptLease },
         { recordCommittedCommandExchange, scopeCommandTranscriptId },
         { runAgentHarnessBeforeMessageWriteHook },
       ] = await Promise.all([
         import("../../gateway/session-create-service.js"),
-        import("../../config/sessions/session-entry-read-runtime.js"),
+
         import("../../sessions/session-controller.lifecycle.js"),
         import("../../config/sessions/transcript-lease.js"),
         import("../../config/sessions/command-transcript.js"),

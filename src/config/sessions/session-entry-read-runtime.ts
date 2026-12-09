@@ -3,8 +3,6 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
-import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import { retainOpenClawAgentDatabaseReadCandidates } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import { resolveSessionLifecycleTimestampsWithHeader } from "./lifecycle-timestamps.js";
@@ -13,22 +11,14 @@ import {
   assertMemoryExactReadSource,
   captureMemoryExactSessionReader,
 } from "./session-accessor.memory-exact-read.js";
-import { resolveSqliteAgentId, resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
+import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
 import type {
   SessionAccessScope,
   SessionEntryReadScope,
   SessionEntryReadOnlyWorkerScope,
   SessionEntrySummary,
 } from "./session-accessor.types.js";
-import { captureCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
-import {
-  readSessionEntriesWithRetainedFacts,
-  readSessionEntryWithRetainedFacts,
-} from "./session-entry-read-facts.js";
-import {
-  readAdmittedSessionEntry,
-  withOrderedSessionEntriesInWorker,
-} from "./session-entry-read-ordered.js";
+import { readAdmittedSessionEntry } from "./session-entry-read-admitted.js";
 import {
   captureSessionEntryReadScope,
   captureSessionEntryWorkerRequest,
@@ -43,10 +33,7 @@ import type {
   SessionEntryCohortReader,
   SessionEntrySummaryWorkerRead,
 } from "./session-entry-read-runtime.types.js";
-import {
-  assertCapturedSessionEntryReadSource,
-  prepareSessionEntryReadSource,
-} from "./session-entry-read-source.js";
+import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import type {
   SessionEntryListWorkerResult,
   SessionEntryReadWorkerResult,
@@ -57,17 +44,13 @@ import type {
   SessionStoreReadCandidate,
   SessionStoreReadCustody,
 } from "./session-store-read-candidates.js";
-import {
-  prepareSessionStoreReaderCandidates,
-  withSessionStoreTarget,
-} from "./session-store-target-runtime.js";
+import { prepareSessionStoreReaderCandidates } from "./session-store-target-runtime.js";
 import type { SessionStoreWorkerReader } from "./session-store-worker-reader.types.js";
 import {
   sessionStoreLane,
   prepareSessionStoreCandidatesInWorker,
   type SessionHistoryWorkerLane,
 } from "./session-transcript-worker-resources.js";
-import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -136,6 +119,8 @@ export async function withSessionEntryReadOnlyInWorker<T>(
         readConsistency: scope.readConsistency,
         projection: scope.projection,
       };
+      const { readSessionEntryWithRetainedFacts } =
+        await import("./session-entry-read-runtime.execution.js");
       const read = await readSessionEntryWithRetainedFacts(database, readScope, () =>
         reader.readEntryResult({ scope: readScope, continuation }),
       );
@@ -190,9 +175,10 @@ export async function readSessionEntryByIdReadOnlyInWorker(
     orderBy?: "updatedAt";
   },
 ): Promise<SessionEntrySummary | undefined> {
+  const { sessionId, orderBy } = input;
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
-    return memory.readById(input.sessionId, input.projection, input.orderBy);
+    return memory.readById(sessionId, input.projection, orderBy);
   }
   const { scope, agentId } = captureSessionEntryReadScope({ ...input, sessionKey: "" });
   const storePath =
@@ -204,7 +190,7 @@ export async function readSessionEntryByIdReadOnlyInWorker(
     { ...scope, agentId, storePath },
     async ({ reader, database, continuation, assertCurrent }) => {
       const read = await reader.readExactEntries({
-        selection: { kind: "session-id", sessionId: input.sessionId, orderBy: input.orderBy },
+        selection: { kind: "session-id", sessionId, orderBy },
         projection: "full",
         env: database.env,
         continuation,
@@ -293,7 +279,7 @@ export async function readSessionEntrySummariesInWorker(
     };
   },
 ) {
-  const { restartRecovery } = input;
+  const { restartRecovery, cleanupSession, readConsistency } = input;
   // Capture the borrowed keys before selecting a store or awaiting worker admission.
   const keySelection = input.keySelection && structuredClone(input.keySelection);
   const memory = captureMemoryExactSessionReader(input);
@@ -303,11 +289,7 @@ export async function readSessionEntrySummariesInWorker(
       .filter((summary) =>
         restartRecovery
           ? restartRecovery.select(summary)
-          : matchesPluginHostCleanupSession(
-              summary.sessionKey,
-              summary.entry,
-              input.cleanupSession,
-            ),
+          : matchesPluginHostCleanupSession(summary.sessionKey, summary.entry, cleanupSession),
       );
   }
   const { scope } = captureSessionEntryReadScope({ ...input, sessionKey: "" });
@@ -320,10 +302,10 @@ export async function readSessionEntrySummariesInWorker(
         storePath: database.path,
         env: database.env,
         projection: "list" as const,
-        cleanupSession: input.cleanupSession,
+        cleanupSession,
         keySelection,
         hydrateSkillPromptRefs: false,
-        readConsistency: input.readConsistency,
+        readConsistency,
       };
       if (!restartRecovery) {
         const { entries } = await reader.readEntries(listScope, continuation);
@@ -364,6 +346,9 @@ export async function withSessionEntriesFromStoresInWorker<T>(
   options?.signal?.throwIfAborted();
   const custody = [...new Set(inputs.flatMap((input) => input.readCustody ?? []))];
   const prepareCaller = options?.prepareConsume;
+  const prepareSource = options?.prepareSource;
+  const onReadAdmitted = options?.onReadAdmitted;
+  const signal = options?.signal;
   const prepareConsume =
     custody.length > 0
       ? async () => {
@@ -395,18 +380,24 @@ export async function withSessionEntriesFromStoresInWorker<T>(
     return captured;
   });
   if (options?.ordered && !capturedInputs.some((input) => captureMemoryExactSessionReader(input))) {
+    const captureStore = (input: SessionEntryWorkerRead) =>
+      captureSessionStoreWorkerRead<never>(input, {
+        lane: sessionStoreLane,
+        prepareSource: prepareSource?.bind(options, originalInputs[capturedInputs.indexOf(input)]!),
+      });
+    const firstInput = capturedInputs[0];
+    const firstStore = firstInput && captureStore(firstInput);
+    const { withOrderedSessionEntriesInWorker } =
+      await import("./session-entry-read-runtime.execution.js");
     return withOrderedSessionEntriesInWorker(capturedInputs, consume, {
       readStore: (input, read) =>
-        withSessionStoreReaderInWorker(input, read, {
-          lane: sessionStoreLane,
-          prepareSource: options.prepareSource?.bind(
-            options,
-            originalInputs[capturedInputs.indexOf(input)]!,
-          ),
-        }),
-      onReadAdmitted: options.onReadAdmitted,
+        withCapturedSessionStoreReader(
+          firstStore && input === firstInput ? firstStore : captureStore(input),
+          read,
+        ),
+      onReadAdmitted,
       prepareConsume,
-      signal: options.signal,
+      signal,
     });
   }
   const reads: PreparedSessionEntryWorkerRead[] = [];
@@ -424,15 +415,14 @@ export async function withSessionEntriesFromStoresInWorker<T>(
           }
         },
         false,
-        options?.prepareSource &&
-          ((...source) => options.prepareSource!(originalInputs[index]!, ...source)),
-        options?.signal,
+        prepareSource && ((...source) => prepareSource(originalInputs[index]!, ...source)),
+        signal,
       );
     }
     if (prepareConsume) {
       await prepareConsume();
     }
-    options?.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     for (const read of reads) {
       read.assertCurrent();
     }
@@ -550,6 +540,8 @@ export async function withSessionEntriesFromStoreInWorker<T>(
     input,
     async ({ reader, database, continuation, assertCurrent }) => {
       assertCurrent();
+      const { readSessionEntriesWithRetainedFacts } =
+        await import("./session-entry-read-runtime.execution.js");
       const result = await readSessionEntriesWithRetainedFacts(database, request, () =>
         reader.readExactEntries({ ...request, env: database.env, continuation }, signal),
       );
@@ -564,6 +556,33 @@ export async function withSessionEntriesFromStoreInWorker<T>(
 export async function withSessionStoreReaderInWorker<T>(
   input: SessionStoreWorkerReadInput,
   read: (source: SessionStoreWorkerReader) => Promise<T>,
+  options: SessionStoreReaderOptions<T> = {},
+): Promise<T> {
+  return withCapturedSessionStoreReader(captureSessionStoreWorkerRead(input, options), read);
+}
+
+async function withCapturedSessionStoreReader<T>(
+  captured: CapturedSessionStoreWorkerRead<T>,
+  read: (source: SessionStoreWorkerReader) => Promise<T>,
+): Promise<T> {
+  const { withCapturedSessionStoreReaderInWorker } =
+    await import("./session-entry-read-runtime.execution.js");
+  return withCapturedSessionStoreReaderInWorker(captured, read);
+}
+
+export type SessionStoreReaderOptions<T> = {
+  backing?: boolean;
+  lane?: SessionHistoryWorkerLane;
+  dataOnly?: boolean;
+  logical?: { assertCurrent?: () => void; onReadError?: (error: unknown) => Promise<T> };
+  prepareSource?: SessionEntryReadSourcePreparation;
+  /** Retain existing-file identity across caller preparation and final data disclosure. */
+  capturePhysicalSource?: boolean;
+};
+
+/** Capture the original read and begin its existing selection before loading execution code. */
+function captureSessionStoreWorkerRead<T>(
+  input: SessionStoreWorkerReadInput,
   {
     backing = false,
     lane,
@@ -571,16 +590,8 @@ export async function withSessionStoreReaderInWorker<T>(
     logical,
     prepareSource,
     capturePhysicalSource = false,
-  }: {
-    backing?: boolean;
-    lane?: SessionHistoryWorkerLane;
-    dataOnly?: boolean;
-    logical?: { assertCurrent?: () => void; onReadError?: (error: unknown) => Promise<T> };
-    prepareSource?: SessionEntryReadSourcePreparation;
-    /** Retain existing-file identity across caller preparation and final data disclosure. */
-    capturePhysicalSource?: boolean;
-  } = {},
-): Promise<T> {
+  }: SessionStoreReaderOptions<T> = {},
+) {
   const env = captureSessionTranscriptStorageEnvironment(input.env ?? process.env);
   const agentId = input.agentId === undefined ? undefined : normalizeAgentId(input.agentId);
   const storePath = input.storePath;
@@ -588,178 +599,39 @@ export async function withSessionStoreReaderInWorker<T>(
   const readLane = lane ?? (input.projection === "sharing" ? sessionStoreLane : undefined);
   preparedSource?.assertCurrent();
   logical?.assertCurrent?.();
-  const onReadError = logical?.onReadError;
-  // Artifact-preserving reads qualify paths off the Gateway thread; only agent
-  // inspection (Doctor) reads a private copy of the source.
   const inspection = isArtifactPreservingStateRead();
   const privateCopy = isArtifactPreservingStateRead("agent");
-  let selection: Awaited<ReturnType<typeof prepareSessionStoreReaderCandidates>>;
-  try {
-    selection = await prepareSessionStoreReaderCandidates(storePath, {
+  // Observe selection rejection immediately even if loading the execution module fails.
+  type Selection = Awaited<ReturnType<typeof prepareSessionStoreReaderCandidates>>;
+  const selection: Promise<Result<Selection, unknown>> = prepareSessionStoreReaderCandidates(
+    storePath,
+    {
       inspection,
       preparedSource,
       allowDirect: !preparedSource && !logical,
       pointRead: input.pointRead,
-    });
-    preparedSource?.assertCurrent();
-    logical?.assertCurrent?.();
-  } catch (error) {
-    if (!onReadError) {
-      throw error;
-    }
-    return onReadError(error);
-  }
-  const { candidates, direct, target } = selection;
-  const native = backing
-    ? retainOpenClawAgentDatabaseReadCandidates(
-        candidates.flatMap((candidate) => [
-          candidate,
-          { ...candidate, path: candidate.physicalPath },
-        ]),
-        env,
-      )
-    : undefined;
-  const continuations: Array<{
-    path: string;
-    owner: NonNullable<ReturnType<typeof captureCanonicalSessionReaderContinuation>>;
-  }> = [];
-  const assertSourcesCurrent = () => {
-    logical?.assertCurrent?.();
-    if (logical || preparedSource) {
-      for (const { owner } of continuations) {
-        owner.assertCurrent();
-      }
-    }
+    },
+  ).then(
+    (value) => ok<Selection, unknown>(value),
+    (error: unknown) => err<Selection, unknown>(error),
+  );
+  return {
+    input: { ...input, env, preparedSource, readCustody: input.readCustody?.slice() },
+    env,
+    agentId,
+    storePath,
+    preparedSource,
+    readLane,
+    backing,
+    dataOnly,
+    logical,
+    onReadError: logical?.onReadError,
+    prepareSource,
+    capturePhysicalSource,
+    inspection,
+    privateCopy,
+    selection,
   };
-  let assertFinalCurrent: (() => void) | undefined;
-  try {
-    for (const database of native?.databases ?? []) {
-      const owner = captureCanonicalSessionReaderContinuation(database);
-      if (owner) {
-        continuations.push({
-          path: readOpenClawAgentDatabaseIdentity(database).canonicalPath,
-          owner,
-        });
-      }
-    }
-    const readDatabase = async (
-      database: { agentId: string; path: string },
-      logicalAgentId: string,
-      sourcePath: string,
-      route: Pick<
-        SessionEntryReadWorkerOwner,
-        | "assertCurrent"
-        | "onRegistryChange"
-        | "refreshBeforeDispatch"
-        | "revalidateTarget"
-        | "readCustody"
-      >,
-    ) => {
-      const continuation = continuations.find(
-        (item) =>
-          item.path === database.path &&
-          (!logical || item.owner.receipt.agentId === database.agentId),
-      )?.owner;
-      const preparedDatabase: PreparedSessionEntryWorkerRead["database"] = {
-        ...database,
-        env: { ...env },
-      };
-      const source = await prepareSessionEntryReadSource(
-        preparedDatabase,
-        route.readCustody ?? { sourcePath, candidates },
-        { inspection, capturePhysicalSource, prepareSource },
-      );
-      preparedDatabase.readIdentity = privateCopy ? source.identity : undefined;
-      return withSessionHistoryWorkerDatabase(
-        {
-          ...database,
-          requestedPaths: [storePath, sourcePath],
-          env,
-          prepareRead: source.prepareRead,
-          readCustody: [...(input.readCustody ?? []), ...source.readCustody],
-          readIdentity: privateCopy ? source.identity : undefined,
-          readSourcePath: privateCopy ? sourcePath : undefined,
-        },
-        async (reader) => {
-          const assertCapturedCurrent = () => {
-            assertSourcesCurrent();
-            reader.assertCurrent();
-            continuation?.assertCurrent();
-            route.assertCurrent();
-            source.assertCurrent();
-          };
-          if (dataOnly && (logical?.assertCurrent || preparedSource)) {
-            assertFinalCurrent = assertCapturedCurrent;
-          }
-          assertCapturedCurrent();
-          if (source.identity?.birthtime !== undefined) {
-            await source.prepareRead(undefined);
-          }
-          const value = await read({
-            ...route,
-            readCustody: route.readCustody ?? { sourcePath, candidates },
-            reader,
-            database: preparedDatabase,
-            logicalAgentId,
-            selectedStore: Object.freeze({ path: sourcePath, physicalPath: database.path }),
-            continuation: continuation?.receipt,
-            assertCurrent: assertCapturedCurrent,
-          });
-          if (dataOnly) {
-            await route.revalidateTarget?.();
-            assertCapturedCurrent();
-          }
-          return value;
-        },
-        readLane,
-      );
-    };
-    let result: T;
-    if (preparedSource) {
-      preparedSource.assertCurrent();
-      result = await readDatabase(
-        {
-          agentId: preparedSource.agentId,
-          path: preparedSource.path,
-        },
-        agentId ?? preparedSource.agentId,
-        preparedSource.path,
-        { assertCurrent: preparedSource.assertCurrent },
-      );
-    } else if (direct && target.agentId) {
-      resolveSqliteAgentId({ scopedAgentId: agentId, storeAgentId: target.agentId });
-      result = await readDatabase(
-        { agentId: target.agentId, path: direct.physicalPath },
-        agentId ?? target.agentId,
-        target.path,
-        { assertCurrent: assertSourcesCurrent },
-      );
-    } else {
-      result = await withSessionStoreTarget(
-        { agentId, defaultAgentId: input.defaultAgentId, storePath, env, candidates },
-        async (selected, owner) =>
-          readDatabase(selected.database, selected.logicalAgentId, selected.sourcePath, owner),
-        assertSourcesCurrent,
-        onReadError &&
-          (async (error, assertDiscoveryCurrent) => {
-            assertFinalCurrent = assertDiscoveryCurrent;
-            assertFinalCurrent();
-            const value = await onReadError(error);
-            assertFinalCurrent();
-            return value;
-          }),
-        undefined,
-        undefined,
-        input.pointRead,
-      );
-    }
-    // Only returned data may be refused after cleanup; synchronous consumers can already publish.
-    assertFinalCurrent?.();
-    return result;
-  } finally {
-    for (const { owner } of continuations.toReversed()) {
-      owner.release();
-    }
-    native?.release();
-  }
 }
+
+export type CapturedSessionStoreWorkerRead<T> = ReturnType<typeof captureSessionStoreWorkerRead<T>>;

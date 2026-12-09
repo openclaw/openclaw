@@ -2,6 +2,7 @@ import type {
   CapturedSessionEntryCurrentRead,
   SessionEntryCurrentFacts,
 } from "../../../config/sessions/session-entry-current.types.js";
+import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { evaluateGatewayToolCallerReceiptAdmission } from "../../tools/gateway-caller-context.js";
 import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-caller-receipt.types.js";
@@ -15,13 +16,8 @@ export function createRequesterSettleReceiptAdmission(params: {
   const isEntryCurrent = (entry: SessionEntryCurrentFacts | undefined) => entry !== undefined;
   const admission: GatewayToolCallerReceiptAdmission = {
     async prepare() {
-      const [
-        { withSessionEntryReadOnlyInWorker },
-        { captureSessionEntryCurrentRead, captureNativeSessionEntryCurrentRead },
-      ] = await Promise.all([
-        import("../../../config/sessions/session-entry-read-runtime.js"),
-        import("../../../config/sessions/session-entry-current-runtime.js"),
-      ]);
+      const { captureSessionEntryCurrentRead, captureNativeSessionEntryCurrentRead } =
+        await import("../../../config/sessions/session-entry-current-runtime.js");
       const scope = {
         sessionKey: params.requester.canonicalKey,
         agentId: params.requester.agentId,

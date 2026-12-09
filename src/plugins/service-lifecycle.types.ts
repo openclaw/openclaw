@@ -60,6 +60,7 @@ export type OwnedPluginService = {
   cleanupErrors: unknown[];
   cleanupReporting?: Promise<unknown>;
   stopRequested: boolean;
+  closeAcceptedCallSettlement: () => void;
   stopNodeInvocations?: () => void;
   stopControlUiIngress?: () => Promise<void>;
   health: NonNullable<OpenClawPluginServiceContext["serviceHealth"]>;

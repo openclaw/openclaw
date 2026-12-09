@@ -1,3 +1,4 @@
+import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { PreparedSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 
@@ -78,12 +79,12 @@ export function createProcessToolScope(
       assertCurrent();
       const [
         { resolveSessionStorePathCore },
-        { withSessionEntryReadOnlyInWorker },
+
         { captureSessionEntrySourceAssertion },
         { parseAgentSessionKey },
       ] = await Promise.all([
         import("../config/sessions/paths.js"),
-        import("../config/sessions/session-entry-read-runtime.js"),
+
         import("../config/sessions/session-entry-source-authority.js"),
         import("../routing/session-key.js"),
       ]);

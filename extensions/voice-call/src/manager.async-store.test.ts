@@ -93,6 +93,7 @@ it("drains accepted-call settlement after shutdown closes new execution", async 
     });
     await entered.promise;
     const stopping = manager.stop();
+    local.context.scheduler.beginClose();
     await expect(manager.initiateCall("+15550000002")).rejects.toThrow("manager is stopping");
     release.resolve();
     await stopping;
@@ -101,6 +102,69 @@ it("drains accepted-call settlement after shutdown closes new execution", async 
     await expect(manager.captureAcceptedCallExecution(identity)).rejects.toThrow(
       "manager is stopping",
     );
+    await local.close();
+    await expect(local.acceptedCalls.enumerateOutstanding()).rejects.toThrow();
+  }));
+
+it("retains settlement custody until a timed-out registered service drain joins", async () =>
+  withVoiceCallLocalAcceptedWorkForTest(async (local) => {
+    const { manager, config, provider } = await createDelayedStore();
+    bindAcceptedVoiceCallProvider({ owner: local.acceptedCalls, manager, provider, config });
+    const { callId } = await local.acceptedCalls.preparePlacement((acceptedPlacement) =>
+      manager.initiateCall("+15550000001", undefined, { acceptedPlacement, mode: "conversation" }),
+    );
+    await manager.processEvent({
+      id: "accepted-service-shutdown",
+      type: "call.ended",
+      callId,
+      timestamp: Date.now(),
+      reason: "completed",
+    });
+    const identity = expectDefined(
+      await local.acceptedCalls.lookupCall(callId),
+      "accepted receipt",
+    );
+    const prepared = await local.acceptedCalls.captureFreshExecution();
+    const consume = vi.fn(async () => undefined);
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    let settled = false;
+    let settlementFailure: unknown;
+    const scheduled = local.context.scheduler.schedule({
+      id: "settle-accepted-call",
+      delayMs: 0,
+      run: async () => {
+        entered.resolve();
+        await release.promise;
+        try {
+          await settleAcceptedVoiceCall({
+            owner: local.acceptedCalls,
+            manager,
+            callId,
+            hasUnsettledDelivery: () => false,
+          });
+          await manager.stop();
+          settled = true;
+        } catch (error) {
+          settlementFailure = error;
+          throw error;
+        }
+      },
+    });
+    try {
+      await entered.promise;
+      await expect(local.stop({ strict: true, deadlineAtMs: Date.now() })).rejects.toThrow();
+      await expect(prepared.run(identity, consume)).rejects.toThrow();
+      expect(consume).not.toHaveBeenCalled();
+      await expect(local.acceptedCalls.captureFreshExecution()).rejects.toThrow();
+    } finally {
+      release.resolve();
+      await scheduled.stop();
+      await local.close();
+    }
+    expect(settlementFailure).toBeUndefined();
+    expect(settled).toBe(true);
+    await expect(local.acceptedCalls.enumerateOutstanding()).rejects.toThrow();
   }));
 
 type LocalCallService = Parameters<Parameters<typeof withVoiceCallLocalAcceptedWorkForTest>[0]>[0];

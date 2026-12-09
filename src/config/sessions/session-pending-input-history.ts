@@ -11,6 +11,7 @@ import { prepareSqliteScope } from "./session-accessor.sqlite-scope.js";
 import { readSessionActorEmptyPendingInputHistory } from "./session-actor-replica.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
+import { captureSessionEntryNativeMutationWitness } from "./session-entry-native-mutation-witness.js";
 import type {
   PendingInputHistoryQuery,
   PendingInputHistorySnapshot,
@@ -135,8 +136,6 @@ async function readPendingInputRows(
   }
   return withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
     if (onRead) {
-      const { captureSessionEntryNativeMutationWitness } =
-        await import("./session-entry-read-ordered.js");
       // Final consumers retain writer order through publication; reconciliation
       // belongs to ordinary history reads and must not reacquire a writer here.
       return runOpenClawAgentWriteAdmission(

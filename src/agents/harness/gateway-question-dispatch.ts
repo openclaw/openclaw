@@ -2,6 +2,7 @@ import type {
   QuestionAnswers,
   QuestionRequestQuestion,
 } from "../../../packages/gateway-protocol/src/schema/questions.js";
+import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { PreparedSessionEntryWorkerRead } from "../../config/sessions/session-entry-read-runtime.types.js";
 import { isEmbeddedMode } from "../../infra/embedded-mode.js";
 import type { EmbeddedQuestionBroker } from "../../infra/embedded-question-broker.js";
@@ -119,8 +120,7 @@ export async function withQuestionDispatchAuthority<T>(
     (capability?.assertCompatibilityCurrent ?? authority?.assertCurrent)?.();
     return consume();
   }
-  const { withSessionEntriesFromStoresInWorker } =
-    await import("../../config/sessions/session-entry-read-runtime.js");
+
   const consumePrepared = (reads: readonly PreparedSessionEntryWorkerRead[]) => {
     callerRead.assertPrepared(reads);
     authority?.assertCurrent();

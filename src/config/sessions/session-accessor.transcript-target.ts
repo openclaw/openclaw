@@ -19,6 +19,7 @@ import type {
 } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
+import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 
@@ -88,10 +89,7 @@ export async function resolveSessionTranscriptRuntimeTarget(
       storePath,
     };
   }
-  const [{ withSessionStoreReaderInWorker }, { sessionStoreLane }] = await Promise.all([
-    import("./session-entry-read-runtime.js"),
-    import("./session-transcript-worker-resources.js"),
-  ]);
+  const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
   const target = await withSessionStoreReaderInWorker(
     bound,
     async ({ reader, database, logicalAgentId, continuation, assertCurrent }) => {

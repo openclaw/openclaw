@@ -10,6 +10,7 @@ import {
   type SelectedSessionActorStorageBinding,
 } from "../../../config/sessions/session-actor-storage-binding.js";
 import { projectSessionEntryCapabilityFacts } from "../../../config/sessions/session-entry-capability-facts.js";
+import { withSessionEntriesFromStoreInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { SessionRowProjectionBinding } from "../../../gateway/session-row-projection-binding.js";
 import { getInProcessGatewayRequestContext } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -304,8 +305,7 @@ async function prepareCapabilityReads<T>(
         if (!(error instanceof SessionCapabilityReadRequired)) {
           throw error;
         }
-        const { withSessionEntriesFromStoreInWorker } =
-          await import("../../../config/sessions/session-entry-read-runtime.js");
+
         const query = error.query;
         if (error instanceof SessionCapabilityRefreshRequired) {
           const key = readKey(query);

@@ -29,7 +29,10 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  createSessionEntryListReader,
+  withSessionEntryReadOnlyInWorker,
+} from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   mintMessageActionTurnCapability,
@@ -417,10 +420,7 @@ export function createRuntimeAgent(
     withSessionEntriesAsync,
     createSessionEntryListReader: async (
       params: Parameters<RuntimeSession["createSessionEntryListReader"]>[0],
-    ) =>
-      (
-        await import("../../config/sessions/session-entry-read-runtime.js")
-      ).createSessionEntryListReader(params),
+    ) => createSessionEntryListReader(params),
     patchSessionEntry,
     prepareSessionEntryPatch,
     upsertSessionEntry,
