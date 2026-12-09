@@ -25,6 +25,7 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
 } from "./remember-contract.js";
 import {
@@ -465,9 +466,7 @@ export class StorageIngestion extends StorageLifecycle {
       }
     }
     if (recoverOnly) {
-      throw new Error(
-        "Could not verify the excerpt in the user's message. Quote the user's exact words.",
-      );
+      throw new Error(UNVERIFIED_USER_EXCERPT);
     }
     const { plan, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan(),

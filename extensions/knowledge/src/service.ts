@@ -41,6 +41,7 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
+import { UNVERIFIED_USER_EXCERPT } from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -384,6 +385,7 @@ export function createKnowledgeService(
           if (
             input.requestId !== undefined ||
             !(error instanceof Error) ||
+            error.message === UNVERIFIED_USER_EXCERPT ||
             context.signal?.aborted
           ) {
             throw error;

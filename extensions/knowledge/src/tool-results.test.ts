@@ -32,12 +32,12 @@ it("publishes a user quote only when the cited message contains it", async ({ on
   setRuntimeConfigSnapshot(context.config);
   onTestFinished(clearRuntimeConfigSnapshot);
   await upsertSessionEntry({ ...scope, entry: { sessionId, updatedAt: 1 } });
-  const save = (excerpt: string, requestId = randomUUID()) =>
+  const save = (excerpt: string, requestId?: string, claims = [excerpt]) =>
     tool("knowledge_remember", {
-      requestId,
+      ...(requestId && { requestId }),
       attribution: `user in OpenClaw session ${sessionId}`,
       excerpt,
-      items: [{ kind: "fact", text: excerpt }],
+      items: claims.map((text) => ({ kind: "fact", text })),
     });
   const say = (content: string) =>
     appendSessionTranscriptMessageByIdentity({
@@ -48,8 +48,17 @@ it("publishes a user quote only when the cited message contains it", async ({ on
   await say(stale);
   const originalId = randomUUID();
   const original = await save(stale, originalId);
-  await say("I rehearse on Thursday now.");
-  expect((await save("rehearse on Thursday")).items[0].status).toBe("inserted");
+  const correction = "I rehearse on Thursday now, not Tuesday.";
+  await say(correction);
+  const fact = "I rehearse on Thursday now.";
+  const refusal = await save(fact).catch((error: Error) => error.message);
+  expect(refusal).toMatch(/nothing was saved/i);
+  expect(refusal).not.toContain("knowledge_resume");
+  const confirmed = await save(correction, undefined, [
+    fact,
+    "Tuesday is no longer my rehearsal day.",
+  ]);
+  expect(confirmed.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
   await expect(save(stale)).rejects.toThrow(/excerpt/i);
   expect(await save(stale, originalId)).toEqual(original);
 });

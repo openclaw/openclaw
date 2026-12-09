@@ -7,6 +7,11 @@ export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 /** Most claims one remember call may save. */
 const REMEMBER_ITEMS_MAX = 20;
 
+const excerptGuidance =
+  "Copy one continuous passage word for word from the source message, including any correction. Use that excerpt once for all the claims it supports. Put separate facts or paraphrases in items[].text.";
+export const UNVERIFIED_USER_EXCERPT =
+  "Nothing was saved. The excerpt must match the user's words. " + excerptGuidance;
+
 export const RememberItem = Type.Object(
   {
     text: Type.String({
@@ -72,8 +77,7 @@ export const RememberInput = Type.Object(
     excerpt: Type.String({
       minLength: 1,
       maxLength: REMEMBER_EXCERPT_MAX_BYTES,
-      description:
-        "The actual conversation text supporting these claims, retained as their evidence. An excerpt, not a transcript; never paraphrase or invent.",
+      description: excerptGuidance,
     }),
     items: Type.Array(RememberItem, { minItems: 1, maxItems: REMEMBER_ITEMS_MAX }),
   },
