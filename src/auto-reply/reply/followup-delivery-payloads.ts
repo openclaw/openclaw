@@ -1,7 +1,12 @@
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { setReplyPayloadMetadata, isRenderablePayload } from "../reply-payload.js";
+import {
+  setReplyPayloadMetadata,
+  isRenderablePayload,
+  isReplyPayloadStatusNotice,
+  stripImplicitReplyToId,
+} from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
@@ -22,6 +27,7 @@ import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
   currentMessageId?: string;
+  hasRepliedRef?: { value: boolean };
   implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
@@ -111,28 +117,35 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
             providerNotice: { cfg: params.cfg },
           }) ?? []),
     );
-    return sanitizedPayloads.flatMap((payload) =>
-      filterMessagingToolReplyPayload({
+    return sanitizedPayloads.flatMap((incomingPayload) => {
+      let payload = applyReplyTagsToPayload({
+        payload: incomingPayload,
+        replyToMode,
+        currentMessageId: params.currentMessageId,
+        implicitReplyToId: params.implicitReplyToId,
+        replyThreading:
+          params.originatingReplyThreading ??
+          (replyToChannel === "slack" &&
+          (params.originatingChatType === "direct" || params.originatingChatType === "group")
+            ? { implicitCurrentMessage: "allow" }
+            : undefined),
+      });
+      if (
+        replyToMode === "first" &&
+        params.hasRepliedRef?.value &&
+        !isReplyPayloadStatusNotice(payload)
+      ) {
+        const unthreaded = stripImplicitReplyToId(payload);
+        if (unthreaded !== payload) {
+          payload = setReplyPayloadMetadata(unthreaded, { replyTargetSuppressed: true });
+        }
+      }
+      return filterMessagingToolReplyPayload({
         payload: applyReplyToMode.preview(
-          setReplyPayloadMetadata(
-            applyReplyTagsToPayload({
-              payload,
-              replyToMode,
-              currentMessageId: params.currentMessageId,
-              implicitReplyToId: params.implicitReplyToId,
-              // Slack threads the first eligible direct or group DM reply, even in batched mode.
-              replyThreading:
-                params.originatingReplyThreading ??
-                (replyToChannel === "slack" &&
-                (params.originatingChatType === "direct" || params.originatingChatType === "group")
-                  ? { implicitCurrentMessage: "allow" }
-                  : undefined),
-            }),
-            {
-              replyDelivery,
-              ...(replyDeliverySource ? { replyDeliverySource } : {}),
-            },
-          ),
+          setReplyPayloadMetadata(payload, {
+            replyDelivery,
+            ...(replyDeliverySource ? { replyDeliverySource } : {}),
+          }),
         ),
         config: params.cfg,
         messageProvider: replyMessageProvider,
@@ -146,8 +159,8 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
       })
         .filter(isRenderablePayload)
-        .map(applyReplyToMode),
-    );
+        .map(applyReplyToMode);
+    });
   };
 }
 
