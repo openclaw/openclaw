@@ -1194,6 +1194,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner/context-engine-maintenance.resources.test.ts",
   "src/agents/embedded-agent-runner/context-engine-maintenance.ownership.test.ts",
   "src/agents/subagents/registry/subagent-control.retirement.test.ts",
+  "src/agents/subagents/registry/subagent-registry-lineage.test.ts",
   "src/agents/subagents/registry/subagent-registry-task-replacement.test.ts",
   "src/agents/subagents/registry/subagent-registry-completion-replay.test.ts",
   "src/agents/subagents/registry/subagent-registry-read.prepared.test.ts",

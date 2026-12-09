@@ -55,6 +55,7 @@ export function createOwnershipSubagent(runId: string, text = "completed") {
       reason: "tool_policy" as const,
     })),
     run: vi.fn(async () => ({ runId })),
+    getRunLineage: vi.fn(async () => null),
     waitForRun: vi.fn(async () => ({ status: "ok" as const })),
     getSessionMessages: vi.fn(async () => ({ messages: [] })),
     deleteSession: vi.fn(async () => {}),

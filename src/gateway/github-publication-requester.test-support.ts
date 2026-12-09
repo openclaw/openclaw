@@ -556,6 +556,7 @@ async function prepareVisitorPublicationFixture(f: {
     forkSession: unexpected,
     runForkedTurn: unexpected,
     run: unexpected,
+    getRunLineage: unexpected,
     waitForRun: unexpected,
     getSessionMessages: unexpected,
     deleteSession: unexpected,

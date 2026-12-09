@@ -191,6 +191,7 @@ async function createSweep(
         forkSession: unexpectedSessionCall,
         runForkedTurn: unexpectedSessionCall,
         run: unexpectedSessionCall,
+        getRunLineage: unexpectedSessionCall,
         waitForRun: unexpectedSessionCall,
         getSessionMessages: unexpectedSessionCall,
         deleteSession: unexpectedSessionCall,

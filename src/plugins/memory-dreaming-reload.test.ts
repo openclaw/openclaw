@@ -75,6 +75,7 @@ it("keeps successor sweeps and diary publication owned after another registratio
         reason: "tool_policy" as const,
       })),
       run: vi.fn(async () => ({ runId: "unused" })),
+      getRunLineage: vi.fn(async () => null),
       waitForRun: vi.fn(async () => ({ status: "ok" as const })),
       getSessionMessages: vi.fn(async () => ({ messages: [] })),
       deleteSession: vi.fn(async () => {}),

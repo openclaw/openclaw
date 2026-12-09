@@ -551,6 +551,32 @@ closes. This does not sandbox trusted in-process plugin code.
   </Accordion>
 </AccordionGroup>
 
+### Observe plugin-owned run lineage
+
+Use `api.runtime.subagent.getRunLineage({ sessionKey, runId })` to reconcile a
+plugin-started execution after the host replaces it during continuation. The
+method returns the exact execution or its committed successor:
+
+```typescript
+const lineage = await api.runtime.subagent.getRunLineage({ sessionKey, runId });
+// null, or:
+// { sessionKey, sessionId, lifecycleRevision, runId, generation,
+//   predecessors: [{ runId, generation }, ...] }
+```
+
+`sessionId` and `lifecycleRevision` (a string or `null`) identify the current
+session incarnation. `generation` identifies the registry execution, not the
+Gateway process. `predecessors` retains committed replaced executions across
+multiple continuations and Gateway restarts, for the lifetime of the existing
+registry record. An independent turn in the same session is not a successor;
+a completed task's follow-up remains separate.
+
+The method returns `null` for unknown or expired lineage, another plugin's run,
+a different session, or an old session incarnation. It does not infer ancestry
+for replacements made before lineage recording was available. Retained methods
+stop working when their plugin runtime is retired. This is observation only:
+it does not grant messaging, session access, or completion-delivery ownership.
+
 ## Native harness continuation retry settings
 
 `AgentHarnessHostCapabilities.prepareContinuationRetryCount?.({ cwd })` prepares

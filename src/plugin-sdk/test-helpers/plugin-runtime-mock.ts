@@ -558,6 +558,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
       forkSession: vi.fn(),
       runForkedTurn: vi.fn(),
       run: vi.fn(),
+      getRunLineage: vi.fn(async () => null),
       waitForRun: vi.fn(),
       getSessionMessages: vi.fn(),
       deleteSession: vi.fn(),

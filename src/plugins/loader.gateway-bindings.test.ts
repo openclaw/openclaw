@@ -88,6 +88,7 @@ it.each([
           reason: "tool_policy" as const,
         })),
         run: vi.fn<PluginRuntime["subagent"]["run"]>(),
+        getRunLineage: vi.fn<PluginRuntime["subagent"]["getRunLineage"]>(),
         waitForRun: vi.fn<PluginRuntime["subagent"]["waitForRun"]>(),
         getSessionMessages: async () => ({ messages: [owner] }),
         deleteSession: vi.fn<PluginRuntime["subagent"]["deleteSession"]>(),

@@ -601,9 +601,38 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const childAuthority = resolveSubagentChildAuthority(
             preserveCompletedRun ? { ...source, childSessionIdentity } : (absorbed ?? source),
           );
+          const pluginOwnerId =
+            absorbed?.execution.startedByPluginId ??
+            startedByPluginId ??
+            (preserveCompletedRun ? undefined : source.execution.startedByPluginId);
+          const retainsLineage =
+            Boolean(pluginOwnerId) &&
+            Boolean(childSessionIdentity?.sessionId) &&
+            !preserveCompletedRun &&
+            pluginOwnerId === source.execution.startedByPluginId &&
+            childSessionIdentity?.sessionId === source.childSessionIdentity?.sessionId &&
+            (childSessionIdentity?.lifecycleRevision ?? null) ===
+              (source.childSessionIdentity?.lifecycleRevision ?? null);
+          const absorbedPredecessors =
+            absorbed?.generation === undefined
+              ? (absorbed?.predecessors ?? [])
+              : [
+                  ...(absorbed.predecessors ?? []),
+                  { runId: absorbed.runId, generation: absorbed.generation },
+                ];
           const next: SubagentRunRecord = normalizeSubagentRunState({
             ...source,
             runId: nextRunId,
+            predecessors:
+              retainsLineage && source.generation !== undefined
+                ? [
+                    ...(source.predecessors ?? []),
+                    { runId: source.runId, generation: source.generation },
+                    ...absorbedPredecessors,
+                  ]
+                : absorbedPredecessors.length
+                  ? absorbedPredecessors
+                  : undefined,
             // Completed follow-ups start a new task; steer retains its task's lineage.
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
             requesterOperatorSource: preserveCompletedRun
@@ -631,11 +660,11 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             execution: {
               ...(absorbed?.execution ?? {
                 status: "running",
-                ...(startedByPluginId ? { startedByPluginId } : {}),
                 startedAt: now,
                 lifecycleGeneration,
                 transcriptTarget: replaceParams.transcriptTarget,
               }),
+              ...(pluginOwnerId ? { startedByPluginId: pluginOwnerId } : {}),
               ...(childAuthority.status === "legacy-unverified"
                 ? { suppressSessionEffects: true }
                 : {}),

@@ -502,6 +502,39 @@ export async function countPendingDescendantRuns(
   );
 }
 
+export async function getPluginSubagentRunLineage(params: {
+  pluginId: string;
+  sessionKey: string;
+  agentId: string;
+  runId: string;
+}) {
+  const runs = await getSubagentRunsSnapshotForChildSession(
+    subagentRuns,
+    params.sessionKey,
+    params.agentId,
+  );
+  const entry = [...runs.values()].find(
+    (candidate) =>
+      candidate.execution.startedByPluginId === params.pluginId &&
+      (candidate.runId === params.runId ||
+        candidate.predecessors?.some((predecessor) => predecessor.runId === params.runId)),
+  );
+  if (!entry?.childSessionIdentity?.sessionId || entry.generation === undefined) {
+    return null;
+  }
+  return {
+    sessionKey: entry.childSessionKey,
+    sessionId: entry.childSessionIdentity.sessionId,
+    lifecycleRevision: entry.childSessionIdentity.lifecycleRevision ?? null,
+    runId: entry.runId,
+    generation: entry.generation,
+    predecessors: (entry.predecessors ?? []).map(({ runId, generation }) => ({
+      runId,
+      generation,
+    })),
+  };
+}
+
 export async function resolveRequesterForChildSession(
   childSessionKey: string,
   childAgentId?: string,

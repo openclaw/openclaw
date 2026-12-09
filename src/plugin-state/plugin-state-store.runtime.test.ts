@@ -163,6 +163,7 @@ describe("plugin-state-store.authority", () => {
             forkSession: unexpectedRuntimeCall,
             runForkedTurn: unexpectedRuntimeCall,
             run: unexpectedRuntimeCall,
+            getRunLineage: unexpectedRuntimeCall,
             waitForRun: unexpectedRuntimeCall,
             getSessionMessages: unexpectedRuntimeCall,
             deleteSession: unexpectedRuntimeCall,

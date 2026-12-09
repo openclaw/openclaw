@@ -717,6 +717,8 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               return await subagent.run(params);
             });
           },
+          getRunLineage: (params) =>
+            runWithCurrentPluginScope(() => subagent.getRunLineage(params)),
           waitForRun: (params) => runWithPluginScope(() => subagent.waitForRun(params)),
           getSessionMessages: (params) =>
             runWithPluginScope(() => subagent.getSessionMessages(params)),

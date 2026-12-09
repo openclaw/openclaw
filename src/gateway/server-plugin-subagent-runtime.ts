@@ -659,6 +659,34 @@ export function createGatewaySubagentRuntime(
       const runtime = normalizePluginSubagentRunRuntime(payload?.runtime);
       return { runId, sessionKey, ...(runtime ? { runtime } : {}) };
     },
+    async getRunLineage(params) {
+      runtimeLifetime?.throwIfAborted();
+      const pluginId = normalizeOptionalString(getPluginRuntimeGatewayRequestScope()?.pluginId);
+      const context = getInProcessGatewayRequestContext(resolveGatewayContext);
+      if (!pluginId || !context) {
+        return null;
+      }
+      const { sessionKey, runId } = params;
+      const cfg = context.getRuntimeConfig();
+      const { sessionAgentId: agentId } = resolveSessionAgentIdsStrict({ sessionKey, config: cfg });
+      const { getPluginSubagentRunLineage } =
+        await import("../agents/subagents/registry/subagent-registry-read.js");
+      const lineage = await getPluginSubagentRunLineage({ pluginId, sessionKey, agentId, runId });
+      runtimeLifetime?.throwIfAborted();
+      if (!lineage) {
+        return null;
+      }
+      const target = await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: sessionKey });
+      runtimeLifetime?.throwIfAborted();
+      if (
+        getInProcessGatewayRequestContext(resolveGatewayContext) !== context ||
+        target.entry?.sessionId !== lineage.sessionId ||
+        (target.entry.lifecycleRevision ?? null) !== lineage.lifecycleRevision
+      ) {
+        return null;
+      }
+      return lineage;
+    },
     async waitForRun(params) {
       const payload = await dispatchGatewayMethodInProcess<AgentWaitResult>(
         "agent.wait",

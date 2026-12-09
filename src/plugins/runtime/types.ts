@@ -300,6 +300,14 @@ export type PluginRuntime = PluginRuntimeCore & {
      */
     runForkedTurn: <T>(params: SubagentForkedTurnParams<T>) => Promise<SubagentForkedTurnResult<T>>;
     run: (params: SubagentRunParams) => Promise<SubagentRunResult>;
+    getRunLineage: (params: { sessionKey: string; runId: string }) => Promise<{
+      sessionKey: string;
+      sessionId: string;
+      lifecycleRevision: string | null;
+      runId: string;
+      generation: number;
+      predecessors: Array<{ runId: string; generation: number }>;
+    } | null>;
     waitForRun: (params: SubagentWaitParams) => Promise<AgentWaitResult>;
     getSessionMessages: (
       params: SubagentGetSessionMessagesParams,

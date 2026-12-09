@@ -41,6 +41,23 @@ function sessionEntry(sessionId: string, fields: Partial<SessionEntry> = {}): Se
 }
 
 describe("plugin registry runtime session ownership", () => {
+  it("binds lineage observation to its plugin and rejects retained calls after retirement", async () => {
+    const runtime = createPluginRuntime();
+    const observed: Array<string | undefined> = [];
+    runtime.subagent.getRunLineage = async () => {
+      observed.push(getPluginRuntimeGatewayRequestScope()?.pluginId);
+      return null;
+    };
+    const { registry, record, api } = pluginFixture(runtime, "lineage-plugin");
+    const observe = api.runtime.subagent.getRunLineage;
+    const params = { sessionKey: "agent:main:child", runId: "original" };
+    expect(await observe(params)).toBeNull();
+    expect(observed).toEqual(["lineage-plugin"]);
+    revokePluginRecord(registry.registry, record);
+    await expect(async () => observe(params)).rejects.toThrow("runtime is no longer active");
+    expect(observed).toEqual(["lineage-plugin"]);
+  });
+
   it.each(["upsert", "route"] as const)(
     "refuses a prepared %s when its plugin retires before worker admission",
     async (operation) => {
