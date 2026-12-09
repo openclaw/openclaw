@@ -98,12 +98,11 @@ it.each([
         sparse || different
           ? { id: selected, name: selected, ...(different ? { baseUrl: differentUrl } : {}) }
           : saved;
-      if (existing) {
-        await state.writeConfig({
-          models: { providers: { omlx: { baseUrl, models: [initial] } } },
-        });
-      }
-      const baseConfig = existing ? (await readConfigFileSnapshot()).sourceConfig : {};
+      await state.writeConfig({
+        plugins: { allow: ["omlx"] },
+        ...(existing ? { models: { providers: { omlx: { baseUrl, models: [initial] } } } } : {}),
+      });
+      const baseConfig = (await readConfigFileSnapshot()).sourceConfig;
       const runtime = createNonExitingRuntimeEnv();
       const cfg = await applyNonInteractiveAuthChoice({
         nextConfig: baseConfig,
