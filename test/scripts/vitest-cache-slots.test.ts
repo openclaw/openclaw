@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { createVitestCacheSlots } from "../../scripts/lib/vitest-cache-slots.mts";
@@ -14,11 +15,16 @@ const joined = { groupJoined: true };
 
 function cacheFixture() {
   const lease = createVitestCacheSlots("linux");
-  function hold<R extends { groupJoined: boolean }>(result: R, entry = spec) {
+  function hold<R extends { groupJoined: boolean }>(
+    result: R,
+    entry: Parameters<typeof lease>[0] = spec,
+  ) {
     const gate = createDeferred<R>();
     let assignedPath = "";
     const done = lease(entry, (assigned) => {
-      assignedPath = assigned.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH;
+      const cachePath = assigned.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH;
+      assert.ok(cachePath, "expected a cache path for the lease");
+      assignedPath = cachePath;
       return gate.promise;
     });
     const finish = () => {
@@ -80,11 +86,10 @@ it("keeps each config's warm slot when writers start in a different order", () =
     env: { OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT: spec.cacheAssignment.root },
   });
   const { hold } = cacheFixture();
-  const order = [1, 0, 2];
-  const paths = order.map((index) => hold(joined, specs[index]!).path);
+  const paths = [1, 2, 0].map((index) => hold(joined, planned[index]!).path);
 
   expect(paths).toEqual(
-    order.map((index) => planned[index]!.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH),
+    [1, 0, 2].map((index) => planned[index]!.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH),
   );
   expect(paths.map((value) => path.basename(value))).toEqual(["0", "0", "1"]);
   expect(new Set(paths).size).toBe(3);
