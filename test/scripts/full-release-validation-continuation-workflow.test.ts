@@ -337,7 +337,11 @@ describe("full release same-parent recovery workflow", () => {
         inputs: { qualification_workflow_sha: verifierCheckedOut ? verifierSha : "" },
         fromJSON: JSON.parse,
         format: (pattern: string, ...values: string[]) =>
-          pattern.replace(/\{(\d+)\}/gu, (_, index: string) => values[Number(index)]),
+          pattern.replace(/\{(\d+)\}/gu, (_, index: string) => {
+            const value = values[Number(index)];
+            assert(value !== undefined);
+            return value;
+          }),
       });
     };
     for (const caller of ["release_decision", "diagnostic_drain"]) {
@@ -386,7 +390,7 @@ describe("full release same-parent recovery workflow", () => {
         for (const [input, file] of [
           ["package-manager-file", "package.json"],
           ["lockfile-path", "pnpm-lock.yaml"],
-        ]) {
+        ] as const) {
           const [expression, suffix] = String(setup[input]).split("}}/");
           expect(evaluate(`${expression}}}`)).toBe(subdir);
           expect(suffix).toBe(file);

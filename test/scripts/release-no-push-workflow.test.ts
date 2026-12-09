@@ -1285,20 +1285,15 @@ describe("release validation no-push transport", () => {
     const verify = step(job(full, "summary"), "Verify exact release state artifacts");
     const dispatch = step(job(full, "summary"), "Request release evidence update");
 
-    expect(verify.run).toBe('node "$RELEASE_STATE_SCRIPT" verify');
-    const stateScript = job(full, "summary").env?.RELEASE_STATE_SCRIPT;
-    expect(stateScript).toContain("qualificationAdmission != null");
-    expect(stateScript).toContain(
-      "qualification-verifier/scripts/full-release-validation-state.mjs",
+    expect(verify.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" verify',
     );
-    for (const name of ["summary"]) {
-      const stateJob = job(full, name);
-      expect(stateJob.env?.RELEASE_STATE_SCRIPT).toBe(stateScript);
-      expect(step(stateJob, "Checkout admitted qualification verifier").with).toMatchObject({
-        ref: "${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}",
-        path: "qualification-verifier",
-      });
-    }
+    expect(
+      step(job(full, "summary"), "Checkout admitted qualification verifier").with,
+    ).toMatchObject({
+      ref: "${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}",
+      path: "qualification-verifier",
+    });
     const watcher = job(readWorkflow(".github/workflows/full-release-state-watcher.yml"), "watch");
     expect(step(watcher, "Checkout admitted qualification verifier").with).toMatchObject({
       ref: "${{ inputs.qualification_workflow_sha }}",
@@ -1943,7 +1938,9 @@ describe("release validation no-push transport", () => {
     expect(fullText).toContain("Report publication: disabled (artifacts only)");
     expect(
       step(job(readWorkflow(FULL_RELEASE), "summary"), "Write release validation manifest").run,
-    ).toBe('node "$RELEASE_STATE_SCRIPT" write-manifest');
+    ).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" write-manifest',
+    );
     expect(publisher.if).toContain("inputs.publish_reports == true");
     const guard = job(performance, "artifact_only_guard");
     expect(guard.if).toContain("inputs.publish_reports != true");
