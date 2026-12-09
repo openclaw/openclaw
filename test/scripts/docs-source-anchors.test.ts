@@ -22,7 +22,10 @@ describe("authored docs section links", () => {
           pages: [
             "/clawhub/#overview",
             "clawhub-archive/local",
-            { group: "Guides", pages: ["clawhub/guides/index", "clawhub/publishing/?kind=plugin"] },
+            {
+              group: "clawhub/unlisted-group",
+              pages: ["clawhub/guides/index", "clawhub/publishing/?kind=plugin"],
+            },
           ],
         },
       ],
