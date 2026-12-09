@@ -96,6 +96,8 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
 
     private var retryGatewayBootstrapOnUnlock = !UIApplication.shared.isProtectedDataAvailable
     private var backgroundWakeAttempt: BackgroundWakeRefreshAttempt?
+    private var shareAuthUpdateLink: UIUpdateLink?
+    private var didScheduleShareAuthCleanup = false
     private var pendingAPNsDeviceToken: Data?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalRequestedPushes: [ApprovalNotificationPrompt] = []
@@ -233,8 +235,30 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         if phase == .background {
+            self.shareAuthUpdateLink?.isEnabled = false
+            self.shareAuthUpdateLink = nil
             self.scheduleBackgroundWakeRefresh(afterSeconds: 120, reason: "scene_background")
+        } else if phase == .active {
+            self.scheduleShareAuthCleanupAfterFrame()
         }
+    }
+
+    private func scheduleShareAuthCleanupAfterFrame() {
+        guard !self.didScheduleShareAuthCleanup, self.shareAuthUpdateLink == nil,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                  .first(where: { $0.activationState == .foregroundActive })
+        else { return }
+        let link = UIUpdateLink(windowScene: scene)
+        self.shareAuthUpdateLink = link
+        link.addAction(to: .afterCATransactionCommit) { [weak self] link, _ in
+            link.isEnabled = false
+            guard let self, self.shareAuthUpdateLink === link else { return }
+            self.shareAuthUpdateLink = nil
+            self.didScheduleShareAuthCleanup = true
+            Task(priority: .utility) { await GatewayConnectionController.discardLegacyShareDeviceAuth() }
+        }
+        link.requiresContinuousUpdates = true
+        link.isEnabled = true
     }
 
     private func registerBackgroundWakeRefreshTask() {
