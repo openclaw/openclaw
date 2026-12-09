@@ -210,6 +210,14 @@ extension OpenClawChatViewModel {
         var adopted = incoming
         adopted.id = existing.id
         adopted.content = self.preservingLocalAudioDurations(in: incoming.content, from: existing.content)
+        #if os(iOS)
+        if incoming.role.lowercased() == "user", existing.role.lowercased() == "user",
+           let key = ChatPayloadDecoding.trimmedNonEmptyString(incoming.idempotencyKey),
+           key == ChatPayloadDecoding.trimmedNonEmptyString(existing.idempotencyKey)
+        {
+            ChatMessagePhotoAlbum.preservePreviewIDs(in: &adopted.content, from: existing.content)
+        }
+        #endif
         if existing.privateCommandRedactedContent != nil,
            incoming.privateCommandRedactedContent == nil,
            (incoming.transcriptMessageID != nil && incoming.transcriptMessageID == existing.transcriptMessageID) ||
