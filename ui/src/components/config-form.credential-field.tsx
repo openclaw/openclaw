@@ -11,7 +11,7 @@ import {
   type ConfigNodeRenderParams,
 } from "./config-form.node.shared.ts";
 import { FieldRow } from "./config-form.node.shared.tsx";
-import { createSecretFieldHold } from "./config-form.secret-field.tsx";
+import { createSecretFieldHold, handleHeldSecretKey } from "./config-form.secret-field.tsx";
 import { hintForPath } from "./config-form.shared.ts";
 import { CredentialField } from "./credential-field.tsx";
 
@@ -85,6 +85,15 @@ export function ConfigCredentialField(props: { params: ConfigNodeRenderParams })
                 : undefined
             }
             onInput={change}
+            onKeyDown={(event) => {
+              if (!props.params.secretFields?.saveWithForm) {
+                handleHeldSecretKey(event, hold, {
+                  multiline: false,
+                  onSave: () => void hold.save(value()),
+                  onCancel: () => hold.cancel(),
+                });
+              }
+            }}
           />
           <Show when={!props.params.secretFields?.saveWithForm && hold.draft() !== undefined}>
             <div class="cfg-secret-actions__buttons">

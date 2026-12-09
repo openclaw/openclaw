@@ -45,11 +45,12 @@ function render(params: {
   secretFields?: ConfigSecretFields;
   replace?: boolean;
   source?: StoredSecretSource;
+  secretInput?: boolean;
 }) {
   const container = document.createElement("div");
   const onPatch = vi.fn();
   renderTextInputFixture(container, {
-    schema,
+    schema: { ...schema, secretInput: params.secretInput },
     value: params.value,
     path,
     inputType: "text",
@@ -93,6 +94,39 @@ describe("stored secrets", () => {
     expect(onPatch).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "keeps held-secret keyboard actions (shared field %s)",
+    async (secretInput) => {
+      const secretFields = fakeSecretFields();
+      const { input, onPatch } = render({ value: REDACTED, secretFields, secretInput });
+      const key = (value: string, isComposing = false) =>
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: value,
+            isComposing,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      type(input, "new-token");
+      key("Enter", true);
+      key("Escape", true);
+      expect(secretFields.save).not.toHaveBeenCalled();
+      expect(secretFields.release).not.toHaveBeenCalled();
+      expect(key("Enter")).toBe(false);
+      await vi.waitFor(() => expect(secretFields.save).toHaveBeenCalledWith(path, "new-token"));
+      await vi.waitFor(() => expect(secretFields.read(path)).toBeUndefined());
+      flush();
+      type(input, "discard-token");
+      expect(key("Escape")).toBe(false);
+      flush();
+      expect(secretFields.read(path)).toBeUndefined();
+      expect(input.value).toBe("");
+      expect(secretFields.save).toHaveBeenCalledTimes(1);
+      expect(onPatch).not.toHaveBeenCalled();
+    },
+  );
+
   it("holds a redacted value the schema didn't mark", () => {
     const secretFields = fakeSecretFields();
     const container = document.createElement("div");
@@ -124,6 +158,18 @@ describe("stored secrets", () => {
       expect(onPatch).toHaveBeenCalledWith(path, "new-token");
     },
   );
+
+  it("leaves shared-field keyboard actions to the form-owned save", () => {
+    const secretFields = { ...fakeSecretFields(), saveWithForm: true };
+    const { input } = render({ value: REDACTED, secretFields, secretInput: true });
+    type(input, "new-token");
+    for (const key of ["Enter", "Escape"]) {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    }
+    expect(secretFields.save).not.toHaveBeenCalled();
+    expect(secretFields.release).not.toHaveBeenCalled();
+    expect(secretFields.read(path)).toBe("new-token");
+  });
 
   it("keeps a SecretRef read-only and says why", () => {
     const secretFields = fakeSecretFields();

@@ -41,6 +41,7 @@ export function CredentialField(props: {
   placeholder?: string;
   inputRef?: (input: HTMLInputElement) => void;
   onInput: (value: CredentialDraft) => void;
+  onKeyDown?: (event: KeyboardEvent) => void;
 }) {
   const app = useOptionalApplication();
   const gateway = app ? projectOwner(app.gateway, (owner) => owner.snapshot) : undefined;
@@ -129,6 +130,7 @@ export function CredentialField(props: {
               disabled={props.disabled}
               ref={(element) => props.inputRef?.(element)}
               value={text()}
+              onKeyDown={(event) => props.onKeyDown?.(event)}
               onInput={(event) => {
                 if (!text() || !event.currentTarget.value) {
                   setRevealed(false);
