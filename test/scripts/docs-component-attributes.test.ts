@@ -78,6 +78,17 @@ describe("docs component attribute boundaries", () => {
     ).toEqual([{ href: "/cli/config#root-options", line: 1 }]);
   });
 
+  it("keeps adjacent block components separate from surrounding prose", () => {
+    const { links, tokens } = parseDocsDocument(
+      'Before<Card href="/one" /><Card href="/two" />After',
+    );
+    const content = tokens.filter((token) => token.type === "inline").map((token) => token.content);
+    const card = expect.stringContaining(`${markerPrefix}:cardSelf:`);
+
+    expect(links).toEqual(["/one", "/two"]);
+    expect(content).toEqual(["Before", card, card, "After"]);
+  });
+
   it("keeps indented content and component anchors after a quoted closing angle bracket", () => {
     const source = '<Steps>\n  <Step title="A > B">\n    [Guide](/cli/config)\n  </Step>\n</Steps>';
     const { document, attrs } = componentAttrs(source, "stepOpen");

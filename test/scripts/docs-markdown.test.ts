@@ -113,6 +113,18 @@ describe("docs Markdown rendering", () => {
     expectVisible(document);
   });
 
+  it("keeps a quote inside raw HTML from opening a blockquote in the following comment", () => {
+    const { document, html } = render(
+      "<pre>\n> raw\n</pre>\n{/*\n> hidden\n*/}\n\n[Visible](/visible)",
+      true,
+    );
+
+    expect(html).toContain("<pre>\n> raw\n</pre>");
+    expect(html).not.toContain("hidden");
+    expect(document.tokens.some((token) => token.type === "blockquote_open")).toBe(false);
+    expect(document.links).toEqual([{ href: "/visible", line: 8 }]);
+  });
+
   it("retains only the containing quote when removing JSX comments", () => {
     const { document, html } = render(
       "> {/*\n> > hidden nested quote\n> */}\n>\n> [Visible](/visible)",
