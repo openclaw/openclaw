@@ -3,14 +3,18 @@ import { expressionBuilder, type Expression } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import type { TranscriptProjectionPublicationOperations } from "./session-transcript-projection-publication.worker.js";
-
-type ProjectionStatus = TranscriptProjectionPublicationOperations["preflight"]["output"];
+export type TranscriptIndexMaintenanceStatus = {
+  sessionIds: string[];
+  hasMore: boolean;
+  traversalComplete: boolean;
+  /** Clean fast receipts need no traversal history. */
+  traversal?: { schemaVersion: number; completedTraversals: number };
+};
 
 /** Bound one pass even when foreign commits keep restarting admission. */
-export async function drainTranscriptIndexStatus<Status extends ProjectionStatus>(
+export async function drainTranscriptIndexStatus<Status extends TranscriptIndexMaintenanceStatus>(
   maintain: () => Promise<Status>,
-  previousTraversal?: ProjectionStatus["traversal"],
+  previousTraversal?: TranscriptIndexMaintenanceStatus["traversal"],
 ): Promise<Status> {
   let traversal = previousTraversal;
   for (let batch = 0; ; batch++) {

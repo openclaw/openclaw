@@ -79,7 +79,7 @@ const { readPendingInputSourceInDatabase } =
 const { readPendingInputHistoryInDatabase } =
   await import("../../src/config/sessions/session-pending-input-history.kernel.js");
 const { listSessionsNeedingTranscriptIndexReconcile } =
-  await import("../../src/config/sessions/session-transcript-index.js");
+  await import("../../src/config/sessions/session-transcript-index-maintenance.js");
 const { readSessionTranscriptBoundedActiveContextCore } =
   await import("../../src/config/sessions/session-accessor.sqlite-active-context.js");
 const { readPreviousIndexedTranscriptEventSync } =
