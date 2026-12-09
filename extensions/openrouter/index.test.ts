@@ -959,19 +959,16 @@ describe("openrouter provider hooks", () => {
       },
     );
 
-    it("preserves assistant prefill when the provider reasoning object disables reasoning", async () => {
-      const payload = await captureProviderPayload("anthropic/claude-opus-5", "off", {
-        reasoning: { enabled: false },
-        messages: [
-          { role: "user", content: "Return JSON." },
-          { role: "assistant", content: "{" },
-        ],
+    it.each([
+      ["anthropic/claude-opus-5", { reasoning: { enabled: false } }],
+      ["anthropic/claude-sonnet-5.5", {}],
+    ] as const)("strips unsupported prefill for %s", async (model, options) => {
+      const user = { role: "user", content: "Return JSON." };
+      const payload = await captureProviderPayload(model, "off", {
+        ...options,
+        messages: [user, { role: "assistant", content: "{" }],
       });
-
-      expect(payload.messages).toEqual([
-        { role: "user", content: "Return JSON." },
-        { role: "assistant", content: "{" },
-      ]);
+      expect(payload).toStrictEqual({ ...options, messages: [user] });
     });
 
     it.each(["~anthropic/claude-opus-latest", "openrouter/~anthropic/claude-opus-latest"])(
