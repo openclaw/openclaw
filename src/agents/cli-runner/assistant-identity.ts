@@ -33,22 +33,16 @@ function includeStreamedNarration(
     return replies;
   }
   const terminalKey = cliNativeReplyKey(terminal);
+  const late = replies.filter(
+    (reply) => reply.sourceText !== undefined && cliNativeReplyKey(reply) !== terminalKey,
+  );
   const textByMessage = new Map<string, string>();
-  const unkeyed = new Set<string>();
-  const nativeTexts = new Set<string>();
-  for (const reply of replies) {
-    if (cliNativeReplyKey(reply) === terminalKey) {
-      continue;
-    }
-    const { sourceText, messageId } = reply;
-    const text = sourceText.trimEnd();
-    nativeTexts.add(text);
-    if (messageId) {
+  for (const { messageId, sourceText } of late) {
+    if (messageId && sourceText !== undefined) {
       textByMessage.set(messageId, (textByMessage.get(messageId) ?? "") + sourceText);
-    } else {
-      unkeyed.add(text);
     }
   }
+  const unkeyed = late.filter((reply) => !reply.messageId);
   const missing = observations.filter(({ messageId, offset, sourceText, text }) => {
     const end = offset + text.length;
     if (
@@ -62,13 +56,14 @@ function includeStreamedNarration(
     }
     const recorded = (sourceText ?? text).trimEnd();
     return (
-      recorded &&
-      (messageId
-        ? !textByMessage.get(messageId)?.includes(recorded) && !unkeyed.has(recorded)
-        : !nativeTexts.has(recorded))
+      recorded.length > 0 &&
+      !(messageId && textByMessage.get(messageId)?.includes(recorded)) &&
+      !(messageId ? unkeyed : late).some((reply) => reply.sourceText?.trimEnd() === recorded)
     );
   });
-  return missing.length ? [...replies, ...missing].toSorted((a, b) => a.line - b.line) : replies;
+  return missing.length
+    ? [...replies, ...missing].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))
+    : replies;
 }
 
 /**
@@ -91,10 +86,11 @@ export function resolveCliAssistantRows(params: {
 } {
   const { output } = params;
   // A paused turn keeps its progress row. Dispatch owns source-reply mirrors.
-  const mirrored = new Set(output.messagingToolSourceReplyPayloads?.map((p) => p.text?.trim()));
-  const replies = output.yielded
-    ? []
-    : [...params.nativeReplies].filter((reply) => !mirrored.has(reply.text.trim()));
+  let replies = output.yielded ? [] : [...params.nativeReplies];
+  if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
+    const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
+    replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
+  }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
   const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
   const terminal =
@@ -133,10 +129,14 @@ export function resolveCliAssistantRows(params: {
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
     nativeReplies: tools?.length
       ? rows.map((row) => {
-          if (!("offset" in row) && !row.timestampFromReceipt) {
+          const line = row.receiptLine;
+          if (line === undefined) {
             return row;
           }
-          while (toolIndex < tools.length && tools[toolIndex]!.line <= row.line) {
+          if (toolIndex > 0 && tools[toolIndex - 1]!.line > line) {
+            toolIndex = 0;
+          }
+          while (toolIndex < tools.length && tools[toolIndex]!.line <= line) {
             toolIndex++;
           }
           const next = tools[toolIndex];

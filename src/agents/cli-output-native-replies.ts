@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CliNativeReply, CliNativeReplyCallbacks } from "./cli-output-contracts.js";
+import type { CliNativeReplyCallbacks } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import {
   isClaudeStopHookEligibleReason,
@@ -9,47 +9,6 @@ import {
   isClaudeSyntheticNoResponse,
 } from "./cli-output-records.js";
 
-/**
- * One completed Claude assistant record as a native reply. Thinking, tool blocks and the
- * synthetic no-response record are excluded. The record's own time keeps its canonical copy
- * at the native position between the tool records around it.
- */
-function claudeNativeReply(
-  record: Record<string, unknown>,
-  cliSessionId: string,
-  externalId: string,
-  line: number,
-): CliNativeReply | undefined {
-  const message = isRecord(record.message) ? record.message : undefined;
-  const content = message?.content;
-  const raw =
-    Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
-      ? content
-          .flatMap((block) =>
-            isRecord(block) && block.type === "text" && typeof block.text === "string"
-              ? [block.text]
-              : [],
-          )
-          .join("")
-      : "";
-  const text = claudeVisibleText(raw);
-  const recordedAt =
-    typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-  return text
-    ? {
-        text,
-        sourceText: text + raw.slice(raw.trimEnd().length),
-        line,
-        cliSessionId,
-        externalId,
-        ...(typeof message?.id === "string" && { messageId: message.id }),
-        ...(Number.isFinite(recordedAt)
-          ? { timestamp: recordedAt }
-          : { timestamp: Date.now(), timestampFromReceipt: true as const }),
-      }
-    : undefined;
-}
-
 export function createClaudeNativeReplies(
   callbacks: CliNativeReplyCallbacks,
   textLength: () => number,
@@ -58,6 +17,7 @@ export function createClaudeNativeReplies(
   let textStart = 0;
   let rejectedAt: number | undefined;
   let hookEligible = false;
+  let hasUndatedText = false;
   const ids = new Set<string>();
   const startSegment = () => {
     hookEligible = false;
@@ -75,6 +35,9 @@ export function createClaudeNativeReplies(
     startSegment,
     flushCommentary(visibleLength: number) {
       textStart = Math.min(textStart, visibleLength);
+    },
+    get hasUndatedText() {
+      return hasUndatedText;
     },
     get rejectedAt() {
       return rejectedAt;
@@ -106,6 +69,7 @@ export function createClaudeNativeReplies(
       sessionId: string | undefined,
       externalId: string | undefined,
       line: number,
+      afterGap: boolean,
     ) {
       if (!isRecord(record.message)) {
         return false;
@@ -120,15 +84,40 @@ export function createClaudeNativeReplies(
       if (!sessionId || !externalId) {
         return false;
       }
-      const reply = claudeNativeReply(record, sessionId, externalId, line);
-      if (!reply) {
+      const { content, id } = record.message;
+      const raw =
+        Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
+          ? content
+              .flatMap((block) =>
+                isRecord(block) && block.type === "text" && typeof block.text === "string"
+                  ? [block.text]
+                  : [],
+              )
+              .join("")
+          : "";
+      const text = claudeVisibleText(raw);
+      if (!text) {
         return false;
       }
-      callbacks.onNativeReply?.(reply);
+      const recordedAt =
+        typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+      const undated = !Number.isFinite(recordedAt);
+      hasUndatedText ||= undated;
+      callbacks.onNativeReply?.({
+        text,
+        cliSessionId: sessionId,
+        externalId,
+        ...(undated ? { timestamp: Date.now(), receiptLine: line } : { timestamp: recordedAt }),
+        ...(afterGap && {
+          line,
+          sourceText: text + raw.slice(raw.trimEnd().length),
+          ...(typeof id === "string" && { messageId: id }),
+        }),
+      });
       if (callbacks.onNativeReplyRejected) {
         ids.add(externalId);
       }
-      return true;
+      return raw;
     },
     reject(text: string) {
       rejectedAt = textStart;

@@ -46,7 +46,7 @@ describe("Claude CLI assistant snapshots", () => {
     parser.push(
       joinJsonlFrames(
         { type: "system", subtype: "init", session_id: "native" },
-        { ...claudePartialSnapshot("msg-1", [{ type: "text", text: "Hello " }]), uuid: "a-1" },
+        { ...claudePartialSnapshot("msg-1", [{ type: "text", text: "Hello" }]), uuid: "a-1" },
         "",
       ),
     );
@@ -55,13 +55,10 @@ describe("Claude CLI assistant snapshots", () => {
     expect(replies).toEqual([
       {
         text: "Hello",
-        sourceText: "Hello ",
-        line: 2,
-        timestampFromReceipt: true,
         cliSessionId: "native",
         externalId: "a-1",
-        messageId: "msg-1",
         timestamp: expect.any(Number),
+        receiptLine: 2,
       },
     ]);
     expect(parser.getOutput()?.pendingNativeText).toBeUndefined();

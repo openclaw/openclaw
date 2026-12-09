@@ -83,7 +83,7 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
 }
 
 it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
-  const { persist, target, runParams } = await transcriptFixture("tool-narration");
+  const { persist, target } = await transcriptFixture("tool-narration");
   const registry = createEmptyPluginRegistry();
   registry.typedHooks.push({
     pluginId: "redact-text",
@@ -101,58 +101,33 @@ it("saves missing narration outside model context and gives transcript hooks eac
     },
   });
   initializeGlobalHookRunner(registry);
-  const native = (messageId: string, text: string, line: number) => ({
-    cliSessionId: "session",
-    externalId: messageId,
-    messageId,
-    text,
-    sourceText: text,
-    line,
-    timestamp: 10,
-  });
-  const draft = native("draft", "Draft.", 1);
-  const first = native("second-message", "Found it.", 3);
-  const last = native("answer", "Two private colors.", 5);
-  const intro = first.text;
-  const before = "Reading the private file.";
-  const delivered = [intro, first.text, before, last.text].join("\n\n");
-  const rows = resolveCliAssistantRows({
-    output: {
-      text: delivered,
-      resumeCheckpointId: last.externalId,
-      preToolText: [
-        { messageId: "first-message", text: intro, offset: 0, timestamp: 10, line: 2 },
-        { text: before, offset: delivered.indexOf(before), timestamp: 30, line: 4 },
-      ],
-    },
-    deliveryText: delivered,
-    finalMessageText: last.text,
-    cliSessionId: "session",
-    nativeReplies: [draft, first, last],
-    sourceReplyWasDelivered: false,
-  });
-  await persist(rows);
-  await persist({
-    text: "Draft: discard",
-    runParams: { ...runParams, runId: "blocked-run" },
-    nativeIdentity: last,
-  });
+  const before = { text: "Reading the private file.", timestamp: 10, offset: 0, line: 2 };
+  const draft = { cliSessionId: "session", externalId: "draft", text: before.text, timestamp: 10 };
+  const final = { ...draft, externalId: "final", text: "Two private colors.", line: 3 };
+  const deliveryText = before.text + "\n\n" + final.text;
+  await persist(
+    resolveCliAssistantRows({
+      output: { text: deliveryText, preToolText: [before] },
+      deliveryText,
+      nativeReplies: [draft, { ...draft, externalId: "hidden", text: "Draft: discard" }, final],
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const expectedDraft = { content: [{ text: "Reading the file." }] };
+  const expectedFinal = { content: [{ text: "Two colors." }] };
   expect(await transcriptMessages(target)).toMatchObject([
-    { content: [{ text: draft.text }] },
-    { content: [{ text: intro }], timestamp: 10, endTurn: false, excludeFromContext: true },
-    { content: [{ text: first.text }] },
+    expectedDraft,
     {
-      content: [{ text: "Reading the file." }],
-      timestamp: 30,
+      ...expectedDraft,
+      endTurn: false,
       excludeFromContext: true,
       openclawStreamFallback: { source: "segment", replacementText: "Reading the file." },
     },
-    { content: [{ text: "Two colors." }] },
+    expectedFinal,
   ]);
   expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
-    { content: [{ text: draft.text }] },
-    { content: [{ text: first.text }] },
-    { content: [{ text: "Two colors." }] },
+    expectedDraft,
+    expectedFinal,
   ]);
 });
 
