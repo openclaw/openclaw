@@ -43,6 +43,16 @@ type PersistReplySessionEntryResult =
 
 class SessionCommitRejectedError extends Error {}
 
+function blockedReason(
+  existingEntry: SessionEntry | undefined,
+  expectedSessionId: string,
+): { reason: SessionWorkStartChangedReason } | undefined {
+  if (!existingEntry) {
+    return { reason: "session_row_missing" };
+  }
+  return existingEntry.sessionId === expectedSessionId ? undefined : { reason: "session_replaced" };
+}
+
 /** Persists reply-owned state without reverting concurrent session management. */
 export async function persistReplySessionEntry(
   params: PersistReplySessionEntryParams,
@@ -80,6 +90,7 @@ export async function persistReplySessionEntry(
           blocked = {
             status: "lifecycle-invalidated",
             error: lifecycleError,
+            ...blockedReason(existingEntry, params.initialEntry.sessionId),
             ...(existingEntry ? { entry: existingEntry } : {}),
           };
           return null;
