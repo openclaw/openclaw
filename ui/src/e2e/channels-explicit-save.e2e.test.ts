@@ -271,6 +271,9 @@ suite.define(() => {
       const { gateway, detail, token } = await openChannels(page);
       await token.fill(PARTIAL);
       await detail.getByRole("button", { name: "Close", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "Telegram", exact: true })
+        .waitFor({ state: "hidden" });
       // Starting a different channel's setup must still protect the parked Telegram draft.
       const runSetup = page.getByRole("button", { name: /^Set up Slack$/iu });
       await runSetup.click();
