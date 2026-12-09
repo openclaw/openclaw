@@ -1220,7 +1220,9 @@ deny rules still apply. See [Tool access configuration](/gateway/config-tools).
 
 Select a card to open its listing inside the Control UI: plugins open in
 **Plugins**, and skills open in **Skills**. In a narrow chat, the information button
-opens the same listing as **Details**. On an official plugin card,
+opens the same listing as **Details**. Each line of a card stays on one line: a name,
+publisher, or status too long for the card ends in an ellipsis. Hover over a
+shortened name to read it in full. On an official plugin card,
 **Install** starts the installation in the conversation: the card shows
 **Installing**, then the result, and you stay in the chat. On community plugin
 and skill cards, **Install** opens the capability details; select **Install**
