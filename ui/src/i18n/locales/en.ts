@@ -384,6 +384,7 @@ const startupEnglish = {
     active: "Active",
     loading: "Loading…",
     gatewayStarting: "Gateway starting…",
+    noGatewayAccess: "Your account can’t view anything on this Gateway. Ask an admin for access.",
     refreshing: "Refreshing…",
     offline: "Disconnected",
     connect: "Connect",

@@ -355,6 +355,18 @@ describe("warm boot app root", () => {
     expect(container.querySelector("openclaw-login-gate")).not.toBeNull();
   });
 
+  it("shows one no-access state instead of the shell for a connection without read access", async () => {
+    const { container, draw } = await createWarmSurface();
+    const hello = (scopes: string[]) => ({ auth: { role: "operator", scopes } }) as GatewayHelloOk;
+    await draw({ phase: "connected", hello: hello([]) });
+    expectSurface([".connect-splash[role='alert']"], ["openclaw-app-shell", "openclaw-login-gate"]);
+    expect(container.textContent).toContain(
+      "Your account can’t view anything on this Gateway. Ask an admin for access.",
+    );
+    await draw({ hello: hello(["operator.sessions.read"]) });
+    expectSurface(["openclaw-app-shell"], [".connect-splash"]);
+  });
+
   it("keeps the credential-scoped warm shell after an unreachable connection retries", async () => {
     const { container, draw } = await createWarmSurface();
     await settleImports();
