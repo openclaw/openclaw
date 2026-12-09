@@ -389,6 +389,34 @@ requested when you use the related feature, or from **Settings → Permissions**
 A permission request presents the native iOS authorization prompt. You can
 change granted access later in the iOS Settings app.
 
+### Connect with an existing account
+
+For a Gateway behind Cloudflare Access, you can connect with its secure
+WebSocket address instead of asking an administrator to create a setup code.
+In the app's setup field, paste the address, for example:
+
+```text
+wss://gateway.example.com
+```
+
+The app's QR scanner also accepts a QR containing only that address. Preserve
+any Gateway context path, but omit query strings and fragments. Complete the
+app's Cloudflare Access sign-in with your normal account when prompted.
+
+A server-address QR contains no credential and grants no access. It is different
+from an administrator-issued setup code, which carries a short-lived bootstrap
+credential. Do not include tokens, passwords, or authenticated links in an
+address QR.
+
+Normal Gateway authentication and device-approval rules still apply. Native
+operator connections can use configured [trusted-proxy automatic device
+approval](/gateway/trusted-proxy-auth#automatic-device-approval); signing in
+does not automatically approve the iPhone's separate node role or its camera,
+screen, and other device commands. A denied setup-code request does not by
+itself mean that account sign-in is unavailable.
+
+### Connect with an administrator-issued setup code
+
 1. Start an authenticated Gateway with a route your phone can reach. Tailscale
    Serve is the recommended remote path:
 
