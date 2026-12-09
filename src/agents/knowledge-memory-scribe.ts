@@ -16,6 +16,25 @@ type ImportProgress = {
   unchanged?: true;
 };
 
+const lanceDbRecovery = {
+  "migration-required":
+    "These LanceDB memories have no assigned agent. Run openclaw doctor --fix, then restart OpenClaw.",
+  "plugin-required":
+    "To import saved memories, make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
+};
+
+function reportedStatus(text: string) {
+  return text
+    .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
+    .map((line) =>
+      line
+        .replace(/[*\x60>]/g, "")
+        .trim()
+        .replace(/^_+|_+$/g, ""),
+    )
+    .findLast((line) => /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line));
+}
+
 export function hasLanceDbImportSource(
   config: OpenClawConfig,
   stateDir = resolveStateDir(),
@@ -183,7 +202,8 @@ export class MemoryScribeWork {
     if (
       !next ||
       next === this.lastContinuation ||
-      (this.formatReport(finalText) === undefined && finalText.trim() !== this.report())
+      (!/^Scribe status\s*:\s*done\b/i.test(reportedStatus(finalText) ?? "") &&
+        finalText.trim() !== this.report())
     ) {
       return undefined;
     }
@@ -192,21 +212,22 @@ export class MemoryScribeWork {
   }
 
   formatReport = (text: string): string | undefined => {
-    const status = text
-      .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
-      .map((line) =>
-        line
-          .replace(/[*\x60>]/g, "")
-          .trim()
-          .replace(/^_+|_+$/g, ""),
-      )
-      .findLast((line) =>
-        /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
-      );
-    return /^Scribe status\s*:\s*done\b/i.test(status ?? "") ? this.report() : undefined;
+    const status = reportedStatus(text) ?? "";
+    if (/^Scribe status\s*:\s*done\b/i.test(status)) {
+      return this.report();
+    }
+    const recovery = this.lanceDbStatus;
+    if (
+      (recovery === "migration-required" || recovery === "plugin-required") &&
+      /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\b/i.test(status) &&
+      !text.includes(lanceDbRecovery[recovery])
+    ) {
+      return this.report(text.trim());
+    }
+    return undefined;
   };
 
-  report(): string {
+  report(failure?: string): string {
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
@@ -228,10 +249,7 @@ export class MemoryScribeWork {
     ].filter(Boolean);
     const lanceDbIssue = this.lanceDbStatus
       ? {
-          "migration-required":
-            "These LanceDB memories have no assigned agent. Run openclaw doctor --fix, then restart OpenClaw.",
-          "plugin-required":
-            "To import saved memories, make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
+          ...lanceDbRecovery,
           failed:
             "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database.",
           unavailable: "LanceDB memories were skipped in this conversation.",
@@ -274,7 +292,7 @@ export class MemoryScribeWork {
       (this.lanceDbStatus !== undefined && this.lanceDbStatus !== "unavailable") ||
       states.some(({ state, sha256 }) => state === "unverified" && (this.sources || sha256));
     return needsRetry
-      ? `Scribe status: needs attention — ${summary} Start the import again.`
+      ? `${failure ?? "Scribe status: needs attention —"} ${summary} Start the import again.`
       : `Scribe status: done — ${summary}`;
   }
 }

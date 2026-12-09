@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
-import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createEmbeddedRunTerminalRetryState } from "./embedded-agent-runner/run/terminal-retry-state.js";
 
 it("reports only the checkpoint outcomes observed during this Memory import", async () => {
@@ -59,12 +61,15 @@ it("requires a workspace check and the selected LanceDB pages, and reports the f
 
 it("cannot report a file-only check as a completed saved-memory import", async () => {
   const selection = { kind: "memory", sources: ["memory-md"] };
-  await withStateDirEnv("memory-scribe-no-database-", async () => {
-    const noDatabase =
-      createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
-    await noDatabase.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"]);
-    expect(noDatabase.report()).toBe("Scribe status: done — No Memory files to import.");
-  });
+  await withEnvAsync(
+    { OPENCLAW_STATE_DIR: `${tmpdir()}/memory-scribe-${randomUUID()}` },
+    async () => {
+      const noDatabase =
+        createEmbeddedRunTerminalRetryState(selection).completionCheck!.memoryScribe!;
+      await noDatabase.observe({ files: [], completed: [] }, undefined, ["MEMORY.md"]);
+      expect(noDatabase.report()).toBe("Scribe status: done — No Memory files to import.");
+    },
+  );
   const work = createEmbeddedRunTerminalRetryState(selection, {
     plugins: { entries: { "memory-lancedb": { config: { dbPath: "/db" } } } },
   }).completionCheck!.memoryScribe!;
@@ -74,6 +79,9 @@ it("cannot report a file-only check as a completed saved-memory import", async (
   expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
   await work.observe({ ...firstLanceDbPage, lanceDbStatus: "plugin-required" });
   expect(work.report()).toMatch(/needs attention.*installed, up to date, and allowed/);
+  const failure = "Scribe status: failed — The saved-memory reader was unavailable.";
+  expect(work.formatReport(failure)).toContain(failure + " To import saved memories,");
+  expect(work.continueIncomplete(failure)).toBeUndefined();
   await work.observe({ ...firstLanceDbPage, lanceDbStatus: "unavailable" });
   expect(work.report()).toMatch(/done.*LanceDB memories were skipped/);
 });
