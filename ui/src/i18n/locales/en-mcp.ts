@@ -1,18 +1,8 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Keep the composer form and runtime errors available without the Settings
-// catalog. Register the MCP page namespace here to preserve locale warm-up.
 export const mcpRuntimeCopy = {
   mcpServers: {
-    add: "Add server",
-    adding: "Adding…",
-    nameLabel: "Name",
-    transportLabel: "Transport",
-    transportStreamableHttp: "Streamable HTTP",
-    transportSse: "SSE",
-    transportStdio: "Stdio",
-    targetLabel: "URL or command",
     nameInvalid:
       "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
     targetInvalid:
