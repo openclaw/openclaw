@@ -7,6 +7,9 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     sessionDetails: {
+      automationUpdateError: "Couldn’t load the latest automation list.",
+      automationOffline:
+        "You’re disconnected from the Gateway. Any automations shown are from an earlier connection.",
       contextAgentWorkspace: "Agent workspace",
       contextProject: "Project",
       contextPersonal: "Personal instructions",
