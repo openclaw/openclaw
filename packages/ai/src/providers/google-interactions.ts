@@ -107,6 +107,53 @@ function applyGoogleServiceTierPricing(
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
 }
 
+function isGooglePlanAllowanceError(errorText: string): boolean {
+  let error: Record<string, unknown> | undefined;
+  try {
+    const json = errorText.trimStart();
+    const parsed = parseJsonPreservingUnsafeIntegers(
+      json.startsWith("{") || json.startsWith("[")
+        ? json
+        : (/^data:\s*(.+)$/m.exec(json)?.[1] ?? json),
+    );
+    const envelope = asOptionalRecord(Array.isArray(parsed) ? parsed[0] : parsed);
+    error = asOptionalRecord(envelope?.error) ?? envelope;
+  } catch {
+    error = undefined;
+  }
+  let minuteQuota = false;
+  for (const value of Array.isArray(error?.details) ? error.details : []) {
+    const detail = asOptionalRecord(value);
+    let identifiers: unknown[] = [];
+    if (detail?.["@type"] === "type.googleapis.com/google.rpc.QuotaFailure") {
+      identifiers = (Array.isArray(detail.violations) ? detail.violations : []).flatMap(
+        (violation) => {
+          const quota = asOptionalRecord(violation);
+          return [quota?.quotaId, quota?.quotaMetric];
+        },
+      );
+    } else if (detail?.["@type"] === "type.googleapis.com/google.rpc.ErrorInfo") {
+      const metadata = asOptionalRecord(detail.metadata);
+      identifiers = [detail.reason, metadata?.quota_limit, metadata?.quota_metric];
+    }
+    for (const identifier of identifiers) {
+      if (typeof identifier !== "string") {
+        continue;
+      }
+      if (/month|per[_-]?30[_-]?days/i.test(identifier)) {
+        return true;
+      }
+      minuteQuota ||= /per[_-]?minute/i.test(identifier);
+    }
+  }
+  return (
+    !minuteQuota &&
+    /\bmonthly\b.*\b(?:allowance|limit)\b|\b(?:allowance|limit)\b.*\bmonthly\b|\bAI Ultra\b.*\ballowance\b/i.test(
+      readStringField(error, "message") ?? errorText,
+    )
+  );
+}
+
 export const streamGoogleInteractions: StreamFunction<
   "google-interactions",
   GoogleInteractionsOptions
@@ -253,7 +300,15 @@ export const streamGoogleInteractions: StreamFunction<
         });
         throw Object.assign(
           new Error(`Google Interactions API error HTTP ${response.status}: ${errorText}`),
-          { status: response.status, headers: response.headers },
+          {
+            status: response.status,
+            headers: response.headers,
+            ...(options?.perUserQuota &&
+            response.status === 429 &&
+            isGooglePlanAllowanceError(errorText)
+              ? { code: "google_plan_allowance_exhausted", type: "usage_limit_reached" }
+              : {}),
+          },
         );
       }
 

@@ -431,7 +431,7 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
       provider: "google",
       model: "gemini-4-argon",
       reason: "rate_limit",
-      error: "429 Daily plan limit reached",
+      error: "429 Monthly plan allowance exhausted",
       status: 429,
     };
     const origin = (attempt: FallbackAttempt) =>
@@ -451,7 +451,8 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
         lastError: new FailoverError(planLimit.error, {
           ...planLimit,
           reason: "rate_limit",
-          userMessage: "⚠️ Your Google AI plan reached its daily limit. It resets tomorrow.",
+          userMessage:
+            "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.",
           providerAuthoredUserMessage: true,
         }),
         label: "models",

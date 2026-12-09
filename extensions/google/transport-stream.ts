@@ -691,14 +691,15 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
           const bearer = requestApiKey
             ? parseGeminiAuth(requestApiKey).headers.Authorization
             : undefined;
+          const perUserQuota = model.provider === "google" && bearer !== undefined;
           const source = provider.streamSimple(model, context, {
             ...options,
             apiKey:
               model.provider === "google" && bearer
                 ? bearer.slice("Bearer ".length)
                 : requestApiKey,
-            ...(model.provider === "google" && bearer
-              ? { perUserQuota: true }
+            ...(perUserQuota
+              ? { perUserQuota }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
@@ -709,7 +710,7 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
           // The adapter emits start only after the guarded HTTP request succeeds.
           // Retry opening failures, never an error after streaming has started.
           const first = await iterator.next();
-          if (!first.done && first.value.type === "error") {
+          if (!first.done && first.value.type === "error" && !perUserQuota) {
             await iterator.return?.();
             throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
           }
