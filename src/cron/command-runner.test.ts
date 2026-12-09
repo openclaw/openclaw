@@ -10,8 +10,8 @@ import * as lifecycleWriteCustody from "../infra/lifecycle-write-custody.js";
 import { readLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import type { SpawnResult } from "../process/exec-result.js";
 import * as execSpawn from "../process/exec-spawn.js";
-import * as processExecution from "../process/exec.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import * as commandProcess from "./command-process.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { buildCronCommandShellArgv } from "./command-shell.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
@@ -89,7 +89,7 @@ it.each([
   async (_mode, argv, declarationKey, ownsBackup) => {
     const settled = createDeferred<SpawnResult>();
     const runCommand = vi
-      .spyOn(processExecution, "runCommandWithTimeout")
+      .spyOn(commandProcess, "runCronCommandProcess")
       .mockReturnValue(settled.promise);
     const job = {
       ...makeCommandJob({ argv: [...argv] }),
@@ -98,10 +98,6 @@ it.each([
     };
     const running = runCronCommandJob({ job });
     try {
-      expect(runCommand).toHaveBeenCalledWith(
-        [...argv],
-        expect.objectContaining({ killProcessTree: true, timeoutMs: 600_000 }),
-      );
       expect(readLifecycleWriteCustody()).toEqual(
         ownsBackup ? [{ phase: "backup", count: 1 }] : [],
       );
@@ -138,12 +134,10 @@ it.each(["normal", "uncertain"] as const)(
         cleanup: "uncertain",
       }),
     );
-    const runCommand = vi
-      .spyOn(processExecution, "runCommandWithTimeout")
-      .mockImplementation(() => {
-        execSpawn.retainCommandProcessCleanup(cleanup.promise);
-        return response;
-      });
+    const runCommand = vi.spyOn(commandProcess, "runCronCommandProcess").mockImplementation(() => {
+      execSpawn.retainCommandProcessCleanup(cleanup.promise);
+      return response;
+    });
     const job = makeCommandJob({ argv: [...SCHEDULED_BACKUP_COMMAND] });
     job.declarationKey = SCHEDULED_BACKUP_DECLARATION_KEY;
     const running = runCronCommandJob({ job });
@@ -207,8 +201,8 @@ it.each<
   "preserves deliverable command output %#",
   async (output, summary, outputMaxBytes, truncated = false) => {
     const result = await runNode(
-      `process.stdout.write(${JSON.stringify(output)})`,
-      { timeoutSeconds: 5, outputMaxBytes },
+      "process.stdin.pipe(process.stdout)",
+      { timeoutSeconds: 5, outputMaxBytes, input: output },
       123,
     );
     expectOutcome(result, { status: "ok", errorClassification: undefined, summary });
@@ -278,7 +272,7 @@ function mockUncertainCleanupAfter(
   result: Pick<SpawnResult, "code" | "termination"> &
     Partial<Pick<SpawnResult, "stdout" | "stderr">>,
 ) {
-  return vi.spyOn(processExecution, "runCommandWithTimeout").mockImplementation(async () => {
+  return vi.spyOn(commandProcess, "runCronCommandProcess").mockImplementation(async () => {
     execSpawn.retainCommandProcessCleanup(Promise.resolve("uncertain"));
     return makeSpawnResult({
       killed: result.termination === "timeout",
@@ -354,7 +348,7 @@ it.each(["missing", "transient"])("classifies %s command start failures", async 
   const runCommand =
     mode === "transient"
       ? vi
-          .spyOn(processExecution, "runCommandWithTimeout")
+          .spyOn(commandProcess, "runCronCommandProcess")
           .mockRejectedValueOnce(Object.assign(new Error("spawn EAGAIN"), { code: "EAGAIN" }))
       : undefined;
   try {

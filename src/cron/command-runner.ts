@@ -1,15 +1,11 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
-import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { isScheduledBackupCommand } from "./backup-command.js";
-import {
-  buildCronCommandSummary,
-  isCronCommandActionCriticalLine,
-} from "./command-output-summary.js";
+import { buildCronCommandSummary } from "./command-output-summary.js";
+import { runCronCommandProcess } from "./command-process.js";
 import type { CronRunDiagnostics, CronRunOutcome, CronRunStatus, CronJob } from "./types.js";
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -128,21 +124,14 @@ export async function runCronCommandJob(params: {
     let cleanupFailure: Error | undefined;
     try {
       result = await withCommandProcessScope(async () => {
-        const launch = resolveShellCommandLaunch(payload.argv);
-        produced.result = await runCommandWithTimeout(launch.argv, {
-          ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-          timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
-          ...(payload.cwd ? { cwd: payload.cwd } : {}),
-          ...(payload.input !== undefined ? { input: payload.input } : {}),
-          ...(payload.env ? { env: payload.env } : {}),
-          ...(noOutputTimeoutMs !== undefined ? { noOutputTimeoutMs } : {}),
-          ...(payload.outputMaxBytes !== undefined
-            ? { maxOutputBytes: payload.outputMaxBytes }
-            : {}),
-          preserveOutputLine: isCronCommandActionCriticalLine,
-          ...(params.abortSignal ? { signal: params.abortSignal } : {}),
-          killProcessTree: true,
-        });
+        produced.result = await runCronCommandProcess(
+          payload,
+          {
+            timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
+            noOutputTimeoutMs,
+          },
+          params.abortSignal,
+        );
         return produced.result;
       });
     } catch (err) {

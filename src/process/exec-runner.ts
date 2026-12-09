@@ -27,7 +27,7 @@ import {
   createCapturedOutputBuffers,
   finalizeCapturedOutput,
   flushPreservedOutputLine,
-  MAX_PRESERVED_PENDING_LINE_BYTES,
+  preservedOutputLineLimits,
   resolveMaxOutputBytes,
   resolveOutputCapture,
   shouldTerminateOnOutput,
@@ -229,11 +229,10 @@ async function runCommandWithOutputEncoding(
     maxCombinedOutputBytes !== undefined &&
     stdoutCaptureMode === "tail" &&
     stderrCaptureMode === "tail";
-  const maxPreservedPendingLineBytes = Math.min(
+  const lineLimits = preservedOutputLineLimits(
     Math.max(maxStdoutBytes, maxStderrBytes),
-    MAX_PRESERVED_PENDING_LINE_BYTES,
+    options.maxPreservedOutputLines,
   );
-  const maxPreservedOutputLines = Math.max(0, Math.floor(options.maxPreservedOutputLines ?? 16));
   const windowsEncoding = forceUtf8 ? null : resolveWindowsConsoleEncoding();
   const cancelController = new AbortController();
   let termination: CommandTerminationReason | undefined;
@@ -516,8 +515,7 @@ async function runCommandWithOutputEncoding(
         capture,
         stream,
         preserveOutputLine: options.preserveOutputLine,
-        maxPreservedOutputLines,
-        maxPendingLineBytes: maxPreservedPendingLineBytes,
+        ...lineLimits,
       });
     }
 
@@ -562,8 +560,7 @@ async function runCommandWithOutputEncoding(
           chunk: buffer,
           stream,
           preserveOutputLine: options.preserveOutputLine,
-          maxPreservedOutputLines,
-          maxPendingLineBytes: maxPreservedPendingLineBytes,
+          ...lineLimits,
         });
         captureOutput(capture, buffer, maxBytes, stream, mode);
         armNoOutputTimer();

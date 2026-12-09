@@ -31,7 +31,12 @@ export type CapturedOutputBuffers = {
 export type CapturedBytes = Pick<CapturedOutputBuffers, "chunks" | "bytes" | "truncatedBytes">;
 
 const DEFAULT_COMMAND_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
-export const MAX_PRESERVED_PENDING_LINE_BYTES = 8 * 1024;
+export function preservedOutputLineLimits(streamMaxBytes: number, maxLines = 16) {
+  return {
+    maxPendingLineBytes: Math.min(streamMaxBytes, 8 * 1024),
+    maxPreservedOutputLines: Math.max(0, Math.floor(maxLines)),
+  };
+}
 
 export function createCapturedOutputBuffers(): CapturedOutputBuffers {
   return {

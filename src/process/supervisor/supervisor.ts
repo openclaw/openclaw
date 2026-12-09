@@ -385,6 +385,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 argv,
                 argv0: input.argv0,
                 exactEnv: input.exactEnv,
+                terminateOnHostLoss: input.terminateOnHostLoss,
                 windowsVerbatimArguments: input.windowsVerbatimArguments,
                 input: input.input,
                 prepareInput: input.prepareInput,
