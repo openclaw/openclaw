@@ -69,9 +69,7 @@ function ArtifactRow(props: {
       onClick={() => props.outputs.onOpenArtifact(props.artifact.id)}
     >
       <span class="chat-outputs__icon">{props.outputs.renderArtifactIcon(props.artifact)}</span>
-      <span class="chat-outputs__name--file">
-        <MiddleTruncated {...parts()} />
-      </span>
+      <MiddleTruncated class="chat-outputs__file" {...parts()} />
       <Show when={props.mobile}>
         <Icon name="chevronRight" class="chat-outputs__chevron" />
       </Show>

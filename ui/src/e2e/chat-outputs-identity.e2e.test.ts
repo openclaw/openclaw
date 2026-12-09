@@ -41,12 +41,12 @@ suite.define(() => {
         for (const [index, artifact] of artifacts.entries()) {
           const row = outputs.getByRole("button", { name: artifact.title, exact: true });
           await row.scrollIntoViewIfNeeded();
-          const fits = await row.locator(".chat-outputs__name--file").evaluate((label, suffix) => {
+          const fits = await row.locator(".chat-outputs__file").evaluate((label, suffix) => {
             const clip = label.getBoundingClientRect();
             if (clip.height > Number.parseFloat(getComputedStyle(label).lineHeight) + 1) {
               return false;
             }
-            const head = label.firstElementChild?.firstElementChild;
+            const head = label.firstElementChild;
             if (suffix !== label.textContent) {
               if (
                 !head?.firstChild ||
@@ -67,7 +67,7 @@ suite.define(() => {
                 return false;
               }
             }
-            const text = label.firstElementChild?.lastElementChild?.lastChild ?? label.lastChild;
+            const text = label.lastElementChild?.lastChild;
             const value = text?.textContent ?? "";
             if (!text || text.nodeType !== Node.TEXT_NODE || !value.endsWith(suffix)) {
               return false;
@@ -79,7 +79,7 @@ suite.define(() => {
             return end.width > 0 && end.left >= clip.left - 1 && end.right <= clip.right + 1;
           }, suffixes[index]!);
           expect(fits, artifact.title).toBe(true);
-          expect(await row.locator(".chat-outputs__name--file [title]").getAttribute("title")).toBe(
+          expect(await row.locator(".chat-outputs__file").getAttribute("title")).toBe(
             artifact.title,
           );
         }
