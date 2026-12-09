@@ -262,7 +262,7 @@ const signerSubject = "CN=OpenClaw Foundation, O=OpenClaw Foundation, L=Mill Val
 const archive = Buffer.from("UEsDBBQAAAAAALiRS12hAcWLYAAAAGAAAAAXAAAAYnVuLXdpbmRvd3MteDY0L2J1bi5leGVNWgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAUEUAAGSGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQSwECFAMUAAAAAAC4kUtdoQHFi2AAAABgAAAAFwAAAAAAAAAAAAAAgAEAAAAAYnVuLXdpbmRvd3MteDY0L2J1bi5leGVQSwUGAAAAAAEAAQBFAAAAlQAAAAAA", "base64");
 const executable = archive.subarray(53, 149);
 
-function releaseFixture(t, { expiredChecksumRedirect = false } = {}) {
+function releaseFixture(t, responseFor) {
   // openclaw-temp-dir: allow verifies raw runtime resource publication and cleanup
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-runtime-"));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
@@ -279,14 +279,13 @@ function releaseFixture(t, { expiredChecksumRedirect = false } = {}) {
       sha256: hash(archive), executable: { path: pin.artifacts["windows-x64"].executable,
         sha256: hash(executable), authenticodeSigned: true, testOnly: false, signerSubject } }],
   };
-  t.mock.method(globalThis, "fetch", async (url) => {
+  t.mock.method(globalThis, "fetch", async (input) => {
     const bytes = Buffer.from(JSON.stringify(manifest));
-    const { pathname, search } = new URL(url);
-    const name = pathname.split("/").at(-1);
-    assert.equal(pathname.split("/").at(-2), pin.tag);
-    if (expiredChecksumRedirect && name === "SHA256SUMS" && !search) {
-      return { ok: false, status: 618 };
-    }
+    const url = new URL(input);
+    const name = url.pathname.split("/").at(-1);
+    assert.equal(url.origin + url.pathname, `https://github.com/openclaw/bun/releases/download/${pin.tag}/${name}`);
+    const response = responseFor?.(url, name);
+    if (response) return response;
     return new Response(name === "manifest.json" ? bytes : name === "SHA256SUMS"
       ? `${hash(bytes)}  manifest.json\n${hash(archive)}  bun-windows-x64.zip\n` : archive);
   });
@@ -306,11 +305,53 @@ for (const signingMetadata of [false, true]) {
   });
 }
 
-test("stages the pinned Windows runtime when the cached checksum redirect has expired", async (t) => {
-  const { work, pin } = releaseFixture(t, { expiredChecksumRedirect: true });
-  await stageWindowsRuntime(work, { platform: "windows", arch: "x64" }, pin);
-  assert.deepEqual(fs.readFileSync(path.join(work, "bin/bun.exe")), executable);
+test("refreshes expired redirects for each pinned Windows release asset", async (t) => {
+  const requests = new Map();
+  const cancelled = new Set();
+  const { work, pin } = releaseFixture(t, (url, name) => {
+    const previous = requests.get(name) ?? [];
+    requests.set(name, [...previous, url.href]);
+    if (!url.search || previous.includes(url.href)) {
+      return {
+        ok: false,
+        status: 618,
+        body: new ReadableStream({
+          async cancel() {
+            await new Promise((resolve) => setImmediate(resolve));
+            cancelled.add(name);
+          },
+        }),
+      };
+    }
+    assert.ok(cancelled.delete(name), `expired response still open for ${name}`);
+  });
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  for (const run of ["first", "second"]) {
+    const destination = path.join(work, run);
+    fs.mkdirSync(destination);
+    assert.equal(await stageWindowsRuntime(destination, { platform: "windows", arch: "x64" }, pin), true);
+    assert.deepEqual(fs.readFileSync(path.join(destination, "bin/bun.exe")), executable);
+    now += 1000;
+  }
+  for (const name of ["SHA256SUMS", "manifest.json", pin.artifacts["windows-x64"].asset]) {
+    assert.deepEqual(requests.get(name).map((url) => Boolean(new URL(url).search)), [false, true, false, true], name);
+  }
 });
+
+for (const [status, limit] of [[404, 1], [618, 2]]) {
+  test(`stops Windows release staging after HTTP ${status}`, async (t) => {
+    let attempts = 0;
+    const { work, pin } = releaseFixture(t, () => {
+      assert.ok(++attempts <= limit, "too many download attempts");
+      return { ok: false, status };
+    });
+    await assert.rejects(stageWindowsRuntime(work, { platform: "windows", arch: "x64" }, pin),
+      new RegExp(`SHA256SUMS download failed: HTTP ${status}`));
+    assert.equal(attempts, limit);
+    assert.deepEqual(fs.readdirSync(work), []);
+  });
+}
 
 test("missing Windows pin stages no runtime and never falls back to another platform", async (t) => {
   const { work, pin } = releaseFixture(t);
