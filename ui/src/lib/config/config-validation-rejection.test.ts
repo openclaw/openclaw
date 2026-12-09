@@ -55,6 +55,16 @@ async function validationEditor(
   return { ...(await loadedConfig(request, true)), server, writes };
 }
 
+it("keeps a field flush's validation rejection in Settings feedback", async () => {
+  const { runtimeConfig, state } = await validationEditor();
+  const report = vi.fn(() => true);
+  runtimeConfig.patchForm(["count"], "invalid");
+  await expect(runtimeConfig.flushFormChanges(report)).resolves.toBe(false);
+  expect(report).toHaveBeenCalledExactlyOnceWith("rejected");
+  expectFeedback(state, "rejected", expect.stringContaining("count: Expected number"));
+  expect(state.configForm).toEqual({ count: "invalid" });
+});
+
 it.each(["save", "apply", "patch"] as const)(
   "%s retains rejected settings and accepts a correction on the unchanged revision",
   async (operation) => {

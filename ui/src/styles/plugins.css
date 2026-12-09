@@ -1082,14 +1082,27 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   margin: 0;
   color: var(--muted);
 }
+.plugin-mcp-dialog {
+  --openclaw-modal-width: 720px;
+}
+.plugin-mcp-preview {
+  overflow-wrap: anywhere;
+}
+.plugin-mcp-preview > .oc-dialog__header {
+  align-items: start;
+  padding-block: 18px 6px;
+}
+.plugin-mcp-preview p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
 .plugin-mcp-details {
   display: grid;
-  grid-template-columns: minmax(112px, 1fr) minmax(0, 3fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 8px 16px;
   margin: 0;
-}
-.plugin-mcp-details + p {
-  margin-top: var(--space-3);
+  line-height: 1.5;
 }
 .plugin-mcp-details dt {
   color: var(--muted);

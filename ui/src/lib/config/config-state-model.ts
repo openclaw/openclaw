@@ -16,6 +16,7 @@ export type ConfigAutoSaveStatus =
   | "deferred"
   | "rejected"
   | "error"
+  | "unconfirmed"
   | "conflict"
   | "paused";
 
