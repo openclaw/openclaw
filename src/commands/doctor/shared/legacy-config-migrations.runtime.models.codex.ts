@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalAgentRuntimeId } from "../../../agents/agent-runtime-id.js";
 import { isLegacyCodexProviderId } from "../../../config/legacy-codex-provider.js";
@@ -139,6 +140,18 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
   return pathsByProvider;
 }
 
+function isExplicitNativeCodexCatalog(providerId: string, provider: unknown): boolean {
+  const models = getRecord(provider)?.models;
+  return (
+    normalizeProviderId(providerId) === "codex" &&
+    Array.isArray(models) &&
+    models.some((model) => {
+      const id = getRecord(model)?.id;
+      return typeof id === "string" && parseProviderModelRef(id) !== null;
+    })
+  );
+}
+
 export function hasAutoFixableLegacyOpenAICodexProvider(
   providersValue: unknown,
   root?: Record<string, unknown>,
@@ -154,7 +167,10 @@ export function hasAutoFixableLegacyOpenAICodexProvider(
     if (!provider || !isLegacyCodexProviderId(providerId)) {
       continue;
     }
-    if (wildcardPaths.has(normalizeProviderId(providerId))) {
+    if (
+      isExplicitNativeCodexCatalog(providerId, provider) ||
+      wildcardPaths.has(normalizeProviderId(providerId))
+    ) {
       continue;
     }
     if (!canonicalEntry) {
@@ -186,7 +202,19 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
   const canonicalEntry = providers ? getCanonicalOpenAIProviderEntry(providers) : undefined;
   const blockedModelIdentities = new Set<LegacyCodexModelIdentity>();
   const warningLines: string[] = [];
+  const nativeCodexCatalog = Object.entries(providers ?? {}).some(([providerId, provider]) =>
+    isExplicitNativeCodexCatalog(providerId, provider),
+  );
+  if (nativeCodexCatalog) {
+    const identity = legacyCodexProviderIdentityKey("codex");
+    if (identity) {
+      blockedModelIdentities.add(identity);
+    }
+  }
   for (const [providerId, paths] of collectLegacyModelPolicyWildcardPaths(raw)) {
+    if (nativeCodexCatalog && providerId === "codex") {
+      continue;
+    }
     const identity = legacyCodexProviderIdentityKey(providerId);
     if (identity) {
       blockedModelIdentities.add(identity);
@@ -200,7 +228,11 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
   }
   for (const [providerId, providerValue] of Object.entries(providers)) {
     const provider = getRecord(providerValue);
-    if (!provider || !isLegacyCodexProviderId(providerId)) {
+    if (
+      !provider ||
+      !isLegacyCodexProviderId(providerId) ||
+      isExplicitNativeCodexCatalog(providerId, provider)
+    ) {
       continue;
     }
     const { modelCollisions, mergeBlockers } = inspectLegacyOpenAIProviderMerge(
@@ -221,10 +253,6 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
         : `- models.providers.${providerId} cannot be merged automatically into models.providers.${canonicalEntry.key} because provider-level defaults cannot be represented safely on merged models: ${mergeBlockers.join(", ")}.`,
     );
   }
-  // Intentionally fail closed: retained legacy refs are NOT executable until
-  // reconciled (the live codex provider is gone, and a hidden resolver/auth
-  // shim is forbidden by policy). Only hand-authored models.providers.codex
-  // definitions can reach this state; the warning names the exact repair.
   return buildBlockedLegacyOpenAICodexProviderPlan(blockedModelIdentities, warningLines);
 }
 
@@ -428,7 +456,10 @@ export function migrateLegacyOpenAICodexProvider(
     if (!provider || !isLegacyCodexProviderId(providerId)) {
       continue;
     }
-    if (wildcardPaths.has(normalizeProviderId(providerId))) {
+    if (
+      isExplicitNativeCodexCatalog(providerId, provider) ||
+      wildcardPaths.has(normalizeProviderId(providerId))
+    ) {
       continue;
     }
     if (!hasCanonicalOpenAIProvider(providers)) {

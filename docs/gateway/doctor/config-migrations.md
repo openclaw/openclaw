@@ -349,6 +349,12 @@ contains the retired setting.
 
 ### Provider configuration
 
+Doctor and Gateway startup keep a configured Codex catalog when it contains an
+explicit native provider route such as `codex/broker/vendor/model`. The catalog
+and matching config, session, and automation references stay on `codex` so the
+app server still receives the native provider and the full model ID. This does
+not change the migration for legacy OpenAI/Codex catalogs.
+
 Runtime config reads require per-model context budgets and current GitHub Copilot
 settings. Doctor migrates retired provider-level `contextTokens` and
 `contextWindow` values into explicit model entries, preserves existing per-model
