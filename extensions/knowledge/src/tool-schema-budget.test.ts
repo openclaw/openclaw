@@ -3,9 +3,9 @@ import { contract } from "./contract.js";
 import { selectedMemoryImportTools } from "./memory-import-progress-contract.js";
 
 // Every Knowledge tool definition is sent with each model request that loads the plugin's
-// tools. Measured at 85.3k characters after the conversation tools
-// joined the deduplicated write schemas; raise these only with a reason in the PR.
-const TOTAL_MAX_CHARS = 86_000;
+// tools. Measured at 86.3k characters after knowledge_scribe_checkpoint joined the
+// scribe tools; raise these only with a reason in the PR.
+const TOTAL_MAX_CHARS = 87_000;
 const TOOL_MAX_CHARS = 7_000;
 
 it.each(["legacy", "selected"])(

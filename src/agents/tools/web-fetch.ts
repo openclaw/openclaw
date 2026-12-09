@@ -51,10 +51,10 @@ import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
 import type { AnyAgentTool } from "./common.js";
 import {
-  jsonResult,
   readPositiveIntegerParam,
   readToolStringParam,
   scheduleToolProgress,
+  textResult,
 } from "./common.js";
 import {
   extractBasicHtmlContent,
@@ -931,7 +931,15 @@ export function createWebFetchTool(options?: {
           return payload;
         };
         const result = await runWebFetch();
-        return jsonResult(result);
+        const {
+          extractor: _extractor,
+          length: _length,
+          rawLength: _rawLength,
+          fetchedAt: _fetchedAt,
+          tookMs: _tookMs,
+          ...modelView
+        } = result;
+        return textResult(JSON.stringify(modelView), result);
       } finally {
         clearProgressTimer();
       }

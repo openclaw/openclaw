@@ -84,6 +84,7 @@ const WRITE_TOOLS = new Set([
   "knowledge_remember",
   "knowledge_finish_conversation",
   "knowledge_memory_import_progress",
+  "knowledge_scribe_checkpoint",
   "knowledge_relink",
   "knowledge_edit_body",
   "knowledge_extract_section",
@@ -688,6 +689,12 @@ export function createKnowledgeService(
           ? { ...output, nextAction, ...(source && { source }) }
           : output;
       },
+      scribe_checkpoint: (input, context) =>
+        context.source !== "tool"
+          ? Promise.reject(chatOnly())
+          : use(context, input.operation === "read" ? "read" : "progress", (runtime, access) =>
+              runtime.client.call("scribeCheckpoint", access, input),
+            ),
       relink: (input, context) =>
         input.dryRun
           ? context.source !== "tool"
