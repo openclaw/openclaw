@@ -12,11 +12,18 @@ type SavedSignIn = {
     type: "api_key" | "oauth" | "token";
     email?: string;
     displayName?: string;
+    metadata?: { nativeRuntime?: string };
   };
 };
 
 /** Automatic selection reads configured profiles before stored-only ones (auth-profiles/order.ts). */
 function isShadowedByConfiguredProfiles(config: OpenClawConfig, signIn: SavedSignIn): boolean {
+  if (
+    signIn.credential.type === "api_key" &&
+    signIn.credential.metadata?.nativeRuntime === signIn.credential.provider
+  ) {
+    return false;
+  }
   const configured = config.auth?.profiles ?? {};
   if (configured[signIn.profileId]) {
     return false;

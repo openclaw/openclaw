@@ -68,33 +68,27 @@ describe("anthropic provider policy public artifact", () => {
     },
   );
 
-  it.each([false, true])(
-    "does not globally select a saved native account reference (ordered: %s)",
-    (ordered) => {
-      const model = "anthropic/claude-sonnet-4-5";
-      const config: OpenClawConfig = {
-        auth: {
-          profiles: { "claude-cli:account": { provider: "claude-cli", mode: "api_key" } },
-          ...(ordered ? { order: { "claude-cli": ["claude-cli:account"] } } : {}),
+  it.each([false, true])("retains legacy CLI API-key config routing (ordered: %s)", (ordered) => {
+    const model = "anthropic/claude-sonnet-4-5";
+    const config: OpenClawConfig = {
+      auth: {
+        profiles: { "claude-cli:api": { provider: "claude-cli", mode: "api_key" } },
+        ...(ordered ? { order: { "claude-cli": ["claude-cli:api"] } } : {}),
+      },
+      agents: {
+        defaults: {
+          model: { primary: model, fallbacks: ["anthropic/claude-haiku-4-5"] },
         },
-        agents: {
-          defaults: {
-            model: { primary: model, fallbacks: ["anthropic/claude-haiku-4-5"] },
-            subagents: { model },
-          },
-          entries: { main: {}, other: {} },
-        },
-      };
-      expect(applyConfigDefaults({ config, env: {} })).toEqual(config);
-      config.agents!.entries!.main = {
-        model: { primary: model + "@claude-cli:account", fallbacks: [] },
-        models: { [model]: { agentRuntime: { id: "claude-cli" } } },
-      };
-      const selected = applyConfigDefaults({ config, env: {} });
-      expect(selected).toEqual(config);
-      expect(applyConfigDefaults({ config: selected, env: {} })).toEqual(config);
-    },
-  );
+        entries: { main: {}, other: {} },
+      },
+    };
+    const selected = applyConfigDefaults({ config, env: {} });
+    for (const ref of [model, "anthropic/claude-haiku-4-5"]) {
+      expect(selected.agents?.defaults?.models?.[ref]?.agentRuntime?.id).toBe("claude-cli");
+    }
+    expect(selected.agents?.defaults?.model).toEqual(config.agents?.defaults?.model);
+    expect(applyConfigDefaults({ config: selected, env: {} })).toEqual(selected);
+  });
 
   it("publishes native Claude profiles retired from generic auth", () => {
     expect(deprecatedProfileIds).toEqual(["anthropic:claude-cli"]);

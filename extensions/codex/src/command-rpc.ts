@@ -180,7 +180,10 @@ export async function prepareCodexControlSessionAuth(
       workspaceDir,
       authProfileStore: store,
       sessionAuthProfileId: authProfileId,
-      sessionAuthProfileSource: entry?.authProfileOverrideSource,
+      sessionAuthProfileSource:
+        entry?.authProfileOverrideSource === "implicit"
+          ? undefined
+          : entry?.authProfileOverrideSource,
       harnessId: "codex",
       harnessAuthBootstrap: "harness",
     });

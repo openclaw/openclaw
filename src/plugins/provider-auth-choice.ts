@@ -123,6 +123,12 @@ export function applyProviderPluginAuthMethodResultConfig(params: {
   }
 
   for (const profile of result.profiles) {
+    if (
+      profile.credential.type === "api_key" &&
+      profile.credential.metadata?.nativeRuntime === profile.credential.provider
+    ) {
+      continue;
+    }
     nextConfig = applyAuthProfileConfig(nextConfig, {
       profileId: profile.profileId,
       provider: profile.credential.provider,

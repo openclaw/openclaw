@@ -28,8 +28,7 @@ function resolveAnthropicDefaultAuthMode(
   const profiles = config.auth?.profiles ?? {};
   const anthropicProfiles = Object.entries(profiles).filter(
     ([, profile]) =>
-      profile?.provider === "anthropic" ||
-      (profile?.provider === CLAUDE_CLI_BACKEND_ID && profile.mode !== "api_key"),
+      profile?.provider === "anthropic" || profile?.provider === CLAUDE_CLI_BACKEND_ID,
   );
 
   const order = [
@@ -42,9 +41,6 @@ function resolveAnthropicDefaultAuthMode(
       continue;
     }
     if (entry.provider === CLAUDE_CLI_BACKEND_ID) {
-      if (entry.mode === "api_key") {
-        continue;
-      }
       return "oauth";
     }
     if (entry.mode === "api_key") {
@@ -128,11 +124,7 @@ function usesSelectedClaudeCliAuthProfile(config: OpenClawConfig): boolean {
     ...(config.auth?.order?.[CLAUDE_CLI_BACKEND_ID] ?? []),
   ];
   for (const profileId of orderedProfileIds) {
-    const profile = profiles[profileId];
-    const provider = profile?.provider;
-    if (profile?.provider === CLAUDE_CLI_BACKEND_ID && profile.mode === "api_key") {
-      continue;
-    }
+    const provider = profiles[profileId]?.provider;
     if (provider === CLAUDE_CLI_BACKEND_ID) {
       return true;
     }
@@ -144,7 +136,7 @@ function usesSelectedClaudeCliAuthProfile(config: OpenClawConfig): boolean {
   let hasClaudeCliProfile = false;
   let hasAnthropicProfile = false;
   for (const profile of Object.values(profiles)) {
-    if (profile?.provider === CLAUDE_CLI_BACKEND_ID && profile.mode !== "api_key") {
+    if (profile?.provider === CLAUDE_CLI_BACKEND_ID) {
       hasClaudeCliProfile = true;
     }
     if (profile?.provider === "anthropic") {

@@ -294,3 +294,40 @@ describe("applyProviderAuthConfigPatchWithNormalization", () => {
     },
   );
 });
+
+it.each([false, true])(
+  "projects real keys but not native references into global auth config (%s)",
+  async (native) => {
+    const { applyProviderPluginAuthMethodResultConfig } = await import("./provider-auth-choice.js");
+    const { hasShadowedSignIn, listShadowedSignIns } =
+      await import("../commands/models/auth-sign-ins.js");
+    const config: OpenClawConfig = {
+      auth: { profiles: { "openai:existing": { provider: "openai", mode: "api_key" } } },
+      agents: { defaults: { model: "openai/existing" }, entries: { main: {}, other: {} } },
+    };
+    const profile = {
+      profileId: "openai:additional",
+      credential: {
+        type: "api_key" as const,
+        provider: "openai",
+        key: "synthetic-key-or-marker",
+        ...(native ? { metadata: { nativeRuntime: "openai" } } : {}),
+      },
+    };
+    expect(hasShadowedSignIn(config, [profile])).toBe(!native);
+    for (const projected of [
+      applyProviderPluginAuthMethodResultConfig({ config, result: { profiles: [profile] } }),
+      listShadowedSignIns(config, [profile]),
+    ]) {
+      if (native) {
+        expect(projected).toEqual(config);
+      } else {
+        expect(projected.auth?.profiles?.[profile.profileId]).toEqual({
+          provider: "openai",
+          mode: "api_key",
+        });
+        expect(projected.agents).toEqual(config.agents);
+      }
+    }
+  },
+);
