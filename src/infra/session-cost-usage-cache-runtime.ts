@@ -102,33 +102,30 @@ function isUsageCostRefreshQueued(databasePath: string): boolean {
 }
 
 /**
- * Transcripts this database's usage refresh still owes rows for; a full refresh counts once.
- * Coalesced append publications are left out (the append transaction already counted them),
- * unless a reader since asked for the file (its pending entry is then immediate).
+ * Transcripts this scope's usage refresh of the database still owes rows for; a full refresh
+ * counts once. Coalesced append publications are left out (the append transaction already
+ * counted them), unless a reader since asked for the file (its pending entry is then immediate).
  */
 function usageCostRefreshQueueSize(databasePath: string): number {
+  const state = usageCostRefreshes.get(getAsyncWorkSignal())?.get(databasePath);
+  if (!state) {
+    return 0;
+  }
   const files = new Set<string>();
-  let full = false;
-  for (const refreshes of usageCostRefreshes.values()) {
-    const state = refreshes.get(databasePath);
-    if (!state) {
-      continue;
-    }
-    full ||= state.fullRefreshRequested || state.runningSessionFiles === "all";
-    for (const [file, pending] of state.pendingSessionFiles) {
-      if (pending === null || !state.dirtySessionFiles.has(file)) {
-        files.add(file);
-      }
-    }
-    if (state.runningSessionFiles !== "all") {
-      for (const file of state.runningSessionFiles) {
-        if (!state.dirtySessionFiles.has(file)) {
-          files.add(file);
-        }
-      }
+  for (const [file, pending] of state.pendingSessionFiles) {
+    if (pending === null || !state.dirtySessionFiles.has(file)) {
+      files.add(file);
     }
   }
-  return files.size + (full && files.size === 0 ? 1 : 0);
+  if (state.runningSessionFiles === "all") {
+    return Math.max(files.size, 1);
+  }
+  for (const file of state.runningSessionFiles) {
+    if (!state.dirtySessionFiles.has(file)) {
+      files.add(file);
+    }
+  }
+  return files.size + (state.fullRefreshRequested && files.size === 0 ? 1 : 0);
 }
 
 async function flushPendingUsageCostRefresh(
