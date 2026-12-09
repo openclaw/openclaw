@@ -1,11 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { prepareSessionFileWorkspace } from "../session-file-workspace.js";
-import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { authorizeSessionAgentRun } from "../session-sharing-policy.js";
+import {
+  SessionFileWorkspaceChangedError,
+  SessionMutationAuthorizationChangedError,
+  sessionMutationForbiddenError,
+} from "../session-mutation-authorization-error.js";
+import { isSessionOwnRequester } from "../session-sharing-policy.js";
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
+import { authorizeSessionWorkspaceRead } from "../session-workspace-read-policy.js";
 import { resolveSessionWorkspaceRoots } from "../session-workspace-roots.js";
 import type { WorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -17,6 +21,10 @@ export type SessionFileReadPolicyTarget = {
   canonicalKey: string;
   entry?: InternalSessionEntry;
   unscopedHostRoot?: boolean;
+  /** Verified against the file reader's retained membership and exact session incarnation. */
+  invitedSession?: boolean;
+  /** The read serves files from before the conversation switched to its PR workspace. */
+  historical?: boolean;
 };
 
 /** Conversation visibility does not admit a caller to an unsandboxed host workspace. */
@@ -24,14 +32,31 @@ export function assertSessionFileReadPolicy(
   options: GatewayRequestHandlerOptions,
   target: SessionFileReadPolicyTarget,
 ) {
+  // Shared viewing, membership and admin scope never extend to the original files.
+  if (
+    target.historical &&
+    !(
+      target.entry &&
+      isSessionOwnRequester(
+        { cfg: options.context.getRuntimeConfig(), client: options.client },
+        { canonicalKey: target.canonicalKey, entry: target.entry },
+      )
+    )
+  ) {
+    throw sessionMutationForbiddenError(
+      "Only this conversation's owner can open its files from before the PR workspace.",
+    );
+  }
   if (!target.unscopedHostRoot) {
     return;
   }
   readGatewayRequestMutationAuthority(options).assertCurrent();
-  const error = authorizeSessionAgentRun({
+  const error = authorizeSessionWorkspaceRead({
     cfg: options.context.getRuntimeConfig(),
     client: options.client,
     target: { agentId: target.agentId, canonicalKey: target.canonicalKey, entry: target.entry },
+    unscopedHostRoot: target.unscopedHostRoot,
+    invitedSession: target.invitedSession,
   });
   if (error) {
     throw new SessionMutationAuthorizationChangedError(error);
@@ -63,9 +88,11 @@ export function sessionFileWorkspaceMatches(
   return (
     fields.every((field) => isDeepStrictEqual(previous?.[field], current?.[field])) &&
     previous?.worktree?.id === current?.worktree?.id &&
+    isDeepStrictEqual(previous?.priorWorkspace, current?.priorWorkspace) &&
+    // A first turn records its empty selection; absent and empty both select no library skills.
     isDeepStrictEqual(
-      previous?.skillsSnapshot?.librarySelections,
-      current?.skillsSnapshot?.librarySelections,
+      previous?.skillsSnapshot?.librarySelections ?? [],
+      current?.skillsSnapshot?.librarySelections ?? [],
     )
   );
 }
@@ -80,6 +107,7 @@ export function createSessionFileReadAuthority(
     root?: string;
     fileRoot?: string;
     fileWorkspace?: Awaited<ReturnType<typeof prepareSessionFileWorkspace>>;
+    isInvitedWorkspaceTarget?: (target: SessionFileReadPolicyTarget) => boolean;
   },
 ) {
   const { context } = options;
@@ -109,16 +137,12 @@ export function createSessionFileReadAuthority(
       current.root !== source.root ||
       resolveFileRoot(current) !== source.fileRoot
     ) {
-      throw new SessionMutationAuthorizationChangedError(
-        errorShape(ErrorCodes.FORBIDDEN, "outside session boundary"),
-      );
+      throw sessionMutationForbiddenError("outside session boundary");
     }
   };
   const withHostAuthority = async <T>(consume: () => T): Promise<T> => {
     if (!options.withSessionTurnAuthority || !source.entry?.sessionId) {
-      throw new SessionMutationAuthorizationChangedError(
-        errorShape(ErrorCodes.FORBIDDEN, "outside session boundary"),
-      );
+      throw sessionMutationForbiddenError("outside session boundary");
     }
     return options.withSessionTurnAuthority(
       { sessionKey: source.canonicalKey, agentId, sessionId: source.entry.sessionId },
@@ -148,7 +172,10 @@ export function createSessionFileReadAuthority(
     }
   };
   return {
-    authorizeHostRead: () => (hostAdmission ??= prepareHostRead()),
+    authorizeHostRead: () =>
+      source.fileWorkspace?.historical
+        ? Promise.resolve(false)
+        : (hostAdmission ??= prepareHostRead()),
     withCurrent: withHostAuthority,
     // Downloads retain the exact session row separately; recheck host configuration
     // and the placement owner's current observation immediately before HTTP delivery.
@@ -161,6 +188,8 @@ export function createSessionFileReadAuthority(
           ...source,
           entry: current,
           unscopedHostRoot: source.fileWorkspace.unscopedHostRoot,
+          historical: source.fileWorkspace.historical,
+          invitedSession: source.isInvitedWorkspaceTarget?.({ ...source, entry: current }),
         });
       }
       if (
@@ -170,9 +199,7 @@ export function createSessionFileReadAuthority(
         resolveSessionWorkspaceRoots(context.getRuntimeConfig(), agentId, source.entry).root !==
           source.root
       ) {
-        throw new SessionMutationAuthorizationChangedError(
-          errorShape(ErrorCodes.FORBIDDEN, "Session workspace changed during file access"),
-        );
+        throw new SessionFileWorkspaceChangedError();
       }
       if (usedHostRead && source.entry) {
         assertHostEntry(source.entry);

@@ -65,7 +65,7 @@ type McpNamespaceScope = Map<
 >;
 
 type McpNamespaceCall = {
-  input: (args: unknown[]) => unknown;
+  input: (args: unknown[], observeNetworkContent?: () => void) => unknown;
   tool?: { catalogId: string; toolName: string };
 };
 
@@ -98,6 +98,7 @@ type CodeModeMcpCatalogBinding = {
   namespaceId: "mcp";
   path: string[];
   apiPath: string;
+  closedWorld: boolean;
 };
 
 export type CodeModeNamespaceRuntime = {
@@ -108,11 +109,13 @@ export type CodeModeNamespaceRuntime = {
     namespaceId: string,
     path: string[],
     args: unknown[],
+    // The bridge owns JSON normalization and detachment of executed MCP results.
     executeTool: (params: {
       toolName: string;
       catalogId: string;
       input: unknown;
     }) => Promise<unknown>,
+    observeNetworkContent?: () => void,
   ): Promise<unknown>;
 };
 
@@ -147,6 +150,8 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
+export class McpNamespaceSchemaInputError extends Error {}
+
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -176,7 +181,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     (key) => !Object.hasOwn(input, key) || input[key] === undefined,
   );
   if (missing.length > 0) {
-    throw new Error(
+    throw new McpNamespaceSchemaInputError(
       `Missing required MCP namespace argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`,
     );
   }
@@ -194,13 +199,6 @@ function scopeAtPath(root: McpNamespaceScope, path: readonly string[]): McpNames
   return current;
 }
 
-type McpNamespaceModel = {
-  root: McpNamespaceScope;
-  calls: Map<string, McpNamespaceCall>;
-  docs: McpApiServerDoc[];
-  bindings: Map<string, CodeModeMcpCatalogBinding>;
-};
-
 type McpNamespaceServer = {
   key: string;
   safeServerName: string;
@@ -213,9 +211,30 @@ function mcpNamespaceServerKey(mcp: NonNullable<CodeModeNamespaceCatalogEntry["m
     : JSON.stringify(["gateway", mcp.safeServerName]);
 }
 
-function assignMcpNamespaceServerNames(
-  servers: readonly McpNamespaceServer[],
-): Map<string, string> {
+// Prompt preparation needs the same server names without building tool scopes or schema docs.
+function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
+  const mcpEntries = catalog
+    .filter((entry) => entry.source === "mcp" && entry.id && entry.mcp)
+    .toSorted((a, b) => (a.id ?? "").localeCompare(b.id ?? ""));
+  if (mcpEntries.length === 0) {
+    return undefined;
+  }
+  const serversByKey = new Map<string, McpNamespaceServer>();
+  for (const entry of mcpEntries) {
+    const mcp = entry.mcp;
+    if (!mcp) {
+      continue;
+    }
+    const key = mcpNamespaceServerKey(mcp);
+    if (!serversByKey.has(key)) {
+      serversByKey.set(key, {
+        key,
+        safeServerName: mcp.safeServerName,
+        ...(mcp.node ? { node: mcp.node } : {}),
+      });
+    }
+  }
+  const servers = [...serversByKey.values()].toSorted((a, b) => a.key.localeCompare(b.key));
   const baseCounts = new Map<string, number>();
   const used = new Set<string>();
   const assignments = new Map<string, string>();
@@ -248,42 +267,10 @@ function assignMcpNamespaceServerNames(
     assignments.set(server.key, candidate);
     used.add(candidate.toLowerCase());
   }
-  return assignments;
-}
-
-function mcpNodeLabel(node: NonNullable<McpNamespaceServer["node"]>): string {
-  return truncateUtf16Safe((node.displayName?.trim() || node.id).replace(/\s+/gu, " "), 128);
-}
-
-// Prompt preparation needs the same server names without building tool scopes or schema docs.
-function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
-  const mcpEntries = catalog
-    .filter((entry) => entry.source === "mcp" && entry.id && entry.mcp)
-    .toSorted((a, b) => (a.id ?? "").localeCompare(b.id ?? ""));
-  if (mcpEntries.length === 0) {
-    return undefined;
-  }
-  const serversByKey = new Map<string, McpNamespaceServer>();
-  for (const entry of mcpEntries) {
-    const mcp = entry.mcp;
-    if (!mcp) {
-      continue;
-    }
-    const key = mcpNamespaceServerKey(mcp);
-    if (!serversByKey.has(key)) {
-      serversByKey.set(key, {
-        key,
-        safeServerName: mcp.safeServerName,
-        ...(mcp.node ? { node: mcp.node } : {}),
-      });
-    }
-  }
-  const servers = [...serversByKey.values()].toSorted((a, b) => a.key.localeCompare(b.key));
-  const assignedServerNames = assignMcpNamespaceServerNames(servers);
   const namedServers = new Map<string, McpNamespaceServer & { identifier: string }>();
   const usedServerIdentifiers = new Set<string>();
   for (const server of servers) {
-    const safeServerName = assignedServerNames.get(server.key) ?? server.safeServerName;
+    const safeServerName = assignments.get(server.key) ?? server.safeServerName;
     namedServers.set(server.key, {
       ...server,
       identifier: uniqueIdentifier(toIdentifier(safeServerName, "server"), usedServerIdentifiers),
@@ -292,9 +279,11 @@ function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[
   return { entries: mcpEntries, servers: namedServers, usedServerIdentifiers };
 }
 
-function createMcpNamespaceModel(
-  catalog: readonly CodeModeNamespaceCatalogEntry[],
-): McpNamespaceModel | undefined {
+function mcpNodeLabel(node: NonNullable<McpNamespaceServer["node"]>): string {
+  return truncateUtf16Safe((node.displayName?.trim() || node.id).replace(/\s+/gu, " "), 128);
+}
+
+function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
   const plan = createMcpNamespacePlan(catalog);
   if (!plan) {
     return undefined;
@@ -350,6 +339,7 @@ function createMcpNamespaceModel(
       namespaceId: "mcp",
       path: [serverIdentifier, ...path],
       apiPath: `mcp/${serverIdentifier}.d.ts`,
+      closedWorld: mcp.closedWorld === true,
     });
     const catalogId = entry.id.trim();
     const toolName = entry.name.trim();
@@ -368,6 +358,7 @@ function createMcpNamespaceModel(
       path,
       mcpTool: mcp.toolName,
       operation: mcp.operation,
+      closedWorld: mcp.closedWorld,
       description: entry.description,
       parameters: entry.parameters,
       params: buildMcpParamDocs(entry.parameters),
@@ -378,10 +369,14 @@ function createMcpNamespaceModel(
     server.tools = server.tools.toSorted((a, b) => a.method.localeCompare(b.method));
     return server;
   }).toSorted((a, b) => a.identifier.localeCompare(b.identifier));
-  addCall(["$api"], { input: (args) => buildMcpApiResponse({ servers: docs, args }) });
+  addCall(["$api"], {
+    input: (args, observeNetworkContent) =>
+      buildMcpApiResponse({ servers: docs, args, observeNetworkContent }),
+  });
   for (const server of docs) {
     addCall([server.identifier, "$api"], {
-      input: (args) => buildMcpApiResponse({ servers: docs, server, args }),
+      input: (args, observeNetworkContent) =>
+        buildMcpApiResponse({ servers: docs, server, args, observeNetworkContent }),
     });
   }
   return { root, calls, docs, bindings };
@@ -393,6 +388,7 @@ interface AgentRunOptions {
   label?: string;
   model?: string;
   thinking?: string;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   fastMode?: boolean | "auto" | "ultrafast";
   agentId?: string;
   schema?: AgentJsonSchema;
@@ -446,16 +442,6 @@ export function describeCodeModeNamespacesForPrompt(
   ].join("\n");
 }
 
-function assertNamespacePathSegment(segment: string): void {
-  if (
-    !segment ||
-    segment.includes(NAMESPACE_PATH_KEY_SEPARATOR) ||
-    FORBIDDEN_NAMESPACE_PATH_SEGMENTS.has(segment)
-  ) {
-    throw new Error(`Invalid code mode namespace path segment: ${segment || "(empty)"}`);
-  }
-}
-
 function namespacePathKey(path: readonly string[]): string {
   return path.join(NAMESPACE_PATH_KEY_SEPARATOR);
 }
@@ -499,27 +485,31 @@ export function createCodeModeNamespaceRuntime(
       },
       ...createMcpApiVirtualFiles(model?.docs ?? []),
     ],
-    async invoke(namespaceId, path, args, executeTool) {
+    async invoke(namespaceId, path, args, executeTool, observeNetworkContent) {
       if (!model || namespaceId !== "mcp") {
         throw new Error(`Unknown code mode namespace: ${namespaceId}`);
       }
       for (const segment of path) {
-        assertNamespacePathSegment(segment);
+        if (
+          !segment ||
+          segment.includes(NAMESPACE_PATH_KEY_SEPARATOR) ||
+          FORBIDDEN_NAMESPACE_PATH_SEGMENTS.has(segment)
+        ) {
+          throw new Error(`Invalid code mode namespace path segment: ${segment || "(empty)"}`);
+        }
       }
       const target = model.calls.get(namespacePathKey(path));
       if (!target) {
         throw new Error(`Code mode namespace path is not callable: ${path.join(".")}`);
       }
-      const input = await target.input(args);
+      const input = await target.input(args, observeNetworkContent);
       if (!target.tool) {
         return toCodeModeJsonSafe(input);
       }
-      return toCodeModeJsonSafe(
-        await executeTool({
-          ...target.tool,
-          input,
-        }),
-      );
+      return await executeTool({
+        ...target.tool,
+        input,
+      });
     },
   };
 }

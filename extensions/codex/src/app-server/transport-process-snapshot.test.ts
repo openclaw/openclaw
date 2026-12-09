@@ -1,7 +1,9 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveNodeRuntimeExecutable } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi } from "vitest";
+import { terminateCodexAppServerDescendants } from "./transport-process-containment.js";
 import {
   type PosixProcess,
   readCodexAppServerProcessCommand,
@@ -22,7 +24,7 @@ const observedProcess: PosixProcess = {
 };
 
 it.skipIf(process.platform === "win32")(
-  "keeps parent timers responsive and reaps the inspector when a command read blocks",
+  "keeps parent timers responsive and closes the descriptor after a blocked read expires",
   async () => {
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(
@@ -44,8 +46,8 @@ it.skipIf(process.platform === "win32")(
     const result = JSON.parse(stdout);
     expect(result).toMatchObject({
       outcome: { status: "rejected", reason: "deadline" },
-      inspectorUsed: true,
-      inspectorClosed: true,
+      inspectionSpawns: 0,
+      descriptorClosed: true,
       ambientPreloadExecuted: false,
     });
     expect(result.firstHeartbeatMs).toBeLessThan(500);
@@ -55,11 +57,16 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "inspects procfs identities, commands and full trees despite filesystem worker starvation",
+  "bounds inspection during filesystem worker starvation and recovers after release",
   async () => {
+    // Bun's async filesystem does not share Node's libuv worker pool.
+    const node = resolveNodeRuntimeExecutable();
+    if (!node) {
+      throw new Error("The libuv starvation probe requires Node");
+    }
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(
-        process.execPath,
+        node,
         [
           "--import",
           path.resolve("scripts/tsx.mjs"),
@@ -75,73 +82,97 @@ it.skipIf(process.platform === "win32")(
         (error: Error | null, output: string) => (error ? reject(error) : resolve(output)),
       );
     });
-    expect(JSON.parse(stdout)).toMatchObject({
-      startupDeadlineMs: 10_000,
-      filesystemWorkerReleaseDeadlineMs: 10_500,
+    const result = JSON.parse(stdout);
+    expect(result).toMatchObject({
+      inspectionDeadlineMs: 1_000,
       filesystemWorkerHeldAtInspection: true,
+      inspectionSpawns: 0,
       outcomes: [
+        { operation: "selected-identity", status: "rejected", reason: "deadline" },
+        { operation: "selected-command", status: "rejected", reason: "deadline" },
+        { operation: "full-snapshot", status: "rejected", reason: "deadline" },
+      ],
+      recovered: [
         { operation: "selected-identity", status: "fulfilled", observerPresent: true },
         { operation: "selected-command", status: "fulfilled", commandBytes: expect.any(Number) },
         { operation: "full-snapshot", status: "fulfilled", observerPresent: true },
       ],
     });
+    expect(result.firstHeartbeatMs).toBeLessThan(500);
+    expect(result.inspectionMs).toBeLessThan(2_000);
   },
   20_000,
 );
 
 vi.mock("node:child_process", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:child_process")>();
-  const { createProcfsCommandFixture } = await import("./transport-procfs.test-support.js");
+  return { ...original, execFile: vi.fn(original.execFile), spawn: vi.fn(original.spawn) };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  const { createProcfsFixture } = await import("./transport-procfs.test-support.js");
   return {
     ...original,
-    execFile: vi.fn(
-      createProcfsCommandFixture(
-        original,
-        (file) => (procfs.readFile.getMockImplementation() ? procfs.readFile(file) : undefined),
-        () => (procfs.readdir.getMockImplementation() ? procfs.readdir() : undefined),
-      ),
+    ...createProcfsFixture(
+      original,
+      (file) => (procfs.readFile.getMockImplementation() ? procfs.readFile(file) : undefined),
+      () => (procfs.readdir.getMockImplementation() ? procfs.readdir() : undefined),
     ),
   };
 });
 
-vi.mock("node:fs", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:fs")>();
-  const { createProcfsSyncFixture } = await import("./transport-procfs.test-support.js");
-  return {
-    ...original,
-    ...createProcfsSyncFixture(original, (file) =>
-      procfs.readFile.getMockImplementation() ? procfs.readFile(file) : undefined,
-    ),
-  };
-});
-
-it.for(["snapshot", "command"] as const)(
-  "normalizes synchronous inspector launch denial for %s",
-  async (kind, ctx) => {
-    ctx.onTestFinished(() => {
-      vi.restoreAllMocks();
+it.skipIf(process.platform !== "linux")(
+  "inspects Linux selected identities, commands and full trees without spawning",
+  async () => {
+    vi.mocked(execFile).mockClear();
+    vi.mocked(spawn).mockClear();
+    const deadline = performance.now() + 2_000;
+    const [observed] = await readCodexAppServerProcessSnapshot(deadline, [process.pid]);
+    expect(observed).toMatchObject({ pid: process.pid, ppid: process.ppid });
+    expect(await readCodexAppServerProcessCommand(observed!, deadline)).not.toBe("");
+    const snapshot = await readCodexAppServerProcessSnapshot(deadline);
+    expect(snapshot.find((row) => row.pid === process.pid)).toMatchObject({
+      pid: process.pid,
+      startedAt: observed!.startedAt,
     });
-    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    vi.mocked(execFile).mockImplementationOnce(() => {
-      throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
-    });
-    const inspected =
-      kind === "snapshot"
-        ? readCodexAppServerProcessSnapshot()
-        : readCodexAppServerProcessCommand(observedProcess, performance.now() + 1_000);
-    await expect(inspected).rejects.toMatchObject({
-      name: "ProcessInspectionError",
-      reason: "permission",
-      message: expect.stringContaining("Check process inspection permissions"),
-    });
+    expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   },
 );
+
+it.for([
+  { kind: "snapshot", code: "EACCES" },
+  { kind: "snapshot", code: "EPERM" },
+  { kind: "command", code: "EACCES" },
+  { kind: "command", code: "EPERM" },
+])("normalizes procfs permission denial for $kind: $code", async ({ kind, code }, ctx) => {
+  ctx.onTestFinished(() => {
+    procfs.readFile.mockReset();
+    vi.restoreAllMocks();
+  });
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  procfs.readFile.mockImplementation(() => {
+    throw Object.assign(new Error("procfs read denied"), { code });
+  });
+  const inspected =
+    kind === "snapshot"
+      ? readCodexAppServerProcessSnapshot()
+      : readCodexAppServerProcessCommand(observedProcess, performance.now() + 1_000);
+  await expect(inspected).rejects.toMatchObject({
+    name: "ProcessInspectionError",
+    reason: "permission",
+    message: expect.stringContaining("Check process inspection permissions"),
+  });
+});
 
 describe("Codex procfs command inspector", () => {
   it.for([
     "ready",
     "empty",
     "gone",
+    "permission",
+    "malformed",
     "replaced",
     "zombie",
     "reparented",
@@ -208,6 +239,8 @@ describe("Codex procfs command inspector", () => {
     }
     if (["ready", "empty", "read-error", "replaced after read"].includes(mode)) {
       expect(commandReads).toBe(2);
+    } else {
+      expect(commandReads).toBe(1);
     }
   });
 
@@ -284,7 +317,7 @@ describe("Codex procfs process inspector", () => {
     },
   );
 
-  it.for(["2", "9007199254740992"])(
+  it.for(["1", "2", "9007199254740992"])(
     "requires explicit thread evidence before classifying a zombie leader: %s",
     async (threads, ctx) => {
       ctx.onTestFinished(() => {
@@ -310,7 +343,7 @@ describe("Codex procfs process inspector", () => {
     },
   );
 
-  it.for(["ESRCH", "EACCES", "exiting"] as const)(
+  it.for(["ENOENT", "ESRCH", "EACCES", "exiting"] as const)(
     "distinguishes vanished or exiting neighbors from unreadable state: %s",
     async (code, ctx) => {
       ctx.onTestFinished(() => {
@@ -356,6 +389,64 @@ describe("Codex procfs process inspector", () => {
         await expect(
           readCodexAppServerProcessSnapshot(undefined, [neighborPid]),
         ).rejects.toMatchObject({ reason: "unavailable" });
+      }
+    },
+  );
+
+  it.for(["pending stop", "reused pid", "changed boot"])(
+    "contains the same quiesced root across procfs observations: %s",
+    async (mode, ctx) => {
+      ctx.onTestFinished(() => {
+        procfs.readFile.mockReset();
+        procfs.readdir.mockReset();
+        vi.restoreAllMocks();
+      });
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      const root = process.pid + 1;
+      const neighbor = root + 1;
+      let stops = 0;
+      let rootReads = 0;
+      let enumerated = false;
+      procfs.readdir.mockImplementation(() => {
+        enumerated = true;
+        return [String(process.pid), String(root), String(neighbor)];
+      });
+      procfs.readFile.mockImplementation((file) => {
+        if (file === "/proc/sys/kernel/random/boot_id") {
+          return `00000000-0000-0000-0000-00000000000${enumerated && mode === "changed boot" ? 2 : 1}`;
+        }
+        if (file === `/proc/${neighbor}/stat`) {
+          // The neighbor may become uninspectable while the root stop is pending.
+          throw Object.assign(new Error("neighbor unavailable"), {
+            code: stops === 1 ? "EACCES" : "ENOENT",
+          });
+        }
+        if (file === `/proc/${root}/stat`) {
+          rootReads += 1;
+          const reused = mode === "reused pid" && rootReads > 1;
+          return `${root} (codex) ${stops === 2 ? "T" : "S"} ${process.pid} ${root}${" 0".repeat(14)} 1 0 ${reused ? 54321 : 12345}\n`;
+        }
+        expect(file).toBe(`/proc/${process.pid}/stat`);
+        return `${process.pid} (gateway) S ${process.ppid} ${process.pid}${" 0".repeat(14)} 1 0 12345\n`;
+      });
+      const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+        expect(pid).toBe(root);
+        expect(signal).toBe("SIGSTOP");
+        stops += 1;
+        return true;
+      });
+      const resume = vi.fn();
+      const contained = await terminateCodexAppServerDescendants({ pid: root, kill: resume });
+      if (contained && contained !== "exited") {
+        contained.resume();
+      }
+      if (mode === "pending stop") {
+        expect(contained).toMatchObject({ root: { pid: root } });
+        expect(resume).toHaveBeenCalledWith("SIGCONT");
+        expect(kill).toHaveBeenCalledTimes(2);
+      } else {
+        expect(contained).toBeUndefined();
+        expect(kill).not.toHaveBeenCalled();
       }
     },
   );

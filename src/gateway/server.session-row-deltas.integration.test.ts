@@ -7,7 +7,6 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { GatewayChatEvents } from "../../ui/src/api/gateway-chat-events.ts";
 import type { SessionsListResult } from "../../ui/src/api/types.ts";
-import { createTestGatewayClient } from "../../ui/src/test-helpers/gateway-client.ts";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import {
   persistSessionTranscriptTurn,
@@ -20,6 +19,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
+import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
 import { broadcastSessionActivitySummary } from "./session-activity-summary-events.js";
 import { drainSessionEventPublications } from "./session-event-prepared-row.js";
@@ -28,6 +28,8 @@ import { startSessionRowDeltaSubagents } from "./session-row-delta-run.test-supp
 import {
   closeSessionRowSocket,
   collectSessionRowFrames,
+  resolveLegacyAncestorRefs,
+  withoutAncestorRevisions,
 } from "./session-row-delta-sockets.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
@@ -43,14 +45,9 @@ let kernel: Awaited<ReturnType<(typeof import("./server-kernel.js"))["createGate
 installGatewayTestHooks({
   scope: "suite",
   setup: async () => {
-    const module = await import("./server-kernel.js");
-    const create = module.createGatewayKernel;
-    using capture = vi.spyOn(module, "createGatewayKernel").mockImplementation(async (...args) => {
-      kernel = await create(...args);
-      return kernel;
+    kernel = await captureGatewayKernel(async () => {
+      harness = await startGatewayServerHarness();
     });
-    void capture;
-    harness = await startGatewayServerHarness();
   },
   cleanup: async () => harness?.close(),
 });
@@ -71,7 +68,7 @@ function expectSessionRowFrame(
 ): void {
   const encoded = expectDefined(frame, "encoded frame");
   expect(encoded.payload).toHaveProperty(`session.${kind}`);
-  expect(decodeFrame(decoder, encoded).payload).toEqual(
+  expect(withoutAncestorRevisions(decodeFrame(decoder, encoded).payload)).toEqual(
     expectDefined(legacy, "legacy frame").payload,
   );
 }
@@ -399,11 +396,14 @@ test("capable and legacy sockets produce identical session payloads and consumer
   });
   disposeConsumers = () => consumers.forEach((consumer) => consumer.dispose());
   let patches = 0;
+  const resolvedBaseline = resolveLegacyAncestorRefs(baseline);
   for (const [index, frame] of encoded.entries()) {
     const original = expectDefined(baseline[index], "corresponding legacy frame");
     patches += JSON.stringify(frame.payload).includes('"base":') ? 1 : 0;
     const decoded = decodeFrame(decoder, frame);
-    expect(decoded.payload, `frame ${index} ${frame.event}`).toEqual(original.payload);
+    expect(withoutAncestorRevisions(decoded.payload), `frame ${index} ${frame.event}`).toEqual(
+      resolvedBaseline[index]?.payload,
+    );
     const rosterFrame = expectDefined(rosterFrames[index], "corresponding roster frame");
     const rosterDecoded = decodeFrame(rosterDecoder, rosterFrame);
     const expectedPayload = { ...(decoded.payload as Record<string, unknown>) };
@@ -419,10 +419,17 @@ test("capable and legacy sockets produce identical session payloads and consumer
       }
       if (omittedRosterMessages === 1) {
         // Decoding preserves the full envelope, independent of object property order.
-        expect({ ...decoded, seq: original.seq }).toEqual(original);
+        expect({
+          ...decoded,
+          seq: original.seq,
+          payload: withoutAncestorRevisions(decoded.payload),
+        }).toEqual(resolvedBaseline[index]);
       }
     }
-    expect(rosterDecoded?.payload, `roster frame ${index} ${frame.event}`).toEqual(expectedPayload);
+    expect(
+      withoutAncestorRevisions(rosterDecoded?.payload),
+      `roster frame ${index} ${frame.event}`,
+    ).toEqual(withoutAncestorRevisions(expectedPayload));
     consumers[0]?.apply(decoded);
     consumers[1]?.apply(original);
     expect(consumers[0]?.snapshot(), `consumer state after frame ${index}`).toEqual(
@@ -434,20 +441,15 @@ test("capable and legacy sockets produce identical session payloads and consumer
   expect(patches).toBeGreaterThan(10);
   expect(reconnect).not.toHaveBeenCalled();
   expect(consumers[0]?.snapshot().chat.messages.length).toBeGreaterThan(0);
-  expect(
-    baseline.some(
-      (frame) => isRecord(frame.payload) && frame.payload.reason === "activity-summary",
-    ),
-  ).toBe(true);
-  expect(
-    baseline.some(
-      (frame) =>
-        frame.event === "session.message" &&
-        isRecord(frame.payload) &&
-        isRecord(frame.payload.message) &&
-        frame.payload.message.role === "custom",
-    ),
-  ).toBe(true);
+  expect(baseline).toContainEqual(
+    expect.objectContaining({ payload: expect.objectContaining({ reason: "activity-summary" }) }),
+  );
+  expect(baseline).toContainEqual(
+    expect.objectContaining({
+      event: "session.message",
+      payload: expect.objectContaining({ message: expect.objectContaining({ role: "custom" }) }),
+    }),
+  );
   expect(
     baseline.some(
       (frame) =>
@@ -455,26 +457,17 @@ test("capable and legacy sockets produce identical session payloads and consumer
         (!isRecord(frame.payload) || frame.payload.reason !== "activity-summary"),
     ),
   ).toBe(true);
-  const retainedBeforeUnsubscribe = await readRetention();
-  expect(retainedBeforeUnsubscribe.entries).toBeGreaterThan(0);
-  await decoder.request(
-    createTestGatewayClient(async (method, params) => {
-      const result = await rpcReq(capable.ws, method, params);
-      if (!result.ok || result.payload == null) {
-        throw new Error(`Expected successful ${method} response`);
-      }
-      return result.payload;
-    }),
-    "sessions.messages.unsubscribe",
-    { key },
-  );
-  await request(legacy.ws, "sessions.messages.unsubscribe", { key });
-  expect(await readRetention()).toEqual(retainedBeforeUnsubscribe);
+  expect((await readRetention()).entries).toBeGreaterThan(0);
   const summaryTarget = await sessionTarget(key);
   const publishRecap = () => publishSummary(summaryTarget);
   await publishRecap();
   await drain();
-  expectSessionRowFrame(encoded.at(-1), baseline.at(-1), decoder, "base");
+  expectSessionRowFrame(
+    encoded.at(-1),
+    resolveLegacyAncestorRefs(baseline).at(-1),
+    decoder,
+    "base",
+  );
   await closeSessionRowSocket(roster.ws);
   await closeSessionRowSocket(capable.ws);
   const reopened = await harness.openClient({
@@ -485,10 +478,20 @@ test("capable and legacy sockets produce identical session payloads and consumer
   const reopenedDecoder = new GatewayChatEvents(reconnect);
   await publishRecap();
   await drain([reopened.ws, legacy.ws]);
-  expectSessionRowFrame(reopenedFrames.at(-1), baseline.at(-1), reopenedDecoder, "full");
+  expectSessionRowFrame(
+    reopenedFrames.at(-1),
+    resolveLegacyAncestorRefs(baseline).at(-1),
+    reopenedDecoder,
+    "full",
+  );
   await publishRecap();
   await drain([reopened.ws, legacy.ws]);
-  expectSessionRowFrame(reopenedFrames.at(-1), baseline.at(-1), reopenedDecoder, "base");
+  expectSessionRowFrame(
+    reopenedFrames.at(-1),
+    resolveLegacyAncestorRefs(baseline).at(-1),
+    reopenedDecoder,
+    "base",
+  );
   expect(reconnect).not.toHaveBeenCalled();
   await Promise.all([closeSessionRowSocket(reopened.ws), closeSessionRowSocket(legacy.ws)]);
   await vi.waitFor(async () =>

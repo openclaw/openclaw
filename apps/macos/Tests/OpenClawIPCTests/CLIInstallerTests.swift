@@ -54,6 +54,37 @@ struct CLIInstallerTests {
         }
     }
 
+    @Test(arguments: [
+        (
+            #"{"status":"error","failureFacts":[{"check":"doctor","code":"maintenance"},"# +
+                #"{"check":"doctor","code":"doctor-failed","message":"Agent database is busy."}]}"#,
+            "Agent database is busy."),
+        (
+            #"{"status":"error","configWriteRefusal":{"reason":"authority-changed","# +
+                #""message":"Config changed during repair.","keys":[]}}"#,
+            "Config changed during repair."),
+    ])
+    func `bundled Doctor shows the reported failure when stderr contains progress`(
+        payload: String,
+        reason: String) throws
+    {
+        let response = ShellExecutor.ShellResult(
+            stdout: "OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH=\(payload)\n",
+            stderr: "Doctor: maintenance finish\n\(reason)\n",
+            exitCode: 1,
+            timedOut: false,
+            success: false,
+            errorMessage: "exit 1",
+            preflightError: nil)
+        do {
+            _ = try CLIInstaller.bundledDoctorDiagnostics(response)
+            Issue.record("Expected the reported Doctor failure to stop recovery")
+        } catch let error as GatewayHostingError {
+            let firstLine = error.message.split(separator: "\n", maxSplits: 1).first
+            #expect(firstLine?.contains(reason) == true)
+        }
+    }
+
     @Test func `managed install locations follow the app profile`() {
         let home = URL(fileURLWithPath: "/Users/Test User", isDirectory: true)
         let cases = [
@@ -274,10 +305,11 @@ struct CLIInstallerTests {
     @Test(arguments: [false, true])
     func `stale managed update preserves a runtime advanced by the CLI`(advancesDuringDispatch: Bool) async throws {
         let root = FileManager().temporaryDirectory.appendingPathComponent(
-            "openclaw-update-ahead-\(UUID().uuidString)")
+            "openclaw-update-ahead-\(UUID().uuidString)").resolvingSymlinksInPath()
         defer { try? FileManager().removeItem(at: root) }
         try FileManager().createDirectory(at: root, withIntermediateDirectories: true)
-        let executable = root.appendingPathComponent("openclaw")
+        let executable = URL(fileURLWithPath: CLIInstaller.managedExecutableLocation(homeDirectory: root))
+        try FileManager().createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         let dispatched = root.appendingPathComponent("update-dispatched")
         try """
         #!/bin/sh
@@ -294,29 +326,39 @@ struct CLIInstallerTests {
         exit 1
         """.write(to: executable, atomically: false, encoding: .utf8)
         try FileManager().setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let node = executable.deletingLastPathComponent().appendingPathComponent("node")
+        try makeExecutableForTests(at: node)
+        try "#!/bin/sh\nprintf 'v24.22.1\\n'\n".write(to: node, atomically: false, encoding: .utf8)
         let config = root.appendingPathComponent("openclaw.json")
         try "{}".write(to: config, atomically: false, encoding: .utf8)
         try await TestIsolation.withIsolatedState(
             env: ["OPENCLAW_STATE_DIR": root.path, "OPENCLAW_CONFIG_PATH": config.path],
-            defaults: [cliInstallPolicyKey: "exact"])
-        {
-            let absent = root.appendingPathComponent("absent-service")
-            let authority = GatewayLaunchAgentManager.ServiceAuthority(
-                plist: absent, environment: absent, wrapper: absent,
-                definition: .init(plist: nil, environment: nil, wrapper: nil),
-                isLocalGateway: false, updateSelection: CLIInstallPolicy.managedUpdateSelection())
-            var dispatchedReceipt = false
-            let outcome = await CLIInstaller.updateManaged(
-                targetVersion: "2026.9.8",
-                installedCLI: .init(
-                    prefix: [executable.path], sqliteLibrary: nil, serviceAuthority: authority),
-                onDispatch: { dispatchedReceipt = true },
-                statusHandler: { _ in })
+            defaults: [
+                cliInstallPolicyKey: "exact",
+                cliValidatedExecutableKey: root.appendingPathComponent("external/openclaw").path,
+                cliValidatedVersionKey: "2026.9.8",
+            ]) {
+                let absent = root.appendingPathComponent("absent-service")
+                let authority = GatewayLaunchAgentManager.ServiceAuthority(
+                    plist: absent, environment: absent, wrapper: absent,
+                    definition: .init(plist: nil, environment: nil, wrapper: nil),
+                    isLocalGateway: false, updateSelection: CLIInstallPolicy.managedUpdateSelection())
+                var dispatchedReceipt = false
+                let outcome = await CLIInstaller.updateManaged(
+                    targetVersion: "2026.9.8",
+                    homeDirectory: root,
+                    installedCLI: .init(
+                        prefix: [executable.path], sqliteLibrary: nil, serviceAuthority: authority),
+                    onDispatch: { dispatchedReceipt = true },
+                    statusHandler: { _ in })
 
-            #expect(outcome == .success(fromVersion: "2026.10.2", toVersion: "2026.10.2"))
-            #expect(dispatchedReceipt == advancesDuringDispatch)
-            #expect(FileManager().fileExists(atPath: dispatched.path) == advancesDuringDispatch)
-        }
+                #expect(outcome == .success(fromVersion: "2026.10.2", toVersion: "2026.10.2"))
+                #expect(dispatchedReceipt == advancesDuringDispatch)
+                #expect(FileManager().fileExists(atPath: dispatched.path) == advancesDuringDispatch)
+                #expect(AppDefaults.standard.string(forKey: cliValidatedExecutableKey) ==
+                    executable.path)
+                #expect(AppDefaults.standard.string(forKey: cliValidatedVersionKey) == "2026.10.2")
+            }
         #expect(CLIInstaller.satisfiesUpdateTarget(installedVersion: "2026.10.2", targetVersion: "2026.9.8"))
         #expect(!CLIInstaller.satisfiesUpdateTarget(installedVersion: "2026.9.8", targetVersion: "2026.10.2"))
     }
@@ -341,6 +383,81 @@ struct CLIInstallerTests {
         #expect(summary.before?.version == "2026.7.3")
         #expect(summary.steps?.first?.name == "package update")
         #expect(summary.steps?.first?.stderrTail == "registry unavailable")
+    }
+
+    @Test(arguments: [
+        (
+            #"{"status":"warning","coreUpdate":"completed","warnings":["Optional device-pair plugin is disabled"]}"#,
+            0,
+            true),
+        (#"{"status":"ok","coreUpdate":"completed"}"#, 0, true),
+        (#"{"status":"warning","coreUpdate":"pending"}"#, 0, false),
+        (#"{"status":"error","coreUpdate":"completed"}"#, 1, false),
+        (#"{"status":"warning","coreUpdate":"completed"}"#, 1, false),
+        (#"{"status":"ok"}"#, 0, false),
+        (#"{"status":"ok","coreUpdate":"unknown"}"#, 0, false),
+    ])
+    func `managed repair settles only proven core completion across relaunch`(
+        payload: String, exitCode: Int, completes: Bool) async throws
+    {
+        let root = temporaryDirectoryForTests().appendingPathComponent(
+            "openclaw-repair-completion-\(UUID().uuidString)")
+        defer { try? FileManager().removeItem(at: root) }
+        try FileManager().createDirectory(at: root, withIntermediateDirectories: true)
+        let executable = root.appendingPathComponent("openclaw")
+        try """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then
+          echo 'OpenClaw 2026.10.2'
+          exit 0
+        fi
+        echo '\(payload)'
+        exit \(exitCode)
+        """.write(to: executable, atomically: false, encoding: .utf8)
+        try FileManager().setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let config = root.appendingPathComponent("openclaw.json")
+        try "{}".write(to: config, atomically: false, encoding: .utf8)
+        let suite = "CLIInstallerTests.repair-completion.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        try await TestIsolation.withIsolatedState(
+            env: ["OPENCLAW_STATE_DIR": root.path, "OPENCLAW_CONFIG_PATH": config.path],
+            defaults: [cliInstallPolicyKey: "exact"])
+        {
+            let absent = root.appendingPathComponent("absent-service")
+            let authority = GatewayLaunchAgentManager.ServiceAuthority(
+                plist: absent,
+                environment: absent,
+                wrapper: absent,
+                definition: .init(plist: nil, environment: nil, wrapper: nil),
+                isLocalGateway: false,
+                updateSelection: CLIInstallPolicy.managedUpdateSelection())
+            let receipt = PostAppUpdateReceiptStore.recordSetupRecovery(
+                fromVersion: "2026.9.8", toVersion: "2026.10.2", defaults: defaults)
+            let outcome = await CLIInstaller.updateManaged(
+                targetVersion: "2026.10.2",
+                restartGateway: false,
+                repair: true,
+                installedCLI: .init(
+                    prefix: [executable.path], sqliteLibrary: nil, serviceAuthority: authority),
+                statusHandler: { _ in })
+
+            switch outcome {
+            case .success:
+                #expect(completes)
+                PostAppUpdateReceiptStore.completeCoreRepair(
+                    receipt: receipt, owner: .gateway, defaults: defaults)
+            case .failure:
+                #expect(!completes)
+            }
+            let relaunched = try #require(PostAppUpdateReceiptStore.pendingForLaunch(
+                currentVersion: "2026.10.2", onboardingSeen: true, defaults: defaults))
+            #expect(relaunched.coreUpdatePending == !completes)
+            #expect(PostUpdateController.coreRepairAction(
+                receipt: relaunched, migrationFailed: false, explicitRetry: true) ==
+                (completes ? .none : .repair))
+        }
     }
 
     @Test func `release builds install exact while unreleased builds choose a channel`() {
@@ -510,7 +627,7 @@ struct CLIInstallerTests {
             to: executable,
             atomically: true,
             encoding: .utf8)
-        try "#!/bin/sh\necho 'v24.16.0'\n".write(
+        try "#!/bin/sh\necho 'v24.22.1'\n".write(
             to: node,
             atomically: true,
             encoding: .utf8)

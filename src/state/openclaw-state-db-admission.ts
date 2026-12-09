@@ -1,9 +1,14 @@
-import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  requireNativeDatabaseFile,
+  getPostgresPhysicalFacts,
+} from "../infra/database-engine/physical-facts.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
   hasPendingSqliteDatabaseSchemaMutation,
+  peekSqliteDatabaseAdmissionForPath,
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
@@ -14,6 +19,8 @@ import {
   getAdmittedSqliteSchemaFacts,
   isSqliteSchemaAdmissionCold,
 } from "../infra/sqlite-schema-facts.js";
+import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 
 function getStateSchemaFacts(database: EngineConnection) {
   return isPostgresSqlConnection(database)
@@ -21,7 +28,19 @@ function getStateSchemaFacts(database: EngineConnection) {
     : getAdmittedSqliteSchemaFacts(database);
 }
 
-export type StateSchemaVersionFacts = { userVersion: number; contentVersion: number };
+/** PostgreSQL admits the current schema; SQLite may still expose a pre-feature version. */
+export function isStateSchemaVersionAtLeast(database: EngineConnection, version: number): boolean {
+  return (
+    isPostgresSqlConnection(database) ||
+    (getAdmittedSqliteSchemaFacts(database)?.userVersion ?? 0) >= version
+  );
+}
+
+export type StateSchemaVersionFacts = {
+  userVersion: number;
+  contentVersion: number;
+  minReader?: number;
+};
 
 const versionKey: SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> = {
   name: "state.schema-version",
@@ -34,9 +53,16 @@ const versionKey: SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> = {
       "userVersion" in value &&
       typeof value.userVersion === "number" &&
       "contentVersion" in value &&
-      typeof value.contentVersion === "number"
+      typeof value.contentVersion === "number" &&
+      (!("minReader" in value) || typeof value.minReader === "number")
     ) {
-      return { userVersion: value.userVersion, contentVersion: value.contentVersion };
+      return {
+        userVersion: value.userVersion,
+        contentVersion: value.contentVersion,
+        ...("minReader" in value && typeof value.minReader === "number"
+          ? { minReader: value.minReader }
+          : {}),
+      };
     }
     return undefined;
   },
@@ -72,6 +98,11 @@ export function createStateSchemaAdmission<Value>(
     },
   };
   return {
+    peek(pathname: string): Value | undefined {
+      const admitted = peekSqliteDatabaseAdmissionForPath(pathname, key);
+      const schema = peekSqliteDatabaseAdmissionForPath(pathname, schemaAdmission);
+      return admitted?.admissionId === schema?.admissionId ? admitted?.value : undefined;
+    },
     get(database: EngineConnection): Value | undefined {
       if (hasPendingSqliteDatabaseSchemaMutation(database)) {
         return undefined;
@@ -207,9 +238,36 @@ export function publishStateSchemaVersionAdmission(
   }
 }
 
+/**
+ * A peer process (the Gateway's update-run watcher) may publish the deferred
+ * 2026.9.2 schema version after this connection admitted its floor. Adopt it
+ * only when the header and metadata both read current inside this connection.
+ */
+export function adoptPeerPublishedStateSchemaVersion(
+  database: DatabaseSync,
+  metadata: { schema_version?: unknown } | undefined,
+): boolean {
+  if (
+    metadata?.schema_version !== OPENCLAW_STATE_SCHEMA_VERSION ||
+    readSqliteUserVersion(database) !== OPENCLAW_STATE_SCHEMA_VERSION
+  ) {
+    return false;
+  }
+  publishStateSchemaVersionAdmission(database, {
+    userVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+    contentVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+  });
+  return true;
+}
+
 /** Runtime shape and integrity are physical-file facts, independent of live write authority. */
 export function getStateRuntimeSchemaAdmission(database: EngineConnection) {
   return runtimeAdmission.get(database);
+}
+
+/** Read the owner's published readiness without opening or checking the pathname again. */
+export function isStateRuntimeSchemaReadyAtPath(pathname: string): boolean {
+  return runtimeAdmission.peek(pathname)?.startupReady === true;
 }
 
 export function publishStateRuntimeSchemaAdmission(
@@ -217,4 +275,15 @@ export function publishStateRuntimeSchemaAdmission(
   startupReady: boolean,
 ): void {
   runtimeAdmission.publish(database, { startupReady });
+}
+
+export function readPublishedStateSchemaVersion(database: EngineConnection): number {
+  const admitted = getStateSchemaVersionAdmission(database);
+  if (admitted) {
+    return admitted.userVersion;
+  }
+  if (isPostgresSqlConnection(database)) {
+    requireNativeDatabaseFile("postgres", "repair");
+  }
+  return readSqliteUserVersion(database);
 }

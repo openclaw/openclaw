@@ -1,18 +1,21 @@
+import {
+  buildMediaGenerationNormalizationMetadata,
+  resolveMediaGeometryOverrides,
+} from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { resolveMediaGeometryOverrides } from "../media-generation/geometry-normalization.js";
-import { createMediaProviderLookup } from "../media-generation/provider-registry.js";
 import {
   getVideoGenerationProvider,
   listVideoGenerationProviders,
 } from "../media-generation/registry.js";
 import {
-  buildMediaGenerationNormalizationMetadata,
   resolveMediaProviderRequestTimeoutMs,
   runMediaGenerationCandidates,
 } from "../media-generation/runtime-shared.js";
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
+import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import { resolveVideoGenerationModeCapabilities } from "./capabilities.js";
 import {
@@ -40,6 +43,8 @@ type VideoGenerationRuntimeDeps = {
   listProviders?: typeof listVideoGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "debug" | "warn">;
+  /** The requester's admitted authority for tool and Gateway callers. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateVideoParams, GenerateVideoRuntimeResult } from "./runtime-types.js";
@@ -110,7 +115,7 @@ export async function generateVideo(
   return withAcquiredPluginCapabilityProviders(
     { key: "videoGenerationProviders", cfg: params.cfg },
     (providers) => {
-      const lookup = createMediaProviderLookup(providers);
+      const lookup = createCapabilityProviderLookup(providers);
       return runVideoGeneration(params, {
         ...deps,
         getProvider: deps.getProvider ?? lookup.getProvider,
@@ -146,6 +151,7 @@ async function runVideoGeneration(
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "video",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       logger.warn(
         `video-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,
@@ -168,6 +174,7 @@ async function runVideoGeneration(
             agentDir: params.agentDir,
             authStore: params.authStore,
             timeoutMs: MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
+            inputImageRoles: params.inputImages?.map((image) => image.role),
           });
           if (!modelCapabilities) {
             return provider;
@@ -194,14 +201,14 @@ async function runVideoGeneration(
       const inputImageCount = params.inputImages?.length ?? 0;
       const inputVideoCount = params.inputVideos?.length ?? 0;
       const inputAudioCount = params.inputAudios?.length ?? 0;
+      const { mode, capabilities: modeCapabilities } = resolveVideoGenerationModeCapabilities({
+        provider: activeProvider,
+        model: candidate.model,
+        inputImageCount,
+        inputVideoCount,
+      });
       const buildCapabilityFailure = (): string | undefined => {
         const label = `${candidate.provider}/${candidate.model}`;
-        const { mode, capabilities } = resolveVideoGenerationModeCapabilities({
-          provider: activeProvider,
-          model: candidate.model,
-          inputImageCount,
-          inputVideoCount,
-        });
         const catalogModes = activeProvider.catalogByModel?.[candidate.model]?.modes;
         if (mode && catalogModes && !catalogModes.includes(mode)) {
           const modeLabel =
@@ -220,7 +227,7 @@ async function runVideoGeneration(
               : inputImageCount > 0
                 ? "reference image inputs"
                 : "reference video inputs";
-          if (!capabilities || !("enabled" in capabilities) || !capabilities.enabled) {
+          if (!modeCapabilities || !("enabled" in modeCapabilities) || !modeCapabilities.enabled) {
             return `${label} does not support ${visualLabel}; skipping to avoid silent reference drop`;
           }
         }
@@ -229,7 +236,7 @@ async function runVideoGeneration(
           ["video", inputVideoCount, "maxInputVideos"],
           ["audio", inputAudioCount, "maxInputAudios"],
         ] as const) {
-          const limit = capabilities?.[limitKey] ?? activeProvider.capabilities[limitKey] ?? 0;
+          const limit = modeCapabilities?.[limitKey] ?? activeProvider.capabilities[limitKey] ?? 0;
           if (count > 0 && count > limit) {
             return limit === 0
               ? `${label} does not support reference ${kind} inputs; skipping to avoid silent ${kind} drop`
@@ -244,12 +251,6 @@ async function runVideoGeneration(
         return capabilityMismatch;
       }
 
-      const { capabilities: modeCapabilities } = resolveVideoGenerationModeCapabilities({
-        provider: activeProvider,
-        model: candidate.model,
-        inputImageCount,
-        inputVideoCount,
-      });
       if (params.providerOptions) {
         const declaredOptions =
           modeCapabilities?.providerOptions ?? activeProvider.capabilities.providerOptions;

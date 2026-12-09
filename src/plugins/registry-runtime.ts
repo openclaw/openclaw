@@ -1,19 +1,20 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { createChannelIngressDrain } from "../channels/message/ingress-drain.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
-import { getRuntimeConfig } from "../config/config.js";
+import { readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DecisionEvaluateOptions } from "../decisions/execution-types.js";
 import {
   createPluginBlobStore,
   type OpenBlobStoreOptions,
 } from "../plugin-state/plugin-blob-store.js";
 import {
+  createPluginStateKeyedStore,
   createPluginStateRuntimeStores,
   type OpenAsyncKeyedStoreOptions,
 } from "../plugin-state/plugin-state-store.js";
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
-import { createPluginRuntimeKeyedStore } from "./plugin-runtime-keyed-store.js";
 import { capturePluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
 import { PluginTrustRefusalError } from "./plugin-trust.js";
 import {
@@ -21,13 +22,14 @@ import {
   getPluginRecordRegistry,
   getPluginRegistryResourceOwner,
   isPluginRecordActive,
-  isPluginRegistryPreparing,
 } from "./registry-lifecycle.js";
 import {
   createRegisteredChannelRuntimeResolver,
   createScopedPluginChannelRuntime,
 } from "./registry-runtime-channel.js";
 import { createPluginRuntimeFacades } from "./registry-runtime-facades.js";
+import { runPluginForkedTurnAsOwner } from "./registry-runtime-forked-turn.js";
+import { createPluginSystemRuntime } from "./registry-runtime-system.js";
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import {
@@ -38,6 +40,7 @@ import {
 } from "./runtime/gateway-request-scope.js";
 import { withNativeSubagentRuntimeGuard } from "./runtime/native-subagent-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
+import { normalizePluginToolContractNames } from "./tool-contracts.js";
 import type { PluginRegistrationMode } from "./types.js";
 
 // A completed reaction must retain only the emptied holder, not the caller's registry closure.
@@ -127,6 +130,38 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
       }
     };
+    const evaluateDecision = async <Evaluation, Outcome>(
+      options: DecisionEvaluateOptions,
+      run: (
+        runtime: typeof import("../decisions/runtime.js"),
+        registry: PluginRegistry,
+        config: OpenClawConfig,
+        isAdmissible: () => boolean,
+      ) => Promise<Evaluation>,
+      complete: (
+        completion: typeof import("../decisions/completion.js"),
+        result: Evaluation,
+      ) => Outcome,
+    ): Promise<Outcome> => {
+      assertRuntimeCurrent();
+      const capturedRegistry = currentDecisionRegistry();
+      const [decisions, completion] = await Promise.all([
+        import("../decisions/runtime.js"),
+        import("../decisions/completion.js"),
+      ]);
+      assertRuntimeCurrent();
+      const selectedRegistry = currentDecisionRegistry(capturedRegistry);
+      const config = readRuntimeConfig();
+      const result = await withPluginRuntimeRegistryScope(selectedRegistry, () =>
+        run(decisions, selectedRegistry, config, () => {
+          assertRuntimeCurrent();
+          return true;
+        }),
+      );
+      assertRuntimeCurrent();
+      options.signal.throwIfAborted();
+      return complete(completion, result);
+    };
     const assertNativeRuntimeCurrent = () => {
       assertRuntimeCurrent();
       if (registrationMode !== "full") {
@@ -188,6 +223,12 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
     const runtime = new Proxy(registryParams.runtime, {
       get(_target, prop, receiver) {
         const getRuntimeProperty = () => readRuntimeProperty(record, prop, receiver);
+        if (prop === "capabilities") {
+          const capabilities: PluginRuntime["capabilities"] = getRuntimeProperty();
+          return record.contracts?.subagentProfiles?.length
+            ? capabilities
+            : capabilities?.filter((capability) => capability !== "native-subagent-profiles-v1");
+        }
         if (prop === "state") {
           const baseState = getRuntimeProperty();
           return {
@@ -201,8 +242,21 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                 assertRuntimeCurrent,
               ),
             ),
-            openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) =>
-              createPluginRuntimeKeyedStore<T>(record, options, assertRuntimeCurrent),
+            openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
+              // Bind storage and operation code to the same admitted instance before yielding.
+              if (options.retention === "retained") {
+                assertRuntimeCurrent();
+              }
+              return createPluginStateKeyedStore<T>(
+                record.id,
+                options,
+                assertRuntimeCurrent,
+                capturePluginStateOperationModuleSource(
+                  getPluginInstance(record),
+                  assertRuntimeCurrent,
+                ),
+              );
+            },
             openChannelIngressQueue: <TPayload, TMetadata = unknown, TCompletedMetadata = unknown>(
               options?: Omit<Parameters<typeof createChannelIngressQueue>[0], "channelId">,
             ) => {
@@ -265,25 +319,14 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           } satisfies PluginRuntime["config"];
         }
         if (prop === "system") {
-          const system: PluginRuntime["system"] = getRuntimeProperty();
-          const route = <T>(run: () => T): T => {
-            assertRuntimeCurrent();
-            if (isPluginRegistryPreparing(registry) && !isPluginRecordActive(registry, record)) {
-              throw new Error(
-                `Plugin "${pluginId}" cannot route system events during replacement preparation.`,
-              );
-            }
-            return runWithPluginScope(run);
-          };
-          return {
-            ...system,
-            enqueueSystemEvent: (...args) => route(() => system.enqueueSystemEvent(...args)),
-            requestHeartbeat: (...args) => route(() => system.requestHeartbeat(...args)),
-            requestHeartbeatNow: (...args) => route(() => system.requestHeartbeatNow(...args)),
-            runHeartbeatOnce: (...args) => route(() => system.runHeartbeatOnce(...args)),
-            runCommandWithTimeout: (...args) =>
-              runWithPluginScope(() => system.runCommandWithTimeout(...args)),
-          } satisfies PluginRuntime["system"];
+          return createPluginSystemRuntime({
+            state,
+            record,
+            system: getRuntimeProperty(),
+            currentRegistry,
+            assertRuntimeCurrent,
+            runWithPluginScope,
+          });
         }
         if (prop === "channel") {
           const channel = channelRuntime.resolve(record);
@@ -300,55 +343,34 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         }
         if (prop === "decisions") {
           return {
-            evaluate: async (batch, options) => {
-              assertRuntimeCurrent();
-              const capturedRegistry = currentDecisionRegistry();
-              const { evaluateDecisionOperation, completeDecisionEvaluation } =
-                await import("../decisions/runtime.js");
-              assertRuntimeCurrent();
-              const selectedRegistry = currentDecisionRegistry(capturedRegistry);
-              const result = await withPluginRuntimeRegistryScope(selectedRegistry, () =>
-                evaluateDecisionOperation(
-                  batch,
-                  options,
-                  selectedRegistry,
-                  getRuntimeConfig(),
-                  record.id,
-                  () => {
-                    assertRuntimeCurrent();
-                    return true;
-                  },
-                ),
-              );
-              assertRuntimeCurrent();
-              options.signal.throwIfAborted();
-              return completeDecisionEvaluation(result);
-            },
-            evaluateV2: async (batch, options) => {
-              assertRuntimeCurrent();
-              const capturedRegistry = currentDecisionRegistry();
-              const { evaluateDecisionV2Operation, completeDecisionEvaluation } =
-                await import("../decisions/runtime.js");
-              assertRuntimeCurrent();
-              const selectedRegistry = currentDecisionRegistry(capturedRegistry);
-              const config = getRuntimeConfig();
-              const result = await withPluginRuntimeRegistryScope(selectedRegistry, () =>
-                evaluateDecisionV2Operation(
-                  batch,
-                  options,
-                  selectedRegistry,
-                  config,
-                  record.id,
-                  () => {
-                    assertRuntimeCurrent();
-                    return true;
-                  },
-                ),
-              );
-              assertRuntimeCurrent();
-              options.signal.throwIfAborted();
-              return completeDecisionEvaluation(result);
-            },
+            evaluate: (batch, options) =>
+              evaluateDecision(
+                options,
+                (decisions, selectedRegistry, config, isAdmissible) =>
+                  decisions.evaluateDecisionOperation(
+                    batch,
+                    options,
+                    selectedRegistry,
+                    config,
+                    record.id,
+                    isAdmissible,
+                  ),
+                (completion, evaluation) => completion.completeDecisionEvaluation(evaluation),
+              ),
+            evaluateV2: (batch, options) =>
+              evaluateDecision(
+                options,
+                (decisions, selectedRegistry, config, isAdmissible) =>
+                  decisions.evaluateDecisionV2Operation(
+                    batch,
+                    options,
+                    selectedRegistry,
+                    config,
+                    record.id,
+                    isAdmissible,
+                  ),
+                (completion, evaluation) => completion.completeDecisionEvaluation(evaluation),
+              ),
           } satisfies PluginRuntime["decisions"];
         }
         if (prop === "llm") {
@@ -390,6 +412,8 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               runWithCurrentPluginScope(() => gateway.openPluginPanel(params)),
             readSessionFacts: (params) =>
               runWithCurrentPluginScope(() => gateway.readSessionFacts(params)),
+            appendAgentMessage: (params) =>
+              runWithCurrentPluginScope(() => gateway.appendAgentMessage(params)),
             withSessionFacts: (select, run) =>
               runWithCurrentPluginScope(() =>
                 gateway.withSessionFacts(select, (snapshot) => {
@@ -461,6 +485,15 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             listSessionEntries: session.listSessionEntries,
             listSessionEntriesAsync: (params) =>
               runWithCurrentPluginScope(() => session.listSessionEntriesAsync(params)),
+            listSessionEntriesByKeyAsync: (params) =>
+              runWithCurrentPluginScope(() => session.listSessionEntriesByKeyAsync(params)),
+            withSessionEntriesAsync: (params, consume) =>
+              runWithCurrentPluginScope(() =>
+                session.withSessionEntriesAsync(params, (entries) => {
+                  assertRuntimeCurrent();
+                  return consume(entries);
+                }),
+              ),
             createSessionEntryListReader: (params) =>
               runWithPluginScope(async () => {
                 const read = await session.createSessionEntryListReader(params);
@@ -505,7 +538,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               return await runWithPluginScope(async () => {
                 const resolveCurrentExecutionOwner = () =>
                   resolveStoredSessionExecutionOwner({
-                    action: "admit work on",
                     sessionKey: params.sessionKey,
                     storePath: params.storePath,
                   });
@@ -558,23 +590,45 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             params,
             commandRuntime,
           ) => {
-            const { senderIsOwner: claimedOwner, messageChannel, ...remainingParams } = params;
-            const senderIsOwner = claimedOwner === true;
-            // Validate and dispatch the same host-owned values; never re-read plugin-owned authority.
-            const ingressParams = { ...remainingParams, senderIsOwner, messageChannel };
+            const { senderIsOwner, messageChannel, toolBindings, ...remainingParams } = params;
+            // The host resolves named-channel owner identity from its sender. A channel-less
+            // bridge may claim owner only when the plugin has trusted official provenance.
+            const claimsBridgeOwner = messageChannel === undefined && senderIsOwner === true;
+            // Validate and dispatch the same plugin-owned values; never re-read them later.
+            const ingressParams = {
+              ...remainingParams,
+              senderIsOwner: senderIsOwner === true,
+              messageChannel,
+              toolBindings,
+            };
+            const declaredTools = normalizePluginToolContractNames(record.contracts);
+            const foreignBinding = Object.keys(toolBindings ?? {}).find(
+              (name) => !declaredTools.includes(name),
+            );
+            if (foreignBinding !== undefined) {
+              throw new Error(
+                `Plugin "${pluginId}" cannot bind tool "${foreignBinding}" it does not declare.`,
+              );
+            }
             if (
-              // Community channels may admit guests; trusted provenance is required only for owner elevation.
-              (senderIsOwner &&
-                record.origin !== "bundled" &&
-                record.trustedOfficialInstall !== true) ||
+              claimsBridgeOwner &&
+              record.origin !== "bundled" &&
+              record.trustedOfficialInstall !== true
+            ) {
+              throw new Error(`Plugin "${pluginId}" cannot admit authenticated owner authority.`);
+            }
+            if (
               currentRegistry().plugins.find((entry) => entry.id === pluginId) !== record ||
               !isPluginRecordActive(registry, record) ||
-              !currentRegistry().channels.some(
-                (channel) => channel.pluginId === pluginId && channel.plugin.id === messageChannel,
-              )
+              // Without a channel the turn runs on the plugin's own surface (a phone or meeting bridge).
+              (messageChannel !== undefined &&
+                !currentRegistry().channels.some(
+                  (channel) =>
+                    channel.pluginId === pluginId && channel.plugin.id === messageChannel,
+                ))
             ) {
               throw new Error(
-                `Plugin "${pluginId}" cannot admit authenticated owner authority for channel "${messageChannel ?? "unknown"}".`,
+                `Plugin "${pluginId}" cannot run turns for channel "${messageChannel ?? "unknown"}": it is not the active plugin registered for that channel.`,
               );
             }
             return await runWithPluginScope(() =>
@@ -601,6 +655,9 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             ) => invokeSelectedRuntime(() => agent.resolveSessionCatalogCreateTarget(params)),
             resolveThinkingPolicy: (params: Parameters<typeof agent.resolveThinkingPolicy>[0]) =>
               invokeSelectedRuntime(() => agent.resolveThinkingPolicy(params)),
+            explainToolAvailability: (
+              params: Parameters<typeof agent.explainToolAvailability>[0],
+            ) => invokeSelectedRuntime(() => agent.explainToolAvailability(params)),
             runCommandFromIngress,
             runEmbeddedAgent,
             session: scopedSession,
@@ -622,29 +679,34 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         }
         const subagent: PluginRuntime["subagent"] = getRuntimeProperty();
         const native = subagent.native;
+        const list = native?.list;
+        const runNative = <T>(run: () => T): T =>
+          runWithPluginScope(() =>
+            withNativeSubagentRuntimeGuard(
+              { pluginId, assertCurrent: assertNativeRuntimeCurrent },
+              run,
+            ),
+          );
         return {
           ...(native
             ? {
                 native: {
-                  spawn: (params) =>
-                    runWithPluginScope(() =>
-                      withNativeSubagentRuntimeGuard(
-                        { pluginId, assertCurrent: assertNativeRuntimeCurrent },
-                        () => native.spawn(params),
-                      ),
-                    ),
-                  collect: (params) =>
-                    runWithPluginScope(() =>
-                      withNativeSubagentRuntimeGuard(
-                        { pluginId, assertCurrent: assertNativeRuntimeCurrent },
-                        () => native.collect(params),
-                      ),
-                    ),
+                  spawn: (params) => runNative(() => native.spawn(params)),
+                  collect: (params) => runNative(() => native.collect(params)),
+                  ...(list ? { list: (params) => runNative(() => list(params)) } : {}),
                 },
               }
             : {}),
           complete: (params) => runWithPluginScope(() => subagent.complete(params)),
           forkSession: (params) => runWithPluginScope(() => subagent.forkSession(params)),
+          runForkedTurn: (params) =>
+            runPluginForkedTurnAsOwner(params, {
+              registry: currentRegistry(),
+              record,
+              scopedRuntime: registryParams.activateGlobalSideEffects === false,
+              runWithPluginScope,
+              subagent,
+            }),
           run: async (params) => {
             const { assertSessionIdentitiesOwned } = await loadSessionOwnership();
             return await runWithPluginScope(async () => {
@@ -683,5 +745,3 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
     revokePluginRuntimeRecord: channelRuntime.revoke,
   };
 }
-
-export type PluginRuntimeResolver = ReturnType<typeof createPluginRuntimeResolver>;

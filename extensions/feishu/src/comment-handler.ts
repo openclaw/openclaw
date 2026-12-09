@@ -204,7 +204,8 @@ export async function handleFeishuCommentEvent(
     dmScope: "per-account-channel-peer",
   });
   const bodyForAgent = `[message_id: ${turn.messageId}]\n${turn.prompt}`;
-  const rawBody = turn.targetReplyText ?? turn.rootCommentText ?? turn.prompt;
+  // Thread context stays in the prompt; only the event sender's own text can run commands.
+  const rawBody = turn.senderReplyText ?? "";
   const conversationLabel = turn.documentTitle
     ? `Feishu comment · ${turn.documentTitle}`
     : "Feishu comment";
@@ -332,7 +333,7 @@ export async function handleFeishuCommentEvent(
       });
     },
     onError: (err, info) => {
-      runtime.error?.(
+      runtime.error(
         `feishu[${account.accountId}]: comment dispatcher failed kind=${info.kind} comment=${turn.commentId}: ${String(err)}`,
       );
     },

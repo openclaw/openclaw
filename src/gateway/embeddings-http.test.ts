@@ -10,19 +10,22 @@ import {
   resetConfigRuntimeState,
 } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import type { EmbeddingInput } from "../plugins/embedding-providers.js";
-import type {
-  MemoryEmbeddingProvider,
-  MemoryEmbeddingProviderAdapter,
-} from "../plugins/memory-embedding-providers.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import type { EmbeddingInput } from "../plugins/embedding-provider-runtime-types.js";
+import type { MemoryEmbeddingProvider } from "../plugins/memory-embedding-providers.js";
+import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
+import type { MemoryEmbeddingProviderAdapter } from "../plugins/registry-contribution-types.js";
 import { createPluginRegistry } from "../plugins/registry.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { startGenericEmbeddingServer } from "./embeddings-http.test-helpers.js";
 import { startOpenAiCompatGatewayServer } from "./openai-compatible-http.test-helpers.js";
+import { browserProxyAuth } from "./server.auth.test-helpers.js";
 import {
   installGatewayTestHooks,
   resetTestPluginRegistry,
@@ -315,7 +318,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     );
     expect(res.status).toBe(200);
     const json = (await res.json()) as { data?: Array<{ embedding?: string }> };
-    expect(typeof json.data?.[0]?.embedding).toBe("string");
+    expect(json.data?.[0]?.embedding).toBe("zczMPc3MTD4=");
     expect(createProvider).toHaveBeenCalled();
     expect(createProvider.mock.lastCall?.[0]).toMatchObject({
       model: expect.any(String),
@@ -387,7 +390,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
             inputType: "default",
             queryInputType: "query",
             documentInputType: "document",
-            outputDimensionality: 768,
+            outputDimensionality: 2,
             remote: { baseUrl: genericEmbeddingServer.baseUrl },
           },
         },
@@ -403,11 +406,93 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
       expect(json.usage).toEqual({ prompt_tokens: 777, total_tokens: 778 });
       expect(genericEmbeddingServer.requests.at(-1)?.body).toMatchObject({
         model: override ?? model,
-        dimensions: 768,
+        dimensions: 2,
         input_type: "document",
       });
     },
   );
+
+  it.each([
+    { name: "configured", body: { input: ["a", "b"] }, requested: 768 },
+    { name: "requested", body: { input: ["a", "b"], dimensions: 512 }, requested: 512 },
+  ])(
+    "reports $name dimensions the provider ignores without serving vectors",
+    async ({ body, requested }) => {
+      await writeEmbeddingConfig({
+        memory: {
+          search: {
+            provider: "openai-compatible",
+            model: "nomic-embed-text",
+            outputDimensionality: 768,
+            remote: { baseUrl: genericEmbeddingServer.baseUrl },
+          },
+        },
+      });
+
+      const res = await post(body);
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as { data?: unknown; error?: unknown };
+      expect(json.data).toBeUndefined();
+      expect(json.error).toEqual({
+        type: "invalid_request_error",
+        code: "embedding_dimensions_mismatch",
+        message: `The embedding provider returned 2 dimensions, but ${requested} were requested. Omit \`dimensions\` and \`memory.search.outputDimensionality\`, or use a model and server that support them.`,
+      });
+      expect(genericEmbeddingServer.requests.at(-1)?.body).toMatchObject({
+        dimensions: requested,
+      });
+    },
+  );
+
+  it("projects native Ollama embeddings and rejects widths the model cannot produce", async () => {
+    const { default: ollama } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({
+      pluginId: "ollama",
+      artifactBasename: "index.js",
+    });
+    ollama.register?.(createTestPluginApi({ id: "ollama", registerEmbeddingProvider }));
+    await withServer(
+      (req, res) => {
+        if (req.method !== "POST" || req.url !== "/api/embed") {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ embeddings: [Array.from({ length: 768 }, () => 1)] }));
+      },
+      async (baseUrl) => {
+        await writeEmbeddingConfig({
+          memory: {
+            search: {
+              provider: "ollama",
+              model: "nomic-embed-text",
+              outputDimensionality: 769,
+              remote: { baseUrl },
+            },
+          },
+        });
+        for (const dimensions of [768, 384]) {
+          const res = await post({ dimensions });
+          expect(res.status).toBe(200);
+          const vector = ((await res.json()) as EmbeddingsResponse).data?.[0]?.embedding;
+          expect(vector).toHaveLength(dimensions);
+          expect(vector?.[0]).toBeCloseTo(1 / Math.sqrt(dimensions), 8);
+        }
+        for (const body of [{ dimensions: 769 }, {}]) {
+          const res = await post(body);
+          expect(res.status).toBe(400);
+          expect(await res.json()).toEqual({
+            error: {
+              type: "invalid_request_error",
+              code: "embedding_dimensions_mismatch",
+              message: expect.stringContaining("returned 768 dimensions, but 769 were requested"),
+            },
+          });
+        }
+      },
+    );
+  });
 
   it("rejects disallowed x-openclaw-model provider overrides", async () => {
     registerEmbeddingProvider({
@@ -427,14 +512,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
       { OPENCLAW_GATEWAY_TOKEN: undefined, OPENCLAW_GATEWAY_PASSWORD: undefined },
       async () => {
         const previousAuth = testState.gatewayAuth;
-        const auth = {
-          mode: "trusted-proxy" as const,
-          trustedProxy: {
-            userHeader: "x-forwarded-user",
-            requiredHeaders: ["x-forwarded-proto"],
-            allowLoopback: true,
-          },
-        };
+        const auth = browserProxyAuth();
         testState.gatewayAuth = auth;
         let server: Awaited<ReturnType<typeof startOpenAiCompatGatewayServer>> | undefined;
         try {
@@ -534,54 +612,36 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     expect(json.error.message).not.toContain(credential);
   });
 
-  it.each(["provider acquisition", "embedding"] as const)(
-    "revalidates admission without canceling accepted work when policy changes during %s",
-    async (phase) => {
-      const operationStarted = createDeferred();
-      const releaseOperation = createDeferred();
-      const waitForPolicyChange = async () => {
-        operationStarted.resolve();
-        await releaseOperation.promise;
-      };
-      const embed = vi.fn(async () => {
-        if (phase === "embedding") {
-          await waitForPolicyChange();
-        }
-        return [[0.1, 0.2]];
+  it("does not cancel accepted embedding work when policy changes during it", async () => {
+    const operationStarted = createDeferred();
+    const releaseOperation = createDeferred();
+    const embed = vi.fn(async () => {
+      operationStarted.resolve();
+      await releaseOperation.promise;
+      return [[0.1, 0.2]];
+    });
+    const closed = createDeferred();
+    const close = vi.fn(() => closed.resolve());
+    createProvider.mockImplementationOnce(async () => makeProvider({ embedBatch: embed, close }));
+    const cfg = await captureRuntimeConfigAsyncReader()();
+    const pending = post();
+    try {
+      await operationStarted.promise;
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        gateway: { ...cfg.gateway, allowRealIpFallback: !cfg.gateway?.allowRealIpFallback },
       });
-      const closed = createDeferred();
-      const close = vi.fn(() => closed.resolve());
-      createProvider.mockImplementationOnce(async () => {
-        if (phase === "provider acquisition") {
-          await waitForPolicyChange();
-        }
-        return makeProvider({ embedBatch: embed, close });
-      });
-      const cfg = await captureRuntimeConfigAsyncReader()();
-      const pending = post();
-      try {
-        await operationStarted.promise;
-        setRuntimeConfigSnapshot({
-          ...cfg,
-          gateway: { ...cfg.gateway, allowRealIpFallback: !cfg.gateway?.allowRealIpFallback },
-        });
-        releaseOperation.resolve();
-        const response = await pending;
-        if (phase === "provider acquisition") {
-          expect(response.status).toBe(401);
-          expect(embed).not.toHaveBeenCalled();
-        } else {
-          await expectDefaultResponse(response);
-        }
-        await closed.promise;
-        expect(close).toHaveBeenCalledTimes(1);
-      } finally {
-        releaseOperation.resolve();
-        await pending;
-        setRuntimeConfigSnapshot(cfg);
-      }
-    },
-  );
+      releaseOperation.resolve();
+      const response = await pending;
+      await expectDefaultResponse(response);
+      await closed.promise;
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseOperation.resolve();
+      await pending;
+      setRuntimeConfigSnapshot(cfg);
+    }
+  });
 
   it("aborts provider work when the HTTP client disconnects", async () => {
     let receivedSignal: AbortSignal | undefined;
@@ -638,24 +698,20 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
       createProvider.mockResolvedValueOnce(makeProvider({ id: "local", model: "local-embed" }));
     }
     // Concurrent provider admission needs distinct connections; each socket owns serial requests.
-    const firstPromise = post(
-      { input: "first" },
-      {
-        connection: "close",
-        ...(modelOverride ? { "x-openclaw-model": "openai/model-a" } : {}),
-      },
-    );
+    const request = (input: string, model: string) =>
+      post(
+        { input },
+        {
+          connection: "close",
+          ...(modelOverride ? { "x-openclaw-model": model } : {}),
+        },
+      );
+    const firstPromise = request("first", "openai/model-a");
     cleanup.requests.push(firstPromise);
     await waitForProviderEntry(cleanup.started, firstPromise);
     expect(closeProvider).toHaveBeenCalledTimes(1);
     const secondEntered = cleanup.watchAdmission();
-    const secondPromise = post(
-      { input: "second" },
-      {
-        connection: "close",
-        ...(modelOverride ? { "x-openclaw-model": "openai/model-b" } : {}),
-      },
-    );
+    const secondPromise = request("second", "openai/model-b");
     cleanup.requests.push(secondPromise);
     await waitForProviderEntry(secondEntered, secondPromise);
     expect(createProvider).toHaveBeenCalledTimes(1);

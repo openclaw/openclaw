@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, beforeAll, beforeEach, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, vi } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import {
   awaitGateBeforeSettlement,
@@ -23,6 +23,7 @@ import {
 } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
+import type { QueueConfig } from "../config/types.messages.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetAgentEventsForTest } from "../infra/agent-events.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
@@ -137,6 +138,7 @@ export type Scenario = {
   targetKey: string;
   sourceRequests: ModelRequest[];
   targetRequests: ModelRequest[];
+  targetProbe?: { name: string; args: unknown };
   incumbentPrompt: string;
   incumbentRequests: ModelRequest[];
   incumbentStarted: Deferred;
@@ -189,6 +191,11 @@ export async function settleProofScenario(
 
 export function waitForProofRun(runId: unknown): Promise<RunResult> {
   return gateway.client.request<RunResult>("agent.wait", { runId, timeoutMs: 30_000 });
+}
+
+export async function expectProofIdle() {
+  await waitForGatewayActiveWork(30_000);
+  expect(providerErrors).toEqual([]);
 }
 
 function resetGatewayState() {
@@ -293,62 +300,50 @@ async function startProviderAndSink() {
       if (!scenario) {
         throw new Error(`Unexpected proof prompt ${prompt.slice(0, 300)}`);
       }
-      if (prompt.includes(scenario.targetPrompt)) {
-        scenario.targetRequests.push(modelRequest);
-        if (scenario.targetRequests.length === 1) {
-          scenario.targetStarted.resolve();
-          await scenario.releaseTarget.promise;
-          // Even a forbidden call is requested, so empty delivery proves enforcement,
-          // rather than relying on the scripted provider to obey tool discovery.
-          sendMessage(scenario.recipient, scenario.marker, true);
-        } else if (scenario.spec.bootstrap && scenario.targetRequests.length === 2) {
-          sendMessage(`${scenario.recipient}-incumbent`, `${scenario.marker}_INCUMBENT_2`);
-        } else {
-          respond(response, undefined, `TARGET_COMPLETE_${scenario.spec.id}`);
+      const phase = (["target", "bootstrap", "incumbent", "source"] as const).find((candidate) =>
+        prompt.includes(scenario[`${candidate}Prompt`]),
+      )!;
+      const count =
+        phase === "bootstrap"
+          ? ++scenario.bootstrapRequestCount
+          : scenario[`${phase}Requests`].push(modelRequest);
+      if (phase === "target" && count === 1) {
+        scenario.targetStarted.resolve();
+        await scenario.releaseTarget.promise;
+        if (scenario.targetProbe) {
+          sendTool(scenario.targetProbe.name, scenario.targetProbe.args);
+          return;
         }
+      }
+      if (phase === "target" && count === (scenario.targetProbe ? 2 : 1)) {
+        // Request even forbidden calls: empty delivery must prove enforcement, not model obedience.
+        sendMessage(scenario.recipient, scenario.marker, true);
         return;
       }
-      if (prompt.includes(scenario.bootstrapPrompt)) {
-        scenario.bootstrapRequestCount++;
-        if (scenario.bootstrapRequestCount === 1) {
-          sendTool("sessions_send", {
-            sessionKey: scenario.targetKey,
-            mode: "followup",
-            message: scenario.incumbentPrompt,
-            timeoutSeconds: 0,
-          });
-        } else {
-          scenario.bootstrapAccepted = toolResult(body);
-          respond(response, undefined, `BOOTSTRAP_COMPLETE_${scenario.spec.id}`);
-        }
+      if (phase === "incumbent" && count <= 2) {
+        sendMessage(`${scenario.recipient}-incumbent`, `${scenario.marker}_INCUMBENT_${count}`);
         return;
       }
-      if (prompt.includes(scenario.incumbentPrompt)) {
-        scenario.incumbentRequests.push(modelRequest);
-        if (scenario.incumbentRequests.length <= 2) {
-          sendMessage(
-            `${scenario.recipient}-incumbent`,
-            `${scenario.marker}_INCUMBENT_${scenario.incumbentRequests.length}`,
-          );
-        } else {
-          respond(response, undefined, `INCUMBENT_COMPLETE_${scenario.spec.id}`);
-        }
-        return;
-      }
-      scenario.sourceRequests.push(modelRequest);
-      if (scenario.sourceRequests.length === 1) {
+      if ((phase === "source" || phase === "bootstrap") && count === 1) {
+        const bootstrap = phase === "bootstrap";
         sendTool("sessions_send", {
-          ...(scenario.spec.id === "delegate"
+          ...(!bootstrap && scenario.spec.id === "delegate"
             ? { agentId: "deployment" }
             : { sessionKey: scenario.targetKey }),
-          ...(scenario.spec.busy ? { mode: scenario.spec.mode ?? "followup" } : {}),
-          message: scenario.targetPrompt,
+          ...(bootstrap || scenario.spec.busy
+            ? { mode: bootstrap ? "followup" : (scenario.spec.mode ?? "followup") }
+            : {}),
+          message: bootstrap ? scenario.incumbentPrompt : scenario.targetPrompt,
           timeoutSeconds: 0,
         });
-      } else {
-        scenario.accepted = toolResult(body);
-        respond(response, undefined, `SOURCE_COMPLETE_${scenario.spec.id}`);
+        return;
       }
+      if (phase === "bootstrap") {
+        scenario.bootstrapAccepted = toolResult(body);
+      } else if (phase === "source") {
+        scenario.accepted = toolResult(body);
+      }
+      respond(response, undefined, `${phase.toUpperCase()}_COMPLETE_${scenario.spec.id}`);
     })().catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       providerErrors.push(message);
@@ -629,10 +624,20 @@ export async function updateSenderPolicies(policies: Record<string, { deny: stri
   );
 }
 
-export function configureProofCollaboration(allow: boolean | undefined, bobDenied = false) {
+export function configureProofCollaboration(
+  queue:
+    | Pick<QueueConfig, "allowCollaborativeSteering" | "collaborativeSteeringFallback">
+    | undefined,
+  bobDenied = false,
+) {
   return patchProofConfig(
     {
-      messages: { queue: { allowCollaborativeSteering: allow ?? null } },
+      messages: {
+        queue: {
+          allowCollaborativeSteering: queue?.allowCollaborativeSteering ?? null,
+          collaborativeSteeringFallback: queue?.collaborativeSteeringFallback ?? null,
+        },
+      },
       tools: {
         toolsBySender: {
           "id:alice": { deny: null },
@@ -642,6 +647,7 @@ export function configureProofCollaboration(allow: boolean | undefined, bobDenie
     },
     [
       "messages.queue.allowCollaborativeSteering",
+      "messages.queue.collaborativeSteeringFallback",
       "tools.toolsBySender.id:alice.deny",
       ...(!bobDenied ? ["tools.toolsBySender.id:bob.deny"] : []),
     ],

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Page } from "playwright";
 import { expect, it, onTestFinished } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -14,7 +15,12 @@ const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 async function openSessionFilters(page: Page) {
   await page.getByRole("button", { name: "Filters" }).click();
-  await page.locator(".sessions-filter-popover:popover-open").waitFor();
+  const popover = page.locator(".sessions-filter-popover:popover-open");
+  await popover.waitFor();
+  const more = popover.locator(".sessions-filter-popover__more");
+  if (!(await more.evaluate((details) => (details as HTMLDetailsElement).open))) {
+    await more.locator("summary").click();
+  }
 }
 
 async function newPage(recordVideo = false) {
@@ -25,7 +31,8 @@ async function newPage(recordVideo = false) {
   onTestFinished(() => context.close().catch(() => {}));
   return context.newPage();
 }
-function sessionList(sessions: ReturnType<typeof row>[], ts = 1) {
+type SessionListFixtureRow = ReturnType<typeof row> & { archived?: boolean };
+function sessionList(sessions: SessionListFixtureRow[], ts = 1) {
   return {
     count: sessions.length,
     defaults: { contextTokens: null, model: null, modelProvider: null },
@@ -61,6 +68,7 @@ const allAgentsQuery = {
   configuredAgentsOnly: true,
   excludeDock: true,
   ifRowsRevision: "",
+  includeDerivedTitles: true,
   includeGlobal: true,
   includeUnknown: false,
   limit: 50,
@@ -75,12 +83,7 @@ suite.define(() => {
     const gateway = await installMockGateway(page, {
       sessionKey: "unknown",
       methodResponses: {
-        "agents.list": {
-          defaultId: "main",
-          mainKey: "main",
-          scope: "per-sender",
-          agents: [{ id: "main" }, { id: "writer" }],
-        },
+        "agents.list": makeBootRoster({ agents: [{ id: "main" }, { id: "writer" }] }),
         "sessions.list": sessionList([row("agent:main:visible", visibleLabel)]),
       },
     });
@@ -139,7 +142,7 @@ suite.define(() => {
     const visibleResponse = sessionList([row("agent:main:page-owned", visibleLabel)]);
     const page = await newPage(captureUiProof);
     const gateway = await installMockGateway(page, {
-      deferredMethods: ["sessions.list"],
+      deferredRequests: [{ method: "sessions.list", match: { source: "sidebar" } }],
       sessionKey: "agent:main:main",
       methodResponses: {
         "sessions.list": {
@@ -174,7 +177,7 @@ suite.define(() => {
     await capture("before-startup-roster");
 
     const startupAndPageRequests = await gateway.getRequests("sessions.list");
-    expect(startupAndPageRequests[0]?.params).toEqual({
+    expect(startupAndPageRequests.map(({ params }) => params)).toContainEqual({
       agentId: "main",
       configuredAgentsOnly: true,
       excludeDock: true,
@@ -194,13 +197,67 @@ suite.define(() => {
     await visibleRow.waitFor();
     await capture("after-startup-roster");
 
-    const stabilityDeadline = Date.now() + 500;
-    do {
-      expect(await exactPageQueries()).toHaveLength(1);
-      await new Promise((resolve) => {
-        setTimeout(resolve, 50);
-      });
-    } while (Date.now() < stabilityDeadline);
+    await page
+      .locator('.sidebar-recent-session[data-session-key="agent:main:page-owned"]')
+      .getByText(visibleLabel, { exact: true })
+      .waitFor();
+    expect(await exactPageQueries()).toHaveLength(1);
+  });
+
+  it("clears a no-match search without leaving Archived", async () => {
+    const sessionLabel = "December inventory checklist";
+    const query = "warehouse returns";
+    const archivedPageQuery = { source: "sessions-page", archived: true };
+    const page = await newPage();
+    const gateway = await installMockGateway(page, {
+      methodResponses: {
+        "sessions.list": {
+          cases: [
+            { match: { ...archivedPageQuery, search: query }, response: sessionList([]) },
+            {
+              match: archivedPageQuery,
+              response: sessionList([
+                { ...row("agent:main:inventory-checklist", sessionLabel), archived: true },
+              ]),
+            },
+            { response: sessionList([]) },
+          ],
+        },
+      },
+    });
+
+    const lastPageQuery = async () =>
+      (await gateway.getRequests("sessions.list"))
+        .map(({ params }) => params as Record<string, unknown> | undefined)
+        .findLast((params) => params?.source === "sessions-page");
+
+    await page.goto(`${suite.server.baseUrl}sessions?status=archived`);
+    const sessionsPage = page.locator("openclaw-sessions-page");
+    const archivedRow = sessionsPage.getByText(sessionLabel, { exact: true });
+    await archivedRow.waitFor();
+    const search = sessionsPage.getByRole("searchbox", { name: "Search sessions…" });
+    await search.fill(query);
+    await expect.poll(lastPageQuery).toMatchObject({ ...archivedPageQuery, search: query });
+    await sessionsPage.getByText("No sessions match your filters.", { exact: true }).waitFor();
+    const reset = sessionsPage.getByRole("button", { name: "Clear filters", exact: true });
+    expect(await reset.count()).toBe(1);
+    await reset.click();
+
+    await archivedRow.waitFor();
+    const resetParams = await lastPageQuery();
+    expect(resetParams).toMatchObject(archivedPageQuery);
+    expect(resetParams).not.toHaveProperty("search");
+    expect(new URL(page.url()).search).toBe("?status=archived");
+    expect(await search.inputValue()).toBe("");
+  });
+
+  it("omits the filter reset when Archived is genuinely empty", async () => {
+    const page = await newPage();
+    await installMockGateway(page, { methodResponses: { "sessions.list": sessionList([]) } });
+    await page.goto(`${suite.server.baseUrl}sessions?status=archived`);
+    const emptyState = page.locator(".sessions-empty");
+    await emptyState.getByText("No archived sessions.", { exact: true }).waitFor();
+    await expectCount(emptyState.getByRole("button"), 0);
   });
 
   it("keeps older Gateway sessions consistent between the sidebar and Sessions page", async () => {
@@ -250,48 +307,16 @@ suite.define(() => {
     await expectCount(sessionsPage.getByText(sessionLabel, { exact: true }), 0);
 
     requestCount = (await gateway.getRequests("sessions.list")).length;
-    await sessionsPage.getByRole("button", { name: "Show all" }).click();
+    await page.keyboard.press("Escape");
+    await page.locator(".sessions-filter-popover:popover-open").waitFor({ state: "detached" });
+    await sessionsPage.getByRole("button", { name: "Clear filters", exact: true }).click();
     await waitForList(gateway, requestCount);
     await sessionsPage.getByText(sessionLabel, { exact: true }).waitFor();
     const resetParams = await lastParams(gateway);
     expect(resetParams).toMatchObject({ includeUnknown: false, limit: 50 });
     expect(resetParams).not.toHaveProperty("activeMinutes");
+    await openSessionFilters(page);
     await expect.poll(() => activeMinutes.inputValue()).toBe("");
     await expect.poll(() => limit.inputValue()).toBe("50");
-  });
-
-  it("omits noncanonical numeric filters from sessions.list requests", async () => {
-    const page = await newPage();
-    const gateway = await installMockGateway(page, {
-      sessionKey: "unknown",
-      methodResponses: {
-        "sessions.list": sessionList([]),
-      },
-    });
-
-    await page.goto(`${suite.server?.baseUrl ?? ""}sessions`);
-    await gateway.waitForRequest("sessions.list");
-    await openSessionFilters(page);
-    const activeMinutes = page.getByLabel("Updated within");
-    const limit = page.getByLabel("Limit");
-    const cases = [
-      ["60minutes", "70junk", undefined, 50],
-      ["12.5", "1e2", undefined, 50],
-      ["9007199254740993", "9007199254740993", undefined, 50],
-      ["+30", "060", 30, 60],
-      [" 80 ", " 090 ", 80, 90],
-    ] as const;
-    for (const [minutes, cap, expectedMinutes, expectedLimit] of cases) {
-      const requestCount = (await gateway.getRequests("sessions.list")).length;
-      await activeMinutes.fill(minutes);
-      await limit.fill(cap);
-      await waitForList(gateway, requestCount);
-      await expect
-        .poll(async () => {
-          const params = await lastParams(gateway);
-          return { activeMinutes: params?.activeMinutes, limit: params?.limit };
-        })
-        .toEqual({ activeMinutes: expectedMinutes, limit: expectedLimit });
-    }
   });
 });

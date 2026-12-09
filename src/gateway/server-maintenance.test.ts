@@ -1,9 +1,7 @@
 // Gateway maintenance tests cover periodic cleanup for media, dedupe records,
 // stale chat buffers, expired runs, health summaries, and timer disposal.
-import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import type { ManagedWorktreeGcResult } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isGatewayWorkAdmissionClosed,
@@ -13,11 +11,7 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
-import {
-  retireSessionControllerInput,
-  trackSessionControllerSourceWork,
-} from "../sessions/session-controller.mailbox.js";
-import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
+import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import {
   createGatewaySchedulerClock,
@@ -26,9 +20,11 @@ import {
 import { registerChatAbortController } from "./chat-abort.js";
 import type { HealthSummary } from "./health/types.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS, TICK_INTERVAL_MS } from "./server-constants.js";
+import { startGatewayMaintenanceTimers } from "./server-maintenance.js";
+import { createChannelThawScenario } from "./server-maintenance.thaw.test-support.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
-import { createRpcSourceForTest } from "./test-helpers.rpc-source.js";
+import * as worktreeMaintenance from "./worktree-maintenance.js";
 
 const {
   cleanOldMediaMock,
@@ -36,12 +32,14 @@ const {
   prunePlaybackTranscodeCacheMock,
   cleanupManagedOutgoingMediaRecordsMock,
   startDevicePairSetupMaintenanceMock,
+  pruneToolUsageMock,
 } = vi.hoisted(() => ({
   cleanOldMediaMock: vi.fn(async () => {}),
   pruneOutboundMediaMock: vi.fn(async () => {}),
   prunePlaybackTranscodeCacheMock: vi.fn(async () => {}),
   cleanupManagedOutgoingMediaRecordsMock: vi.fn(async () => {}),
   startDevicePairSetupMaintenanceMock: vi.fn(async () => 0),
+  pruneToolUsageMock: vi.fn(async (_input: { now: number; assertCurrent: () => void }) => {}),
 }));
 
 // mock-isolation: In-memory maintenance timers must not start the device expiry worker.
@@ -59,35 +57,46 @@ vi.mock("../media/store.js", async () => {
   };
 });
 
+// mock-isolation: Timer fixtures control managed cleanup while retaining the real lazy owner path.
+vi.mock("./managed-image-attachments.js", () => ({
+  cleanupManagedOutgoingMediaRecords: cleanupManagedOutgoingMediaRecordsMock,
+}));
+
+// mock-isolation: The scheduler owns cadence and cancellation; worker retention has its database-boundary proof.
+vi.mock("../config/sessions/tool-usage.js", () => ({
+  pruneRegisteredAgentToolUsage: pruneToolUsageMock,
+}));
+
 const MEDIA_CLEANUP_TTL_MS = 24 * 60 * 60_000;
-const fixtureSources: RpcSourceRef[] = [];
-
-function createActiveRun(sessionKey: string, kind?: RpcSourceRef["adapter"]["kind"]): RpcSourceRef {
-  const ref = createRpcSourceForTest({ kind }, { sessionKey, sessionId: "sess-1" });
-  fixtureSources.push(ref);
-  return ref;
-}
-
-function createMaintenanceTimerDeps() {
+function createMaintenanceTimerDeps(
+  restartRunningChannels?: (shouldContinue: () => boolean) => Promise<boolean>,
+) {
   return {
-    ...createGatewayMaintenanceStateForTest(),
+    ...createGatewayMaintenanceStateForTest({ restartRunningChannels }),
     logHealth: { info: vi.fn(), error: vi.fn() },
-    runWorktreeGc: vi.fn<() => Promise<ManagedWorktreeGcResult | void>>(async () => undefined),
     runDeliveryQueueMediaGc: vi.fn(async () => undefined),
-    runManagedOutgoingMediaGc: cleanupManagedOutgoingMediaRecordsMock,
   };
 }
 
 type MaintenanceTimerDeps = ReturnType<typeof createMaintenanceTimerDeps>;
 
 async function createThawScenario() {
+  // Thaw timing assertions exclude unrelated root work and admission waiters.
+  vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance").mockReturnValue({
+    request: vi.fn(),
+    notifyArchive: vi.fn(),
+    stop: async () => {},
+  });
   const clock = createGatewaySchedulerClock();
   let nowMs = 0;
   let cpuUsage = { user: 0, system: 0 };
   vi.spyOn(process, "cpuUsage").mockImplementation(() => cpuUsage);
   const state: { restartReason?: "active-work" | "channel-restart-incomplete" } = {};
   let suspension: ReturnType<typeof tryBeginGatewaySuspendAdmission>;
-  const base = createMaintenanceTimerDeps();
+  const restartRunningChannels = vi.fn(
+    async (_shouldContinue: () => boolean) => state.restartReason !== "channel-restart-incomplete",
+  );
+  const base = createMaintenanceTimerDeps(restartRunningChannels);
   const deps = {
     ...base,
     scheduler: createTestGatewayScheduler(clock.clock),
@@ -95,17 +104,13 @@ async function createThawScenario() {
     activeWorkInspectors: {
       getChatRuns: vi.fn(() => (state.restartReason === "active-work" ? 1 : 0)),
     },
-    restartRunningChannels: vi.fn(
-      async (_mode: "new-thaw" | "deferred-retry", _shouldContinue?: () => boolean) =>
-        state.restartReason !== "channel-restart-incomplete",
-    ),
+    restartRunningChannels,
     refreshGatewayHealthSnapshot: vi.fn<
       (opts?: { probe?: boolean; includeSensitive?: boolean }) => Promise<HealthSummary>
     >(base.refreshGatewayHealthSnapshot),
     refreshPresence: vi.fn(),
     resetEventLoopHealth: vi.fn(),
   };
-  const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
   const timers = startGatewayMaintenanceTimers(deps);
   await clock.advanceBy(0);
   const elapse = (gapMs: number, cpuCoreRatio = 0) => {
@@ -159,9 +164,16 @@ function seedStableDedupeEntries(deps: MaintenanceTimerDeps, now: number): void 
 async function createTimedMaintenanceScenario() {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-03-22T00:00:00Z"));
-  const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
   const deps = createMaintenanceTimerDeps();
-  return { startGatewayMaintenanceTimers, deps, now: Date.now() };
+  return { deps, now: Date.now() };
+}
+
+function pendingDedupe(runId: string, now: number, expiresAtMs: number) {
+  return {
+    ts: now - DEDUPE_TTL_MS - 1,
+    ok: true,
+    payload: { runId, sessionKey: "agent:main:main", status: "accepted", expiresAtMs },
+  };
 }
 
 async function stopMaintenanceTimers(
@@ -173,9 +185,6 @@ async function stopMaintenanceTimers(
 
 describe("startGatewayMaintenanceTimers", () => {
   afterEach(() => {
-    for (const ref of fixtureSources.splice(0)) {
-      retireSessionControllerInput(ref.input);
-    }
     resetGatewayWorkAdmission();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -185,6 +194,96 @@ describe("startGatewayMaintenanceTimers", () => {
     prunePlaybackTranscodeCacheMock.mockReset().mockResolvedValue(undefined);
     startDevicePairSetupMaintenanceMock.mockReset().mockResolvedValue(0);
     cleanupManagedOutgoingMediaRecordsMock.mockReset().mockResolvedValue(undefined);
+  });
+
+  it.each(["deferred", "same-clock", "health-first"] as const)(
+    "preserves another owner's replacement during %s thaw recovery",
+    async (order) => {
+      const harness = await createChannelThawScenario(
+        createMaintenanceTimerDeps(),
+        order === "health-first",
+      );
+      try {
+        const original = harness.signals.get("first");
+        const originalStart =
+          harness.manager.getRuntimeSnapshot().channelAccounts.discord?.first?.lastStartAt;
+        const recoveryOrder: string[] = [];
+        if (order === "health-first") {
+          const stop = harness.manager.stopChannel;
+          vi.spyOn(harness.manager, "stopChannel").mockImplementation((...args) => {
+            recoveryOrder.push(`stop:${args[1] ?? "all"}`);
+            return stop(...args);
+          });
+          const capture = harness.manager.captureAccountRestart;
+          vi.spyOn(harness.manager, "captureAccountRestart").mockImplementation((...args) => {
+            recoveryOrder.push(`${args[2]}-capture:${args[1]}`);
+            return capture(...args);
+          });
+        }
+        await harness.advance(210_000);
+        if (order === "health-first") {
+          expect([...recoveryOrder]).toEqual([
+            "health-monitor-capture:first",
+            "stop:first",
+            "host-thaw-capture:first",
+            "host-thaw-capture:second",
+          ]);
+        } else {
+          expect(harness.stops).toEqual([]);
+          if (order === "same-clock") {
+            harness.wallClock.mockReturnValue(originalStart!);
+          }
+          await harness.manager.stopChannel("discord", "first", { manual: false });
+          await harness.manager.startChannel("discord", "first", { reason: "health-monitor" });
+        }
+        const replacement = harness.signals.get("first");
+        expect(original?.aborted).toBe(true);
+        expect(replacement).not.toBe(original);
+        if (order === "same-clock") {
+          expect(
+            harness.manager.getRuntimeSnapshot().channelAccounts.discord?.first?.lastStartAt,
+          ).toBe(originalStart);
+        }
+        expect(harness.stops).toEqual(["first"]);
+        expect(harness.starts).toEqual(["first", "second", "first"]);
+        // Settle the startup cleanup queued by the first wake before testing idle recovery.
+        await harness.advance(0);
+        harness.state.busy = false;
+        await harness.advance(TICK_INTERVAL_MS);
+        expect(harness.stops).toEqual(["first", "second"]);
+        expect(harness.starts).toEqual(["first", "second", "first", "second"]);
+        expect(replacement?.aborted).toBe(false);
+      } finally {
+        await harness.stop();
+      }
+    },
+  );
+
+  it("retires a failed thaw target recovered elsewhere and captures current lifetimes on a new gap", async () => {
+    const harness = await createChannelThawScenario(createMaintenanceTimerDeps());
+    try {
+      harness.state.busy = false;
+      harness.failedStops.add("second");
+      await harness.advance(75_000);
+      expect(harness.starts).toEqual(["first", "second", "first"]);
+      harness.failedStops.clear();
+      await harness.manager.stopChannel("discord", "second", { manual: false });
+      await harness.manager.startChannel("discord", "second", { reason: "health-monitor" });
+      const replacement = harness.signals.get("second");
+      harness.starts.length = 0;
+      harness.stops.length = 0;
+      await harness.advance(TICK_INTERVAL_MS);
+      expect(harness.starts).toEqual([]);
+      expect(harness.stops).toEqual([]);
+      expect(replacement?.aborted).toBe(false);
+
+      await harness.advance(75_000);
+      expect(harness.starts).toEqual(["first", "second"]);
+      expect(harness.stops).toEqual(["first", "second"]);
+      expect(replacement?.aborted).toBe(true);
+    } finally {
+      await harness.stop();
+    }
   });
 
   it("does not recover channels after a CPU-busy timing gap", async () => {
@@ -245,11 +344,6 @@ describe("startGatewayMaintenanceTimers", () => {
         harness.state.restartReason = undefined;
         await harness.advance(TICK_INTERVAL_MS);
         harness.expectRecoveryCount(1, reason === "active-work" ? 1 : 3);
-        expect(harness.deps.restartRunningChannels.mock.calls.map(([mode]) => mode)).toEqual(
-          reason === "active-work"
-            ? ["deferred-retry"]
-            : ["new-thaw", "deferred-retry", "deferred-retry"],
-        );
         expect(harness.restartLogs("deferred")).toEqual([
           [
             reason === "active-work"
@@ -343,18 +437,14 @@ describe("startGatewayMaintenanceTimers", () => {
     resetGatewayWorkAdmission();
     let activeChatRuns = 1;
     let restartSucceeds = false;
-    const restartRunningChannels = vi.fn(
-      async (_mode: "new-thaw" | "deferred-retry", shouldContinue?: () => boolean) => {
-        expect(isGatewayWorkAdmissionClosed()).toBe(true);
-        expect(shouldContinue?.()).toBe(true);
-        expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
-        return restartSucceeds;
-      },
-    );
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
+    const restartRunningChannels = vi.fn(async (shouldContinue: () => boolean) => {
+      expect(isGatewayWorkAdmissionClosed()).toBe(true);
+      expect(shouldContinue?.()).toBe(true);
+      expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
+      return restartSucceeds;
+    });
     const timers = startGatewayMaintenanceTimers({
-      ...createMaintenanceTimerDeps(),
-      restartRunningChannels,
+      ...createMaintenanceTimerDeps(restartRunningChannels),
       activeWorkInspectors: {
         getChatRuns: () => activeChatRuns,
       },
@@ -378,10 +468,6 @@ describe("startGatewayMaintenanceTimers", () => {
       restartSucceeds = true;
       await vi.advanceTimersByTimeAsync(TICK_INTERVAL_MS);
       expect(restartRunningChannels).toHaveBeenCalledTimes(2);
-      expect(restartRunningChannels.mock.calls.map(([mode]) => mode)).toEqual([
-        "deferred-retry",
-        "deferred-retry",
-      ]);
       expect(isGatewayWorkAdmissionClosed()).toBe(false);
 
       expect(phases).toEqual([
@@ -406,11 +492,9 @@ describe("startGatewayMaintenanceTimers", () => {
     const restartRunningChannels = vi.fn(async () => true);
     const logHealth = { info: vi.fn(), error: vi.fn() };
     let inspectionFails = true;
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
     const timers = startGatewayMaintenanceTimers({
-      ...createMaintenanceTimerDeps(),
+      ...createMaintenanceTimerDeps(restartRunningChannels),
       logHealth,
-      restartRunningChannels,
       activeWorkInspectors: {
         getChatRuns: () => {
           if (inspectionFails) {
@@ -438,9 +522,29 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
+  it("prunes tool usage while the lab and media cleanup are disabled, then revokes maintenance", async () => {
+    const clock = createGatewaySchedulerClock();
+    const timers = startGatewayMaintenanceTimers({
+      ...createMaintenanceTimerDeps(),
+      scheduler: createTestGatewayScheduler(clock.clock),
+      getRuntimeConfig: () => ({}),
+    });
+    for (let tick = 0; tick < 4; tick++) {
+      await clock.advanceBy(30_000);
+    }
+    await clock.advanceBy(10_000);
+    expect(pruneToolUsageMock).toHaveBeenCalledTimes(1);
+    const lifetime = pruneToolUsageMock.mock.calls[0]![0];
+    expect(() => lifetime.assertCurrent()).not.toThrow();
+    await timers.stopMediaCleanup();
+    expect(() => lifetime.assertCurrent()).toThrow();
+    await clock.advanceBy(60 * 60_000);
+    expect(pruneToolUsageMock).toHaveBeenCalledTimes(1);
+    await stopMaintenanceTimers(timers);
+  });
+
   it("does not run media cleanup before the lifecycle owner activates it", async () => {
     vi.useFakeTimers();
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
     const timers = startGatewayMaintenanceTimers({
       ...createMaintenanceTimerDeps(),
       getRuntimeConfig: () => ({ attachments: { ttlHours: 24 } }),
@@ -462,7 +566,6 @@ describe("startGatewayMaintenanceTimers", () => {
 
   it("cancels media cleanup while the startup grace is pending", async () => {
     vi.useFakeTimers();
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
     const deps = createMaintenanceTimerDeps();
     const timers = startGatewayMaintenanceTimers(deps);
     timers.startMediaCleanup();
@@ -477,40 +580,11 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
-  it("delays worktree cleanup until the first hourly tick and joins slow sweeps", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-03-22T00:00:00Z"));
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
-    const deps = createMaintenanceTimerDeps();
-    const sweep = createDeferred();
-    deps.runWorktreeGc.mockReturnValueOnce(sweep.promise);
-    const timers = startGatewayMaintenanceTimers(deps);
-
-    await Promise.resolve();
-    expect(deps.runWorktreeGc).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(60 * 60_000 - 1);
-    expect(deps.runWorktreeGc).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2);
-    expect(deps.runWorktreeGc).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(deps.runWorktreeGc).toHaveBeenCalledTimes(1);
-    sweep.resolve();
-    await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
-    expect(deps.runWorktreeGc).toHaveBeenCalledTimes(2);
-
-    await stopMaintenanceTimers(timers);
-    await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
-    expect(deps.runWorktreeGc).toHaveBeenCalledTimes(2);
-  });
-
   it("records partial managed worktree cleanup in health logs", async () => {
     vi.useFakeTimers();
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
     const deps = createMaintenanceTimerDeps();
-    deps.runWorktreeGc.mockResolvedValue({
-      removed: [],
-      orphansDeleted: 0,
-      snapshotsPruned: 0,
+    deps.worktreeGc.mockResolvedValue({
+      ...deps.worktreeGcResult,
       outcome: "partial",
       issues: [
         {
@@ -522,12 +596,7 @@ describe("startGatewayMaintenanceTimers", () => {
       ],
       issueCount: 1,
       eligibleCount: 1,
-      deferredCount: 0,
       failedCount: 1,
-      protectedCount: 0,
-      protectionReasons: {},
-      orphansRetired: 0,
-      retiredCheckoutPaths: [],
       limitsSatisfied: false,
     });
     const timers = startGatewayMaintenanceTimers(deps);
@@ -539,21 +608,9 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
-  it("delegates setup-outcome deadlines to the device owner", async () => {
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
-    const timers = startGatewayMaintenanceTimers(createMaintenanceTimerDeps());
-    expect(startDevicePairSetupMaintenanceMock).toHaveBeenCalledOnce();
-    expect(startDevicePairSetupMaintenanceMock).toHaveBeenCalledWith({
-      scheduler: expect.objectContaining({ signal: expect.any(AbortSignal) }),
-      onError: expect.any(Function),
-    });
-    await stopMaintenanceTimers(timers);
-  });
-
   it("updates attachment cleanup policy between sweeps without restarting maintenance", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-22T00:00:01.234Z"));
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
     let config: OpenClawConfig = { attachments: { ttlHours: 24 } };
 
     const timers = startGatewayMaintenanceTimers({
@@ -599,7 +656,6 @@ describe("startGatewayMaintenanceTimers", () => {
   it("runs managed outgoing cleanup when the general media sweep fails", async () => {
     vi.useFakeTimers();
     cleanOldMediaMock.mockRejectedValueOnce(new Error("synthetic media sweep failure"));
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
     const deps = createMaintenanceTimerDeps();
 
     const timers = startGatewayMaintenanceTimers({
@@ -616,6 +672,11 @@ describe("startGatewayMaintenanceTimers", () => {
         expect.stringContaining("synthetic media sweep failure"),
       );
     });
+    expect(cleanupManagedOutgoingMediaRecordsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scheduledSweep: { intervalMs: 60 * 60_000, signal: expect.any(AbortSignal) },
+      }),
+    );
 
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     await vi.waitFor(() => {
@@ -627,40 +688,6 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
-  it("warms health once and refreshes passively only while clients are connected", async () => {
-    const clock = createGatewaySchedulerClock();
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
-    const deps = createMaintenanceTimerDeps();
-    deps.scheduler = createTestGatewayScheduler(clock.clock);
-    deps.refreshGatewayHealthSnapshot = vi.fn(async () => ({ ok: true }) as HealthSummary);
-
-    const timers = startGatewayMaintenanceTimers(deps);
-    try {
-      await clock.advanceBy(0);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledWith({ probe: false });
-
-      await clock.advanceBy(60_000);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledTimes(1);
-
-      deps.clients.add({
-        connect: {
-          minProtocol: 1,
-          maxProtocol: 1,
-          client: { id: "test", version: "test", platform: "test", mode: "test" },
-        },
-      });
-      await clock.advanceBy(60_000);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledTimes(2);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenLastCalledWith({ probe: false });
-
-      deps.clients.clear();
-      await clock.advanceBy(60_000);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledTimes(2);
-    } finally {
-      await stopMaintenanceTimers(timers);
-    }
-  });
-
   it("keeps managed outgoing cleanup independent of a hung general media sweep", async () => {
     vi.useFakeTimers();
     let resolveCleanup = () => {};
@@ -670,7 +697,6 @@ describe("startGatewayMaintenanceTimers", () => {
           resolveCleanup = resolve;
         }),
     );
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
 
     const timers = startGatewayMaintenanceTimers({
       ...createMaintenanceTimerDeps(),
@@ -707,7 +733,6 @@ describe("startGatewayMaintenanceTimers", () => {
     vi.useFakeTimers();
     const cleanup = createDeferred();
     pruneOutboundMediaMock.mockReturnValue(cleanup.promise);
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
     const timers = startGatewayMaintenanceTimers(createMaintenanceTimerDeps());
     timers.startMediaCleanup();
 
@@ -731,28 +756,12 @@ describe("startGatewayMaintenanceTimers", () => {
 
   it("waits for active media cleanup before stopping its lifecycle", async () => {
     vi.useFakeTimers();
-    let resolvePlaybackCleanup = () => {};
-    let resolveManagedCleanup = () => {};
-    let resolveGeneralCleanup = () => {};
-    prunePlaybackTranscodeCacheMock.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          resolvePlaybackCleanup = resolve;
-        }),
-    );
-    cleanupManagedOutgoingMediaRecordsMock.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveManagedCleanup = resolve;
-        }),
-    );
-    cleanOldMediaMock.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveGeneralCleanup = resolve;
-        }),
-    );
-    const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
+    const playback = createDeferred();
+    const managed = createDeferred();
+    const general = createDeferred();
+    prunePlaybackTranscodeCacheMock.mockReturnValue(playback.promise);
+    cleanupManagedOutgoingMediaRecordsMock.mockReturnValue(managed.promise);
+    cleanOldMediaMock.mockReturnValue(general.promise);
     const timers = startGatewayMaintenanceTimers({
       ...createMaintenanceTimerDeps(),
       getRuntimeConfig: () => ({ attachments: { ttlHours: 24 } }),
@@ -779,13 +788,13 @@ describe("startGatewayMaintenanceTimers", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(stopped).toBe(false);
 
-    resolvePlaybackCleanup();
+    playback.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(stopped).toBe(false);
-    resolveManagedCleanup();
+    managed.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(stopped).toBe(false);
-    resolveGeneralCleanup();
+    general.resolve();
     await stopping;
     expect(stopResult).toBe("drained");
 
@@ -806,14 +815,8 @@ describe("startGatewayMaintenanceTimers", () => {
         ...createMaintenanceTimerDeps(),
         ...(kind === "queue" ? { runDeliveryQueueMediaGc: cleanup } : {}),
       });
-      let resolveOldCleanup = () => {};
-      cleanup.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveOldCleanup = resolve;
-          }),
-      );
-      const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
+      const oldCleanup = createDeferred();
+      cleanup.mockReturnValueOnce(oldCleanup.promise);
       const oldTimers = startGatewayMaintenanceTimers(createDeps());
       oldTimers.startMediaCleanup();
       await vi.advanceTimersByTimeAsync(130_000);
@@ -829,7 +832,7 @@ describe("startGatewayMaintenanceTimers", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(cleanup).toHaveBeenCalledTimes(1);
 
-      resolveOldCleanup();
+      oldCleanup.resolve();
       await vi.advanceTimersByTimeAsync(130_000);
       await vi.waitFor(() => {
         expect(cleanup).toHaveBeenCalledTimes(2);
@@ -844,27 +847,12 @@ describe("startGatewayMaintenanceTimers", () => {
   );
 
   it("keeps pending accepted agent dedupe entries until their run expiry", async () => {
-    const { startGatewayMaintenanceTimers, deps, now } = await createTimedMaintenanceScenario();
-    deps.dedupe.set("agent:pending-agent", {
-      ts: now - DEDUPE_TTL_MS - 1,
-      ok: true,
-      payload: {
-        runId: "pending-agent",
-        sessionKey: "agent:main:main",
-        status: "accepted",
-        expiresAtMs: now + 120_000,
-      },
-    });
-    deps.dedupe.set("agent:expired-pending-agent", {
-      ts: now - DEDUPE_TTL_MS - 1,
-      ok: true,
-      payload: {
-        runId: "expired-pending-agent",
-        sessionKey: "agent:main:main",
-        status: "accepted",
-        expiresAtMs: now - 1,
-      },
-    });
+    const { deps, now } = await createTimedMaintenanceScenario();
+    deps.dedupe.set("agent:pending-agent", pendingDedupe("pending-agent", now, now + 120_000));
+    deps.dedupe.set(
+      "agent:expired-pending-agent",
+      pendingDedupe("expired-pending-agent", now, now - 1),
+    );
 
     const timers = startGatewayMaintenanceTimers(deps);
 
@@ -877,28 +865,16 @@ describe("startGatewayMaintenanceTimers", () => {
   });
 
   it("keeps pending chat sends through ttl and overflow until their run expiry", async () => {
-    const { startGatewayMaintenanceTimers, deps, now } = await createTimedMaintenanceScenario();
+    const { deps, now } = await createTimedMaintenanceScenario();
     seedStableDedupeEntries(deps, now);
-    deps.dedupe.set(pendingChatSendDedupeKey("pending-chat"), {
-      ts: now - DEDUPE_TTL_MS - 1,
-      ok: true,
-      payload: {
-        runId: "pending-chat",
-        sessionKey: "agent:main:main",
-        status: "accepted",
-        expiresAtMs: now + 120_000,
-      },
-    });
-    deps.dedupe.set(pendingChatSendDedupeKey("expired-chat"), {
-      ts: now - DEDUPE_TTL_MS - 1,
-      ok: true,
-      payload: {
-        runId: "expired-chat",
-        sessionKey: "agent:main:main",
-        status: "accepted",
-        expiresAtMs: now - 1,
-      },
-    });
+    deps.dedupe.set(
+      pendingChatSendDedupeKey("pending-chat"),
+      pendingDedupe("pending-chat", now, now + 120_000),
+    );
+    deps.dedupe.set(
+      pendingChatSendDedupeKey("expired-chat"),
+      pendingDedupe("expired-chat", now, now - 1),
+    );
     const timers = startGatewayMaintenanceTimers(deps);
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -910,127 +886,8 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
-  it("evicts pending accepted agent dedupe entries with invalid run expiry", async () => {
-    const { startGatewayMaintenanceTimers, deps, now } = await createTimedMaintenanceScenario();
-    deps.dedupe.set("agent:invalid-expiry-pending-agent", {
-      ts: now - DEDUPE_TTL_MS - 1,
-      ok: true,
-      payload: {
-        runId: "invalid-expiry-pending-agent",
-        sessionKey: "agent:main:main",
-        status: "accepted",
-        expiresAtMs: Number.POSITIVE_INFINITY,
-      },
-    });
-
-    const timers = startGatewayMaintenanceTimers(deps);
-
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(deps.dedupe.has("agent:invalid-expiry-pending-agent")).toBe(false);
-
-    await stopMaintenanceTimers(timers);
-  });
-
-  it("does not independently expire a controller-owned source", async () => {
-    const { startGatewayMaintenanceTimers, deps } = await createTimedMaintenanceScenario();
-    const runId = "run-invalid-expiry";
-    const activeRun = createActiveRun("main");
-    rpcSourceTesting.set(runId, activeRun);
-
-    const timers = startGatewayMaintenanceTimers(deps);
-
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(activeRun.input.abortSignal.aborted).toBe(false);
-    expect(rpcSourceTesting.get(runId)).toBe(activeRun);
-
-    await stopMaintenanceTimers(timers);
-  });
-
-  it("leaves a wedged terminal-pending source to its controller watchdog", async () => {
-    const { startGatewayMaintenanceTimers, deps } = await createTimedMaintenanceScenario();
-    const runId = "run-wedged-terminal-pending";
-    const wedgedRun = createActiveRun("main");
-    wedgedRun.adapter.projectSessionTerminalPending = true;
-    // Stamped by the synchronous lifecycle listener; the async clear was lost.
-    wedgedRun.adapter.projectSessionTerminalObservedAt = Date.now() - 120_000;
-    rpcSourceTesting.set(runId, wedgedRun);
-
-    const timers = startGatewayMaintenanceTimers(deps);
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(wedgedRun.input.abortSignal.aborted).toBe(false);
-    expect(rpcSourceTesting.get(runId)).toBe(wedgedRun);
-    await stopMaintenanceTimers(timers);
-  });
-
-  it("keeps a fresh terminal-pending run for its async projection owner", async () => {
-    const { startGatewayMaintenanceTimers, deps } = await createTimedMaintenanceScenario();
-    const runId = "run-fresh-terminal-pending";
-    const freshRun = createActiveRun("main");
-    freshRun.adapter.projectSessionTerminalPending = true;
-    // Abort owner reserves terminal ownership without a stamped observation;
-    // the sweeper must never race that owner.
-    freshRun.adapter.projectSessionTerminalObservedAt = undefined;
-    rpcSourceTesting.set(runId, freshRun);
-
-    const timers = startGatewayMaintenanceTimers(deps);
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(rpcSourceTesting.has(runId)).toBe(true);
-    await stopMaintenanceTimers(timers);
-  });
-
-  it("leaves stalled terminal persistence and recovery ownership with the controller", async () => {
-    const { startGatewayMaintenanceTimers, deps } = await createTimedMaintenanceScenario();
-    const runId = "run-terminal-persistence";
-    const terminalRun = createActiveRun("main");
-    terminalRun.input.retirementRequested = true;
-    terminalRun.adapter.lifecycleGeneration = "generation-1";
-    terminalRun.adapter.projectSessionTerminalObservedAt = Date.now() - 120_000;
-    terminalRun.adapter.projectSessionTerminalPersistence = new Promise<void>(() => {});
-    rpcSourceTesting.set(runId, terminalRun);
-    const target = expectDefined(terminalRun.input.target, "Expected captured fixture target");
-    const recoveryCandidate = {
-      storePath: target.storeScope,
-      agentId: target.agentId,
-      runId,
-      sourceRunId: "source-terminal-persistence",
-      lifecycleGeneration: "generation-1",
-      sessionKey: "main",
-      sessionId: "sess-1",
-      observedAt: terminalRun.adapter.projectSessionTerminalObservedAt,
-    };
-    deps.restartRecoveryCandidates.set(runId, recoveryCandidate);
-
-    const timers = startGatewayMaintenanceTimers(deps);
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(terminalRun.input.abortSignal.aborted).toBe(false);
-    expect(rpcSourceTesting.get(runId)).toBe(terminalRun);
-    expect(deps.restartRecoveryCandidates.get(runId)).toBe(recoveryCandidate);
-    await stopMaintenanceTimers(timers);
-  });
-
-  it("leaves expired inactive registrations to controller cleanup", async () => {
-    const { startGatewayMaintenanceTimers, deps } = await createTimedMaintenanceScenario();
-    const runId = "run-terminal-persisted";
-    const terminalRun = createActiveRun("main");
-    terminalRun.adapter.projectSessionTerminalPersisted = true;
-    terminalRun.adapter.projectSessionTerminalObservedAt = Date.now() - 120_000;
-    rpcSourceTesting.set(runId, terminalRun);
-
-    const timers = startGatewayMaintenanceTimers(deps);
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(terminalRun.input.abortSignal.aborted).toBe(false);
-    expect(rpcSourceTesting.get(runId)).toBe(terminalRun);
-    await stopMaintenanceTimers(timers);
-  });
-
   it("retains an expired terminal projection until raw source publication finishes", async () => {
-    const { startGatewayMaintenanceTimers, deps } = await createTimedMaintenanceScenario();
+    const { deps } = await createTimedMaintenanceScenario();
     const registration = registerChatAbortController({
       runId: "private-timeout",
       sessionId: "sess-1",

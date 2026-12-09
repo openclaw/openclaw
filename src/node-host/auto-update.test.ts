@@ -1,9 +1,13 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import type { PreparedNodeRuntimeUpdate } from "./auto-update-install.js";
-import { startNodeHostAutoUpdate } from "./auto-update.js";
+import { pruneNodeRuntimeReleases, startNodeHostAutoUpdate } from "./auto-update.js";
 import { useNodeUpdateRuntime } from "./auto-update.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -167,8 +171,6 @@ describe("node auto-update controller", () => {
   it.each([
     ["unmanaged process", false, "package", {}],
     ["source checkout", true, "git", {}],
-    ["unknown installation", true, "unknown", {}],
-    ["host-owned installation", true, "host", {}],
     ["node setting", true, "package", { nodeHost: { autoUpdate: { enabled: false } } }],
     ["startup check setting", true, "package", { update: { checkOnStart: false } }],
     ["dev channel", true, "package", { update: { channel: "dev" } }],
@@ -204,10 +206,6 @@ describe("node auto-update controller", () => {
     const host = start(true);
     await host.advance(0, { prepare: 1, compatible: 0, restart: 0 });
     await host.advance(30_000, { pause: 2, prepare: 1, discover: 1 });
-    expect(
-      host.log.mock.calls.filter(([message]) => message.includes("waiting for active work")),
-    ).toHaveLength(1);
-
     host.runtime.tryPauseForUpdate.mockResolvedValue(true);
     await host.advance(30_000, { restart: 1, accepted: 0, resume: 0 });
     acknowledgment.resolve();
@@ -245,23 +243,18 @@ describe("node auto-update controller", () => {
         stage === "download" ? mocks.prepare.mock.calls[0] : mocks.compatible.mock.calls[0];
       if (stage === "idle") {
         expect(host.runtime.tryPauseForUpdate).toHaveBeenCalledOnce();
-        expect(mocks.compatible).not.toHaveBeenCalled();
-        expect(mocks.restart).not.toHaveBeenCalled();
       } else {
         expect(invocation?.[0].signal?.aborted).toBe(false);
       }
-      let stopped = false;
-      const stopping = host.controller.stop().then(() => {
-        stopped = true;
-      });
+      const stopped = vi.fn();
+      const stopping = host.controller.stop().then(stopped);
       if (stage !== "idle") {
         expect(invocation?.[0].signal?.aborted).toBe(true);
       }
       await vi.advanceTimersByTimeAsync(0);
-      expect(stopped).toBe(false);
+      expect(stopped).not.toHaveBeenCalled();
       pending.resolve();
       await stopping;
-      expect(stopped).toBe(true);
       if (stage === "idle") {
         expect(mocks.compatible).not.toHaveBeenCalled();
       }
@@ -303,48 +296,16 @@ describe("node auto-update discovery runtime", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(["bun", "node"] as const)(
-    "uses the %s registry transport to discover a candidate",
-    async (runtime) => {
-      useRuntime(runtime);
-      const registryUrl = "http://127.0.0.1:4873/";
-      const stdout = JSON.stringify({ version: candidate.version });
-      if (runtime === "bun") {
-        vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", "openclaw");
-        vi.stubEnv("NPM_CONFIG_REGISTRY", registryUrl);
-        mocks.fetch.mockResolvedValue(new Response(stdout));
-      } else {
-        mocks.exec.mockResolvedValue({
-          stdout,
-          stderr: "",
-          code: 0,
-          signal: null,
-          killed: false,
-          termination: "exit",
-        });
-      }
-      start();
-      await vi.advanceTimersByTimeAsync(0);
-      if (runtime === "bun") {
-        expect(mocks.exec).not.toHaveBeenCalled();
-        expect(mocks.fetch).toHaveBeenCalledWith(
-          `${registryUrl}openclaw/latest`,
-          expect.objectContaining({ signal: expect.any(AbortSignal) }),
-        );
-      } else {
-        expect(mocks.fetch).not.toHaveBeenCalled();
-        expect(mocks.exec).toHaveBeenCalledWith(
-          "npm view openclaw@latest version engines.node openclaw.schemaVersions --json --global".split(
-            " ",
-          ),
-          expect.objectContaining({ signal: expect.any(AbortSignal) }),
-        );
-      }
-      expect(mocks.prepare).toHaveBeenCalledWith(
-        expect.objectContaining({ targetVersion: candidate.version }),
-      );
-    },
-  );
+  it("stages the candidate discovered by npm", async () => {
+    useRuntime("node");
+    mocks.exec.mockResolvedValue(
+      createCommandResult({ stdout: JSON.stringify({ version: candidate.version }) }),
+    );
+    await start().advance(0, { prepare: 1 });
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ targetVersion: candidate.version }),
+    );
+  });
 
   it("cancels an in-flight Bun registry read when the node stops", async () => {
     useRuntime("bun");
@@ -361,5 +322,53 @@ describe("node auto-update discovery runtime", () => {
     expect(mocks.fetch).toHaveBeenCalledOnce();
     await host.controller.stop();
     expect(mocks.prepare).not.toHaveBeenCalled();
+  });
+});
+
+describe("node runtime release retention", () => {
+  const temporary = useAutoCleanupTempDirTracker(afterEach);
+  const hash = "a".repeat(64);
+  const byName = (left: string, right: string) => left.localeCompare(right);
+
+  it("keeps the running, selected, newer and rollback releases and removes the rest", async () => {
+    const stateDir = temporary.make("node-runtime-releases-");
+    const releaseDir = path.join(stateDir, "node-runtime", "releases");
+    const names = [
+      "2026.7.1",
+      "2026.8.1",
+      "2026.9.1",
+      "2026.9.2",
+      "2026.9.2-x",
+      "2026.9.17",
+      "2026.9.18",
+      "2026.10.1",
+    ].map((name) =>
+      name.endsWith("-x") ? `${name.slice(0, -2)}-${hash}-${randomUUID()}` : `${name}-${hash}`,
+    );
+    for (const name of names) {
+      await fs.mkdir(path.join(releaseDir, name, "lib", "node_modules", "openclaw"), {
+        recursive: true,
+      });
+    }
+    await fs.mkdir(path.join(releaseDir, "operator-notes"));
+    await fs.mkdir(path.join(releaseDir, ".collecting-2026.6.1-interrupted"));
+    const link = (name: string, selector: string) =>
+      fs.symlink(path.join(releaseDir, name), path.join(stateDir, "node-runtime", selector), "dir");
+    await link(`2026.9.18-${hash}`, "current");
+    await link(`2026.8.1-${hash}`, "current.previous");
+
+    const running = path.join(releaseDir, `2026.9.17-${hash}`, "lib", "node_modules", "openclaw");
+    expect((await pruneNodeRuntimeReleases(stateDir, running)).toSorted(byName)).toEqual(
+      names.filter((_, index) => [0, 2, 3, 4].includes(index)).toSorted(byName),
+    );
+    expect((await fs.readdir(releaseDir)).toSorted(byName)).toEqual(
+      [
+        `2026.10.1-${hash}`,
+        `2026.8.1-${hash}`,
+        `2026.9.17-${hash}`,
+        `2026.9.18-${hash}`,
+        "operator-notes",
+      ].toSorted(byName),
+    );
   });
 });

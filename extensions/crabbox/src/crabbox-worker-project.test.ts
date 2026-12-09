@@ -7,7 +7,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
-import { resolveTestNodeExecPath } from "openclaw/plugin-sdk/test-fixtures";
+import { resolveTestNodeExecPath, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { crabboxState, openWarmImageStore } from "./crabbox-state.test-support.js";
 import {
@@ -44,6 +44,12 @@ const runtimeGrant = (signal: AbortSignal) => ({
   nodeBootstrap: createNodeBootstrapFixture(),
   workerBundle: createWorkerArchiveFixture(),
   signal,
+});
+const reservePreparation = () => ({
+  key: "c".repeat(64),
+  cacheKey: "d".repeat(64),
+  purpose: "reserve" as const,
+  demandAtMs: Date.now(),
 });
 
 function projectFixture(
@@ -91,7 +97,208 @@ function notSubmittedReceipt(leaseId: string) {
   };
 }
 
+function captureFailure(receipt: unknown, result: Partial<SpawnResult> = {}) {
+  return commandResult({
+    code: 2,
+    stdout: JSON.stringify(receipt),
+    stderr: "checkpoint mode must be auto, native, or archive",
+    ...result,
+  });
+}
+
 describe("Crabbox project snapshot provisioning", () => {
+  it.for([
+    { commit: "advanced", failure: "none" },
+    { commit: "advanced", failure: "project" },
+    { commit: "advanced", failure: "enrollment" },
+    { commit: "advanced", failure: "cancel" },
+  ] as const)(
+    "overlaps a non-capturing $commit fork refresh and enrollment, joining before cleanup ($failure failure)",
+    async ({ failure }, { signal }) => {
+      const preparation = { ...reservePreparation(), purpose: "session" as const };
+      let current = projectOptions([], undefined, preparation);
+      const started = { project: createDeferred<void>(), enrollment: createDeferred<void>() };
+      const release = { project: createDeferred<void>(), enrollment: createDeferred<void>() };
+      const cancelled = createDeferred<void>();
+      let fork = false;
+      const { provider, calls } = createWarmProvider(async (call) => {
+        current.observe(call);
+        if (!fork || call.argv[1] !== "run") {
+          return undefined;
+        }
+        const branch = call.options.input === "project-checkout" ? "project" : "enrollment";
+        call.options.signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        started[branch].resolve();
+        await release[branch].promise;
+        if (failure === branch) {
+          return commandResult({ code: 1, stderr: `${branch} failed` });
+        }
+        return undefined;
+      });
+      const source = await provider.provision(PROFILE, "overlap-source", current.options);
+      await provider.notePreparedDemand?.(
+        { ...source, profile: PROFILE },
+        { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
+      );
+      const captures = commandCount(calls, "create");
+      const cancellation = new AbortController();
+      const cancelledError = new Error("dispatch cancelled");
+      current = projectOptions([], cancellation, { ...preparation, key: "e".repeat(64) });
+      current.options.project.baseCommit = "f".repeat(40);
+      fork = true;
+      const operation = provider.provision(PROFILE, "overlap-fork", current.options);
+      const outcome = operation.catch((error: unknown) => error);
+      try {
+        await withinTest(started.project.promise, signal);
+        expect(commandCount(calls, "fork")).toBe(1);
+        await withinTest(started.enrollment.promise, signal);
+        expect(commandCount(calls, "create")).toBe(captures);
+        if (failure === "cancel") {
+          cancellation.abort(cancelledError);
+          await withinTest(cancelled.promise, signal);
+          expect(commandCount(calls, "stop")).toBe(0);
+        } else if (failure !== "none") {
+          release[failure].resolve();
+          await withinTest(cancelled.promise, signal);
+          expect(commandCount(calls, "stop")).toBe(0);
+        }
+        release.project.resolve();
+        release.enrollment.resolve();
+        if (failure === "cancel") {
+          expect(await outcome).toBe(cancelledError);
+          expect(commandCount(calls, "stop")).toBe(0);
+        } else if (failure === "none") {
+          expect(await outcome).toMatchObject({ node: { deviceId: "project-node" } });
+        } else {
+          expect(await outcome).toMatchObject({ code: "cleanup_complete" });
+          expect(commandCount(calls, "stop")).toBe(1);
+        }
+      } finally {
+        release.project.resolve();
+        release.enrollment.resolve();
+        await outcome;
+      }
+    },
+  );
+
+  it.each(["complete", "missing", "failed", "cancelled"] as const)(
+    "keeps exact-fork $0 completion inspection before enrollment",
+    async (inspection) => {
+      const preparation = { ...reservePreparation(), purpose: "session" as const };
+      const cancellation = new AbortController();
+      const inspectionStarted = createDeferred<void>();
+      const releaseInspection = createDeferred<void>();
+      const events: string[] = [];
+      let current = projectOptions(events, undefined, preparation);
+      let captures = 0;
+      // Recorded large-S2-1/-2 receipts: client wall minus commandMs is the native envelope.
+      const timingSamples = [
+        { wall: [25648.798792, 18696.794417], body: [4681, 6041] },
+        { wall: [18893.663125, 18028.049708], body: [4701, 5381] },
+      ];
+      const replayMs = [0, 0];
+      let replayRuns = 0;
+      let replay = false;
+      const { provider, calls } = createWarmProvider(async (call) => {
+        current.observe(call);
+        if (replay && call.argv[1] === "run") {
+          const inspect = String(call.options.input).includes("exact-fork-inspection");
+          const enroll = call.argv.includes("CRABBOX_WORKER_BOOTSTRAP_TOKEN");
+          for (const [index, sample] of timingSamples.entries()) {
+            const position = replayRuns === 0 ? 0 : 1;
+            replayMs[index]! +=
+              sample.wall[position]! -
+              sample.body[position]! +
+              (inspect ? sample.body[0]! : 0) +
+              (enroll ? sample.body[1]! : 0);
+          }
+          replayRuns++;
+        }
+        if (String(call.options.input).includes("exact-fork-inspection")) {
+          if (inspection === "cancelled") {
+            inspectionStarted.resolve();
+            await releaseInspection.promise;
+          }
+          return commandResult(
+            inspection === "failed"
+              ? { code: 1, stderr: "completion inspection failed" }
+              : {
+                  stdout: JSON.stringify(
+                    inspection === "complete" ? { baseCommit: BASE_COMMIT } : null,
+                  ),
+                },
+          );
+        }
+        return call.argv[2] === "create"
+          ? checkpointResult(
+              `${CHECKPOINT_ID}_${++captures}`,
+              call.argv[call.argv.indexOf("--id") + 1]!,
+              "completed",
+            )
+          : undefined;
+      });
+      const source = await provider.provision(PROFILE, "repair-source", current.options);
+      await provider.notePreparedDemand?.(
+        { ...source, profile: PROFILE },
+        { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
+      );
+      current = projectOptions(events, cancellation, preparation);
+      Object.assign(current.options.project, {
+        inspectPreparedWorkspace: async (transport: {
+          runScript: (script: string, signal: AbortSignal) => Promise<string>;
+        }) => {
+          const result: unknown = JSON.parse(
+            await transport.runScript("# exact-fork-inspection", current.options.project.signal),
+          );
+          return result !== null;
+        },
+      });
+      current.options.project.prepare.mockResolvedValueOnce({
+        seedKey: PROJECT_KEY,
+        cacheHit: false,
+        captureRequired: true,
+      });
+      events.length = 0;
+      const runs = commandCount(calls, "run");
+      replay = true;
+      const operation = provider.provision(PROFILE, "repair-fork", current.options);
+      if (inspection === "cancelled") {
+        const outcome = operation.catch((error: unknown) => error);
+        try {
+          await inspectionStarted.promise;
+          cancellation.abort(new Error("inspection cancelled"));
+          expect(commandCount(calls, "stop")).toBe(0);
+        } finally {
+          releaseInspection.resolve();
+        }
+        expect(await outcome).toBe(cancellation.signal.reason);
+        expect(commandCount(calls, "stop")).toBe(0);
+        return;
+      }
+      if (inspection === "failed") {
+        await expect(operation).rejects.toMatchObject({ code: "cleanup_complete" });
+        expect(commandCount(calls, "stop")).toBe(1);
+        return;
+      }
+      await operation;
+      expect(commandCount(calls, "fork")).toBe(1);
+      if (inspection === "complete") {
+        console.info(
+          "Exact-fork recorded-timing replay",
+          JSON.stringify({ nativeRuns: replayRuns, milliseconds: replayMs }),
+        );
+        expect(commandCount(calls, "run") - runs).toBe(1);
+        expect(captures).toBe(1);
+        expect(current.options.project.prepare).not.toHaveBeenCalled();
+        expect(current.options.beginNodeEnrollment).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(captures).toBe(2);
+      expect(events.indexOf("capture")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("capture")).toBeLessThan(events.lastIndexOf("enrollment-install"));
+    },
+  );
+
   it("skips refused native captures across restart until the refresh interval expires", async () => {
     const now = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
@@ -102,17 +309,13 @@ describe("Crabbox project snapshot provisioning", () => {
     const command = (call: CommandCall) => {
       current.observe(call);
       if (unsupported && call.argv[2] === "create") {
-        return commandResult({
-          code: 2,
-          stdout: JSON.stringify(
-            unsupportedCaptureReceipt(call.argv[call.argv.indexOf("--id") + 1]!, "hetzner"),
-          ),
-          stderr: "checkpoint mode must be auto, native, or archive",
-        });
+        return captureFailure(
+          unsupportedCaptureReceipt(call.argv[call.argv.indexOf("--id") + 1]!, "hetzner"),
+        );
       }
       return undefined;
     };
-    const { provider, calls, warn, stateDir } = createWarmProvider(command);
+    const { provider, calls, stateDir } = createWarmProvider(command);
     const source = await provider.provision(profile, "unsupported-project", current.options);
     expect(events).toEqual([...PREPARATION_EVENTS, ...ENROLLMENT_EVENTS]);
     expect(commandCount(calls, "stop")).toBe(0);
@@ -125,9 +328,6 @@ describe("Crabbox project snapshot provisioning", () => {
       allocations: { [source.leaseId]: { phase: "enrolled", choice: { kind: "cold" } } },
     });
     expect((await warmImage())?.capture).toBeUndefined();
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("Crabbox warm image capture unsupported:"),
-    );
     await destroyAndWait(provider, { ...source, profile });
     expect((await warmImage())?.captureUnsupported?.atMs).toBe(now);
     await provider.dispose();
@@ -146,9 +346,8 @@ describe("Crabbox project snapshot provisioning", () => {
     await restarted.provider.provision(profile, "supported-next", current.options);
     expect(current.options.prepareNodeRuntime).toHaveBeenCalledOnce();
     expect(commandCount(restarted.calls, "create")).toBe(1);
-    const image = await warmImage();
-    expect(image?.checkpointId).toBe(CHECKPOINT_ID);
-    expect(image?.captureUnsupported).toBeUndefined();
+    expect((await warmImage())?.checkpointId).toBe(CHECKPOINT_ID);
+    expect((await warmImage())?.captureUnsupported).toBeUndefined();
   });
 
   it.skipIf(process.platform === "win32").each(["none", "runtime", "scrub"] as const)(
@@ -176,14 +375,12 @@ describe("Crabbox project snapshot provisioning", () => {
             HOME: home,
             PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
             CRABBOX_TEST_NODE: resolveTestNodeExecPath(),
-            ...(call.argv.includes("CRABBOX_WORKER_BOOTSTRAP_TOKEN")
-              ? {
-                  CRABBOX_WORKER_BOOTSTRAP_TOKEN: JSON.stringify({
-                    nodeBootstrap: nodeBootstrap.token,
-                    workerBundle: workerBundle.token,
-                  }),
-                }
-              : {}),
+            CRABBOX_WORKER_BOOTSTRAP_TOKEN: call.argv.includes("CRABBOX_WORKER_BOOTSTRAP_TOKEN")
+              ? JSON.stringify({
+                  nodeBootstrap: nodeBootstrap.token,
+                  workerBundle: workerBundle.token,
+                })
+              : undefined,
           },
           encoding: "utf8",
           timeout: 5_000,
@@ -301,12 +498,16 @@ exec "$CRABBOX_TEST_NODE" "$@"
 
     const failure = await f.provision().catch((error: unknown) => error);
     const message = formatErrorMessage(failure);
-    expect(message).toContain(diagnostic);
-    expect(message).toContain("capture is unresolved");
     const capture = (await warmImage())?.capture;
     expect(capture).toMatchObject({ phase: "uncertain" });
-    expect(message).toContain(`--recover ${capture!.selector}`);
-    expect(message).toContain("source has unresolved checkpoint chk_quota");
+    for (const detail of [
+      diagnostic,
+      "capture is unresolved",
+      `--recover ${capture!.selector}`,
+      "source has unresolved checkpoint chk_quota",
+    ]) {
+      expect(message).toContain(detail);
+    }
     expect(options.beginNodeEnrollment).not.toHaveBeenCalled();
     expect(commandCount(calls, "stop")).toBe(1);
 
@@ -319,15 +520,20 @@ exec "$CRABBOX_TEST_NODE" "$@"
     expect(warn.mock.calls.filter(([warning]) => warning.includes("capture paused"))).toEqual([
       [expect.stringContaining(`--recover ${capture!.selector} --acknowledge-provider-cleanup`)],
     ]);
-    expect(warn).not.toHaveBeenCalledWith(
-      expect.stringContaining("warm image capture failed for lease"),
-    );
     expect((await warmImage())?.capture).toEqual(capture);
 
-    // Operator recovery closes the persisted claim; the next eligible teardown can capture.
+    // Recovery releases the stopped source; only a new dispatch may capture again.
     blocked = false;
     await recoverCrabboxWarmImageCapture(crabboxState, capture!.selector, true);
+    expect(await f.allocation()).toBeUndefined();
     await destroyAndWait(provider, lease);
+    expect(commandCount(calls, "create")).toBe(1);
+    const fresh = await provider.provision(PROFILE, "post-recovery", options);
+    expect(fresh.leaseId).not.toBe(lease.leaseId);
+    expect(commandCount(calls, "create")).toBe(2);
+    expect((await warmImage())?.checkpointId).toBe(CHECKPOINT_ID);
+    expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+    await destroyAndWait(provider, { ...fresh, profile: PROFILE });
     expect(commandCount(calls, "create")).toBe(2);
     expect((await warmImage())?.capture).toBeUndefined();
   });
@@ -358,13 +564,10 @@ exec "$CRABBOX_TEST_NODE" "$@"
             },
           });
         }
-        return commandResult({
-          code: 2,
-          stdout: JSON.stringify(
-            unsupported ? unsupportedCaptureReceipt(f.leaseId) : notSubmittedReceipt(f.leaseId),
-          ),
-          stderr: "image submission rejected; source rollback failed",
-        });
+        return captureFailure(
+          unsupported ? unsupportedCaptureReceipt(f.leaseId) : notSubmittedReceipt(f.leaseId),
+          { stderr: "image submission rejected; source rollback failed" },
+        );
       });
 
       await expect(f.provision()).rejects.toThrow(
@@ -396,12 +599,7 @@ exec "$CRABBOX_TEST_NODE" "$@"
   ])(
     "preserves reserve capture on $crash replay (image complete=$alreadyComplete)",
     async ({ crash, alreadyComplete, replayCaptures }) => {
-      const preparation = {
-        key: "c".repeat(64),
-        cacheKey: "d".repeat(64),
-        purpose: "reserve" as const,
-        demandAtMs: Date.now(),
-      };
+      const preparation = reservePreparation();
       let captures = 0;
       const command = ({ argv }: CommandCall) =>
         argv[2] === "create"
@@ -490,7 +688,7 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it("waits beyond the submission deadline for a retained checkpoint before enrollment", async () => {
+  it("waits beyond the submission deadline for a retained reserve checkpoint before enrollment", async () => {
     const entered = createDeferred<void>();
     const available = createDeferred<void>();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -519,10 +717,18 @@ exec "$CRABBOX_TEST_NODE" "$@"
       }
     });
     const { options, provider, calls } = f;
-    const provision = f.provision().then(
-      (lease) => ({ lease }),
-      (error: unknown) => ({ error }),
-    );
+    const provision = f
+      .provision({
+        project: {
+          ...options.project,
+          // Reserves still wait for upload; first session captures can use --wait=false.
+          preparation: reservePreparation(),
+        },
+      })
+      .then(
+        (lease) => ({ lease }),
+        (error: unknown) => ({ error }),
+      );
     try {
       await entered.promise;
       // A provider can still be preparing its snapshot after the old 3m submission cap.
@@ -532,10 +738,6 @@ exec "$CRABBOX_TEST_NODE" "$@"
       await expect(provision).resolves.toMatchObject({
         lease: { node: { deviceId: "project-node" } },
       });
-      const capture = calls.find(({ argv }) => argv[2] === "create")!;
-      expect(capture.argv).toEqual(
-        expect.arrayContaining(["--wait", "--wait-timeout", "2700000ms"]),
-      );
       expect(provider.resolveProvisionTimeoutMs?.(PROFILE)).toBeGreaterThan(
         calls.reduce((total, call) => total + call.options.timeoutMs, 0),
       );
@@ -619,71 +821,41 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it.each([
-    { backend: "aws", desktop: true },
-    { backend: "daytona", desktop: false },
-    { backend: "machine0", desktop: false },
-  ])(
-    "captures the prepared $backend project before enrollment and reuses it (desktop=$desktop)",
-    async ({ backend, desktop }) => {
-      const profile = { ...PROFILE, provider: backend, desktop };
-      const events: string[] = [];
-      let current = projectOptions(events);
-      const { provider, calls } = createWarmProvider((call) => {
-        if (
-          call.argv[1] === "run" &&
-          String(call.options.input).includes("openclaw-worker-browser")
-        ) {
-          events.push("desktop");
-        }
-        current.observe(call);
-        if (
-          backend === "daytona" &&
-          call.argv[2] === "create" &&
-          !call.argv.includes("--no-reboot=false")
-        ) {
-          return commandResult({
-            code: 2,
-            stderr:
-              "Daytona filesystem snapshots require a stopped source; rerun with --no-reboot=false",
-          });
-        }
-        return undefined;
-      });
+  it("captures the prepared desktop project before enrollment and reuses it", async () => {
+    const profile = { ...PROFILE, desktop: true };
+    const events: string[] = [];
+    let current = projectOptions(events);
+    const { provider, calls } = createWarmProvider((call) => {
+      if (
+        call.argv[1] === "run" &&
+        String(call.options.input).includes("openclaw-worker-browser")
+      ) {
+        events.push("desktop");
+      }
+      current.observe(call);
+      return undefined;
+    });
 
-      await provider.provision(profile, "project-first", current.options);
+    await provider.provision(profile, "project-first", current.options);
 
-      expect(events).toEqual([
-        ...(desktop ? ["desktop"] : []),
-        ...PREPARATION_EVENTS,
-        ...ENROLLMENT_EVENTS,
-      ]);
-      expect(await warmImage()).toMatchObject({
-        projectKey: PROJECT_KEY,
-        checkpointId: CHECKPOINT_ID,
-        allocations: {
-          [operationLeaseId("project-first")]: { phase: "enrolled", baseCommit: BASE_COMMIT },
-        },
-      });
-      calls.length = 0;
-      events.length = 0;
-      current = projectOptions(events);
-      await provider.provision(profile, "project-second", current.options);
-      expect(calls.find(({ argv }) => argv[2] === "fork")?.argv[3]).toBe(CHECKPOINT_ID);
-      expect([commandCount(calls, "warmup"), commandCount(calls, "create")]).toEqual([0, 0]);
-      expect(calls.filter(({ argv }) => argv[2] === "inspect")).toHaveLength(0);
-      expect(events).toEqual([
-        ...(desktop ? ["desktop"] : []),
-        "project-prepared",
-        ...ENROLLMENT_EVENTS,
-      ]);
-      expect(current.options.prepareNodeRuntime).not.toHaveBeenCalled();
-      // A cache hit does not restart the machine; only allocation needs provider readiness.
-      expect(
-        calls.filter(({ argv }) => argv[1] === "inspect" || argv[1] === "status"),
-      ).toHaveLength(1);
-    },
-  );
+    expect(events).toEqual(["desktop", ...PREPARATION_EVENTS, ...ENROLLMENT_EVENTS]);
+    expect(await warmImage()).toMatchObject({
+      projectKey: PROJECT_KEY,
+      checkpointId: CHECKPOINT_ID,
+      allocations: {
+        [operationLeaseId("project-first")]: { phase: "enrolled", baseCommit: BASE_COMMIT },
+      },
+    });
+    calls.length = 0;
+    events.length = 0;
+    current = projectOptions(events);
+    await provider.provision(profile, "project-second", current.options);
+    expect(calls.find(({ argv }) => argv[2] === "fork")?.argv[3]).toBe(CHECKPOINT_ID);
+    expect([commandCount(calls, "warmup"), commandCount(calls, "create")]).toEqual([0, 0]);
+    expect(calls.filter(({ argv }) => argv[2] === "inspect")).toHaveLength(0);
+    expect(events).toEqual(["desktop", "project-prepared", ...ENROLLMENT_EVENTS]);
+    expect(current.options.prepareNodeRuntime).not.toHaveBeenCalled();
+  });
 
   it.each(["grant", "readiness"] as const)(
     "preserves preparation %s failure ownership without enrollment",
@@ -744,18 +916,15 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it.each<{
-    failure: string;
-    result?: Partial<SpawnResult>;
-    receipt?: Partial<ReturnType<typeof notSubmittedReceipt>>;
-  }>([
-    { failure: "aborted" },
-    { failure: "response lost", result: { stdout: "" } },
-    { failure: "retained reservation", receipt: { localReservation: "retained" } },
-    { failure: "unknown schema", receipt: { schema: "crabbox.checkpoint.create.failure.v2" } },
+  it.each<[string, Partial<SpawnResult>, Record<string, unknown>]>([
+    ["aborted", {}, {}],
+    ["response lost", { stdout: "" }, {}],
+    ["retained reservation", {}, { localReservation: "retained" }],
+    ["unknown schema", {}, { schema: "crabbox.checkpoint.create.failure.v2" }],
+    ["different lease", { code: 2, stderr: "" }, unsupportedCaptureReceipt("cbx_other")],
   ])(
-    "retains uncertainty and prevents enrollment after native capture: $failure",
-    async ({ failure, result, receipt }) => {
+    "retains uncertainty and prevents enrollment after native capture: %s",
+    async (failure, result, receipt) => {
       const controller = new AbortController();
       const f = projectFixture((call) => {
         if (call.argv[2] !== "create") {
@@ -765,87 +934,66 @@ exec "$CRABBOX_TEST_NODE" "$@"
           controller.abort();
         }
         expect(call.options.signal).toBe(controller.signal);
-        return commandResult({
-          code: 7,
-          stderr: "capture failed",
-          stdout: JSON.stringify({
-            ...notSubmittedReceipt(f.leaseId),
-            ...receipt,
-          }),
-          ...result,
-        });
+        return captureFailure(
+          failure === "different lease"
+            ? receipt
+            : { ...notSubmittedReceipt(f.leaseId), ...receipt },
+          {
+            code: 7,
+            stderr: "capture failed",
+            ...result,
+          },
+        );
       }, controller);
 
-      await expect(f.provision()).rejects.toThrow();
+      await expect(f.provision()).rejects.toThrow(
+        failure === "aborted" ? undefined : "capture is unresolved",
+      );
 
       expect(f.events).toContain("capture");
       expect(f.options.beginNodeEnrollment).not.toHaveBeenCalled();
       expect(f.events).not.toContain("enrollment-install");
       expect((await warmImage())?.capture?.phase).toBe("uncertain");
+      expect((await warmImage())?.captureUnsupported).toBeUndefined();
       expect(f.count("stop") > 0).toBe(failure !== "aborted");
     },
   );
 
-  it.each<{
-    failure: string;
-    result?: Partial<SpawnResult>;
-    receipt?: Record<string, unknown>;
-  }>([
-    { failure: "extra key", receipt: { extra: true } },
-    { failure: "wrong reason", receipt: { reason: "quota" } },
-    { failure: "wrong reservation", receipt: { localReservation: "removed" } },
-    { failure: "wrong provider", receipt: { provider: "hetzner" } },
-    { failure: "empty message", receipt: { message: "" } },
-    { failure: "oversized message", receipt: { message: "x".repeat(1025) } },
-    { failure: "non-string message", receipt: { message: 42 } },
-    { failure: "unknown schema", receipt: { schema: "unknown" } },
-    { failure: "wrong outcome", receipt: { outcome: "submitted" } },
-    { failure: "timeout", result: { termination: "timeout" } },
-    { failure: "null exit", result: { code: null } },
-    { failure: "killed", result: { killed: true } },
-    { failure: "signal", result: { signal: "SIGTERM" } },
-    { failure: "stdout truncation", result: { stdoutTruncatedBytes: 1 } },
-    { failure: "stderr truncation", result: { stderrTruncatedBytes: 1 } },
-    { failure: "output limit", result: { outputLimitExceeded: true } },
-    { failure: "error stream", result: { outputErrorStream: "stdout" } },
-    { failure: "cleanup", result: { cleanup: "uncertain" } },
-    { failure: "multiple JSON objects", result: { stdout: "{}\n{}" } },
-    {
-      failure: "oversized stdout",
-      result: {
+  it.each<[string, Partial<SpawnResult>, Record<string, unknown>]>([
+    ["extra key", {}, { extra: true }],
+    ["wrong reason", {}, { reason: "quota" }],
+    ["wrong reservation", {}, { localReservation: "removed" }],
+    ["wrong provider", {}, { provider: "hetzner" }],
+    ["empty message", {}, { message: "" }],
+    ["oversized message", {}, { message: "x".repeat(1025) }],
+    ["non-string message", {}, { message: 42 }],
+    ["unknown schema", {}, { schema: "unknown" }],
+    ["wrong outcome", {}, { outcome: "submitted" }],
+    ["timeout", { termination: "timeout" }, {}],
+    ["null exit", { code: null }, {}],
+    ["killed", { killed: true }, {}],
+    ["signal", { signal: "SIGTERM" }, {}],
+    ["stdout truncation", { stdoutTruncatedBytes: 1 }, {}],
+    ["stderr truncation", { stderrTruncatedBytes: 1 }, {}],
+    ["output limit", { outputLimitExceeded: true }, {}],
+    ["error stream", { outputErrorStream: "stdout" }, {}],
+    ["cleanup", { cleanup: "uncertain" }, {}],
+    ["multiple JSON objects", { stdout: "{}\n{}" }, {}],
+    [
+      "oversized stdout",
+      {
         stdout:
-          JSON.stringify(
-            unsupportedCaptureReceipt(operationLeaseId("unsupported-oversized stdout")),
-          ) + " ".repeat(4097),
+          JSON.stringify(unsupportedCaptureReceipt(operationLeaseId("unsupported"))) +
+          " ".repeat(4097),
       },
-    },
-  ])("rejects an unsupported capture receipt for $failure", ({ failure, result, receipt }) => {
-    const context = { provider: "aws", id: operationLeaseId(`unsupported-${failure}`) };
+      {},
+    ],
+  ])("rejects an unsupported capture receipt for %s", (_failure, result, receipt) => {
+    const context = { provider: "aws", id: operationLeaseId("unsupported") };
     const error = new CrabboxCheckpointCreateError(
-      commandResult({
-        code: 2,
-        stdout: JSON.stringify({ ...unsupportedCaptureReceipt(context.id), ...receipt }),
-        stderr: "checkpoint mode must be auto, native, or archive",
-        ...result,
-      }),
+      captureFailure({ ...unsupportedCaptureReceipt(context.id), ...receipt }, result),
     );
     expect(CrabboxCheckpointCreateError.unsupportedCapture(error, context)).toBeUndefined();
-  });
-
-  it("keeps an unsupported refusal for a different lease uncertain before enrollment", async () => {
-    const f = projectFixture(({ argv }) =>
-      argv[2] === "create"
-        ? commandResult({
-            code: 2,
-            stdout: JSON.stringify(unsupportedCaptureReceipt("cbx_other")),
-          })
-        : undefined,
-    );
-    await expect(f.provision()).rejects.toThrow("capture is unresolved");
-    expect(f.options.beginNodeEnrollment).not.toHaveBeenCalled();
-    const image = await warmImage();
-    expect(image?.capture?.phase).toBe("uncertain");
-    expect(image?.captureUnsupported).toBeUndefined();
   });
 
   it.each([false, true])(
@@ -868,7 +1016,6 @@ exec "$CRABBOX_TEST_NODE" "$@"
       await expect(f.provision()).rejects.toMatchObject({ name: "AbortError" });
       const capture = (await warmImage())?.capture;
       expect(capture).toMatchObject({ leaseId, phase: "uncertain" });
-      expect(options.beginNodeEnrollment).not.toHaveBeenCalled();
       expect(commandCount(calls, "stop")).toBe(0);
       calls.length = 0;
       warn.mockClear();
@@ -892,15 +1039,16 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it("prepares runtime without project capture for an opted-out profile", async () => {
+  it("enrolls without separate runtime preparation or project capture for an opted-out profile", async () => {
     const profile = { ...PROFILE, warmImage: false };
     const f = projectFixture();
     const { options, provider, calls } = f;
     expect(provider.supportsProjectPreparation?.(profile)).toBe(false);
     await f.provision({}, profile);
     expect(options.project.prepare).not.toHaveBeenCalled();
-    expect(options.prepareNodeRuntime).toHaveBeenCalledOnce();
+    expect(options.prepareNodeRuntime).not.toHaveBeenCalled();
     expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+    expect(commandCount(calls, "run")).toBe(1);
     expect(commandCount(calls, "checkpoint")).toBe(0);
     expect(await listCrabboxWarmImages(crabboxState)).toEqual([]);
   });

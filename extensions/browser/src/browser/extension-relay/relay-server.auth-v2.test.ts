@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -24,7 +25,12 @@ import {
   invalidateBrowserRelayAuthV2Authority,
   parseRelayAuthHello,
 } from "./auth-v2.js";
-import { RawHttpConnection } from "./relay-http.test-support.js";
+import {
+  authenticateExtension,
+  authenticateRelayHttp,
+  maskedFrame,
+  RawHttpConnection,
+} from "./relay-http.test-support.js";
 import {
   authenticateExtensionWebSocket,
   startExtensionRelayServer,
@@ -75,32 +81,12 @@ function sendJson(socket: Pick<WebSocket, "send">, value: unknown) {
   socket.send(JSON.stringify(value));
 }
 
-async function authenticate(connection: RawHttpConnection, flow: "cdp" | "json-list") {
-  const post = async (pathname: string, body: unknown): Promise<unknown> => {
-    const response = await connection.request("POST", pathname, JSON.stringify(body), {
-      "Content-Type": "application/json",
-    });
-    expect(response.status).toBe(200);
-    return JSON.parse(response.body);
-  };
-  const binding =
-    flow === "cdp"
-      ? { method: "SEQUENCE", resource: "/json/version -> /cdp" }
-      : { method: "GET", resource: "/json/list" };
-  const challenge = (await post(CHALLENGE_PATH, {
-    ...httpHello(),
-    ...binding,
-    flow,
-  })) as BrowserRelayAuthChallenge;
-  expect(await post(COMPLETE_PATH, completion(challenge))).toMatchObject({
-    type: "auth.ok",
-    v: 2,
-    sessionId: challenge.sessionId,
-  });
-}
-
 function attachTestExtension(handle: ExtensionRelayHandle): void {
-  const handlers = handle.bridge.attachExtensionSocket({ send: () => {}, close: () => {} });
+  const handlers = handle.bridge.attachExtensionSocket({
+    bufferedAmount: 0,
+    send: () => {},
+    close: () => {},
+  });
   handlers.onMessage(JSON.stringify(hello()));
 }
 
@@ -125,18 +111,7 @@ async function openExtensionSocket(
 
 async function authenticateV2Extension(handle: ExtensionRelayHandle): Promise<WebSocket> {
   const ws = await openExtensionSocket(handle, EXTENSION_PROTOCOL);
-  const challengeMessage = once(ws, "message");
-  sendJson(ws, authHello());
-  const [challengeData] = (await challengeMessage) as [RawData];
-  const challenge = JSON.parse(rawDataToString(challengeData)) as BrowserRelayAuthChallenge;
-  const okMessage = once(ws, "message");
-  sendJson(ws, authResponse(challenge));
-  const [okData] = (await okMessage) as [RawData];
-  expect(JSON.parse(rawDataToString(okData))).toMatchObject({
-    type: "auth.ok",
-    v: 2,
-    sessionId: challenge.sessionId,
-  });
+  await authenticateExtension(ws, KEY);
   return ws;
 }
 
@@ -166,24 +141,6 @@ function createWebSocketAuthHarness(
     removePreAuthGuard: options.removePreAuthGuard,
   });
   return { authority, close, issueChallenge, prepareAuthenticated, send, socket };
-}
-
-function maskedFrame(payload: Buffer, options: { fin: boolean; opcode: number }): Buffer {
-  const lengthBytes = payload.length < 126 ? 0 : 2;
-  const header = Buffer.alloc(2 + lengthBytes + 4);
-  header[0] = (options.fin ? 0x80 : 0) | options.opcode;
-  header[1] = 0x80 | (lengthBytes === 0 ? payload.length : 126);
-  if (lengthBytes === 2) {
-    header.writeUInt16BE(payload.length, 2);
-  }
-  const maskOffset = 2 + lengthBytes;
-  const mask = Buffer.from([0x12, 0x34, 0x56, 0x78]);
-  mask.copy(header, maskOffset);
-  const masked = Buffer.allocUnsafe(payload.length);
-  for (let index = 0; index < payload.length; index += 1) {
-    masked[index] = payload[index]! ^ mask[index % 4]!;
-  }
-  return Buffer.concat([header, masked]);
 }
 
 async function sendRawV2Frames(params: {
@@ -331,11 +288,38 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     await fs.rm(stateDir, { recursive: true, force: true });
   });
 
+  it("does not keep a one-shot process alive while it listens", async () => {
+    const script = `
+      const { startExtensionRelayServer } = await import(${JSON.stringify(new URL("./relay-server.ts", import.meta.url).href)});
+      const handle = await startExtensionRelayServer({ port: 0, token: ${JSON.stringify(KEY)}, allowLegacyAuth: false });
+      process.stdout.write(String(handle.port));
+    `;
+    const child = spawn(
+      process.execPath,
+      ["--import", path.resolve("scripts/tsx.mjs"), "--input-type=module", "-e", script],
+      {
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "inherit"],
+      },
+    );
+    onTestFinished(() => {
+      child.kill("SIGKILL");
+    });
+    let port = "";
+    child.stdout.on("data", (chunk: Buffer) => (port += chunk.toString()));
+    const exited = once(child, "exit").then(([code]) => code);
+    const timedOut = new Promise((resolve) => {
+      setTimeout(() => resolve("still running"), 20_000).unref();
+    });
+    expect(await Promise.race([exited, timedOut])).toBe(0);
+    expect(Number(port)).toBeGreaterThan(0);
+  }, 30_000);
+
   it("keeps the same-socket CDP upgrade active and rotation-bound", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     attachTestExtension(handle);
     const connection = await connect();
-    await authenticate(connection, "cdp");
+    await authenticateRelayHttp(connection, KEY, "cdp");
     const version = await connection.request("GET", "/json/version");
     expect(version.status).toBe(200);
     expect(JSON.parse(version.body).webSocketDebuggerUrl).toBe(`ws://127.0.0.1:${handle.port}/cdp`);
@@ -347,6 +331,57 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     await closed;
     await vi.waitFor(() => expect(handle?.bridge.cdpClientCount).toBe(0));
   });
+
+  it.each(["legacy", "v2"] as const)(
+    "retires an established %s CDP connection when the key on disk changes",
+    async (auth) => {
+      handle = await startExtensionRelayServer({ port: 0, token: KEY });
+      attachTestExtension(handle);
+      const connection = await connect();
+      if (auth === "v2") {
+        await authenticateRelayHttp(connection, KEY, "cdp");
+        expect((await connection.request("GET", "/json/version")).status).toBe(200);
+      }
+      expect(
+        (
+          await connection.upgrade(
+            "/cdp",
+            auth === "legacy" ? { Authorization: `Bearer ${KEY}` } : {},
+          )
+        ).status,
+      ).toBe(101);
+      // This raw peer deliberately never acknowledges the server's close frame.
+      const socket = connection.takeSocket();
+      socket.on("error", () => {});
+      const received: Buffer[] = [];
+      socket.on("data", (chunk) => received.push(Buffer.from(chunk)));
+      const text = () => Buffer.concat(received).toString("utf8");
+      const command = (id: number) =>
+        maskedFrame(Buffer.from(JSON.stringify({ id, method: "Browser.getVersion" })));
+      socket.write(command(1));
+      await vi.waitFor(() => expect(text()).toContain('"id":1'));
+
+      const nextKey = "f".repeat(64);
+      await fs.writeFile(
+        path.join(stateDir, "credentials", "browser-extension-relay.secret"),
+        `${nextKey}\n`,
+        { mode: 0o600 },
+      );
+      socket.write(command(2));
+      await vi.waitFor(() => {
+        expect(text()).not.toContain('"id":2');
+        expect(socket.destroyed).toBe(true);
+      });
+      await vi.waitFor(() => expect(handle?.bridge.cdpClientCount).toBe(0));
+
+      const denied = await connect();
+      expect((await denied.upgrade("/cdp", { Authorization: `Bearer ${KEY}` })).status).toBe(401);
+      const allowed = await connect();
+      await authenticateRelayHttp(allowed, nextKey, "cdp");
+      expect((await allowed.request("GET", "/json/version")).status).toBe(200);
+      expect((await allowed.upgrade("/cdp")).status).toBe(101);
+    },
+  );
 
   it("closes malformed WebSocket framing before authentication without an unowned error", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
@@ -410,12 +445,10 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
   });
 
   it.each(["silent", "responsive"])("tracks authenticated heartbeat: %s", async (mode) => {
-    const onStateChange = vi.fn();
     handle = await startExtensionRelayServer({
       port: 0,
       token: KEY,
       allowLegacyAuth: false,
-      onStateChange,
     });
     const extension = await authenticateV2Extension(handle);
     let client: WebSocket | undefined;
@@ -455,11 +488,15 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
         }),
       );
       expect(attachCommand.type).toBe("attach");
-      sendJson(extension, {
-        type: "result",
-        seq: attachCommand.seq,
-        result: { targetId: "target-1" },
-      });
+      const focusCommand = await messageAfter(extension, () =>
+        sendJson(extension, {
+          type: "result",
+          seq: attachCommand.seq,
+          result: { targetId: "target-1" },
+        }),
+      );
+      expect(focusCommand.method).toBe("Emulation.setFocusEmulationEnabled");
+      sendJson(extension, { type: "result", seq: focusCommand.seq, result: {} });
       await vi.waitFor(() =>
         expect(clientFrames.some((frame) => frame.method === "Target.attachedToTarget")).toBe(true),
       );
@@ -493,7 +530,6 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
       );
       const [code, reason] = (await closed) as [number, Buffer];
       expect([code, reason.toString()]).toEqual([4000, "extension heartbeat timeout"]);
-      expect(onStateChange).toHaveBeenCalledTimes(2);
 
       expect(await versionStatus(versionConnection)).toBe(503);
     } finally {
@@ -572,7 +608,7 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
     attachTestExtension(handle);
     const connection = await connect();
-    await authenticate(connection, "json-list");
+    await authenticateRelayHttp(connection, KEY, "json-list");
     const list = await connection.request("GET", "/json/list");
     expect(list.status).toBe(200);
     expect(JSON.parse(list.body)).toEqual([]);

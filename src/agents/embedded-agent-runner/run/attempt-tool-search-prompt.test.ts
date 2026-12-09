@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
-import { buildBootstrapBudgetState } from "../../bootstrap-budget.js";
+import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
@@ -8,6 +8,7 @@ import { createToolSearchTools } from "../../tool-search.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prepare.js";
+import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const { createFixture, createPromptAssemblyResult, mocks } = await vi.hoisted(
@@ -30,7 +31,11 @@ const { createPromptBuildToolPolicy } = await vi.importActual<
 
 beforeEach(() => Object.values(mocks).forEach((mock) => mock.mockReset()));
 
-async function promptFixture(codeMode = false, mode: "tools" | "directory" = "tools") {
+async function promptFixture(
+  codeMode = false,
+  mode: "tools" | "directory" = "tools",
+  skillsDeferred = false,
+) {
   const config = {
     agents: { defaults: { experimental: { localModelLean: false } } },
     tools: { codeMode, ...(!codeMode && { toolSearch: { enabled: true, mode } }) },
@@ -51,9 +56,10 @@ async function promptFixture(codeMode = false, mode: "tools" | "directory" = "to
     admission.close();
     runtime.cleanup();
   });
-  const sourceTools = (codeMode ? ["sessions_create"] : ["fixture_allowed", "fixture_denied"]).map(
-    createStubTool,
-  );
+  const sourceTools = [
+    ...(codeMode ? ["sessions_create"] : ["fixture_allowed", "fixture_denied"]),
+    ...(skillsDeferred ? ["skills_search", "skills_read"] : []),
+  ].map(createStubTool);
   const surface = runtime.compactTools([
     ...(!codeMode
       ? createToolSearchTools({ config: runtime.config, catalogRef: runtime.toolSearchCatalogRef })
@@ -79,14 +85,7 @@ async function promptFixture(codeMode = false, mode: "tools" | "directory" = "to
   const prepared = await prepareEmbeddedAttemptSystemPrompt({
     activeContextEngine: undefined,
     attempt,
-    bootstrap: {
-      ...buildBootstrapBudgetState({ files: [] }),
-      bootstrapMode: "full",
-      contextFiles: [],
-      bootstrapInjectionStats: [],
-      shouldRecordCompletedBootstrapTurn: false,
-      workspaceNotes: [],
-    },
+    bootstrap: createEmptyPromptBootstrap(),
     setup: createAttemptSetupFixture({
       effectiveCwd: "/workspace",
       effectiveWorkspace: "/workspace",
@@ -103,6 +102,7 @@ async function promptFixture(codeMode = false, mode: "tools" | "directory" = "to
     skillsPrompt: "",
     codeModeActive: codeMode,
     toolSearchDirectoryEnabled: !codeMode,
+    deferredToolsDirectlyCallable: !codeMode && mode === "directory",
     toolSearchRuntimeConfig: runtime.config,
     toolSearchCatalogRef: runtime.toolSearchCatalogRef,
   });
@@ -112,9 +112,7 @@ async function promptFixture(codeMode = false, mode: "tools" | "directory" = "to
 it("keeps explicit task creation discoverable in Code Mode and removes revoked capability guidance", async () => {
   const { runtime, surface, capabilityToolNames, prepared } = await promptFixture(true);
   expect(surface.tools.map((tool) => tool.name)).not.toContain("sessions_create");
-  expect(prepared.systemPromptText).toContain('"spin up a new task"');
   expect(prepared.systemPromptText).toContain("`sessions_create`");
-  expect(prepared.systemPromptText).toContain("no completion event or yield expectation");
   expect(prepared.systemPromptText).not.toContain("## Delegation");
 
   const restricted = runtime.compactTools([createStubTool("sessions")]);
@@ -126,6 +124,26 @@ it("keeps explicit task creation discoverable in Code Mode and removes revoked c
   const refreshPrompt = await prepared.prepareToolPrompt(restricted.tools);
   expect(refreshPrompt(prepared.systemPromptText)).not.toContain("`sessions_create`");
 });
+
+it.each(["tools", "directory"] as const)(
+  "guides deferred skill access through the callable %s surface",
+  async (mode) => {
+    const { surface, prepared } = await promptFixture(false, mode, true);
+    expect(surface.tools.map((tool) => tool.name)).not.toContain("skills_read");
+    if (mode === "tools") {
+      expect(prepared.systemPromptText).toContain(
+        '`{"id":"skills_read","args":{"name":"<name>"}}`',
+      );
+      expect(prepared.systemPromptText).toContain(
+        '`{"id":"skills_search","args":{"query":"<query>"}}`',
+      );
+      expect(prepared.systemPromptText).toContain("`dispatch_action`");
+    } else {
+      expect(prepared.systemPromptText).toContain("`skills_read`");
+      expect(prepared.systemPromptText).not.toContain("`dispatch_action`");
+    }
+  },
+);
 
 it.each([
   { mode: "tools" as const, toolsAllow: undefined },
@@ -145,9 +163,11 @@ it.each([
     fixture.input.prepared.systemPrompt = prepared;
     fixture.input.prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames = capabilityToolNames;
     let activeToolNames = surface.tools.map((tool) => tool.name);
+    const definitions = toToolDefinitions(surface.tools);
     fixture.input.prepared.promptToolPolicy = createPromptBuildToolPolicy({
       session: {
         getActiveToolNames: () => activeToolNames,
+        getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
         setActiveToolsByName: (names) => {
           activeToolNames = names;
         },
@@ -194,9 +214,8 @@ it.each([
     }
     expect(submittedPrompt.includes("fixture_allowed")).toBe(toolsAllow?.length !== 0);
     if (toolsAllow?.length === 0) {
-      expect(submittedPrompt).not.toContain("Call dispatch_action");
+      expect(submittedPrompt).not.toContain("### Deferred Tool Schemas");
       expect(submittedPrompt).not.toContain("openclaw.tools.call");
-      expect(submittedPrompt).not.toContain("Call a unique deferred tool name directly");
     }
   },
 );

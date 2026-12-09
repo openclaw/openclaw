@@ -1,11 +1,9 @@
 // Managed-service handoff command tests cover immutable update target serialization.
-import { EventEmitter } from "node:events";
 import { symlinkSync, unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { PassThrough } from "node:stream";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
@@ -13,13 +11,14 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { findSystemdGatewayInstallation } from "../daemon/systemd-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnv } from "../test-utils/env.js";
+import { readControlPlaneUpdateSentinelMeta } from "./update-control-plane-sentinel.js";
 import { readDevUpdateTarget, type DevUpdateTarget } from "./update-dev-target.js";
 import {
   createManagedHandoffTempDirTracker,
   readManagedHandoffArtifacts,
 } from "./update-managed-service-handoff-artifacts.test-support.js";
+import { createReadyManagedServiceChild } from "./update-managed-service-handoff-command.test-support.js";
 import type { ManagedHandoffLease } from "./update-managed-service-handoff-lease.js";
-import { signalMockManagedUpdateHandoffReady } from "./update-managed-service-handoff.test-support.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
 const resolvePreferredOpenClawTmpDirMock = vi.hoisted(() => vi.fn());
@@ -31,28 +30,7 @@ const MOCK_INSTALL_ROOT = path.join(os.tmpdir(), `openclaw-handoff-command-${pro
 const systemRoots = useAutoCleanupTempDirTracker(afterEach);
 
 function createReadyChild(_command: string, args: string[], readyDelayMs = 0) {
-  const child = Object.assign(new EventEmitter(), {
-    pid: process.pid,
-    exitCode: null,
-    signalCode: null,
-    stdin: new PassThrough(),
-    stdout: new PassThrough(),
-    unref: vi.fn(),
-  });
-  process.nextTick(() => {
-    const ready = () =>
-      signalMockManagedUpdateHandoffReady({
-        child,
-        paramsPath: readManagedHandoffArtifacts(args).paramsPath,
-        cleanups: mockedHandoffLeaseCleanups,
-      });
-    if (readyDelayMs > 0) {
-      setTimeout(ready, readyDelayMs);
-    } else {
-      ready();
-    }
-  });
-  return child;
+  return createReadyManagedServiceChild(args, mockedHandoffLeaseCleanups, readyDelayMs);
 }
 
 vi.mock("node:child_process", async () => {
@@ -116,7 +94,7 @@ async function startHandoffAndReadCommand(params: {
   argv1?: string;
   runtime?: "node" | "bun";
   runId?: string;
-  channel: "beta" | "extended-stable";
+  channel: "beta" | "extended-stable" | "dev";
   tag?: string;
   acceptCapabilities?: boolean;
   fullIntegrityCheck?: boolean;
@@ -625,6 +603,21 @@ describe("managed service update handoff command", () => {
     },
   );
 
+  it("keeps the exact legacy pin and restores the implicit cursor from the private handoff", async () => {
+    const sha = "a".repeat(40);
+    const cursor = { tip: "b".repeat(40), at: "c".repeat(40), replayFrom: "d".repeat(40) };
+    const { spawnEnv } = await startHandoffAndReadCommand({
+      channel: "dev",
+      runId: "970895bf-61e5-48e6-b0f6-468ce6f8e33a",
+      devTarget: { mode: "detached", ref: sha, cursor },
+    });
+    expect(spawnEnv?.OPENCLAW_UPDATE_DEV_TARGET_REF).toBe(sha);
+    expect((await readControlPlaneUpdateSentinelMeta(spawnEnv))?.historicalDev).toEqual({
+      sha,
+      cursor,
+    });
+  });
+
   it("merges a tracked target into the child environment without replacing caller fields", async () => {
     const runId = "970895bf-61e5-48e6-b0f6-468ce6f8e33a";
     const result = await startHandoffAndReadCommand({
@@ -655,3 +648,10 @@ describe("managed service update handoff command", () => {
     });
   });
 });
+
+vi.mock("./update-managed-service-handoff-worker.js", async (original) => ({
+  ...(await original<typeof import("./update-managed-service-handoff-worker.js")>()),
+  prepareManagedHandoffParentStore: (
+    await import("./update-managed-service-handoff-worker.test-support.js")
+  ).prepareManagedHandoffParentStoreForTest,
+}));

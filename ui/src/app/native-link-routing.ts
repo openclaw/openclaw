@@ -12,6 +12,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import { hasNativeBrowserBridge } from "./native-browser-host.ts";
 import { webKitHostWindow, type WebKitHostMessages } from "./native-webkit-bridge.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 type NativeLinkPoster = (message: WebKitHostMessages["openclawLink"]) => void;
 
@@ -19,10 +20,6 @@ const NATIVE_UPDATE_DECLINED_EVENT = "openclaw:native-update-declined";
 export const NATIVE_UPDATE_AVAILABILITY_CHANGED_EVENT =
   "openclaw:native-update-availability-changed";
 let nativeUpdatePosted: (() => void) | undefined;
-
-type NativeLinkRouting = {
-  dispose(): void;
-};
 
 type NativeLinkRoutingOptions = {
   signal?: AbortSignal;
@@ -90,28 +87,29 @@ function trustedExternalAppUrl(event: MouseEvent): { anchor: HTMLAnchorElement; 
   return url && (url.protocol === "mailto:" || url.protocol === "tel:") ? { anchor, url } : null;
 }
 
-function postNativeLink(postMessage: NativeLinkPoster, url: URL): boolean {
+function postNativeLink(postMessage: NativeLinkPoster, url: URL | string): boolean {
   try {
-    postMessage({ type: "open-link", url: url.href, target: "external" });
+    postMessage({
+      type: "open-link",
+      url: typeof url === "string" ? new URL(url).href : url.href,
+      target: "external",
+    });
     return true;
   } catch {
     return false;
   }
 }
 
-export function postNativeExternalLink(url: string): boolean {
-  const poster = getNativeLinkPoster();
-  if (!poster) {
-    return false;
-  }
-  try {
-    return postNativeLink(poster, new URL(url));
-  } catch {
-    return false;
-  }
+export function hasNativeExternalLink(): boolean {
+  return getNativeLinkPoster() !== undefined;
 }
 
-export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}): NativeLinkRouting {
+export function postNativeExternalLink(url: string): boolean {
+  const poster = getNativeLinkPoster();
+  return poster ? postNativeLink(poster, url) : false;
+}
+
+export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
   if (options.signal?.aborted || typeof window === "undefined" || typeof document === "undefined") {
     return { dispose() {} };
   }
@@ -169,7 +167,9 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}): 
     closeMenu();
     const request = menuRequest;
     const path = event.composedPath();
-    const { mountNativeLinkMenu } = await import("../components/native-link-menu.runtime.ts");
+    const { mountNativeLinkMenu } = await retryControlUiImport(
+      () => import("../components/native-link-menu.runtime.ts"),
+    );
     if (disposed || options.signal?.aborted || request !== menuRequest || !anchor.isConnected) {
       return;
     }
@@ -251,6 +251,19 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}): 
     listen(window, "auxclick", handleClick),
     listen(window, NATIVE_UPDATE_DECLINED_EVENT, handleNativeUpdateDeclined),
   ];
+  if (hasNativeBrowserBridge()) {
+    stops.push(
+      listen(window, "openclaw:native-new-browser-tab", () => {
+        if (options.canPresentBrowserPanel?.() !== false) {
+          window.dispatchEvent(
+            new CustomEvent<BrowserPanelToggleDetail>(BROWSER_PANEL_TOGGLE_EVENT, {
+              detail: { open: true, newTab: true },
+            }),
+          );
+        }
+      }),
+    );
+  }
   // Capture keeps message-level context menus from replacing native link actions.
   if (postMessage) {
     stops.push(listen(document, "contextmenu", handleContextMenu, true));

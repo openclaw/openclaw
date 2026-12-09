@@ -1,13 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import {
-  createSessionCapabilityHarness,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
+import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListScope } from "./session-capability.ts";
+import * as sessionKeys from "./session-key.ts";
+import { createSessionPermissionProjection } from "./session-permission-projection.ts";
+import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const scope = {
   agentId: "main",
@@ -51,23 +50,19 @@ function harness(replies: Reply[]) {
   const pending = replies.filter(
     (reply): reply is PendingList => !(reply instanceof Error) && "promise" in reply,
   );
-  const request = vi.fn(async (method: string) => {
-    if (method !== "sessions.list") {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    const reply = replies.shift();
-    if (!reply) {
-      throw new Error("Unexpected additional session list request");
-    }
-    if (reply instanceof Error) {
-      throw reply;
-    }
-    return "promise" in reply ? reply.promise : reply;
+  const capability = sessionRpcHarness({
+    "sessions.list": () => {
+      const reply = replies.shift();
+      if (!reply) {
+        throw new Error("Unexpected additional session list request");
+      }
+      if (reply instanceof Error) {
+        throw reply;
+      }
+      return "promise" in reply ? reply.promise : reply;
+    },
   });
-  const capability = createSessionCapabilityHarness(
-    request as unknown as GatewayBrowserClient["request"],
-  );
-  const { sessions } = capability;
+  const { sessions, request } = capability;
   onTestFinished(async () => {
     pending.forEach((read) => read.resolve(read.fallback));
     await Promise.all(pending.flatMap((read) => read.operations));
@@ -94,28 +89,57 @@ function harness(replies: Reply[]) {
 }
 
 describe("permission projection across canonical session lists", () => {
+  it("does no identity work for a presentation row that omits permission facts", () => {
+    const initial = row("agent:main:partial");
+    const permissions = createSessionPermissionProjection(
+      { snapshot: { client: null, phase: "connected", hello: null, assistantAgentId: "main" } },
+      () => ({
+        requestRevision: 1,
+        observations: {
+          publishedRow: () => initial,
+          rowRevision: () => 1,
+          inheritRow: (projectedRow) => projectedRow,
+        },
+      }),
+    );
+    permissions.claim(initial.key, "main", initial.sessionId);
+    const partial: GatewaySessionRow = {
+      key: initial.key,
+      sessionId: initial.sessionId,
+      kind: "direct",
+      rowMode: "sidebar",
+      updatedAt: 2,
+    };
+    const result = sessionsResult([partial]);
+    const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+    try {
+      expect(permissions.apply(result, () => 2, "main")).toBe(result);
+      expect(partial).not.toHaveProperty("permissionMode");
+      expect(identify).not.toHaveBeenCalled();
+    } finally {
+      identify.mockRestore();
+    }
+  });
+
   it.each(["sidebar", "dashboard"] as const)(
     "retains known permission after a %s list omits it and accepts a full-row clear",
     async (rowMode) => {
       const initial = row("agent:main:partial-permission");
-      const partial: GatewaySessionRow = {
+      const identity = {
         key: initial.key,
         sessionId: initial.sessionId,
         kind: initial.kind,
+      };
+      const partial: GatewaySessionRow = {
+        ...identity,
         rowMode,
         updatedAt: 3,
         label: "Updated list label",
       };
-      const cleared: GatewaySessionRow = {
-        key: initial.key,
-        sessionId: initial.sessionId,
-        kind: initial.kind,
-        updatedAt: 4,
-      };
       const { sessions, rows, managed, event } = harness([
         sessionsResult([initial], 1),
         sessionsResult([partial], 3),
-        sessionsResult([cleared], 4),
+        sessionsResult([{ ...identity, updatedAt: 4 }], 4),
       ]);
       await sessions.refresh(primary);
       const selected = sessions.observeRow({ key: initial.key, agentId: "main" }, () => {});

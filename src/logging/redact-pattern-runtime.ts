@@ -210,7 +210,11 @@ export function readRedactMatch(args: unknown[]) {
   return { match, groups, input, offset };
 }
 
-export type RedactMatch = ReturnType<typeof readRedactMatch> & { replacement?: string };
+export type RedactMatch = ReturnType<typeof readRedactMatch> & {
+  replacement?: string;
+  /** Offset of a bounded match input inside the complete diagnostic text. */
+  sourceOffset?: number;
+};
 
 export type RedactContext = {
   pattern: ResolvedRedactPattern;
@@ -266,32 +270,6 @@ export function setRedactPatternPrefilter(
 // Derived matchers live only as long as their owner pattern, never as long as a secret value.
 const indexedPatterns = new WeakMap<RegExp, RegExp>();
 
-function getIndexedCaptureStart(
-  pattern: ResolvedRedactPattern,
-  input: string,
-  match: string,
-  matchOffset: number,
-  captureIndex: number,
-): number | null {
-  if (!(pattern instanceof RegExp) || matchOffset < 0 || !input) {
-    return null;
-  }
-  let indexedPattern = indexedPatterns.get(pattern);
-  if (!indexedPattern) {
-    indexedPattern = new RegExp(
-      pattern.source,
-      `${pattern.flags.replace("d", "").replace("g", "")}dg`,
-    );
-    indexedPatterns.set(pattern, indexedPattern);
-  }
-  indexedPattern.lastIndex = matchOffset;
-  const indexedMatch = indexedPattern.exec(input);
-  const captureIndices = indexedMatch?.indices?.[captureIndex + 1];
-  return indexedMatch?.index === matchOffset && indexedMatch[0] === match && captureIndices
-    ? captureIndices[0] - matchOffset
-    : null;
-}
-
 type SecretCaptureSelection = {
   index: number;
   value: string;
@@ -316,14 +294,24 @@ export function getSecretCaptureStart(
   matchOffset: number,
   selected: SecretCaptureSelection,
 ): number {
-  const indexedTokenStart = getIndexedCaptureStart(
-    pattern,
-    input,
-    match,
-    matchOffset,
-    selected.index,
-  );
-  return indexedTokenStart ?? match.lastIndexOf(selected.value);
+  const captureIndex = selected.index;
+  if (!(pattern instanceof RegExp) || matchOffset < 0 || !input) {
+    return match.lastIndexOf(selected.value);
+  }
+  let indexedPattern = indexedPatterns.get(pattern);
+  if (!indexedPattern) {
+    indexedPattern = new RegExp(
+      pattern.source,
+      `${pattern.flags.replace("d", "").replace("g", "")}dg`,
+    );
+    indexedPatterns.set(pattern, indexedPattern);
+  }
+  indexedPattern.lastIndex = matchOffset;
+  const indexedMatch = indexedPattern.exec(input);
+  const captureIndices = indexedMatch?.indices?.[captureIndex + 1];
+  return indexedMatch?.index === matchOffset && indexedMatch[0] === match && captureIndices
+    ? captureIndices[0] - matchOffset
+    : match.lastIndexOf(selected.value);
 }
 
 const globalPatterns = new WeakMap<RegExp, RegExp>();
@@ -385,24 +373,26 @@ export function replaceRedactPattern(
   replace: (match: RedactMatch) => string,
   replaceRegex?: (...args: unknown[]) => string,
 ): string {
-  if (pattern instanceof RegExp) {
-    if (patternPrefilters.get(pattern)?.(text) === false) {
+  if (patternPrefilters.get(pattern)?.(text) === false) {
+    if (pattern instanceof RegExp) {
       // Attached regexes are compiled global; native replacement resets even on a miss.
       pattern.lastIndex = 0;
-      return text;
     }
+    return text;
+  }
+  if (pattern instanceof RegExp) {
     return text.replace(
       pattern,
       replaceRegex ?? ((...args: unknown[]) => replace(readRedactMatch(args))),
     );
   }
-  const parts: string[] = [];
+  let result = "";
   let end = 0;
-  visitRedactMatches(text, pattern, (match) => {
-    parts.push(text.slice(end, match.offset), replace(match));
+  for (const match of pattern.exec(text)) {
+    result += text.slice(end, match.offset) + replace(match);
     end = match.offset + match.match.length;
-  });
-  return parts.length ? parts.join("") + text.slice(end) : text;
+  }
+  return result + text.slice(end);
 }
 
 export function redactPemBlock(block: string, marker: string): string {

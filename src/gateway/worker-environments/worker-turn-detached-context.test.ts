@@ -1,5 +1,5 @@
 import { AsyncResource } from "node:async_hooks";
-import type { AgentMessage } from "@openclaw/agent-core";
+import type { AgentMessage, CustomMessage } from "@openclaw/agent-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
@@ -45,6 +45,7 @@ import {
   dispatchInitialWorkerPlacement,
   placements,
   readWorkerTurnTranscriptStorageRows as readRows,
+  reconcileUnchangedLocalWorkspace,
   root,
   seedActivePlacement,
   sessionTarget,
@@ -72,6 +73,34 @@ function seedPrevious() {
 const user = (content: string, timestamp = 0) => makeAgentUserMessage({ content, timestamp });
 const assistant = (text: string, timestamp = 0) =>
   makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp });
+const runtimeContext = (customType = "openclaw.runtime-context"): CustomMessage => ({
+  role: "custom",
+  customType,
+  content: "runtime context",
+  display: false,
+  details:
+    customType === "openclaw.system-update"
+      ? { kind: "runtime-context", turnScoped: true }
+      : { source: "openclaw-runtime-context", runtimeContextCarrier: true },
+  timestamp: 1,
+});
+type ToolActivity = Array<Extract<AgentMessage, { role: "assistant" | "toolResult" }>>;
+function toolActivity(id: string, text: string, isError = false): ToolActivity {
+  return [
+    makeAgentAssistantMessage({
+      content: [{ type: "toolCall", id, name: "exec", arguments: { command: "effect-once" } }],
+      stopReason: "toolUse",
+    }),
+    {
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "exec",
+      content: [{ type: "text", text }],
+      isError,
+      timestamp: 2,
+    },
+  ];
+}
 
 const prior = [
   { role: "user", text: "previous request" },
@@ -93,7 +122,23 @@ function recorder(excludeFromContext = false) {
   });
 }
 
-let hasUnjoinedOwner = false;
+let unjoinedOwners = 0;
+
+function assertFixtureJoined() {
+  if (unjoinedOwners > 0) {
+    throw new Error("prior worker fixture remains unjoined; retained state must not be replaced");
+  }
+}
+
+async function runFixtureModelFallback<T>(params: Parameters<typeof runWithModelFallback<T>>[0]) {
+  // A settled candidate still leaves the fallback owner able to read and write this fixture.
+  unjoinedOwners++;
+  try {
+    return await runWithModelFallback(params);
+  } finally {
+    unjoinedOwners--;
+  }
+}
 
 async function launchProbe(
   runId: string,
@@ -123,8 +168,7 @@ async function launchProbe(
   const tunnel = createWorkerTurnTunnel({
     runWorkspaceCommand: unexpected,
     syncWorkspace: unexpected,
-    quiesceWorkspace: unexpected,
-    reconcileWorkspace: unexpected,
+    reconcileWorkspace: reconcileUnchangedLocalWorkspace,
     launchTurn: async (request) => {
       const { plan } = request;
       launch = {
@@ -158,7 +202,7 @@ async function launchProbe(
     placements,
     ...(waitForInitialPlacement ? { waitForInitialPlacement } : {}),
   });
-  hasUnjoinedOwner = true;
+  unjoinedOwners++;
   const pending = provider
     .executeTurn(
       { sessionId: SESSION_ID, sessionKey: SESSION_KEY, agentId: "main", runId: input.runId },
@@ -175,7 +219,7 @@ async function launchProbe(
   try {
     outcome = await pending;
   } finally {
-    hasUnjoinedOwner = false;
+    unjoinedOwners--;
     input.preparedRunAdmission?.close();
   }
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
@@ -195,10 +239,9 @@ async function withAsyncReadHook<T>(
   run: () => Promise<T>,
   phase: "before" | "after" = "after",
 ) {
-  const original = SessionManager.openModelContextAsync.bind(SessionManager);
-  const read = vi
-    .spyOn(SessionManager, "openModelContextAsync")
-    .mockImplementation(async (...args) => {
+  const wrap =
+    <A extends unknown[]>(original: (...args: A) => Promise<SessionManager>) =>
+    async (...args: A) => {
       if (phase === "before") {
         await hook();
       }
@@ -207,7 +250,11 @@ async function withAsyncReadHook<T>(
         await hook();
       }
       return result;
-    });
+    };
+  const openModelContextAsync = wrap(SessionManager.openModelContextAsync.bind(SessionManager));
+  const read = vi
+    .spyOn(SessionManager, "openModelContextAsync")
+    .mockImplementation(openModelContextAsync);
   try {
     return { result: await run(), calls: read.mock.calls.length };
   } finally {
@@ -231,18 +278,16 @@ function afterNextModelContextSnapshot(afterSnapshot: () => Promise<void>) {
 
 describe("worker detached model-context branch parity", () => {
   beforeEach(async () => {
-    if (hasUnjoinedOwner) {
-      throw new Error("prior worker fixture remains unjoined; retained state must not be replaced");
-    }
+    assertFixtureJoined();
     await setupWorkerTurnLauncherTest();
   });
   afterEach(async () => {
-    if (!hasUnjoinedOwner) {
+    if (unjoinedOwners === 0) {
       await cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true });
     }
   });
   afterAll(async () => {
-    if (!hasUnjoinedOwner) {
+    if (unjoinedOwners === 0) {
       await closeStateDatabaseForTest();
     }
   });
@@ -258,7 +303,6 @@ describe("worker detached model-context branch parity", () => {
       const runId = "worker-model-fallback";
       const inputRecorder = recorder();
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: sessionTarget.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const identity = { ...createTranscriptCommitIdentity(SESSION_ID, 3), runId };
@@ -285,7 +329,7 @@ describe("worker detached model-context branch parity", () => {
       let candidate = 0;
       let workerLaunches = 0;
       const commitComplete = new Error("synthetic worker commit complete");
-      const result = await runWithModelFallback({
+      const result = await runFixtureModelFallback({
         cfg: undefined,
         provider: "fixture-provider",
         model: "primary",
@@ -304,40 +348,10 @@ describe("worker detached model-context branch parity", () => {
               if (candidate === 1) {
                 const messages: AgentMessage[] = [];
                 if (customType) {
-                  messages.push({
-                    role: "custom",
-                    customType,
-                    content: "runtime context",
-                    display: false,
-                    details:
-                      customType === "openclaw.system-update"
-                        ? { kind: "runtime-context", turnScoped: true }
-                        : { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-                    timestamp: 1,
-                  });
+                  messages.push(runtimeContext(customType));
                 }
                 if (withToolActivity) {
-                  messages.push(
-                    makeAgentAssistantMessage({
-                      content: [
-                        {
-                          type: "toolCall",
-                          id: "effect",
-                          name: "exec",
-                          arguments: { command: "effect-once" },
-                        },
-                      ],
-                      stopReason: "toolUse",
-                    }),
-                    {
-                      role: "toolResult",
-                      toolCallId: "effect",
-                      toolName: "exec",
-                      content: [{ type: "text", text: "effect completed" }],
-                      isError: false,
-                      timestamp: 2,
-                    },
-                  );
+                  messages.push(...toolActivity("effect", "effect completed"));
                 }
                 messages.push(
                   makeAgentAssistantMessage({
@@ -362,6 +376,8 @@ describe("worker detached model-context branch parity", () => {
             },
           );
           if (candidate === 1) {
+            // Do not let fallback handling reinterpret an assertion failure as a candidate error.
+            expect.soft(assertFixtureJoined).toThrow("prior worker fixture remains unjoined");
             if (launched.outcome.kind !== "rejected") {
               throw new Error("expected primary failure");
             }
@@ -382,6 +398,7 @@ describe("worker detached model-context branch parity", () => {
           return "fallback completed";
         },
       });
+      expect(assertFixtureJoined).not.toThrow();
       expect(result.result).toBe("fallback completed");
       expect(candidate).toBe(2);
       expect(workerLaunches).toBe(2);
@@ -406,14 +423,7 @@ describe("worker detached model-context branch parity", () => {
     const admittedLeaf = inputRecorder.getAdmissionReceipt()?.entryId;
     expect(admittedLeaf).toEqual(expect.any(String));
     const writer = await SessionManager.openAsync(sessionTarget);
-    const context: AgentMessage = {
-      role: "custom",
-      customType: "openclaw.runtime-context",
-      content: "runtime context",
-      display: false,
-      details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-      timestamp: 1,
-    };
+    const context = runtimeContext();
     await writer.appendMessageAsync(context);
     if (suffix !== "context-only") {
       await writer.appendMessageAsync(attachSessionTranscriptRunId(assistant("own output"), runId));
@@ -440,28 +450,10 @@ describe("worker detached model-context branch parity", () => {
     const originalLeaf = original.getAdmissionReceipt()?.entryId;
     expect(originalLeaf).toEqual(expect.any(String));
     const manager = await SessionManager.openAsync(sessionTarget);
-    await manager.appendMessageAsync(
-      makeAgentAssistantMessage({
-        content: [
-          {
-            type: "toolCall",
-            id: "interrupted",
-            name: "exec",
-            arguments: { command: "effect-once" },
-          },
-        ],
-        stopReason: "toolUse",
-      }),
-    );
     const unknown = "The node disconnected; outcome unknown. Verify state before retrying.";
-    await manager.appendMessageAsync({
-      role: "toolResult",
-      toolCallId: "interrupted",
-      toolName: "exec",
-      content: [{ type: "text", text: unknown }],
-      isError: true,
-      timestamp: 2,
-    });
+    for (const message of toolActivity("interrupted", unknown, true)) {
+      await manager.appendMessageAsync(message);
+    }
     const committedLeaf = await manager.appendMessageAsync(assistant("Preserved partial reply", 3));
     expect(committedLeaf).not.toBe(originalLeaf);
     const stale = await launchProbe("original-recorder-borrowed", {

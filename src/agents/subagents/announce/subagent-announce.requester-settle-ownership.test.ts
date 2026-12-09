@@ -29,7 +29,13 @@ const { registryRuntimeMock, deliverSpy } = vi.hoisted(() => ({
   registryRuntimeMock: {
     listSubagentRunsForRequester: vi.fn<() => SubagentRunRecord[]>(() => []),
     getLatestSubagentRunByChildSessionKey: vi.fn(() => undefined),
-    getLatestLiveSubagentRunByChildSessionKey: vi.fn(() => undefined),
+    getLatestLiveSubagentRunByChildSessionKey: vi.fn<
+      (
+        sessionKey: string,
+        predicate?: (entry: SubagentRunRecord) => boolean,
+        childAgentId?: string,
+      ) => SubagentRunRecord | undefined
+    >(() => undefined),
   },
   deliverSpy: vi.fn<(params: Record<string, unknown>) => Promise<SubagentAnnounceDeliveryResult>>(),
 }));
@@ -86,7 +92,7 @@ function holdDelivery() {
     await execute.promise;
     const allowed = params.isSourceSessionEffectsAllowed;
     if (typeof allowed === "function" && !allowed()) {
-      return { delivered: false, path: "none", disposition: "intentional_non_delivery" };
+      return { delivered: false, path: "none", reason: "source_owner_changed" };
     }
     startedTurns.push(REQUESTER);
     return { delivered: true, path: "direct" };
@@ -110,6 +116,38 @@ function wakeParams() {
   };
 }
 
+function requesterFixture(children: SubagentRunRecord[], requesterTurnRunId: string) {
+  const runs = new Map(children.map((child) => [child.runId, child]));
+  registryRuntimeMock.listSubagentRunsForRequester.mockImplementation(() => [...runs.values()]);
+  return {
+    runs,
+    requesterTurn: holdLiveRequesterTurns(requesterTurnRunId),
+    requester: {
+      requesterSessionKey: REQUESTER,
+      requesterTurnRunId,
+      runs,
+      transfer: createRequesterInitialTransferFixture(runs, vi.fn()),
+    },
+  };
+}
+
+function settleChildren(
+  requester: ReturnType<typeof requesterFixture>["requester"],
+  children: SubagentRunRecord[],
+  requesterYielded: boolean,
+) {
+  return settleRequesterTurnAfterSessionSpawns({
+    ...requester,
+    requesterYielded,
+    acceptedSessionSpawns: children.map(({ runId, childSessionKey }) => ({
+      runId,
+      childSessionKey,
+      expectsCompletionMessage: true,
+    })),
+    schedule: vi.fn(),
+  });
+}
+
 beforeEach(() => {
   vi.spyOn(deliveryRuntime, "captureRequesterSessionEntryCurrent").mockResolvedValue({
     readCurrent: () => ({ sessionId: "sess-main" }),
@@ -121,6 +159,9 @@ beforeEach(() => {
     ),
   );
   registryRuntimeMock.listSubagentRunsForRequester.mockReset().mockReturnValue([]);
+  registryRuntimeMock.getLatestLiveSubagentRunByChildSessionKey
+    .mockReset()
+    .mockReturnValue(undefined);
   deliverSpy.mockReset().mockResolvedValue({ delivered: true, path: "direct" });
 });
 afterEach(() => {
@@ -144,39 +185,18 @@ it("holds an adopted child's old wake until its current requester turn yields", 
     delivery: { status: "not_required" },
   });
   const oldWake = structuredClone(child.requesterSettleWake);
-  const requesterTurn = holdLiveRequesterTurns(requesterTurnRunId);
-  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([quietChild, child]);
+  const { runs, requesterTurn, requester } = requesterFixture(
+    [quietChild, child],
+    requesterTurnRunId,
+  );
   expect(
     await maybeWakeRequesterAfterAllChildrenSettled({ ...wakeParams(), settledEntry: quietChild }),
   ).toBe(false);
   expect(deliverSpy).not.toHaveBeenCalled();
   expect(child.requesterSettleWake).toEqual(oldWake);
 
-  const runs = new Map([
-    [quietChild.runId, quietChild],
-    [child.runId, child],
-  ]);
-  const requester = {
-    requesterSessionKey: REQUESTER,
-    requesterTurnRunId,
-    runs,
-    transfer: createRequesterInitialTransferFixture(runs, vi.fn()),
-  };
   expect(await markRequesterTurnYieldedWithAuthority(requester)).toBe(1);
-  expect(
-    await settleRequesterTurnAfterSessionSpawns({
-      ...requester,
-      requesterYielded: true,
-      acceptedSessionSpawns: [
-        {
-          runId: child.runId,
-          childSessionKey: child.childSessionKey,
-          expectsCompletionMessage: true,
-        },
-      ],
-      schedule: vi.fn(),
-    }),
-  ).toBe(true);
+  expect(await settleChildren(requester, [child], true)).toBe(true);
   requesterTurn.end(requesterTurnRunId);
   // Settlement rearms the adopted wake for the new turn's complete child batch.
   const published = runs.get(child.runId)!;
@@ -195,13 +215,13 @@ it("holds an adopted child's old wake until its current requester turn yields", 
 });
 
 it.each([
-  { yielded: false, allDelivered: true },
-  { yielded: false, allDelivered: false },
-  { yielded: true, allDelivered: true },
-  { yielded: true, allDelivered: false },
+  [false, true],
+  [false, false],
+  [true, true],
+  [true, false],
 ])(
-  "does not repeat results consumed in a settle-wake turn (yielded=$yielded, allDelivered=$allDelivered)",
-  async ({ yielded, allDelivered }) => {
+  "does not repeat consumed results (yielded=%s, allDelivered=%s)",
+  async (yielded, allDelivered) => {
     const requesterTurnRunId = `announce:requester-settle:main:${REQUESTER}:earlier-child:yield-1`;
     const children = ["run-a", "run-b"].map((runId, index) =>
       makeChild({
@@ -212,33 +232,14 @@ it.each([
         completion: { required: true, resultText: `retry result ${index}` },
       }),
     );
-    const runs = new Map(children.map((child) => [child.runId, child]));
-    registryRuntimeMock.listSubagentRunsForRequester.mockImplementation(() => [...runs.values()]);
-    const requesterTurn = holdLiveRequesterTurns(requesterTurnRunId);
-    const requester = {
-      requesterSessionKey: REQUESTER,
-      requesterTurnRunId,
-      runs,
-      transfer: createRequesterInitialTransferFixture(runs, vi.fn()),
-    };
+    const { runs, requesterTurn, requester } = requesterFixture(children, requesterTurnRunId);
     try {
       expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(false);
       expect(deliverSpy).not.toHaveBeenCalled();
       if (yielded) {
         expect(await markRequesterTurnYieldedWithAuthority(requester)).toBe(2);
       }
-      expect(
-        await settleRequesterTurnAfterSessionSpawns({
-          ...requester,
-          requesterYielded: yielded,
-          acceptedSessionSpawns: children.map((child) => ({
-            runId: child.runId,
-            childSessionKey: child.childSessionKey,
-            expectsCompletionMessage: true,
-          })),
-          schedule: vi.fn(),
-        }),
-      ).toBe(true);
+      expect(await settleChildren(requester, children, yielded)).toBe(true);
     } finally {
       requesterTurn.end(requesterTurnRunId);
       requesterTurn.restore();
@@ -267,120 +268,105 @@ it.each([
   },
 );
 
-it.each(["same", "before admission", "during admission", "rearm"] as const)(
-  "fences queued requester wakes across %s",
-  async (replacement) => {
-    const rearm = replacement === "rearm";
-    const child = makeSettledChild(
-      rearm
-        ? {}
-        : {
-            requesterStorePath: "original-store",
-            completion: { required: true, resultText: "retained child result" },
-            delivery: { status: "suspended", suspendedReason: "permanent_failure" },
-          },
-      { requesterYieldBatch: true },
+it("fences a queued requester wake when its runtime owner rearms it", async () => {
+  const child = makeSettledChild({}, { requesterYieldBatch: true });
+  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
+  const { admitted, execute, startedTurns } = holdDelivery();
+  const pending = maybeWakeRequesterAfterAllChildrenSettled(wakeParams());
+  try {
+    await awaitGateBeforeSettlement(
+      admitted.promise,
+      pending,
+      "Requester delivery settled before reaching admission",
     );
-    let current = child;
-    registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
-    if (!rearm) {
-      publishSystemEventStoreResolver(() =>
-        replacement === "before admission" ? "replacement-store" : "original-store",
-      );
-    }
-    const { admitted, execute, startedTurns } = holdDelivery();
-    const complete = vi.fn((batch: readonly SubagentRunRecord[], generation?: number) =>
-      completeBatch(batch, generation),
-    );
-    const pending = maybeWakeRequesterAfterAllChildrenSettled({
-      ...wakeParams(),
-      completeBatch: complete,
+    const current = copySubagentRunRuntimeOwner<SubagentRunRecord>(child, {
+      ...child,
+      requesterSettleWake: {
+        ...child.requesterSettleWake!,
+        requesterYieldBatch: true,
+        rearmGeneration: 2,
+      },
     });
-    try {
-      if (replacement !== "before admission") {
-        await awaitGateBeforeSettlement(
-          admitted.promise,
-          pending,
-          "Requester delivery settled before reaching admission",
-        );
-        if (rearm) {
-          if (!child.requesterSettleWake) {
-            throw new Error("The admitted requester wake must remain owned until it settles.");
-          }
-          current = copySubagentRunRuntimeOwner<SubagentRunRecord>(child, {
-            ...child,
-            requesterSettleWake: {
-              ...child.requesterSettleWake,
-              requesterYieldBatch: true,
-              rearmGeneration: 2,
-            },
-          });
-          registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([current]);
-        } else {
-          publishSystemEventStoreResolver(() =>
-            replacement === "same" ? "original-store" : "replacement-store",
-          );
-        }
-      }
-      execute.resolve();
-      expect(await pending).toBe(replacement === "same");
-      expect(startedTurns).toEqual(replacement === "same" ? [REQUESTER] : []);
-      if (rearm) {
-        expect(current.requesterSettleWake).toMatchObject({ rearmGeneration: 2 });
-        expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(true);
-        expect(current.requesterSettleWake).toBeUndefined();
-      } else {
-        expect(child).toMatchObject({
-          requesterSettleWake: undefined,
-          completion: { resultText: "retained child result" },
-        });
-      }
-      if (!rearm && replacement !== "same") {
-        expect(complete).toHaveBeenCalledWith(
-          [child],
-          1,
-          expect.objectContaining({
-            error: "store replaced",
-            disposition: "intentional_non_delivery",
-          }),
-          expect.any(Function),
-        );
-      }
-    } finally {
-      execute.resolve();
-      await pending;
-    }
-  },
-);
+    registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([current]);
+    execute.resolve();
+    expect(await pending).toBe(false);
+    expect(startedTurns).toEqual([]);
+    expect(current.requesterSettleWake).toMatchObject({ rearmGeneration: 2 });
+    expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(true);
+    expect(current.requesterSettleWake).toBeUndefined();
+  } finally {
+    execute.resolve();
+    await pending;
+  }
+});
 
-it("excludes a suppressed member while its completed sibling still delivers once", async () => {
-  const batchRunIds = ["run-a", "run-b"];
-  const wake: RequesterSettleWakeState = {
-    status: "pending",
-    attemptCount: 0,
-    batchRunIds,
-    requesterYieldBatch: true,
-    rearmGeneration: 7,
-  };
-  const cancelled = makeSettledChild(
-    {
-      runId: "run-a",
-      killReconciliation: { killedAt: 3_000, suppressTaskDelivery: true },
-    },
-    wake,
-  );
-  const completed = makeSettledChild(
-    {
-      completion: { required: true, resultText: "completed sibling result" },
-    },
-    wake,
-  );
-  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([cancelled, completed]);
-  // A suppressed member must not cancel its sibling's continuation.
-  expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(true);
-  expect(deliverSpy).toHaveBeenCalledOnce();
-  expect(completed).toMatchObject({
+it("keeps source admission current when an admitted settle continuation replaces the latest paused requester run above an older paused run", async () => {
+  const child = makeSettledChild({ requesterAgentId: "main" }, { requesterYieldBatch: true });
+  const olderPaused: SubagentRunRecord = {
+    ...child,
+    runId: "requester-paused-older",
+    taskRunId: "requester-paused-older",
+    childSessionKey: REQUESTER,
+    childAgentId: "main",
+    requesterSessionKey: "agent:main:root",
+    requesterAgentId: "main",
+    generation: 4,
+    pauseReason: "sessions_yield",
     requesterSettleWake: undefined,
-    completion: { resultText: "completed sibling result" },
+  };
+  const newerPaused: SubagentRunRecord = {
+    ...olderPaused,
+    runId: "requester-paused-newer",
+    taskRunId: "requester-task",
+    generation: 5,
+    pauseReason: "sessions_yield",
+  };
+  let requesterRuns: SubagentRunRecord[] = [olderPaused, newerPaused];
+  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
+  registryRuntimeMock.getLatestLiveSubagentRunByChildSessionKey.mockImplementation(
+    (sessionKey, predicate) => {
+      const candidates = sessionKey === REQUESTER ? requesterRuns : [child];
+      const matching = candidates.filter(
+        (entry) => entry.childSessionKey === sessionKey && (!predicate || predicate(entry)),
+      );
+      return matching.toSorted((a, b) => (b.generation ?? 0) - (a.generation ?? 0))[0];
+    },
+  );
+  let allowedAfterAdoption: boolean | undefined;
+  let allowedAfterSupersedingPause: boolean | undefined;
+  deliverSpy.mockImplementationOnce(async (params) => {
+    const directIdempotencyKey = params.directIdempotencyKey as string;
+    const admittedContinuation: SubagentRunRecord = {
+      ...newerPaused,
+      runId: directIdempotencyKey,
+      taskRunId: "requester-task",
+      generation: 6,
+      pauseReason: undefined,
+      execution: { status: "running", startedAt: Date.now() },
+    };
+    requesterRuns = [olderPaused, admittedContinuation];
+    const allowed = params.isSourceSessionEffectsAllowed as () => boolean;
+    allowedAfterAdoption = allowed();
+    requesterRuns = [
+      olderPaused,
+      admittedContinuation,
+      {
+        ...olderPaused,
+        runId: "requester-paused-superseding",
+        taskRunId: "requester-paused-superseding",
+        generation: 7,
+        pauseReason: "sessions_yield",
+      },
+    ];
+    allowedAfterSupersedingPause = allowed();
+    requesterRuns = [olderPaused, admittedContinuation];
+    return allowedAfterAdoption
+      ? { delivered: true, path: "direct" }
+      : { delivered: false, path: "none", reason: "source_owner_changed" };
   });
+
+  const woken = await maybeWakeRequesterAfterAllChildrenSettled(wakeParams());
+  expect(allowedAfterAdoption).toBe(true);
+  expect(allowedAfterSupersedingPause).toBe(false);
+  expect(woken).toBe(true);
 });

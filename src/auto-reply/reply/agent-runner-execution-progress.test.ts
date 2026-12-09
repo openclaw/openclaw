@@ -267,7 +267,6 @@ describe("executeAgentTurn: lifecycle progress", () => {
       await Promise.resolve();
     }
   });
-
   it("starts presentation callbacks in source order while typing signals are slow", async () => {
     const callbackOrder: string[] = [];
     const record = (event: string) => () => {
@@ -460,6 +459,71 @@ describe("executeAgentTurn: lifecycle progress", () => {
     });
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Internal provider diagnostic.");
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Rendered payload diagnostic.");
+  });
+
+  it("keeps the request limit visible in both chat history and the channel reply", async () => {
+    const runId = "run-provider-request-ceiling";
+    const text =
+      "This request needs 12,444 tokens. Your limit is 8,000. Try another model or provider.";
+    state.isContextOverflowErrorMock.mockReturnValue(true);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        error: {
+          kind: "context_overflow",
+          message: "413 Request too large on tokens per minute (TPM): Limit 8000, Requested 12444",
+        },
+      },
+    });
+
+    expect(await executeTestTurn({ opts: { runId } })).toMatchObject({
+      kind: "final",
+      payload: { text },
+    });
+    expect(terminalData(runId)).toMatchObject({ errorNotice: text, summaryAsTitle: true });
+  });
+
+  it.each([false, true])("keeps the recovery notice (overflow: %s)", async (overflow) => {
+    state.isContextOverflowErrorMock.mockReturnValue(overflow);
+    const recoveryText = overflow
+      ? "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model."
+      : "Auto-compaction could not reach the model provider before the next model request. Try again or run /compact.";
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [
+        lifecycle({ phase: "start" }),
+        lifecycle({
+          phase: "finishing",
+          error:
+            "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.",
+        }),
+      ]);
+      return {
+        payloads: [{ text: recoveryText, isError: true }],
+        meta: {
+          finalAssistantVisibleText: recoveryText,
+          error: {
+            kind: "compaction_failure",
+            message: overflow
+              ? "Summarization failed: request exceeds the maximum size"
+              : "Auto-compaction failed: 502",
+          },
+        },
+      };
+    });
+
+    expect(
+      await executeTestTurn({ opts: { runId: "run-compaction-recovery-failure" } }),
+    ).toMatchObject({
+      runResult: { payloads: [{ text: recoveryText, isError: true }] },
+    });
+
+    const terminalEvents = terminalEventsForRun("run-compaction-recovery-failure");
+    expect(terminalEvents).toHaveLength(1);
+    expectRecordFields(expectDefined(terminalEvents[0], "terminal lifecycle event").data, {
+      phase: "error",
+      error: recoveryText,
+      errorNotice: recoveryText,
+    });
   });
 
   it("does not turn a tool error into terminal failure for a successful run", async () => {

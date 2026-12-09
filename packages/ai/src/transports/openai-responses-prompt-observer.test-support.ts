@@ -1,39 +1,22 @@
 import { zstdDecompressSync } from "node:zlib";
-import type {
-  Api,
-  AssistantMessage,
-  Context,
-  Model,
-  ProviderReplayState,
-} from "@openclaw/llm-core";
+import type { Api, AssistantMessage, Context, Model, UserMessage } from "@openclaw/llm-core";
+import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createZeroUsage } from "../usage.test-support.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "./openai-responses-compaction-replay.js";
 import { OPENAI_RESPONSES_REASONING_REPLAY_META_KEY } from "./openai-responses-contracts.js";
+import { buildOpenAIResponsesReasoningReplayMetadata as replayMetadata } from "./provider-replay-context.js";
 
-export const SDK_FULL_HISTORY_PREFIX = "full history before compaction";
+const SDK_FULL_HISTORY_PREFIX = "full history";
 export const SDK_REASONING_CIPHERTEXT = "opaque-sdk-reasoning";
 export const createReplayModel = () =>
   createModel({ id: "gpt-5.6-luna", name: "GPT-5.6 Luna", contextWindow: 1_000_000 });
-export function createReplayState(
-  model: Model,
-  identity: { sessionId: string; authProfileId: string },
-  state: Pick<ProviderReplayState, "type" | "data"> & Partial<ProviderReplayState>,
-): ProviderReplayState {
-  const { source: _source, ...metadata } = buildOpenAIResponsesReasoningReplayMetadata(
-    model,
-    identity,
-  );
-  if (!metadata.baseUrlHash) {
-    throw new Error("test model must have a replayable base URL");
-  }
-  return { ...metadata, ...state };
-}
 
 export const responseUsage = { input_tokens: 5, output_tokens: 3, total_tokens: 8 };
-export const userMessage = (content: string, timestamp = 1) => ({
+export const userMessage = <T extends UserMessage["content"]>(
+  content: T,
+  timestamp = 1,
+  extra: Partial<UserMessage> = {},
+) => ({
+  ...extra,
   role: "user" as const,
   content,
   timestamp,
@@ -90,89 +73,41 @@ export function createAssistant(
   };
 }
 
-export function completedSdkResponse(responseId: string): {
-  data: AsyncIterable<unknown>;
-  response: Response;
-} {
+export function completedSdkResponse(responseId: string, extra: Record<string, unknown> = {}) {
   return {
-    data: responseEvents(completedResponse(responseId, [], { usage: responseUsage })),
+    data: responseEvents(completedResponse(responseId, [], { usage: responseUsage, ...extra })),
     response: new Response(null, { status: 200 }),
   };
 }
 
-export function createCompactionContext(
+type ReplayIdentity = { sessionId: string };
+/** A prior assistant turn, optionally carrying encrypted reasoning, followed by a new user turn. */
+export function createPriorTurnContext(
   model: Model,
-  identity: { authProfileId: string; sessionId: string },
+  identity: ReplayIdentity,
   includeReasoning = false,
 ): Context {
-  const prior = createAssistant(
-    model,
-    includeReasoning
-      ? [
-          {
-            type: "thinking",
-            thinking: "prior reasoning",
-            thinkingSignature: JSON.stringify({
-              type: "reasoning",
-              id: "rs_sdk_retry",
-              encrypted_content: SDK_REASONING_CIPHERTEXT,
-              summary: [],
-              [OPENAI_RESPONSES_REASONING_REPLAY_META_KEY]:
-                buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-            }),
-          },
-        ]
-      : [],
-    { timestamp: 1 },
-  );
-  captureOpenAIResponsesCompaction(
-    prior,
-    {
-      type: "compaction",
-      id: "cmp_azure_rejected",
-      encrypted_content: "opaque-azure-compaction",
-    },
-    0,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-  );
+  const content: AssistantMessage["content"] = includeReasoning
+    ? [
+        {
+          type: "thinking",
+          thinking: "prior reasoning",
+          thinkingSignature: JSON.stringify({
+            type: "reasoning",
+            id: "rs_sdk_retry",
+            encrypted_content: SDK_REASONING_CIPHERTEXT,
+            summary: [],
+            [OPENAI_RESPONSES_REASONING_REPLAY_META_KEY]: replayMetadata(model, identity),
+          }),
+        },
+      ]
+    : [];
   return {
-    systemPrompt: "PRIVATE-AZURE-RECOVERY-PROMPT",
-    messages: [userMessage(SDK_FULL_HISTORY_PREFIX, 0), prior, userMessage("continue", 2)],
-  };
-}
-
-export function createOrphanedToolOutputCompactionContext(
-  model: Model,
-  identity: { authProfileId: string; sessionId: string },
-): Context {
-  const callId = "call_compacted";
-  const prior = createAssistant(
-    model,
-    [{ type: "toolCall", id: callId, name: "lookup", arguments: {} }],
-    { timestamp: 1 },
-  );
-  captureOpenAIResponsesCompaction(
-    prior,
-    { type: "compaction", id: "cmp_orphaned_output", encrypted_content: "opaque-compaction" },
-    1,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-  );
-  return {
-    systemPrompt: "PRIVATE-ORPHANED-OUTPUT-RECOVERY-PROMPT",
+    systemPrompt: "PRIVATE-PRIOR-TURN-PROMPT",
     messages: [
       userMessage(SDK_FULL_HISTORY_PREFIX, 0),
-      prior,
-      {
-        role: "toolResult",
-        toolCallId: callId,
-        toolName: "lookup",
-        content: [{ type: "text", text: "result" }],
-        isError: false,
-        timestamp: 2,
-      },
-      userMessage("continue", 3),
+      createAssistant(model, content, { timestamp: 1 }),
+      userMessage("continue", 2),
     ],
   };
 }
@@ -181,16 +116,11 @@ export function createModel<TApi extends Api = "openai-responses">(
   overrides: Partial<Model<TApi>> = {},
 ): Model<TApi> {
   return {
-    id: "gpt-5.4",
-    name: "GPT-5.4",
-    api: "openai-responses",
-    provider: "openai",
-    baseUrl: "https://api.openai.com/v1",
-    reasoning: true,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 200_000,
-    maxTokens: 8192,
+    ...makeProviderModel("openai-responses", "openai", "gpt-5.4", {
+      name: "GPT-5.4",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 200_000,
+    }),
     ...overrides,
   } as Model<TApi>;
 }

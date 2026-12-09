@@ -1,10 +1,19 @@
 import type { messagingApi } from "@line/bot-sdk";
+import {
+  resolveGatewayPublicOrigin,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import { getFileExtension, mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolvePinnedHostnameWithPolicy, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isHttpsUrl } from "./media-url.js";
+import { resolveLineAccount } from "./accounts.js";
+import { isHttpsUrl, isLocalLineMediaSource } from "./media-url.js";
 import type { LineOutboundMediaKind } from "./types.js";
 
 type ResolveLineOutboundMediaOpts = {
+  cfg?: OpenClawConfig;
+  accountId?: string;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   mediaKind?: LineOutboundMediaKind;
   previewImageUrl?: string;
   durationMs?: number;
@@ -55,6 +64,7 @@ function detectLineMediaKindFromUrl(
 function resolveLineMediaKind(
   url: string,
   opts: ResolveLineOutboundMediaOpts,
+  loadedKind?: LineOutboundMediaKind,
 ): {
   mediaKind: LineOutboundMediaKind | "unsupported";
   kindSource: "declared" | "metadata" | "url" | "fallback";
@@ -68,7 +78,7 @@ function resolveLineMediaKind(
   if (opts.trackingId?.trim()) {
     return { mediaKind: "video", kindSource: "metadata" };
   }
-  const detected = detectLineMediaKindFromUrl(url);
+  const detected = loadedKind ?? detectLineMediaKindFromUrl(url);
   return detected === undefined
     ? { mediaKind: "image", kindSource: "fallback" }
     : { mediaKind: detected, kindSource: "url" };
@@ -91,20 +101,47 @@ export async function buildLineMediaMessage(
   opts: ResolveLineOutboundMediaOpts,
   target: string,
 ): Promise<messagingApi.Message> {
-  const trimmedUrl = mediaUrl.trim();
-  if (!isHttpsUrl(trimmedUrl)) {
-    throw new Error(
-      URL.canParse(trimmedUrl)
-        ? "LINE outbound media URL must use HTTPS"
-        : "LINE outbound media currently requires a public HTTPS URL",
-    );
-  }
-  await validateLineMediaUrl(trimmedUrl);
-  const previewImageUrl = opts.previewImageUrl?.trim();
-  if (previewImageUrl) {
-    await validateLineMediaUrl(previewImageUrl);
-  }
-  const { mediaKind, kindSource } = resolveLineMediaKind(trimmedUrl, opts);
+  let loadedKind: LineOutboundMediaKind | undefined;
+  const prepareUrl = async (source: string, preview = false): Promise<string> => {
+    if (isHttpsUrl(source)) {
+      await validateLineMediaUrl(source);
+      return source;
+    }
+    if (!isLocalLineMediaSource(source)) {
+      throw new Error("LINE outbound media URL must use HTTPS");
+    }
+    const cfg = opts.cfg;
+    const publicBaseUrl = resolveGatewayPublicOrigin(cfg);
+    if (!cfg || !publicBaseUrl || !isHttpsUrl(publicBaseUrl)) {
+      throw new Error("LINE local media requires gateway.publicOrigin to be a public HTTPS origin");
+    }
+    await validateLineMediaUrl(publicBaseUrl);
+    const { prepareHostedLineMedia } = await import("./hosted-media.js");
+    const account = resolveLineAccount({ cfg, accountId: opts.accountId });
+    return await prepareHostedLineMedia({
+      mediaUrl: source,
+      publicBaseUrl,
+      maxBytes: (account.config.mediaMaxMb ?? 10) * 1024 * 1024,
+      mediaAccess: opts.mediaAccess,
+      validateBeforePersist: ({ contentType }) => {
+        const kind = contentType ? LINE_MEDIA_KIND_BY_MIME[contentType] : undefined;
+        if (!kind || (preview && kind !== "image")) {
+          throw new Error(
+            preview
+              ? "LINE video previews require a JPEG or PNG image"
+              : "LINE local media must be JPEG, PNG, MP4, MP3, or M4A",
+          );
+        }
+        if (!preview) {
+          loadedKind = kind;
+        }
+      },
+    });
+  };
+  const trimmedUrl = await prepareUrl(mediaUrl.trim());
+  const preview = opts.previewImageUrl?.trim();
+  const previewImageUrl = preview ? await prepareUrl(preview, true) : undefined;
+  const { mediaKind, kindSource } = resolveLineMediaKind(trimmedUrl, opts, loadedKind);
   switch (mediaKind) {
     case "unsupported":
       return { type: "text", text: trimmedUrl };

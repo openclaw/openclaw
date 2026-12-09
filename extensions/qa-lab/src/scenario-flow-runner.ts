@@ -1,6 +1,11 @@
+import {
+  annotateRuntimeExecutionError,
+  noteRuntimeDynamicExecution,
+} from "openclaw/plugin-sdk/runtime-env";
 import { isRecord as isPlainObject } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { QaEvidenceRttMeasurement } from "./evidence-summary.js";
 import type { QaTransportState } from "./qa-transport.js";
+import { readQaRestartCheckpoint } from "./report.js";
 import type { QaScenarioFlow, QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import type { QaSuiteScenarioResult, QaSuiteStep, QaSuiteStepOutcome } from "./suite-types.js";
 
@@ -155,7 +160,12 @@ function createEvalContext(api: QaFlowApi, vars: QaFlowVars) {
     ...api,
     qaImport: (specifier: string) => {
       const loader = qaFlowImportLoaders[specifier];
-      return loader ? loader() : import(specifier);
+      if (loader) {
+        return loader();
+      }
+      return import(specifier).catch((error: unknown) => {
+        throw annotateRuntimeExecutionError(error, "QA scenario source import");
+      });
     },
     vars,
     ...vars,
@@ -163,11 +173,16 @@ function createEvalContext(api: QaFlowApi, vars: QaFlowVars) {
 }
 
 async function evalExpr(expr: string, api: QaFlowApi, vars: QaFlowVars) {
+  noteRuntimeDynamicExecution("qa");
   const context = createEvalContext(api, vars);
   const names = Object.keys(context);
   const values = Object.values(context);
-  const fn = new AsyncFunction(...names, `return (${expr});`);
-  return await fn(...values);
+  try {
+    const fn = new AsyncFunction(...names, `return (${expr});`);
+    return await fn(...values);
+  } catch (error) {
+    throw annotateRuntimeExecutionError(error, "QA scenario expression evaluation");
+  }
 }
 
 function buildLambda(
@@ -175,15 +190,20 @@ function buildLambda(
   api: QaFlowApi,
   vars: QaFlowVars,
 ) {
+  noteRuntimeDynamicExecution("qa");
   const context = createEvalContext(api, vars);
   const names = Object.keys(context);
   const values = Object.values(context);
   const params = spec.params ?? [];
   const Factory = spec.async ? AsyncFunction : Function;
-  const fn = new Factory(...names, ...params, `return (${spec.expr});`) as (
-    ...fnArgs: unknown[]
-  ) => unknown;
-  return (...lambdaArgs: unknown[]) => fn(...values, ...lambdaArgs);
+  try {
+    const fn = new Factory(...names, ...params, `return (${spec.expr});`) as (
+      ...fnArgs: unknown[]
+    ) => unknown;
+    return (...lambdaArgs: unknown[]) => fn(...values, ...lambdaArgs);
+  } catch (error) {
+    throw annotateRuntimeExecutionError(error, "QA scenario lambda creation");
+  }
 }
 
 async function resolveValue(node: unknown, api: QaFlowApi, vars: QaFlowVars): Promise<unknown> {
@@ -233,7 +253,13 @@ function resolveCallable(path: string, api: QaFlowApi, vars: QaFlowVars) {
   return parent ? value.bind(parent) : value;
 }
 
-type QaFlowActionOptions = { allowAfterAbort?: boolean; cleanupApi?: QaFlowApi };
+type RestartTrace = NonNullable<QaSuiteScenarioResult["restartTrace"]>;
+type QaFlowActionOptions = {
+  allowAfterAbort?: boolean;
+  cleanupApi?: QaFlowApi;
+  restart?: { action?: RestartTrace["failedAction"]; turn: RestartTrace["turn"] };
+  path?: string;
+};
 
 function throwIfFlowAborted(api: QaFlowApi, options: QaFlowActionOptions = {}) {
   if (!options.allowAfterAbort) {
@@ -247,8 +273,15 @@ async function runFlowActions(
   vars: QaFlowVars,
   options: QaFlowActionOptions,
 ) {
-  for (const action of actions) {
-    await runFlowAction(action, api, vars, options);
+  for (const [i, action] of actions.entries()) {
+    if (!options.restart) {
+      await runFlowAction(action, api, vars, options);
+      continue;
+    }
+    const id = `${options.path}.${i + 1}`;
+    options.restart.action = { id, kind: "action" };
+    await runFlowAction(action, api, vars, { ...options, path: id });
+    options.restart.action = undefined;
   }
 }
 
@@ -281,7 +314,22 @@ async function runFlowAction(
     const args = await Promise.all(inputs.map((entry) => resolveValue(entry, api, vars)));
     // Value resolution may cross the deadline, so fence every callable at invocation time.
     throwIfFlowAborted(api, options);
+    const restart = options.restart;
+    if (
+      restart?.turn === "before-inbound" &&
+      (transportAction === "sendInbound" || call === "startAgentRun")
+    ) {
+      restart.turn = "unknown";
+    }
     const result = await callable(...args);
+    if (
+      restart?.turn === "unknown" &&
+      isPlainObject(result) &&
+      result.hasPendingCodeModeWait === true
+    ) {
+      // A successful observation proves model output, not that a later checkpoint is pending.
+      restart.turn = "session-model-output";
+    }
     if (typeof action.saveAs === "string" && action.saveAs.trim()) {
       vars[action.saveAs.trim()] = result;
     }
@@ -309,6 +357,9 @@ async function runFlowAction(
     }
     const passed = Boolean(await evalExpr(spec.expr, api, vars));
     if (!passed) {
+      if (options.restart?.action) {
+        options.restart.action.kind = "assertion";
+      }
       const message =
         spec.message === undefined ? undefined : await resolveValue(spec.message, api, vars);
       throw new Error(
@@ -411,10 +462,19 @@ export async function runScenarioFlow(params: {
   vars?: QaFlowVars;
 }) {
   const vars = params.vars ?? {};
-  const steps: QaSuiteStep[] = params.flow.steps.map((step) => ({
+  const restart: QaFlowActionOptions["restart"] =
+    params.api.scenario.id === "gateway-restart-multi-live" ||
+    params.api.scenario.id === "gateway-restart-full-access-live"
+      ? { turn: "before-inbound" }
+      : undefined;
+  const steps: QaSuiteStep[] = params.flow.steps.map((step, i) => ({
     name: step.name,
     run: async () => {
-      await runFlowActions(step.actions, params.api, vars, { cleanupApi: params.cleanupApi });
+      await runFlowActions(step.actions, params.api, vars, {
+        cleanupApi: params.cleanupApi,
+        restart,
+        path: String(i + 1),
+      });
       if (!step.detailsExpr && !step.resultExpr) {
         return undefined;
       }
@@ -435,6 +495,17 @@ export async function runScenarioFlow(params: {
     },
   }));
   const result = await params.api.runScenario(params.scenarioTitle, steps);
+  if (restart) {
+    const failed = result.steps.find((step) => step.status === "fail");
+    const name = params.flow.steps.find((step) => step.name === failed?.name)?.name;
+    result.restartTrace = {
+      gatewayRestarts: null,
+      failedStep: failed && (name ?? `step ${result.steps.indexOf(failed) + 1}`),
+      failedAction: failed && restart.action ? { ...restart.action } : undefined,
+      checkpoint: readQaRestartCheckpoint(result.details),
+      turn: restart.turn,
+    };
+  }
   return isPlainObject(vars.modelSwitchEvidence)
     ? { ...result, modelSwitchEvidence: vars.modelSwitchEvidence }
     : result;

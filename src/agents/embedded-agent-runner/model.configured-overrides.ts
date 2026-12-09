@@ -1,4 +1,8 @@
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readModelParams } from "@openclaw/normalization-core/record-coerce";
@@ -9,6 +13,7 @@ import {
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import { materializeConfiguredProviderModelRows } from "../../config/model-provider-rows.js";
+import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Model } from "../../llm/types.js";
@@ -19,17 +24,16 @@ import {
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import {
-  modelTransportRoutesMatch,
-  resolveCatalogOwnedModelCompat,
-} from "../model-compat-catalog.js";
-import { modelKey, normalizeStaticProviderModelId } from "../model-ref-shared.js";
-import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import { modelKey } from "../model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
+import { resolveCatalogOwnedModelCompat } from "../model-thinking-compat.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
+import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
   attachModelProviderRequestRouteFacts,
@@ -160,10 +164,13 @@ export function resolveConfiguredProviderDefaultApi(params: {
 export function findInlineModelMatch(params: {
   providers: Record<string, InlineProviderConfig>;
   preparedModels?: readonly InlineModelEntry[];
+  useListing?: boolean;
   provider: string;
   modelId: string;
 }) {
-  const inlineModels = params.preparedModels ?? buildInlineProviderModels(params.providers);
+  const inlineModels =
+    params.preparedModels ??
+    buildInlineProviderModels(params.providers, { useListing: params.useListing });
   const normalizedProvider = normalizeProviderId(params.provider);
   const providers = new Set([
     params.provider,
@@ -198,40 +205,9 @@ export function resolveConfiguredProviderConfig(
   provider: string,
 ): InlineProviderConfig | undefined {
   const configuredProviders = cfg?.models?.providers;
-  return (
-    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider)
-  );
-}
-
-/** Merge authored rates after discovery; runtime defaults must not become price pins. */
-function mergeConfiguredModelCost(params: {
-  provider: string;
-  cfg?: OpenClawConfig;
-  configuredModel?: NonNullable<InlineProviderConfig["models"]>[number];
-  catalogCost?: Model["cost"];
-  providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
-}): Model["cost"] {
-  let authoredCost = params.configuredModel?.cost;
-  if (params.cfg && params.configuredModel) {
-    const source = projectConfigOntoRuntimeSourceSnapshot(params.cfg);
-    if (source !== params.cfg) {
-      // Source aliases resolve once; the selected runtime ID already names its row.
-      const modelId = params.configuredModel.id.trim();
-      const sourceModel = materializeConfiguredProviderModelRows(
-        { models: resolveConfiguredProviderConfig(source, params.provider)?.models ?? [] },
-        (id) =>
-          normalizeConfiguredProviderCatalogModelId(
-            params.provider,
-            id,
-            params.providerMetadataOwners?.modelIdNormalizationPolicies,
-          ),
-      ).models.find((model) => model.id === modelId);
-      if (sourceModel) {
-        authoredCost = sourceModel.cost;
-      }
-    }
-  }
-  return normalizeResolvedPricing(mergeModelCost(params.catalogCost, authoredCost) ?? {});
+  const selected =
+    configuredProviders?.[provider] ?? findNormalizedProviderValue(configuredProviders, provider);
+  return selected && projectOmlxModelDefaults(provider, selected, cfg?.models?.mode !== "replace");
 }
 
 export function mergeCatalogInlineModel(
@@ -255,6 +231,13 @@ export function mergeCatalogInlineModel(
   return {
     ...catalogModel,
     ...inlineModel,
+    ...(normalizeProviderId(inlineModel.provider) === "omlx" && inlineModel.input === undefined
+      ? {
+          input: modelTransportRoutesMatch(catalogModel, inlineModel)
+            ? catalogModel.input
+            : ["text"],
+        }
+      : {}),
     api: inlineModel.api ?? catalogModel.api,
     baseUrl:
       normalizeOptionalString(inlineModel.baseUrl) ?? normalizeOptionalString(catalogModel.baseUrl),
@@ -277,48 +260,6 @@ function mergeModelParams(
 ): Record<string, unknown> | undefined {
   const merged = Object.assign({}, ...entries);
   return Object.keys(merged).length > 0 ? merged : undefined;
-}
-
-function findConfiguredAgentModelParams(params: {
-  cfg?: OpenClawConfig;
-  provider: string;
-  modelId: string;
-}): Record<string, unknown> | undefined {
-  const configuredModels = params.cfg?.agents?.defaults?.models;
-  if (!configuredModels) {
-    return undefined;
-  }
-  const directKeys = [
-    modelKey(params.provider, params.modelId),
-    `${params.provider}/${params.modelId}`,
-  ];
-  for (const key of directKeys) {
-    const direct = readModelParams(configuredModels[key]?.params);
-    if (direct) {
-      return direct;
-    }
-  }
-
-  const normalizedProvider = normalizeProviderId(params.provider);
-  const normalizedModelId = normalizeStaticProviderModelId(normalizedProvider, params.modelId)
-    .trim()
-    .toLowerCase();
-  for (const [rawKey, entry] of Object.entries(configuredModels)) {
-    const slashIndex = rawKey.indexOf("/");
-    if (slashIndex <= 0) {
-      continue;
-    }
-    const candidateProvider = rawKey.slice(0, slashIndex);
-    const candidateModelId = rawKey.slice(slashIndex + 1);
-    if (
-      normalizeProviderId(candidateProvider) === normalizedProvider &&
-      normalizeStaticProviderModelId(normalizedProvider, candidateModelId).trim().toLowerCase() ===
-        normalizedModelId
-    ) {
-      return readModelParams(entry.params);
-    }
-  }
-  return undefined;
 }
 
 function clampModelMaxTokensToContextWindow(
@@ -365,7 +306,44 @@ export function applyConfiguredProviderOverrides(params: {
   const requestTimeoutMs = finiteSecondsToTimerSafeMilliseconds(providerConfig?.timeoutSeconds, {
     floorSeconds: true,
   });
-  const defaultModelParams = findConfiguredAgentModelParams(params);
+  const defaultModelParams = (() => {
+    const configuredModels = params.cfg?.agents?.defaults?.models;
+    if (!configuredModels) {
+      return undefined;
+    }
+    const directKeys = [
+      modelKey(params.provider, params.modelId),
+      `${params.provider}/${params.modelId}`,
+    ];
+    for (const key of directKeys) {
+      const direct = readModelParams(configuredModels[key]?.params);
+      if (direct) {
+        return direct;
+      }
+    }
+
+    const normalizedProvider = normalizeProviderId(params.provider);
+    const normalizedModelId = normalizeStaticProviderModelId(normalizedProvider, params.modelId)
+      .trim()
+      .toLowerCase();
+    for (const [rawKey, entry] of Object.entries(configuredModels)) {
+      const slashIndex = rawKey.indexOf("/");
+      if (slashIndex <= 0) {
+        continue;
+      }
+      const candidateProvider = rawKey.slice(0, slashIndex);
+      const candidateModelId = rawKey.slice(slashIndex + 1);
+      if (
+        normalizeProviderId(candidateProvider) === normalizedProvider &&
+        normalizeStaticProviderModelId(normalizedProvider, candidateModelId)
+          .trim()
+          .toLowerCase() === normalizedModelId
+      ) {
+        return readModelParams(entry.params);
+      }
+    }
+    return undefined;
+  })();
   const discoveredHeaders = sanitizeModelHeaders(discoveredModel?.headers);
   const requestParams = {
     provider: params.provider,
@@ -435,7 +413,7 @@ export function applyConfiguredProviderOverrides(params: {
     return undefined;
   }
   const configuredStaticCatalogModel =
-    configuredModel || !discoveredModel
+    configuredModel || !discoveredModel || discoveredModel.maxTokensSource === "configured"
       ? (params.staticCatalogModel ?? params.getStaticCatalogModel?.())
       : undefined;
   const metadataOverrideModel =
@@ -561,7 +539,14 @@ export function applyConfiguredProviderOverrides(params: {
     resolvedMaxTokens,
     contextWindow,
   );
-  let catalogModel = params.staticCatalogModel ?? discoveredModel ?? configuredStaticCatalogModel;
+  // Output-limit provenance does not confer ownership of route capabilities.
+  // Resolve the catalog donor for configured rows instead of losing its defaults.
+  let catalogModel =
+    params.staticCatalogModel ??
+    (discoveredModel?.maxTokensSource === "configured"
+      ? configuredStaticCatalogModel
+      : discoveredModel) ??
+    configuredStaticCatalogModel;
   let hasCatalogOwnedModel = discoveredModel
     ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
@@ -637,11 +622,35 @@ export function applyConfiguredProviderOverrides(params: {
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
           input: normalizedInput,
-          cost: mergeConfiguredModelCost({
-            ...params,
-            configuredModel: metadataOverrideModel,
-            catalogCost: discoveredModel?.cost ?? configuredStaticCatalogModel?.cost,
-          }),
+          // Runtime defaults must not become authored price pins.
+          cost: (() => {
+            const catalogCost = discoveredModel?.cost ?? configuredStaticCatalogModel?.cost;
+            let authoredCost = metadataOverrideModel?.cost;
+            if (params.cfg && metadataOverrideModel) {
+              const authoredSource = projectConfigOntoRuntimeSourceSnapshot(params.cfg);
+              if (authoredSource !== params.cfg) {
+                // Source aliases resolve once; the selected runtime ID already names its row.
+                const authoredModelId = metadataOverrideModel.id.trim();
+                const sourceModel = materializeConfiguredProviderModelRows(
+                  {
+                    models:
+                      resolveConfiguredProviderConfig(authoredSource, params.provider)?.models ??
+                      [],
+                  },
+                  (id) =>
+                    normalizeConfiguredProviderCatalogModelId(
+                      params.provider,
+                      id,
+                      params.providerMetadataOwners?.modelIdNormalizationPolicies,
+                    ),
+                ).models.find((model) => model.id === authoredModelId);
+                if (sourceModel) {
+                  authoredCost = sourceModel.cost;
+                }
+              }
+            }
+            return normalizeResolvedPricing(mergeModelCost(catalogCost, authoredCost) ?? {});
+          })(),
           contextWindow,
           contextTokens:
             metadataOverrideModel?.contextTokens ??
@@ -685,7 +694,7 @@ export function applyConfiguredProviderOverrides(params: {
         } as Model, // SAFETY: Runtime models allow an omitted unknown output cap.
         providerRequest,
       ),
-      providerConfig.localService,
+      configuredLocalService(providerConfig),
     ),
     params.providerMetadataOwners,
   );

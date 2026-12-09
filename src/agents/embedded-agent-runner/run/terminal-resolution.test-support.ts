@@ -72,7 +72,7 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
     sessionId: "session:terminal-resolution",
     sessionKey: "agent:main:terminal-resolution",
     runId: "run:terminal-resolution",
-    messageChannel: "telegram",
+    ...(overrides.runParams?.messageProvider === undefined ? { messageChannel: "telegram" } : {}),
     agentDir: "/tmp/openclaw-terminal-resolution",
     workspaceDir: "/tmp/openclaw-terminal-resolution",
     prompt: "Finish the current turn.",
@@ -102,7 +102,6 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
       activateCompactionContinuation: vi.fn(),
       clearCompactionContinuation: vi.fn(),
     },
-    armPostCompactionGuard: vi.fn(),
     readTerminalToolPresentation: () => undefined,
     resolveReplayInvalid: () => false,
     setTerminalLifecycleMeta: vi.fn(),
@@ -134,6 +133,7 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
       recoveredFinalAssistantPayloadsAfterPromptTimeout: undefined,
       finalAssistantRawText: undefined,
       attemptToolSummary: undefined,
+      runToolSummary: undefined,
       failureSignal: undefined,
       replyDeliveryState: "missing",
       sourceReplyDeliveryState: "missing",
@@ -153,6 +153,11 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
       ...base,
       ...overrides,
       ...overrides.prepared,
+      payloadsForVisibleCompletion:
+        overrides.prepared?.payloadsForVisibleCompletion ??
+        overrides.payloadsForVisibleCompletion ??
+        overrides.payloadsWithToolMedia ??
+        [],
       finalAssistantVisibleText:
         overrides.prepared?.finalAssistantVisibleText ?? overrides.finalAssistantVisibleText ?? "",
     },

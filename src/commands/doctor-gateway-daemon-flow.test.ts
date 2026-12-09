@@ -55,6 +55,13 @@ const service = vi.hoisted(() => ({
   install: vi.fn(),
   readCommand: vi.fn(),
 }));
+const task = vi.hoisted(() =>
+  vi.fn<(typeof import("../daemon/schtasks-state-probe.js"))["probeScheduledTaskState"]>(),
+);
+vi.mock("../daemon/schtasks-state-probe.js", async (original) => ({
+  ...(await original<typeof import("../daemon/schtasks-state-probe.js")>()),
+  probeScheduledTaskState: task,
+}));
 const note = vi.hoisted(() => vi.fn());
 const sleep = vi.hoisted(() => vi.fn(async () => {}));
 const healthCommand = vi.hoisted(() => vi.fn(async () => {}));
@@ -92,7 +99,8 @@ vi.mock("../config/paths.js", async (original) => ({
   isDefaultInstallIdentity,
 }));
 
-vi.mock("../daemon/constants.js", () => ({
+vi.mock("../daemon/constants.js", async (original) => ({
+  ...(await original<typeof import("../daemon/constants.js")>()),
   resolveGatewayLaunchAgentLabel: vi.fn(() => "ai.openclaw.gateway"),
   resolveNodeLaunchAgentLabel: vi.fn(() => "ai.openclaw.node"),
 }));
@@ -172,7 +180,8 @@ vi.mock("./gateway-install-token.js", () => ({
 }));
 
 // mock-isolation: Each fixture controls its closed-connection diagnostic and health text.
-vi.mock("./health-format.js", () => ({
+vi.mock("./health-format.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./health-format.js")>()),
   formatGatewayClosedDiagnostic,
   formatHealthCheckFailure,
 }));
@@ -193,6 +202,7 @@ describe("maybeRepairGatewayDaemon", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setPlatform("linux");
+    task.mockReturnValue({ status: "missing" });
     mockDoctorRuntimeFacts(runExec);
     readPin.mockReset().mockReturnValue({ revision: "empty", stored: false });
     formatGatewayClosedDiagnostic.mockReset().mockReturnValue(undefined);
@@ -254,6 +264,15 @@ describe("maybeRepairGatewayDaemon", () => {
   async function runNonInteractiveRepair(params: Partial<DoctorParameters> = {}) {
     return runAutoRepair({ repair: true, nonInteractive: true }, params);
   }
+
+  it.each([1, 4])("does not activate a disabled task in native state %s", async (state) => {
+    setPlatform("win32");
+    task.mockReturnValue({ status: "found", state, enabled: false });
+    service.readRuntime.mockResolvedValue({ status: state === 4 ? "unknown" : "stopped" });
+    await runNonInteractiveRepair();
+    expect(service.install).not.toHaveBeenCalled();
+    expect(service.restart).not.toHaveBeenCalled();
+  });
 
   async function runAutoRepair(
     options: DoctorParameters["options"] = { repair: true },
@@ -506,7 +525,30 @@ describe("maybeRepairGatewayDaemon", () => {
     await runDoctorHealthContributionList(ctx, contributions);
 
     expect(ctx).toMatchObject({ healthOk: false, gatewayHealthSkipped: false });
-    expect(ctx.runtime.error).toHaveBeenCalledOnce();
+    expect(ctx.healthFindings).toEqual([
+      {
+        checkId: "core/doctor/gateway-health",
+        severity: "warning",
+        category: "fix-now",
+        message: "Gateway health check failed: health failed",
+        fixHint:
+          "Run openclaw gateway status --deep using the same profile and account, inspect the reported startup errors, then rerun Doctor.",
+        docsUrl: "https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
+      },
+    ]);
+    const { showDoctorHealthSummary } = await import("../flows/doctor-health-contribution.js");
+    showDoctorHealthSummary(ctx);
+    const output = vi.mocked(ctx.runtime.log).mock.calls.map(([message]) => message);
+    expect(output).toEqual([
+      "Fix now:",
+      "- Gateway health check failed: health failed",
+      "  Next step: Run openclaw gateway status --deep using the same profile and account, inspect the reported startup errors, then rerun Doctor.",
+      "  Docs: https://docs.openclaw.ai/cli/doctor/checks#gateway-and-service-repairs",
+    ]);
+    expect(ctx.updateWarnings).toEqual([
+      "core/doctor/gateway-health: Gateway health check failed: health failed",
+    ]);
+    expect(ctx.runtime.error).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();
     expect(service.isLoaded).not.toHaveBeenCalled();
     expect(service.readCommand).not.toHaveBeenCalled();
@@ -672,18 +714,20 @@ describe("maybeRepairGatewayDaemon", () => {
     expect(service.restart).toHaveBeenCalledTimes(1);
   });
 
-  it("reports a typed close after restart without depending on error wording", async () => {
+  it("reports a typed close after restart and masks the connection note", async () => {
     const error = new Error("transport closed after restart");
     healthCommand.mockRejectedValueOnce(error);
     formatGatewayClosedDiagnostic.mockReturnValueOnce(
       "Gateway connect failed: transport closed after restart",
     );
 
-    const runtime = await runAutoRepair();
+    const runtime = await runAutoRepair(undefined, {
+      gatewayDetailsMessage: "details password=doctorSynthetic7",
+    });
 
     expect(formatGatewayClosedDiagnostic).toHaveBeenCalledWith(error);
     expectNote("Gateway connect failed: transport closed after restart");
-    expect(note).toHaveBeenCalledWith("details", "Gateway connection");
+    expect(note).toHaveBeenCalledWith("details password=***", "Gateway connection");
     expect(runtime.error).not.toHaveBeenCalled();
   });
 

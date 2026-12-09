@@ -15,8 +15,8 @@ import {
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
-  lookupCachedContextTokens,
-  lookupCachedContextWindow,
+  lookupCachedContextTokens as lookupContextTokens,
+  lookupCachedContextWindow as lookupContextWindow,
   minPositiveContextTokens,
   providerContextTokenCacheKey,
 } from "./context-cache.js";
@@ -40,6 +40,7 @@ export type ContextTokenResolutionParams = {
   modelContextTokens?: number;
   allowAsyncLoad?: boolean;
   allowUnscopedModelLookup?: boolean;
+  claudeCli1M?: boolean;
   /** Reports with admitted model facts must not reuse a different cache generation. */
   allowCacheLookup?: boolean;
 };
@@ -190,7 +191,10 @@ export function resolveConfiguredContextTokenLimits(
 }
 
 function resolveConfiguredContextTokenLimitsForModel(
-  params: Pick<ContextTokenResolutionParams, "cfg"> & { provider: string; model: string },
+  params: Pick<ContextTokenResolutionParams, "cfg" | "claudeCli1M"> & {
+    provider: string;
+    model: string;
+  },
   configuredModel: ConfigModelEntry | undefined,
   normalize: (value: number | undefined) => number | null | undefined,
 ) {
@@ -206,7 +210,7 @@ function resolveConfiguredContextTokenLimitsForModel(
       ? extraParamSources.modelParams.context1m
       : extraParamSources.defaultParams?.context1m;
   const fixedContextWindow = resolveAnthropicFixedContextWindow(provider, model, {
-    claudeCli1M: effectiveContext1M === true,
+    claudeCli1M: params.claudeCli1M || effectiveContext1M === true,
   });
   const configuredContextTokens = normalize(configuredModel?.contextTokens) ?? undefined;
   const configuredContextWindow = normalize(configuredModel?.contextWindow) ?? undefined;
@@ -227,20 +231,12 @@ function resolveConfiguredContextTokenLimitsForModel(
 
 export function resolveContextTokensForModelFromCache(
   params: ContextTokenResolutionParams,
-  lookupContextTokens: (modelId?: string) => number | undefined = lookupCachedContextTokens,
-  lookupContextWindow: (modelId?: string) => number | undefined = lookupCachedContextWindow,
 ): number | undefined {
-  return resolveModelContextTokenProjectionFromCache(
-    params,
-    lookupContextTokens,
-    lookupContextWindow,
-  ).contextTokens;
+  return resolveModelContextTokenProjectionFromCache(params).contextTokens;
 }
 
 export function resolveModelContextTokenProjectionFromCache(
   params: ContextTokenResolutionParams,
-  lookupContextTokens: (modelId?: string) => number | undefined = lookupCachedContextTokens,
-  lookupContextWindow: (modelId?: string) => number | undefined = lookupCachedContextWindow,
 ): ModelContextTokenProjection {
   const ref = resolveProviderModelRef(params);
   const explicitProvider = params.provider?.trim();
@@ -256,7 +252,12 @@ export function resolveModelContextTokenProjectionFromCache(
     authoredContextTokens = normalizePositiveContextTokens(configuredModel?.contextTokens);
     const { effectiveConfiguredTokens, configuredContextWindow, fixedContextWindow } =
       resolveConfiguredContextTokenLimitsForModel(
-        { cfg: params.cfg, provider: explicitProvider, model: ref.model },
+        {
+          cfg: params.cfg,
+          provider: explicitProvider,
+          model: ref.model,
+          claudeCli1M: params.claudeCli1M,
+        },
         configuredModel,
         normalizePositiveContextTokens,
       );

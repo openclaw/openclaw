@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { expect, it, vi } from "vitest";
 import { resolveAgentModelFallbacksOverride } from "../agents/agent-scope.js";
@@ -16,9 +18,13 @@ import {
   writeSession,
 } from "./doctor-model-repair.test-support.js";
 import { createRetiredModelFixture } from "./doctor-retired-models.test-support.js";
-import { repairCronCodexModelRefsAfterConfigWrite } from "./doctor/cron/legacy-repair.js";
+import {
+  hasCronCodexModelRefsAfterConfigWriteWork,
+  repairCronCodexModelRefsAfterConfigWrite,
+} from "./doctor/cron/legacy-repair.js";
 import { maybeRepairCodexSessionRoutes } from "./doctor/shared/codex-route-session-repair.js";
 import { collectBlockedLegacyOpenAICodexProviderPlan } from "./doctor/shared/legacy-config-migrations.runtime.models.codex.js";
+import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 async function fixture(...args: Parameters<typeof createRetiredModelFixture>) {
   const { cfg, state } = await createRetiredModelFixture(...args);
@@ -43,6 +49,43 @@ async function writePlatformProfile(state: Awaited<ReturnType<typeof fixture>>["
   );
 }
 
+it.each(["sqlite", "legacy"] as const)(
+  "reports constrained %s session selections without changing healthy routes",
+  async (storage) => {
+    const { state, sessions } = await fixture();
+    const sessionKey = "agent:main:retirement-selection";
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    for (const [selection, requiresFullDoctor] of [
+      [{ modelSelectionLocked: true }, true],
+      [{ modelOverride: "current-model", modelOverrideSource: "user" }, true],
+      [{ authProfileOverride: "chatgpt", authProfileOverrideSource: "user" }, true],
+      [{}, false],
+    ] as const) {
+      const entry = {
+        sessionId: "retirement-selection",
+        updatedAt: 1,
+        modelProvider: "openai",
+        model: "current-model",
+        ...selection,
+      };
+      if (storage === "sqlite") {
+        await writeSession(state, sessionKey, entry);
+      } else {
+        fs.mkdirSync(state.sessionsDir(), { recursive: true });
+        fs.writeFileSync(storePath, JSON.stringify({ [sessionKey]: entry }));
+      }
+      const result = await sessions();
+      expect(result.requiresFullDoctor).toBe(requiresFullDoctor ? true : undefined);
+      expect(result.changes).toEqual([]);
+      expect(
+        storage === "sqlite"
+          ? readSession(state, sessionKey)
+          : JSON.parse(fs.readFileSync(storePath, "utf8"))[sessionKey],
+      ).toMatchObject(entry);
+    }
+  },
+);
+
 it("repairs only the retired physical route in OAuth config", async () => {
   const { cfg, defaults, main, repair } = await fixture("oauth");
   defaults.model = { primary: retiredModel, fallbacks: [noSuccessor, currentModel] };
@@ -57,7 +100,6 @@ it("repairs only the retired physical route in OAuth config", async () => {
   defaults.pdfModel = { primary: noSuccessor, timeoutMs: 50 };
   defaults.voiceModel = retiredRef;
   defaults.mediaModels = { image: retiredRef, video: retiredRef, music: retiredRef };
-  defaults.compaction = { memoryFlush: { model: retiredRef } };
   main.tools = { exec: { reviewer: { model: retiredRef } } };
   main.tts = { summaryModel: retiredRef };
   cfg.tools = { exec: { reviewer: { model: retiredRef } } };
@@ -202,13 +244,18 @@ it("repairs persisted cron primary and fallbacks in the existing post-config-wri
     state: { autoDisabled: { reason: "consecutive-failures", atMs: 1, consecutiveErrors: 10 } },
   });
   await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
-  await repairCronCodexModelRefsAfterConfigWrite({ migrateCodexModelRefs: true, cfg });
+  const migrateOnly = { migrateCodexModelRefs: true, cfg };
+  const retire = { ...migrateOnly, repairRetiredModelRefs: true };
+  // Each read-only check agrees with the repair it precedes, and leaves the rows alone.
+  const fresh = await loadCronJobsStore(storePath);
+  await expect(hasCronCodexModelRefsAfterConfigWriteWork(migrateOnly)).resolves.toBe(true);
+  expect(await loadCronJobsStore(storePath)).toEqual(fresh);
+  await repairCronCodexModelRefsAfterConfigWrite(migrateOnly);
   expect((await loadCronJobsStore(storePath)).jobs[0]?.payload).toEqual(job.payload);
-  const result = await repairCronCodexModelRefsAfterConfigWrite({
-    migrateCodexModelRefs: true,
-    cfg,
-    repairRetiredModelRefs: true,
-  });
+  await expect(hasCronCodexModelRefsAfterConfigWriteWork(migrateOnly)).resolves.toBe(false);
+  await expect(hasCronCodexModelRefsAfterConfigWriteWork(retire)).resolves.toBe(true);
+  const result = await repairCronCodexModelRefsAfterConfigWrite(retire);
+  await expect(hasCronCodexModelRefsAfterConfigWriteWork(retire)).resolves.toBe(false);
   const saved = (await loadCronJobsStore(storePath)).jobs[0]!;
   expect(saved.payload).toEqual({
     kind: "agentTurn",
@@ -231,15 +278,7 @@ it.each([
     main.models = { [currentModel]: { agentRuntime: { id: "codex" } } };
     const legacyRef = `openai-codex/${retiredId}`;
     if (blocked) {
-      const model = {
-        id: retiredId,
-        name: "Synthetic",
-        reasoning: false,
-        input: ["text"] as const,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 8192,
-        maxTokens: 1024,
-      };
+      const model = createTestModelDefinition(retiredId, { name: "Synthetic", maxTokens: 1024 });
       cfg.models!.providers!.openai = {
         baseUrl: "https://api.openai.com/v1",
         api: "openai-responses",
@@ -310,7 +349,7 @@ it("clears session pin ownership when inheriting another provider", async () => 
     authProfileOverrideSource: "user",
   });
   const result = await sessions();
-  expect(result.repairedSessions).toBe(1);
+  expect(result.changes[0]).toContain("in 1 session across ");
   const entry = readSession(state, sessionKey);
   expect(entry?.modelOverride).toBeUndefined();
   expect(entry?.providerOverride).toBeUndefined();
@@ -334,7 +373,7 @@ it("preserves a retired session pin when its successor is only the configured de
   await writeSession(state, sessionKey, entry);
   for (const shouldRepair of [false, true, true]) {
     const result = await sessions(shouldRepair);
-    expect(result.repairedSessions).toBe(0);
+    expect(result.changes).toEqual([]);
     expect(result.warnings.join("\n")).toContain(`"${currentModel}" is not permitted`);
     expect(readSession(state, sessionKey)).toMatchObject(entry);
   }
@@ -380,7 +419,7 @@ it("repairs session choices and model-derived state while preserving Platform pi
   expect(preview.warnings.join("\n")).toContain("doctor --fix");
   expect(readSession(state, "agent:main:chatgpt")?.modelOverride).toBe("retired-with-successor");
   const result = await sessions();
-  expect(result.repairedSessions).toBe(3);
+  expect(result.changes[0]).toContain("in 3 sessions across ");
   const repaired = readSession(state, "agent:main:chatgpt");
   expect(repaired).toMatchObject({
     modelOverride: "current-model",

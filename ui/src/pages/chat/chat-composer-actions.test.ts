@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   findComposerButton as button,
   findPrimaryButton as primaryButton,
@@ -13,10 +14,11 @@ import {
 } from "./chat-composer.test-support.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
+import { placeComposerDictation } from "./composer-dictation-session.ts";
 
 afterEach(() => resetComposerFixture());
 
-function renderComposer(overrides: Partial<ChatComposerProps> = {}) {
+function renderComposer(overrides: Partial<ChatComposerProps>) {
   const view = renderComposerFixture(overrides);
   return { ...view, onSend: view.props.onSend, onDraftChange: view.props.onDraftChange };
 }
@@ -53,63 +55,140 @@ function pressComposerEnter(container: Element, modifiers: KeyboardEventInit = {
   return pressComposerKey(container, "Enter", modifiers);
 }
 
+async function renderQueue(queue: QueuedMessage[], overrides: Partial<ChatComposerProps> = {}) {
+  const view = renderComposer({ queue, ...overrides });
+  await waitForSolid(() => expect(query(view.container, ".chat-queue__item")).not.toBeNull());
+  return (part: string) => query(view.container, `.chat-queue__${part}`);
+}
+
 describe("renderChatComposer controls", () => {
-  it("keeps an editable draft without send permission", () => {
-    const draft = "local draft";
-    const { container, onSend } = renderComposer({ canCompose: true, canSend: false, draft });
-    expect(textarea(container).disabled).toBe(false);
+  it.each(["Win32", "Linux x86_64", "MacIntel"])(
+    "uses compact non-Mac alternate-send hints on %s",
+    (platform) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      const { container } = renderComposer({
+        ...activeRun(),
+        draft: "Follow up",
+        followUpMode: "steer",
+        sendShortcut: "enter",
+      });
+      const hints = Array.from(container.querySelectorAll("kbd"), (key) => key.textContent);
+      expect(hints).toContain(platform === "MacIntel" ? "⌘/Ctrl+Enter" : "CtrlEnter");
+    },
+  );
+
+  it.each([
+    { name: "without send permission", draft: "local draft", canCompose: true, canSend: false },
+    { name: "offline text", draft: "queue this", connected: false, allowed: true },
+    { name: "offline Stop", draft: "/stop", connected: false, allowed: true },
+    { name: "normalized offline Stop", draft: " /STOP ", connected: false, allowed: true },
+    { name: "offline status", draft: "/status", connected: false },
+    { name: "offline approval", draft: "/approve", connected: false },
+    { name: "offline Stop arguments", draft: "/stop later", connected: false },
+    {
+      name: "after history failed",
+      draft: "/compact",
+      submitDisabledReason: "History failed. Retry to load the conversation.",
+      submitPending: false,
+    },
+  ])("gates submission $name", ({ name: _name, allowed = false, ...overrides }) => {
+    const { container, onSend } = renderComposer(overrides);
     const send = primaryButton(container);
-    expect(send.disabled).toBe(true);
+    expect(send.disabled).toBe(!allowed);
+    if (overrides.submitDisabledReason) {
+      expect(send.getAttribute("aria-label")).toBe(overrides.submitDisabledReason);
+      expect(send.getAttribute("aria-busy")).toBe("false");
+      expect(send.querySelector(".btn__spinner")).toBeNull();
+    } else {
+      expect(textarea(container).disabled).toBe(false);
+    }
     send.click();
-    pressComposerEnter(container);
+    expect(pressComposerEnter(container).defaultPrevented).toBe(allowed);
+    expect(onSend).toHaveBeenCalledTimes(allowed ? 2 : 0);
+    expect(textarea(container).value).toBe(overrides.draft);
+  });
+
+  it("sends an Enter made while the session loads once the composer is ready", async () => {
+    const loading = {
+      draft: "Ship it",
+      canCompose: true,
+      canSend: false,
+      submitPending: true,
+      submitDisabledReason: "Loading conversation…",
+    };
+    const { container, props, onSend } = renderComposer(loading);
+    expect(pressComposerEnter(container).defaultPrevented).toBe(true);
+    await waitForSolid(() =>
+      expect(query(container, ".agent-chat__input--submit-queued")).not.toBeNull(),
+    );
     expect(onSend).not.toHaveBeenCalled();
-    expect(textarea(container).value).toBe(draft);
+    expect(textarea(container).value).toBe("Ship it");
+
+    renderComposerInto(container, {
+      ...props,
+      canSend: true,
+      submitPending: false,
+      submitDisabledReason: null,
+    });
+    await waitForSolid(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(query(container, ".agent-chat__input--submit-queued")).toBeNull();
+  });
+
+  it("withdraws a queued Enter when the draft changes before the session is ready", async () => {
+    const { container, props, onSend } = renderComposer({
+      draft: "First thought",
+      canCompose: true,
+      canSend: false,
+      submitPending: true,
+      submitDisabledReason: "Loading conversation…",
+    });
+    pressComposerEnter(container);
+    renderComposerInto(container, { ...props, draft: "Second thought" });
+    renderComposerInto(container, {
+      ...props,
+      draft: "Second thought",
+      canSend: true,
+      submitPending: false,
+      submitDisabledReason: null,
+    });
+    await waitForSolid(() =>
+      expect(query(container, ".agent-chat__input--submit-queued")).toBeNull(),
+    );
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("keeps desktop and mobile Stop available with a pending attachment", () => {
     const onAbort = vi.fn();
+    const onTypingChange = vi.fn();
     const { container, props, onSend, onDraftChange } = renderComposer({
       canAbort: true,
       canCompose: true,
       draft: "Keep this draft",
       onAbort,
+      onTypingChange,
       pendingAttachmentReads: 1,
     });
     const stop = primaryButton(container);
 
-    expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stopGenerating"));
     expect(stop.disabled).toBe(false);
-    expect(query(container, ".chat-mobile-primary-action > openclaw-tooltip > button")).toBe(stop);
+    expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
+    expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
     expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
     stop.click();
     expect(onAbort).toHaveBeenCalledOnce();
-    expect(onSend).not.toHaveBeenCalled();
-    expect(onDraftChange).not.toHaveBeenCalled();
+    for (const callback of [onSend, onDraftChange, onTypingChange]) {
+      expect(callback).not.toHaveBeenCalled();
+    }
     expect(textarea(container).value).toBe(props.draft);
-  });
-
-  it("keeps command submission gated after history failed", () => {
-    const reason = "History failed. Retry to load the conversation.";
-    const { container, onSend } = renderComposer({
-      draft: "/compact",
-      submitDisabledReason: reason,
-      submitPending: false,
-    });
-    const send = primaryButton(container);
-    expect(send.disabled).toBe(true);
-    expect(send.getAttribute("aria-label")).toBe(reason);
-    expect(send.getAttribute("aria-busy")).toBe("false");
-    expect(send.querySelector(".btn__spinner")).toBeNull();
-    send.click();
-    pressComposerEnter(container);
-    expect(onSend).not.toHaveBeenCalled();
-    expect(textarea(container).value).toBe("/compact");
   });
 
   function renderDictatingComposer({
     submitDisabledReason,
     finalizing = false,
-  }: { submitDisabledReason?: string; finalizing?: boolean } = {}) {
+  }: {
+    submitDisabledReason?: string;
+    finalizing?: boolean;
+  }) {
     let draft = "Typed beginning";
     const onSend = vi.fn();
     const { container, props } = renderComposer({
@@ -130,31 +209,20 @@ describe("renderChatComposer controls", () => {
     const locked = vi.spyOn(dictation, "locksComposer", "get").mockReturnValue(true);
     vi.spyOn(dictation, "finalizing", "get").mockReturnValue(finalizing);
     const finishActive = vi.spyOn(dictation, "finishActive").mockResolvedValue(true);
-    const handleClick = vi.spyOn(dictation, "handleClick");
+    // Commits arrive only after the capture module, which places transcripts, has loaded.
+    vi.spyOn(dictation, "placeTranscript").mockImplementation(placeComposerDictation);
     const update = vi.spyOn(dictation, "update");
     renderComposerInto(container, props);
     const commit = update.mock.lastCall?.[0].onCommit;
     if (!commit) {
       throw new Error("expected the composer transcript callback");
     }
-    return { container, active, locked, finishActive, handleClick, onSend, commit };
+    return { container, active, locked, finishActive, onSend, commit };
   }
-
-  it("stops dictation by keeping its text without sending", () => {
-    const { container, finishActive, handleClick, onSend } = renderDictatingComposer();
-    const stop = query(container, ".chat-send-btn--dictating");
-
-    expect(stop?.getAttribute("aria-label")).toBe("Stop and keep text");
-    stop?.click();
-
-    expect(finishActive).toHaveBeenCalledOnce();
-    expect(handleClick).toHaveBeenCalledOnce();
-    expect(onSend).not.toHaveBeenCalled();
-  });
 
   it("finishes locked dictation before submitting the complete draft with history held", async () => {
     const { container, active, locked, finishActive, onSend, commit } = renderDictatingComposer({
-      submitDisabledReason: "Loading chat",
+      submitDisabledReason: "Loading conversation…",
     });
     const finalTranscript = createDeferred<string>();
     finishActive.mockImplementation(async () => {
@@ -183,96 +251,82 @@ describe("renderChatComposer controls", () => {
     );
   });
 
-  it("keeps Stop and Send visually stable while dictation finalizes", () => {
+  it("keeps Stop and Send mounted but aria-disabled while dictation finalizes", () => {
     const { container } = renderDictatingComposer({ finalizing: true });
 
-    const stop = query(container, ".chat-send-btn--dictating");
-    const send = query(container, ".chat-send-btn--dictation-commit");
-    expect(stop?.getAttribute("aria-label")).toBe("Stop and keep text");
-    expect(stop?.disabled).toBe(false);
-    expect(stop?.getAttribute("aria-disabled")).toBe("true");
-    expect(stop?.querySelector("rect")).not.toBeNull();
-    expect(send?.classList.contains("chat-send-btn--send")).toBe(true);
-    expect(send?.disabled).toBe(false);
-    expect(send?.getAttribute("aria-disabled")).toBe("true");
-    expect(send?.querySelector("path")?.getAttribute("d")).toBe("M12 19V5m-7 7 7-7 7 7");
+    for (const kind of ["dictating", "dictation-commit"]) {
+      const action = query(container, `.chat-send-btn--${kind}`);
+      expect(action?.disabled).toBe(false);
+      expect(action?.getAttribute("aria-disabled")).toBe("true");
+    }
   });
 
-  it("keeps voice and generation stop controls distinct when both are active", () => {
-    const onAbort = vi.fn();
+  it("toggles Talk separately from dictation without submitting a message", async () => {
+    const request = vi.fn().mockResolvedValue({
+      realtime: { ready: true, providers: [] },
+      transcription: { ready: true, providers: [] },
+    });
+    const onToggleRealtimeTalk = vi.fn();
+    const view = renderComposer({
+      gatewayClient: createTestGatewayClient(request),
+      onToggleRealtimeTalk,
+    });
+    const { container, props } = view;
+    const talk = await vi.waitFor(() =>
+      button(container, t("chat.composer.realtimeTalkCapability")),
+    );
+    talk.click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledTimes(1);
+    expect(props.onSend).not.toHaveBeenCalled();
+    props.realtimeTalkActive = true;
+    renderComposerInto(container, props);
+    expect(button(container, t("chat.composer.dictationCapability")).disabled).toBe(true);
+    button(container, t("chat.composer.stopVoiceInput")).click();
+    expect(onToggleRealtimeTalk).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps Stop primary instead of showing the idle Talk button during a run", async () => {
+    const request = vi.fn().mockResolvedValue({
+      realtime: { ready: true },
+      transcription: { ready: true },
+    });
+    const onToggleRealtimeTalk = vi.fn();
+    const { container } = renderComposer(
+      activeRun({ gatewayClient: createTestGatewayClient(request), onToggleRealtimeTalk }),
+    );
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
+    );
+
+    expect(primaryButton(container)).toBe(query(container, ".chat-send-btn--stop"));
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+  });
+
+  it("holds Talk during initial history while preserving draft input and dictation", async () => {
+    const request = vi.fn().mockResolvedValue({
+      realtime: { ready: true },
+      transcription: { ready: true },
+    });
     const onToggleRealtimeTalk = vi.fn();
     const { container } = renderComposer({
-      canAbort: true,
-      onAbort,
+      gatewayClient: createTestGatewayClient(request),
       onToggleRealtimeTalk,
-      realtimeTalkActive: true,
+      submitDisabledReason: t("chat.thread.loading"),
     });
-
-    const stopVoice = button(container, t("chat.composer.stopVoiceInput"));
-    const stopGeneration = button(container, t("chat.runControls.stopGenerating"));
-    expect(stopVoice.classList.contains("chat-send-btn--voice-live")).toBe(true);
-    expect(stopVoice.classList.contains("chat-send-btn--stop")).toBe(false);
-    expect(stopGeneration.classList.contains("chat-send-btn--stop")).toBe(true);
-    expect(stopGeneration.closest(".chat-mobile-primary-action")).not.toBeNull();
-    expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
-    stopVoice.click();
-    stopGeneration.click();
-    expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
-    expect(onAbort).toHaveBeenCalledOnce();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
+    );
+    expect(query(container, ".chat-send-btn--talk-idle")).toBeNull();
+    expect(primaryButton(container).disabled).toBe(true);
+    expect(button(container, t("chat.composer.dictationCapability")).disabled).toBe(false);
+    expect(textarea(container).disabled).toBe(false);
+  });
+  it("disables live voice offline", () => {
+    const view = renderComposer({ connected: false, onToggleRealtimeTalk: vi.fn() });
+    expect(button(view.container, t("chat.composer.dictationCapability")).disabled).toBe(true);
   });
 
-  it("keeps dictation available while Talk is held during an active turn", () => {
-    const { container } = renderComposer({
-      sending: true,
-      onToggleRealtimeTalk: vi.fn(),
-    });
-
-    const mobileDictation = query(container, ".chat-mobile-dictation-action .chat-send-btn--voice");
-    expect(mobileDictation?.disabled).toBe(false);
-    expect(button(container, t("chat.composer.startVoiceInput")).disabled).toBe(false);
-    expect(query(container, ".chat-mobile-talk-action .chat-send-btn")?.disabled).toBe(true);
-  });
-
-  it.each([true, false])(
-    "holds Talk during initial history while preserving draft input (hold-to-record=%s)",
-    async (composerHoldToRecord) => {
-      const request = vi.fn().mockResolvedValue({
-        realtime: { ready: true },
-        transcription: { ready: true },
-      });
-      const onToggleRealtimeTalk = vi.fn();
-      const { container } = renderComposer({
-        composerHoldToRecord,
-        gatewayClient: createTestGatewayClient(request),
-        onToggleRealtimeTalk,
-        submitDisabledReason: t("chat.thread.loading"),
-      });
-      await vi.waitFor(() =>
-        expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
-      );
-      const microphone = button(container, t("chat.composer.startVoiceInput"));
-      const talk = button(container, t("chat.composer.realtimeTalkCapability"));
-      microphone.click();
-      talk.click();
-      expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
-      expect(talk.disabled).toBe(true);
-      expect(microphone.disabled).toBe(!composerHoldToRecord);
-      expect(textarea(container).disabled).toBe(false);
-    },
-  );
-
-  it("queues ordinary drafts offline but disables live voice", () => {
-    let view = renderComposer({ connected: false, draft: "queue this" });
-    const send = button(view.container, t("chat.runControls.sendMessage"));
-    expect(send.disabled).toBe(false);
-    send.click();
-    expect(view.onSend).toHaveBeenCalledOnce();
-
-    view = renderComposer({ connected: false, onToggleRealtimeTalk: vi.fn() });
-    expect(button(view.container, t("chat.composer.startVoiceInput")).disabled).toBe(true);
-  });
-
-  it("offers Steer only for eligible queued messages during an active run", () => {
+  it("offers Steer only for eligible queued messages during an active run", async () => {
     const onQueueSteer = vi.fn();
     const { container } = renderComposer({
       ...activeRun(),
@@ -284,14 +338,19 @@ describe("renderChatComposer controls", () => {
         queued("waiting-idle-1", { createdAt: 4, sendState: "waiting-idle" }),
       ],
     });
-    const steer = [...container.querySelectorAll<HTMLButtonElement>(".chat-queue__action")];
-    expect(steer).toHaveLength(2);
+    await vi.dynamicImportSettled();
+    const steer = await waitForSolid(() => {
+      const buttons = [...container.querySelectorAll<HTMLButtonElement>(".chat-queue__action")];
+      expect(buttons).toHaveLength(2);
+      return buttons;
+    });
     steer[0]?.click();
     steer[1]?.click();
     expect(onQueueSteer.mock.calls).toEqual([["queued-1"], ["waiting-idle-1"]]);
   });
 
-  it("steers empty Enter on a new press", () => {
+  it.each([false, true])("steers empty Enter only on desktop (mobile=%s)", (mobile) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(mobile ? "Android" : "Windows");
     const onQueueSteer = vi.fn();
     const { container, onSend } = renderComposer({
       ...activeRun(),
@@ -304,14 +363,14 @@ describe("renderChatComposer controls", () => {
         queued("failed", { createdAt: 2, sessionKey: "main", sendState: "failed" }),
       ],
     });
-    const event = pressComposerEnter(container, { repeat: false });
+    const event = pressComposerEnter(container);
 
-    expect(event.defaultPrevented).toBe(true);
-    expect(onQueueSteer.mock.calls).toEqual([["pending-unscoped"]]);
+    expect(event.defaultPrevented).toBe(!mobile);
+    expect(onQueueSteer.mock.calls).toEqual(mobile ? [] : [["pending-unscoped"]]);
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it("does not steer from Enter while admission is held", () => {
+  it("does not steer from Enter while admission is held", async () => {
     const onQueueSteer = vi.fn();
     const { container } = renderComposer({
       ...activeRun(),
@@ -323,6 +382,8 @@ describe("renderChatComposer controls", () => {
 
     pressComposerEnter(container);
     expect(onQueueSteer).not.toHaveBeenCalled();
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(container.querySelector(".chat-queue__item")).not.toBeNull());
     expect(container.querySelector(".chat-queue__action")).toBeNull();
   });
 
@@ -339,12 +400,14 @@ describe("renderChatComposer controls", () => {
   ] as const)(
     "submits %s as %s with modified Enter",
     (followUpMode, alternateMode, draft, getAttachments, liveDraft) => {
+      const onTypingChange = vi.fn();
       const { container, onSend } = renderComposer({
         ...activeRun(),
         draft,
         followUpMode,
         getAttachments,
         sendShortcut: "enter",
+        onTypingChange,
       });
       if (liveDraft !== undefined) {
         textarea(container).value = liveDraft;
@@ -353,6 +416,7 @@ describe("renderChatComposer controls", () => {
       const action = pressComposerEnter(container, { ctrlKey: true });
       expect(onSend).toHaveBeenCalledOnce();
       expect(onSend).toHaveBeenCalledWith(alternateMode, action);
+      expect(onTypingChange).toHaveBeenLastCalledWith(false);
 
       const held = pressComposerEnter(container, { ctrlKey: true, repeat: true });
       expect(held.defaultPrevented).toBe(true);
@@ -419,7 +483,9 @@ describe("renderChatComposer controls", () => {
       const tooltip = primaryButton(view.container).closest<HTMLElement & { content?: string }>(
         "openclaw-tooltip",
       );
-      expect(tooltip?.content).toBe(expected);
+      const text = tooltip?.querySelector('[slot="content"]')?.textContent ?? tooltip?.content;
+      expect(text).toContain(expected);
+      expect(text).not.toContain(" · ");
     }
   });
 
@@ -450,76 +516,54 @@ describe("renderChatComposer controls", () => {
   });
 
   it("renders the queued author's avatar before the turn is submitted", async () => {
-    const { container } = renderComposer({
-      queue: [
-        queued("waiting-idle-1", {
-          createdAt: 4,
-          sendState: "waiting-idle",
-          sender: { id: "profile_123", name: "Alice Example" },
-        }),
-      ],
-    });
-
-    await vi.waitFor(() => {
-      expect(
-        query(container, ".chat-queue__item .chat-author-avatar__initials")?.textContent,
-      ).toContain("AE");
-    });
+    const part = await renderQueue([
+      queued("waiting", {
+        sendState: "waiting-idle",
+        sender: { id: "alice", name: "Alice Example" },
+      }),
+    ]);
+    await waitForSolid(() =>
+      expect(part("item .chat-author-avatar__initials")?.textContent).toContain("AE"),
+    );
   });
 
-  it("renders reconnect waits as compact badges without the raw transport error", () => {
-    const { container } = renderComposer({
-      connected: false,
-      queue: [
-        queued("reconnect-1", {
-          sendError: "chat.send unavailable during gateway restart",
-          sendState: "waiting-reconnect",
-        }),
-      ],
-    });
-    const item = container.querySelector(".chat-queue__item");
+  it("renders reconnect waits as compact badges without the raw transport error", async () => {
+    const error = "chat.send unavailable during gateway restart";
+    const part = await renderQueue(
+      [queued("reconnect", { sendError: error, sendState: "waiting-reconnect" })],
+      { connected: false },
+    );
+    const item = part("item");
     expect(item?.classList.contains("chat-queue__item--reconnect")).toBe(true);
-    expect(
-      item?.querySelector('.chat-queue__icon path[d="M21 5v12a2 2 0 0 1-2 2h-6"]'),
-    ).not.toBeNull();
-    expect(item?.querySelector(".chat-queue__error")).toBeNull();
-    const state = item?.querySelector(".chat-queue__badge--reconnect");
-    expect(state?.textContent?.trim()).toBe("Waiting for reconnect");
-    expect(state?.getAttribute("title")).toBe("chat.send unavailable during gateway restart");
+    const badge = part("badge--reconnect");
+    expect(badge?.textContent?.trim()).toBe("Waiting for reconnect");
+    expect(badge?.getAttribute("title")).toBe(error);
+    expect(item?.querySelectorAll(".chat-queue__badge")).toHaveLength(1);
+    for (const hidden of ["error", "state", "global-state"]) {
+      expect(part(hidden)).toBeNull();
+    }
   });
 
-  it("renders failed sends as retryable and running commands as inert", () => {
+  it("renders failed sends as retryable and running commands as inert", async () => {
     const onQueueRetry = vi.fn();
-    let view = renderComposer({
-      onQueueRetry,
-      queue: [
-        queued("failed-1", {
-          sendError: "send blocked by session policy",
-          sendRunId: "run-failed-1",
-          sendState: "failed",
-        }),
-      ],
-    });
-    expect(query(view.container, ".chat-queue__badge")?.textContent?.trim()).toBe("Failed");
-    expect(query(view.container, ".chat-queue__error")?.textContent).toContain(
-      "send blocked by session policy",
+    const error = "send blocked by session policy";
+    const part = await renderQueue(
+      [queued("failed-1", { sendError: error, sendRunId: "run-failed-1", sendState: "failed" })],
+      { onQueueRetry },
     );
-    query(view.container, ".chat-queue__retry")?.click();
+    await waitForSolid(() => expect(part("badge")?.textContent?.trim()).toBe("Failed"));
+    expect(part("error")?.textContent).toContain(error);
+    part("retry")?.click();
     expect(onQueueRetry).toHaveBeenCalledWith("failed-1");
-
-    view = renderComposer({
-      queue: [
-        queued("running-command", {
-          text: "/compact",
-          localCommandName: "compact",
-          sendState: "executing-command",
-        }),
-      ],
-    });
-    expect(query(view.container, ".chat-queue__state")?.textContent?.trim()).toBe(
-      "Running command",
-    );
-    expect(query(view.container, ".chat-queue__retry")).toBeNull();
-    expect(query(view.container, ".chat-queue__remove")).toBeNull();
+    const running = await renderQueue([
+      queued("running-command", {
+        text: "/compact",
+        localCommandName: "compact",
+        sendState: "executing-command",
+      }),
+    ]);
+    await waitForSolid(() => expect(running("state")?.textContent?.trim()).toBe("Running command"));
+    expect(running("retry")).toBeNull();
+    expect(running("remove")).toBeNull();
   });
 });

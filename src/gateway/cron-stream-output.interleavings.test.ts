@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+// by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { CronJob } from "../cron/types.js";
 import {
@@ -14,20 +22,11 @@ import {
   exitResult,
   job,
   settle,
+  streamBatchArgs as batchArgs,
+  streamStateArgs,
 } from "./cron-stream-watchers.test-helpers.js";
 
-const batchArgs = (text: string) => [
-  expect.any(Object),
-  text,
-  expect.any(String),
-  expect.any(String),
-];
-const coalescedArgs = [
-  "stream-job",
-  expect.objectContaining({ streamCoalescedBatches: 1 }),
-  expect.any(String),
-  expect.any(String),
-];
+const coalescedArgs = streamStateArgs({ streamCoalescedBatches: 1 });
 const blockedFire = (gate: Promise<void>) =>
   vi.fn(async () => {
     await gate;

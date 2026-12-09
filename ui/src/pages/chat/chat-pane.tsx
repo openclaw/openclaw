@@ -1,6 +1,7 @@
 import { onCleanup } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import {
   chatPaneProperties,
@@ -20,19 +21,18 @@ type PaneMethods = Pick<
   | "resumeStagedAttachments"
   | "captureNavigationFace"
   | "focusComposerInput"
->;
-type PaneFacts = Pick<
-  ChatPaneRuntime,
-  | "transcriptLoading"
-  | "transcriptReady"
-  | "historyRecovering"
-  | "conversationPresented"
-  | "hasQueuedMessageEdit"
-  | "runActivity"
-  | "composerReady"
->;
+> & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
-  PaneFacts & {
+  Pick<
+    ChatPaneRuntime,
+    | "transcriptLoading"
+    | "transcriptReady"
+    | "historyRecovering"
+    | "conversationPresented"
+    | "hasQueuedMessageEdit"
+    | "runActivity"
+    | "composerReady"
+  > & {
     readonly composerElement: HTMLTextAreaElement | null;
     readonly headerElement: HTMLElement | null;
   };
@@ -43,10 +43,14 @@ function synchronizeInputs(runtime: ChatPaneRuntime, host: ChatPaneProps) {
   // Publish a queued stream before the input change admits its next pane frame.
   runtime.chatState.publishPendingRunState();
   const changes: ChatPaneInputChanges = {
+    catalogProfileRelation:
+      JSON.stringify(runtime.catalogProfileRelation) !==
+      JSON.stringify(host.catalogProfileRelation),
     sessionKey: !Object.is(runtime.sessionKey, host.sessionKey),
     inputRegion: !Object.is(runtime.inputRegion, host.inputRegion),
     draft: !Object.is(runtime.draft, host.draft),
     focusComposer: !Object.is(runtime.focusComposer, host.focusComposer),
+    routeResolutionPending: !Object.is(runtime.routeResolutionPending, host.routeResolutionPending),
   };
   Object.assign(runtime, Object.fromEntries(chatPanePropertyKeys.map((key) => [key, host[key]])));
   if (runtime.isConnected) {
@@ -124,6 +128,18 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
       captureNavigationFace: (host) => runtimes.get(host)?.captureNavigationFace(),
       focusComposerInput: (host) => runtimes.get(host)?.focusComposerInput() ?? false,
+      startRealtimeTalk: (host, playback) => {
+        const pane = runtimes.get(host);
+        const state = pane?.state;
+        if (
+          pane?.active &&
+          pane.conversationPresented &&
+          state?.connected &&
+          !state.realtimeTalk.snapshot.realtimeTalkActive
+        ) {
+          void state.toggleRealtimeTalk(playback);
+        }
+      },
     },
   },
 );

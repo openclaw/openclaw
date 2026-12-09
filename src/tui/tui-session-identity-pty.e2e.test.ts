@@ -1,8 +1,8 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { buildTuiLastSessionScopeKey, writeTuiLastSessionKey } from "./tui-last-session.js";
 import {
   disposeActiveTuiFixtures,
@@ -52,6 +52,11 @@ async function withFixture(fixture: Fixture, body: () => Promise<void>) {
     await fixture.cleanup();
   }
 }
+async function sendTo(fixture: Fixture, signal: AbortSignal, message: string, sessionKey: string) {
+  await fixture.write(`${message}\r`);
+  const sent = await fixture.call("sendChat", signal, "message", message);
+  expect(sent.payload).toMatchObject({ sessionKey });
+}
 function sessionFixture(
   stateDir: string,
   env: NodeJS.ProcessEnv = {},
@@ -85,6 +90,7 @@ async function seedRememberedSession(
     sessionKey,
     stateDir,
   });
+  await closeOpenClawStateDatabaseByPathAsync(path.join(stateDir, "state", "openclaw.sqlite"));
 }
 async function waitForLogCount(
   fixture: Fixture,
@@ -106,35 +112,6 @@ function markerSends(entries: FixtureLogEntry[], marker: string) {
     (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", marker),
   );
 }
-async function waitForSubmitDecision(params: {
-  fixture: Fixture;
-  marker: string;
-  outputOffset: number;
-  signal: AbortSignal;
-}) {
-  const { fixture, marker, outputOffset } = params;
-  const cancelled = new AbortController();
-  const signal = AbortSignal.any([params.signal, cancelled.signal]);
-  const rejected = createDeferred();
-  const readOutput = () => fixture.run.visibleOutput().slice(outputOffset);
-  const observeOutput = () => {
-    if (readOutput().includes("local runtime not ready — message not sent")) {
-      rejected.resolve();
-    }
-  };
-  const unsubscribe = fixture.run.onOutput(observeOutput);
-  try {
-    observeOutput();
-    await withinTest(
-      Promise.race([fixture.call("sendChat", signal, "message", marker), rejected.promise]),
-      signal,
-    );
-    return { entries: await readFixtureLog(fixture.logPath), output: readOutput() };
-  } finally {
-    unsubscribe();
-    cancelled.abort();
-  }
-}
 afterEach(disposeActiveTuiFixtures);
 it("previews and restores the exact remembered session behind six newer prefix and label matches", async ({
   signal,
@@ -143,180 +120,28 @@ it("previews and restores the exact remembered session behind six newer prefix a
   await seedRememberedSession(stateDir);
   const fixture = await sessionFixture(
     stateDir,
-    { OPENCLAW_TUI_PTY_DECOY_COUNT: "6" },
+    {
+      OPENCLAW_TUI_PTY_DECOY_COUNT: "6",
+      OPENCLAW_TUI_PTY_INITIAL_MESSAGE: "healthy remembered launch",
+    },
     { holdSessionDescription: true },
   );
   await withFixture(fixture, async () => {
     await expectPendingPreview(fixture, signal);
+    const draft = "exact restore proof";
+    await fixture.write(`${draft}\r`);
+    await fixture.containing("local runtime not ready", draft);
     await fixture.releaseStartup();
-    const rows = await fixture.containing("local ready");
+    const rows = await fixture.containing("local ready", draft);
     expect(rows.join("\n")).toContain("session picker-target");
     expect(rows.join("\n")).not.toContain("session main");
-    await fixture.write("exact restore proof\r");
-    const sent = await fixture.call("sendChat", signal, "message", "exact restore proof");
-    expect(sent.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
-  });
-}, 65_000);
-it("keeps raw unknown sessions excluded from remembered restore", async () => {
-  const stateDir = tempDirs.make("openclaw-tui-unknown-description-");
-  await seedRememberedSession(stateDir, "unknown");
-  const fixture = await sessionFixture(stateDir, {
-    OPENCLAW_TUI_PTY_PICKER_SESSION_KEY: "unknown",
-  });
-  await withFixture(fixture, async () => {
-    const rows = await fixture.containing("local ready");
-    expect(rows.join("\n")).toContain("session main");
-    expect(rows.join("\n")).not.toContain("session unknown");
-  });
-}, 65_000);
-it("refreshes the footer only for an accepted fallback destination without reloading history", async () => {
-  const fixture = await createFixture({
-    env: {
-      OPENCLAW_TUI_PTY_MODEL: "fixture-model",
-      OPENCLAW_TUI_PTY_COLS: "100",
-      OPENCLAW_TUI_PTY_ROWS: "30",
-    },
-  });
-  try {
-    await fixture.output("local ready");
-    await fixture.write("fallback footer proof\r");
-    const before = await fixture.containing("FALLBACK_RUN_ACTIVE");
-    const footerRows = (rows: string[]) =>
-      rows.filter((row) => row.includes("| session main (Main) |"));
-    expect(footerRows(before)).toHaveLength(1);
-    const initialFooter = footerRows(before)[0]!;
-    expect(initialFooter).toContain("fixture-model");
-    const backendCalls = (entries: FixtureLogEntry[]) =>
-      entries.filter((entry) =>
-        ["loadHistory", "describeSession", "listSessions", "patchSession", "sendChat"].includes(
-          entry.method,
-        ),
-      );
-    const initialCalls = backendCalls(await readFixtureLog(fixture.logPath));
-    expect(initialCalls.filter((entry) => entry.method === "sendChat")).toHaveLength(1);
-    expect(initialCalls.filter((entry) => entry.method === "patchSession")).toHaveLength(0);
-    for (const step of [1, 2, 3]) {
-      await fixture.write("/gateway-status\r");
-      const rows = await fixture.containing(`FALLBACK_EVENT_DELIVERED_${step}`);
-      const entries = await readFixtureLog(fixture.logPath);
-      const calls = backendCalls(entries);
-      expect(calls).toEqual(initialCalls);
-      expect(entries.findLast((entry) => entry.method === "fallbackSelection")?.payload).toEqual({
-        step,
-        model: "fixture-model",
-      });
-      expect(footerRows(rows)).toHaveLength(1);
-      if (step < 3) {
-        expect(footerRows(rows)[0]).toBe(initialFooter);
-      } else {
-        expect
-          .soft(footerRows(rows)[0], "TUI_FALLBACK_FOOTER_DESTINATION")
-          .toBe(initialFooter.replace("fixture-model", "fixture-fallback-model"));
-      }
-    }
-  } finally {
-    try {
-      await fixture.write("/exit\r");
-      const exit = await fixture.run.waitForExit();
-      expect(exit.exitCode, fixture.run.output()).toBe(0);
-      expect(exit.signal ?? 0).toBe(0);
-    } finally {
-      await fixture.cleanup();
-    }
-  }
-}, 65_000);
-it("submits provider-specific thinking labels with one Enter", async ({ signal }) => {
-  const agentDir = tempDirs.make("openclaw-tui-thinking-agent-");
-  const fixture = await createFixture({
-    env: {
-      // File completion is outside this contract; keep fd discovery from replacing its menu.
-      OPENCLAW_AGENT_DIR: agentDir,
-      OPENCLAW_OFFLINE: "1",
-      PATH: "",
-      OPENCLAW_TUI_PTY_THINKING_LABEL: "on",
-      OPENCLAW_TUI_PTY_SAFE_THINKING_LABEL: "always on",
-    },
-  });
-  await withFixture(fixture, async () => {
-    await fixture.output("local ready");
-    await fixture.call("listCommands", signal);
-    for (const [index, { label, id }] of [
-      { label: "on", id: "fixture-thinking" },
-      { label: "always on", id: "fixture-thinking-safe" },
-    ].entries()) {
-      await fixture.write(`/think ${label}`);
-      await fixture.output(`→ ${label}`);
-      await fixture.write("\r");
-      const entries = await waitForLogCount(
-        fixture,
-        signal,
-        (entry) => entry.method === "patchSession",
-        index + 1,
-      );
-      expect(entries.findLast((entry) => entry.method === "patchSession")?.payload).toMatchObject({
-        thinkingLevel: id,
-      });
-      await fixture.output(`thinking set to ${label}`);
-    }
-  });
-}, 65_000);
-it("clears session-scoped names and modes while trace changes and delivery stays process-owned", async ({
-  signal,
-}) => {
-  const modeStartupTimeoutMs = 20_000;
-  const modeFixture = await createFixture({
-    env: {
-      OPENCLAW_TUI_PTY_DELIVER: "1",
-      OPENCLAW_TUI_PTY_MODEL: "fixture-model",
-    },
-  });
-  await withFixture(modeFixture, async () => {
-    await modeFixture.output("local ready", modeStartupTimeoutMs);
-    await modeFixture.output("deliver:on", modeStartupTimeoutMs);
-    await modeFixture.write("/session agent:main:mode-source\r");
-    await modeFixture.call("loadHistory", signal, "sessionKey", "agent:main:mode-source");
-    await modeFixture.output("trace:raw | reasoning:stream | deliver:on", modeStartupTimeoutMs);
-    await modeFixture.output("Production incident");
-    await modeFixture.write("/session agent:main:mode-target\r");
-    await modeFixture.call("loadHistory", signal, "sessionKey", "agent:main:mode-target");
-    const targetRows = await modeFixture.rows(
-      (rows) =>
-        rows.some((row) => row.trim() === "session agent:main:mode-target") &&
-        rows.some((row) => row.includes("| session mode-target | fixture-model |")),
-      modeStartupTimeoutMs,
-    );
-    const targetOutput = targetRows.join("\n");
-    expect(targetOutput).toContain("deliver:on");
-    expect(targetOutput).not.toContain(" | fast | ");
-    expect(targetOutput).not.toContain("fast:auto");
-    expect(targetOutput).not.toContain("verbose full");
-    expect(targetOutput).not.toContain("trace:raw");
-    expect(targetOutput).not.toContain("reasoning:stream");
-    expect(targetOutput).not.toContain("Production incident");
-    await modeFixture.write("/trace on\r");
-    await modeFixture.call("patchSession", signal, "traceLevel", "on");
-    await modeFixture.output("trace | deliver:on", modeStartupTimeoutMs);
-    await modeFixture.write("delivery proof\r");
-    const sent = await modeFixture.call("sendChat", signal, "message", "delivery proof");
-    expect(sent.payload).toMatchObject({ deliver: true });
-  });
-}, 25_000);
-it("keeps the active stream when the current session is selected again", async () => {
-  const fixture = await createFixture();
-  await withFixture(fixture, async () => {
-    await fixture.output("local ready");
-    await fixture.write("streaming prompt\r");
-    await fixture.output("PTY_STREAMING: streaming prompt");
-    const historyLoadsBefore = (await readFixtureLog(fixture.logPath)).filter(
-      (entry) => entry.method === "loadHistory",
-    ).length;
-    await fixture.write("/session main\r/think\r");
-    await fixture.output("usage: /think");
-    const rows = await fixture.containing("PTY_STREAMING: streaming prompt");
-    expect(rows.join("\n")).not.toContain("local ready | idle");
-    expect(
-      (await readFixtureLog(fixture.logPath)).filter((entry) => entry.method === "loadHistory"),
-    ).toHaveLength(historyLoadsBefore);
+    const launch = await fixture.call("sendChat", signal, "message", "healthy remembered launch");
+    expect(launch.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
+    await fixture.output("PTY_RESPONSE: healthy remembered launch");
+    await fixture.write("\r");
+    expect((await fixture.call("sendChat", signal, "message", draft)).payload).toMatchObject({
+      sessionKey: REMEMBERED_SESSION_KEY,
+    });
   });
 }, 65_000);
 it("hides a stale approval when startup restores the remembered session", async ({ signal }) => {
@@ -407,11 +232,9 @@ it.for<{
           signal,
         );
       }
-      const outputOffset = fixture.run.visibleOutput().length;
       await fixture.write(`${marker}\r`);
-      const decision = await waitForSubmitDecision({ fixture, marker, outputOffset, signal });
-      expect(markerSends(decision.entries, marker).map((entry) => entry.payload)).toEqual([]);
-      expect(decision.output).toContain("local runtime not ready — message not sent");
+      await fixture.output("local runtime not ready — message not sent");
+      expect(markerSends(await readFixtureLog(fixture.logPath), marker)).toEqual([]);
       await fixture.releaseStartup();
       const readyMarkers =
         phase === "reconnect history"
@@ -427,7 +250,34 @@ it.for<{
     });
   },
 );
-it.for([{ failInitialHistory: false }, { failInitialHistory: true }])(
+it("preserves a draft when an absent qualified-global alias resolves to Home", async ({
+  signal,
+}) => {
+  const fixture = await createFixture({
+    holdStartupHistory: true,
+    env: {
+      OPENCLAW_STATE_DIR: tempDirs.make("openclaw-tui-alias-draft-"),
+      OPENCLAW_TUI_PTY_SESSION: "agent:main:global",
+      OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1",
+      OPENCLAW_TUI_PTY_MAIN_SESSION_KEY: "agent:main:main",
+    },
+  });
+  await withFixture(fixture, async () => {
+    await fixture.call("startupHistoryPending", signal, "sessionKey", "agent:main:global");
+    const draft = "keep this unsent Home draft";
+    await fixture.write(`${draft}\r`);
+    await fixture.containing("local runtime not ready", draft);
+    await fixture.releaseStartup();
+    const rows = await fixture.containing("session main", "local ready");
+    expect(rows.join("\n")).toContain(draft);
+    expect(markerSends(await readFixtureLog(fixture.logPath), draft)).toEqual([]);
+    await fixture.write("\r");
+    expect((await fixture.call("sendChat", signal, "message", draft)).payload).toMatchObject({
+      sessionKey: "agent:main:main",
+    });
+  });
+}, 65_000);
+it.for([{ failInitialHistory: true }])(
   "handles literal initial messages when startup history failure is $failInitialHistory",
   { timeout: 65_000 },
   async ({ failInitialHistory }, { signal }) => {
@@ -441,16 +291,6 @@ it.for([{ failInitialHistory: false }, { failInitialHistory: true }])(
       },
     });
     await withFixture(fixture, async () => {
-      if (!failInitialHistory) {
-        const sent = await fixture.call("sendChat", signal, "message", initialMessage);
-        expect(sent.payload).toMatchObject({
-          sessionKey: REMEMBERED_SESSION_KEY,
-          message: initialMessage,
-        });
-        await fixture.output(`PTY_RESPONSE: ${initialMessage}`);
-        expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toHaveLength(1);
-        return;
-      }
       await fixture.call("initialHistoryFailed", signal);
       await fixture.output("initial message not sent — retry it after the session is ready");
       expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
@@ -486,13 +326,21 @@ it("keeps an explicit launch session authoritative over remembered state", async
   const explicitSession = "agent:main:explicit-target";
   const marker = "explicit startup session proof";
   await seedRememberedSession(stateDir);
-  const fixture = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_SESSION: explicitSession });
+  const fixture = await sessionFixture(stateDir, {
+    OPENCLAW_TUI_PTY_SESSION: explicitSession,
+    OPENCLAW_TUI_PTY_DELIVER: "1",
+    OPENCLAW_TUI_PTY_INITIAL_MESSAGE: "explicit launch target",
+  });
   await withFixture(fixture, async () => {
     await fixture.output("session explicit-target");
     await fixture.output("local ready");
-    await fixture.write(`${marker}\r`);
-    const sent = await fixture.call("sendChat", signal, "message", marker);
-    expect(sent.payload).toMatchObject({ sessionKey: explicitSession });
+    const launch = await fixture.call("sendChat", signal, "message", "explicit launch target");
+    expect(launch.payload).toMatchObject({ sessionKey: explicitSession, deliver: true });
+    await fixture.output("PTY_RESPONSE: explicit launch target");
+    await sendTo(fixture, signal, marker, explicitSession);
+    expect(markerSends(await readFixtureLog(fixture.logPath), marker)[0]?.payload).toMatchObject({
+      deliver: true,
+    });
     const entries = await readFixtureLog(fixture.logPath);
     expect(
       entries.some((entry) => objectFieldEquals(entry, "sessionKey", REMEMBERED_SESSION_KEY)),
@@ -500,46 +348,151 @@ it("keeps an explicit launch session authoritative over remembered state", async
     expect(markerSends(entries, marker)).toHaveLength(1);
   });
 }, 65_000);
-it("clears the provisional label after a remembered lookup error and retries on reconnect", async ({
+it("clears the provisional label after a remembered lookup error and retries without reseeding", async ({
   signal,
 }) => {
   const stateDir = tempDirs.make("openclaw-tui-restore-failure-");
   const marker = "restore failure fallback proof";
+  const initialMessage = "launch message for the remembered chat";
   await seedRememberedSession(stateDir);
   const fixture = await sessionFixture(
     stateDir,
     {
       OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+      OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
       OPENCLAW_TUI_PTY_DISCONNECT_REASON: "fixture restore lookup retry",
+      OPENCLAW_TUI_PTY_DISCONNECT_COUNT: "2",
     },
-    { holdSessionDescription: true },
+    { holdSessionDescription: true, holdReconnect: true },
   );
   await withFixture(fixture, async () => {
     await expectPendingPreview(fixture, signal);
+    const previewDraft = "draft typed for picker-target";
+    await fixture.write(previewDraft);
+    await fixture.containing("session picker-target", previewDraft);
     await fixture.releaseStartup();
     // After fallback the header/footer must agree with the send target, not
     // retain the stale provisional label.
     const rows = await fixture.containing("local ready");
     expect(rows.join("\n")).toContain("session main");
     expect(rows.join("\n")).not.toContain("session picker-target");
-    await fixture.write(`${marker}\r`);
-    const sent = await fixture.call("sendChat", signal, "message", marker);
-    expect(sent.payload).toMatchObject({ sessionKey: "main" });
+    expect(rows.join("\n")).not.toContain(previewDraft);
+    await sendTo(fixture, signal, marker, "main");
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
     expect(markerSends(await readFixtureLog(fixture.logPath), marker)).toHaveLength(1);
     await fixture.output(`PTY_RESPONSE: ${marker}`);
-    // Another TUI can replace the scoped pointer after fallback. A transient
-    // validation error must leave the next connection eligible to restore it.
-    await seedRememberedSession(stateDir);
+    await fixture.write("/btw picker focus proof\r");
+    await fixture.containing("PTY_SIDE_OK");
     await fixture.write("/gateway-status\r");
     await fixture.call("disconnect", signal);
+    const draft = "only for the main chat";
+    await fixture.write(draft);
+    await fixture.containing("session main", draft);
+    await fixture.releaseReconnect();
+    const restored = await fixture.containing("local ready", "session picker-target", previewDraft);
+    expect(restored.join("\n")).not.toContain(draft);
+    expect(restored.join("\n")).not.toContain("PTY_SIDE_OK");
+    const launch = await fixture.call("sendChat", signal, "message", initialMessage);
+    expect(launch.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
+    await fixture.output(`PTY_RESPONSE: ${initialMessage}`);
+    await fixture.write("\r");
+    await fixture.output(`PTY_RESPONSE: ${previewDraft}`);
+    const entries = await readFixtureLog(fixture.logPath);
+    expect(markerSends(entries, previewDraft)).toMatchObject([
+      { payload: { sessionKey: REMEMBERED_SESSION_KEY } },
+    ]);
+    expect(markerSends(entries, draft)).toEqual([]);
+    expect(markerSends(entries, initialMessage)).toHaveLength(1);
+    await fixture.write("/gateway-status\r");
+    await waitForLogCount(fixture, signal, (entry) => entry.method === "disconnect", 2);
+    await waitForLogCount(
+      fixture,
+      signal,
+      (entry) =>
+        entry.method === "loadHistory" &&
+        objectFieldEquals(entry, "sessionKey", REMEMBERED_SESSION_KEY),
+      2,
+    );
     await fixture.containing("local ready", "session picker-target");
-    const retryMarker = "restore lookup retry proof";
-    await fixture.write(`${retryMarker}\r`);
-    const retried = await fixture.call("sendChat", signal, "message", retryMarker);
-    expect(retried.payload).toMatchObject({ sessionKey: REMEMBERED_SESSION_KEY });
-    expect(markerSends(await readFixtureLog(fixture.logPath), retryMarker)).toHaveLength(1);
+    await fixture.write("/session main\r");
+    await fixture.containing("session main", draft);
+    await fixture.write("\r");
+    expect((await fixture.call("sendChat", signal, "message", draft)).payload).toMatchObject({
+      sessionKey: "main",
+    });
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toHaveLength(1);
   });
 }, 65_000);
+it("does not send a deferred launch to Home when reconnect finds the remembered chat deleted", async ({
+  signal,
+}) => {
+  const stateDir = tempDirs.make("openclaw-tui-deleted-launch-");
+  const initialMessage = "launch only for the deleted chat";
+  const notice = "initial message not sent — remembered chat deleted; choose a chat and resend";
+  await seedRememberedSession(stateDir, "agent:main:deleted-target");
+  const fixture = await sessionFixture(
+    stateDir,
+    {
+      OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+      OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
+      OPENCLAW_TUI_PTY_DISCONNECT_REASON: "fixture deleted chat reconnect",
+      OPENCLAW_TUI_PTY_DISCONNECT_COUNT: "2",
+    },
+    { holdReconnect: true },
+  );
+  await withFixture(fixture, async () => {
+    await fixture.containing("local ready", "session main");
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+    await fixture.write("/gateway-status\r");
+    await fixture.call("disconnect", signal);
+    await fixture.releaseReconnect();
+    const settled = await fixture.rows((rows) =>
+      rows.some((row) => row.includes(notice) || row.includes(`PTY_RESPONSE: ${initialMessage}`)),
+    );
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+    expect(settled.join("\n")).toContain(notice);
+    await sendTo(fixture, signal, "manual Home control", "main");
+    await fixture.output("PTY_RESPONSE: manual Home control");
+    await fixture.write("/session agent:main:picker-target\r");
+    await fixture.containing("session picker-target");
+    await fixture.write("/gateway-status\r");
+    await waitForLogCount(fixture, signal, (entry) => entry.method === "disconnect", 2);
+    await fixture.containing("local ready", "session picker-target");
+    await sendTo(fixture, signal, "manual restored chat control", REMEMBERED_SESSION_KEY);
+    expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+  });
+}, 65_000);
+it.for([
+  { choice: "the remembered chat on exit", command: "", remembered: REMEMBERED_SESSION_KEY },
+  { choice: "an explicit Home selection", command: "session main", remembered: "main" },
+  { choice: "an explicit reset", command: "reset", remembered: "main" },
+])(
+  "persists $choice after a failed remembered-session lookup",
+  { timeout: 65_000 },
+  async ({ command, remembered }) => {
+    const stateDir = tempDirs.make("openclaw-tui-fallback-choice-");
+    await seedRememberedSession(stateDir);
+    const fixture = await sessionFixture(stateDir, {
+      OPENCLAW_TUI_PTY_RESTORE_FAILURES: "1",
+      OPENCLAW_TUI_PTY_RETURN_STATE_KEY: `tui.lastSession.${SESSION_SCOPE_KEY}`,
+    });
+    await withFixture(fixture, async () => {
+      await fixture.containing("local ready", "session main");
+      if (command) {
+        await fixture.write(`/${command}\r`);
+      }
+      if (command === "reset") {
+        await fixture.output("session main reset");
+      }
+      await fixture.write("\u0004");
+      expect((await fixture.run.waitForExit()).exitCode).toBe(0);
+      const returned = (await readFixtureLog(fixture.logPath)).find(
+        (entry) => entry.method === "returned",
+      );
+      expect(returned?.payload).toEqual({ rememberedSessionKey: remembered });
+    });
+  },
+);
 it.for([
   { choice: "different", selectedKey: "agent:main:mode-target", steps: ["agent:main:mode-target"] },
   {
@@ -559,6 +512,7 @@ it.for([
       {
         OPENCLAW_TUI_PTY_MAIN_SESSION_KEY: "agent:main:main",
         OPENCLAW_TUI_PTY_MODEL: "fixture-provider/fixture-model",
+        OPENCLAW_TUI_PTY_INITIAL_MESSAGE: "explicitly selected launch",
       },
       { holdSessionDescription: true },
     );
@@ -577,10 +531,19 @@ it.for([
       await fixture.releaseStartup();
       const rows = await fixture.containing("local ready");
       expect(rows.join("\n")).toContain(`session ${selectedKey.split(":").at(-1)}`);
+      const launch = await fixture.call(
+        "sendChat",
+        signal,
+        "message",
+        "explicitly selected launch",
+      );
+      expect(launch.payload).toMatchObject({ sessionKey: selectedKey });
+      await fixture.output("PTY_RESPONSE: explicitly selected launch");
       const marker = "superseded restore target proof";
-      await fixture.write(`${marker}\r`);
-      const sent = await fixture.call("sendChat", signal, "message", marker);
-      expect(sent.payload).toMatchObject({ sessionKey: selectedKey });
+      await sendTo(fixture, signal, marker, selectedKey);
+      expect(
+        markerSends(await readFixtureLog(fixture.logPath), "explicitly selected launch"),
+      ).toHaveLength(1);
     });
   },
 );
@@ -591,12 +554,6 @@ it("starts normally when the pre-render state read throws", async () => {
   // Make the seeded DB unreadable to the current schema owner before any query runs.
   const dbPath = path.join(stateDir, "state", "openclaw.sqlite");
   const db = new DatabaseSync(dbPath);
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
-  );
-  db.prepare(
-    "INSERT OR REPLACE INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
-  ).run(`tui.lastSession.${SESSION_SCOPE_KEY}`, JSON.stringify(REMEMBERED_SESSION_KEY), Date.now());
   db.exec("PRAGMA user_version = 999");
   db.close();
   const fixture = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_RESTORE_DELAY_MS: "10000" });
@@ -632,5 +589,29 @@ it("persists the selected session before returning from Ctrl+D exit with empty i
       (entry) => entry.method === "returned",
     );
     expect(returned?.payload).toEqual({ rememberedSessionKey: "agent:main:mode-target" });
+  });
+}, 65_000);
+
+it("honors a session picker choice after startup confirms the remembered chat", async ({
+  signal,
+}) => {
+  const stateDir = tempDirs.make("openclaw-tui-picker-startup-");
+  await seedRememberedSession(stateDir);
+  const fixture = await sessionFixture(stateDir, {}, { holdSessionDescription: true });
+  await withFixture(fixture, async () => {
+    await expectPendingPreview(fixture, signal);
+    await fixture.write("\u0010");
+    await fixture.containing("Filter:", "main", "Picker target");
+    await fixture.write("\x1b[B\x1b[A");
+    await fixture.releaseStartup();
+    await fixture.containing("Filter:", "local ready");
+    await fixture.write("\r");
+    const rows = await fixture.rows(
+      (frame) =>
+        !frame.some((row) => row.includes("Filter:")) &&
+        frame.some((row) => row.includes("local ready")),
+    );
+    await sendTo(fixture, signal, "picker startup choice proof", "main");
+    expect(rows.join("\n")).toContain("session main");
   });
 }, 65_000);

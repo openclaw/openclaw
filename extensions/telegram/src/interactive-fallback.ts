@@ -6,6 +6,7 @@ import {
   normalizeLegacyInteractiveReply,
   renderMessagePresentationFallbackText,
   resolveLegacyInteractiveTextFallback,
+  stampAgentControls,
   type MessagePresentation,
   type MessagePresentationInteractiveBlock,
   type MessagePresentationTableBlock,
@@ -22,10 +23,12 @@ import {
   type TelegramButtonBuildOptions,
   type TelegramDroppedControl,
 } from "./button-types.js";
-import { escapeTelegramHtml } from "./format-html.js";
+import { escapeTelegramHtml, escapeTelegramHtmlAttr } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
+/** ASCII punctuation, backslash-escaped so CommonMark reads it literally. */
+const MARKDOWN_PUNCTUATION = /[!-/:-@[-`{-~]/gu;
 
 const TELEGRAM_PRESENTATION_CAPABILITIES = {
   supported: true,
@@ -36,11 +39,14 @@ const TELEGRAM_PRESENTATION_CAPABILITIES = {
   // Native table blocks require the account's Bot API 10.3 rich-message path;
   // per-account capability resolution flips this on when richMessages is enabled.
   tables: false,
+  titleLinks: true,
   limits: {
     actions: {
       maxActions: 100,
       maxActionsPerRow: 3,
       supportsStyles: false,
+      // Older clients show a message with a disabled button as unsupported, so
+      // native disabled buttons follow the same richMessages opt-in as tables.
       supportsDisabled: false,
     },
     selects: {
@@ -55,8 +61,13 @@ const TELEGRAM_PRESENTATION_CAPABILITIES = {
 export function resolveTelegramPresentationCapabilities(params: {
   richMessages: boolean;
 }): typeof TELEGRAM_PRESENTATION_CAPABILITIES {
+  const { limits } = TELEGRAM_PRESENTATION_CAPABILITIES;
   return params.richMessages
-    ? { ...TELEGRAM_PRESENTATION_CAPABILITIES, tables: true }
+    ? {
+        ...TELEGRAM_PRESENTATION_CAPABILITIES,
+        tables: true,
+        limits: { ...limits, actions: { ...limits.actions, supportsDisabled: true } },
+      }
     : TELEGRAM_PRESENTATION_CAPABILITIES;
 }
 
@@ -145,66 +156,24 @@ export const applyTextToPayload = (payload: ReplyPayload, text: string): ReplyPa
         copyReplyPayloadMetadata(payload, { ...payload, text }),
       );
 
-function partitionTelegramPresentationBlocks(params: {
-  presentation: MessagePresentation;
-  presentationControlsSelected: boolean;
-  buttonOptions: TelegramButtonBuildOptions;
-}): {
-  fallbackBlocks: MessagePresentation["blocks"];
-  nativeControlBlocks: MessagePresentationInteractiveBlock[];
-} {
-  const fallbackBlocks: MessagePresentation["blocks"] = [];
-  const nativeControlBlocks: MessagePresentationInteractiveBlock[] = [];
-  const partitionControls = <T>(
-    controls: readonly T[],
-    blockFor: (controls: T[]) => MessagePresentationInteractiveBlock,
-  ): boolean => {
-    const native: T[] = [];
-    const fallback: T[] = [];
-    for (const control of controls) {
-      const buttons = buildTelegramPresentationButtons(
-        { blocks: [blockFor([control])] },
-        params.buttonOptions,
-      );
-      (buttons?.length ? native : fallback).push(control);
-    }
-    if (native.length > 0) {
-      nativeControlBlocks.push(blockFor(native));
-    }
-    if (fallback.length > 0) {
-      fallbackBlocks.push(blockFor(fallback));
-    }
-    return fallback.length > 0;
-  };
-  for (const block of params.presentation.blocks) {
-    if (!params.presentationControlsSelected || !isMessagePresentationInteractiveBlock(block)) {
-      fallbackBlocks.push(block);
-      continue;
-    }
-    if (block.type === "buttons") {
-      partitionControls(block.buttons, (buttons) => ({ type: "buttons", buttons }));
-    } else if (
-      !partitionControls(block.options, (options) => ({ ...block, options })) &&
-      block.placeholder
-    ) {
-      // Telegram maps selects to buttons, so retain the select prompt in message text.
-      fallbackBlocks.push({ type: "text", text: block.placeholder });
-    }
-  }
-  return { fallbackBlocks, nativeControlBlocks };
-}
-
 /** Convert portable presentation into the one Telegram payload shape used by every send funnel. */
 export function canonicalizeTelegramPresentationPayload(
   payload: ReplyPayload,
-  options?: { allowWebAppButtons?: boolean; richTables?: boolean },
+  options?: { allowWebAppButtons?: boolean; richTables?: boolean; htmlText?: boolean },
 ): ReplyPayload {
-  const normalizedPresentation = normalizeMessagePresentation(payload.presentation);
   const telegramData = payload.channelData?.telegram as
     | (Record<string, unknown> & {
         buttons?: Parameters<typeof resolveTelegramInlineButtons>[0]["buttons"];
+        typedCallbackOwner?: unknown;
       })
     | undefined;
+  // Sends queued by v2026.11.5 record agent ownership here instead of in the value. Remove
+  // this reader once queue rows written by that release have drained.
+  const owned =
+    telegramData?.typedCallbackOwner === "agent"
+      ? stampAgentControls({ presentation: payload.presentation, interactive: payload.interactive })
+      : payload;
+  const normalizedPresentation = normalizeMessagePresentation(owned.presentation);
   if (!normalizedPresentation) {
     const nativeButtons = resolveTelegramInlineButtons({ buttons: telegramData?.buttons });
     if (!buildInlineKeyboard(nativeButtons) || payload.text?.trim()) {
@@ -219,9 +188,10 @@ export function canonicalizeTelegramPresentationPayload(
     capabilities: resolveTelegramPresentationCapabilities({ richMessages: richTables }),
   });
 
-  const interactive = normalizeLegacyInteractiveReply(payload.interactive);
+  const interactive = normalizeLegacyInteractiveReply(owned.interactive);
   const buttonOptions: TelegramButtonBuildOptions = {
     allowWebAppButtons: options?.allowWebAppButtons === true,
+    supportsDisabled: richTables,
     questionOptionIndices: resolveAskUserQuestionOptionIndices(payload),
   };
   const existingButtons = resolveTelegramInlineButtons(
@@ -232,18 +202,51 @@ export function canonicalizeTelegramPresentationPayload(
     buttonOptions,
   );
   const presentationControlsSelected = existingButtons === undefined;
-  const { fallbackBlocks, nativeControlBlocks } = partitionTelegramPresentationBlocks({
-    presentation,
-    presentationControlsSelected,
-    buttonOptions,
-  });
+  const fallbackBlocks: MessagePresentation["blocks"] = [];
+  const nativeControlBlocks: MessagePresentationInteractiveBlock[] = [];
+  const partitionControls = <T>(
+    controls: readonly T[],
+    blockFor: (controls: T[]) => MessagePresentationInteractiveBlock,
+  ): boolean => {
+    const native: T[] = [];
+    const fallback: T[] = [];
+    for (const control of controls) {
+      const buttons = buildTelegramPresentationButtons(
+        { blocks: [blockFor([control])] },
+        buttonOptions,
+      );
+      (buttons?.length ? native : fallback).push(control);
+    }
+    if (native.length > 0) {
+      nativeControlBlocks.push(blockFor(native));
+    }
+    if (fallback.length > 0) {
+      fallbackBlocks.push(blockFor(fallback));
+    }
+    return fallback.length > 0;
+  };
+  for (const block of presentation.blocks) {
+    if (!presentationControlsSelected || !isMessagePresentationInteractiveBlock(block)) {
+      fallbackBlocks.push(block);
+      continue;
+    }
+    if (block.type === "buttons") {
+      partitionControls(block.buttons, (buttons) => ({ type: "buttons", buttons }));
+    } else if (
+      !partitionControls(block.options, (blockOptions) => ({ ...block, options: blockOptions })) &&
+      block.placeholder
+    ) {
+      // Telegram maps selects to buttons, so retain the select prompt in message text.
+      fallbackBlocks.push({ type: "text", text: block.placeholder });
+    }
+  }
   // Only native labels are clipped; unavailable controls retain their full text.
   const presentationButtons = buildTelegramPresentationButtons(
     adaptMessagePresentationForChannel({
       presentation: { blocks: nativeControlBlocks },
       capabilities: {
         limits: {
-          actions: { maxLabelLength: 64 },
+          actions: { maxLabelLength: 64, supportsDisabled: richTables },
           selects: { maxLabelLength: 64 },
         },
       },
@@ -252,10 +255,26 @@ export function canonicalizeTelegramPresentationPayload(
   );
   const buttons = existingButtons ?? presentationButtons;
 
-  const fallbackPresentation = { ...presentation, blocks: fallbackBlocks };
-  const fallbackText = richTables
-    ? renderTelegramRichFallbackText(fallbackPresentation)
-    : renderMessagePresentationFallbackText({ presentation: fallbackPresentation });
+  // A linked title is a bold link in the text's own syntax. Markdown text is parsed again
+  // before sending, so its title is escaped as literal Markdown, never as HTML.
+  const { title, titleUrl, ...untitled } = presentation;
+  const linkedTitle =
+    title && titleUrl
+      ? options?.htmlText === true
+        ? `<b><a href="${escapeTelegramHtmlAttr(titleUrl)}">${escapeTelegramHtml(title)}</a></b>`
+        : `**[${title.replace(MARKDOWN_PUNCTUATION, "\\$&")}](<${titleUrl.replace(/[<>\s]/gu, encodeURIComponent)}>)**`
+      : undefined;
+  const fallbackPresentation = linkedTitle
+    ? { ...untitled, blocks: fallbackBlocks }
+    : { ...presentation, blocks: fallbackBlocks };
+  const fallbackText = [
+    linkedTitle,
+    richTables
+      ? renderTelegramRichFallbackText(fallbackPresentation)
+      : renderMessagePresentationFallbackText({ presentation: fallbackPresentation }),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const currentText =
     resolveLegacyInteractiveTextFallback({ text: payload.text, interactive })?.trim() ?? "";
   const textIsFallback = payload.presentationTextMode === "fallback";
@@ -345,6 +364,7 @@ export function resolveFinalTelegramPresentationText(params: {
   const droppedControls: TelegramDroppedControl[] = [];
   const buttonOptions: TelegramButtonBuildOptions = {
     allowWebAppButtons: params.allowWebAppButtons === true,
+    supportsDisabled: true,
     questionOptionIndices: resolveAskUserQuestionOptionIndices(params.payload),
   };
   // SAFETY: untyped channelData buttons are only forwarded for resolver precedence; this path never reads their entries.

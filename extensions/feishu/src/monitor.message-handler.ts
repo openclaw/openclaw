@@ -1,3 +1,10 @@
+import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord, readStringValue as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ClawdbotConfig, HistoryEntry, PluginRuntime, RuntimeEnv } from "../runtime-api.js";
@@ -15,6 +22,7 @@ import {
   type FeishuIngressLifecycle,
 } from "./feishu-ingress.js";
 import { isMentionForwardRequest } from "./mention.js";
+import { normalizeFeishuCommandProbeBody, projectFeishuCommandSource } from "./message-content.js";
 import { parsePostContent } from "./post.js";
 import type { getFeishuSequentialKey } from "./sequential-key.js";
 import { createSequentialQueue } from "./sequential-queue.js";
@@ -30,7 +38,10 @@ type FeishuMessageReceiveHandlerContext = {
   isAccountActive?: () => boolean;
   trackTask?: (task: Promise<void>) => void;
   handleMessage: typeof handleFeishuMessage;
-  resolveDebounceText: (params: { event: FeishuMessageEvent; botOpenId?: string }) => string;
+  resolveDebounceText: (params: {
+    event: FeishuMessageEvent;
+    botOpenId?: string;
+  }) => string | ChannelCommandSource;
   hasProcessedMessage: typeof hasProcessedFeishuMessage;
   getBotOpenId?: (accountId: string) => string | undefined;
   resolveSequentialKey?: typeof getFeishuSequentialKey;
@@ -162,23 +173,32 @@ export function createFeishuMessageReceiveHandler({
     { event, messageDedupeKey, processingClaim }: FeishuMessageDebounceEntry,
     turnAdoptionLifecycle?: FeishuIngressLifecycle,
     preparedContent?: string,
+    preparedCommandSource?: ChannelCommandSource,
   ) => {
     const sequentialKey = resolveSequentialKey({
       accountId,
       event,
       preparedContent,
+      preparedCommandSource,
       botOpenId: getBotOpenId(accountId),
+      isControlCommandMessage: (text) =>
+        channelRuntime.commands.isControlCommandMessage(text, readConfig()),
     });
+    let admittedHandling: Promise<void> | undefined;
     const task = async () => {
       if (turnAdoptionLifecycle?.abortSignal.aborted) {
         await turnAdoptionLifecycle.onAbandoned();
         return;
       }
+      // Core owns the turn once it adopts or defers it: free the chat lane then so a
+      // follow-up can steer, while same-chat messages still reach core in order.
+      const admitted = createDeferred<void>();
       const handling = handleMessage({
         trackTask,
         cfg,
         event,
         preparedContent,
+        preparedCommandSource,
         botOpenId: getBotOpenId(accountId),
         runtime,
         channelRuntime,
@@ -186,20 +206,39 @@ export function createFeishuMessageReceiveHandler({
         accountId,
         processingClaim,
         messageDedupeKey,
-        turnAdoptionLifecycle,
+        turnAdoptionLifecycle: turnAdoptionLifecycle && {
+          ...turnAdoptionLifecycle,
+          onAdopted: async () => {
+            await turnAdoptionLifecycle.onAdopted();
+            admitted.resolve();
+          },
+          onDeferred: () => {
+            turnAdoptionLifecycle.onDeferred();
+            admitted.resolve();
+          },
+        },
       });
       trackTask?.(handling);
-      await handling;
+      await Promise.race([
+        handling,
+        admitted.promise.then(() => {
+          admittedHandling = handling;
+        }),
+      ]);
     };
     await enqueue(sequentialKey, task);
+    // An admitted turn is still awaited so its failure and replay settlement are unchanged.
+    await admittedHandling;
   };
 
-  const resolveDebounceText = (event: FeishuMessageEvent): string => {
-    return resolveText({
-      event,
-      botOpenId: getBotOpenId(accountId),
-    }).trim();
+  const resolveDebounceSource = (event: FeishuMessageEvent): ChannelCommandSource => {
+    const source = resolveText({ event, botOpenId: getBotOpenId(accountId) });
+    return trimChannelCommandSource(
+      typeof source === "string" ? createChannelCommandSource(source) : source,
+    );
   };
+  const resolveDebounceText = (event: FeishuMessageEvent) =>
+    projectFeishuCommandSource(resolveDebounceSource(event));
 
   const recordSuppressedMessageIds = async (
     entries: FeishuMessageDebounceEntry[],
@@ -225,6 +264,16 @@ export function createFeishuMessageReceiveHandler({
       debounceMs: resolveDebounceMs(),
       resolveDebounceMs,
       buildKey: ({ event }) => {
+        // A pending ordinary batch must not serialize controls before their own lanes.
+        if (
+          event.message.message_type === "text" &&
+          channelRuntime.commands.isControlCommandMessage(
+            normalizeFeishuCommandProbeBody(resolveDebounceText(event)),
+            readConfig(),
+          )
+        ) {
+          return null;
+        }
         const chatId = event.message.chat_id?.trim();
         const senderId =
           event.sender.sender_id.open_id?.trim() || event.sender.sender_id.user_id?.trim();
@@ -240,7 +289,7 @@ export function createFeishuMessageReceiveHandler({
           return false;
         }
         const text = resolveDebounceText(event);
-        return Boolean(text) && !channelRuntime.commands.isControlCommandMessage(text, cfg);
+        return Boolean(text);
       },
       onFlush: (entries, createFlush) => {
         const activeEntries = entries.filter((entry) => !entry.abandoned);
@@ -278,10 +327,13 @@ export function createFeishuMessageReceiveHandler({
               if (!lifecycle) {
                 await recordSuppressedMessageIds(activeEntries, dispatchDedupeKey);
               }
-              const combinedText = activeEntries
-                .map((entry) => resolveDebounceText(entry.event))
-                .filter(Boolean)
-                .join("\n");
+              const combinedSource = joinChannelCommandSources(
+                activeEntries
+                  .map((entry) => resolveDebounceSource(entry.event))
+                  .filter((source) => source.text),
+                "\n",
+              );
+              const combinedText = combinedSource.text;
               const mergedMentions = resolveFeishuDebounceMentions({
                 entries: activeEntries.map((entry) => entry.event),
                 botOpenId: getBotOpenId(accountId),
@@ -299,6 +351,7 @@ export function createFeishuMessageReceiveHandler({
                 },
                 admissionLifecycle,
                 combinedText,
+                combinedSource,
               );
               await settle();
             } catch (err) {

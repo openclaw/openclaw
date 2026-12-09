@@ -40,7 +40,6 @@ enum GatewaySettingsStore {
     private static let nodeService = "ai.openclawfoundation.app.node"
 
     private static let instanceIdDefaultsKey = "node.instanceId"
-    private static let selectedAgentDefaultsPrefix = "gateway.selectedAgentId."
 
     private static let instanceIdAccount = "instanceId"
     private static let gatewayRegistryAccount = "gateway-registry"
@@ -103,10 +102,9 @@ enum GatewaySettingsStore {
         }
     }
 
-    static func currentInstanceID(defaults: UserDefaults = .standard) -> String {
-        self.bootstrapPersistence()
-        return defaults.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty
-            ?? self.loadStableInstanceID() ?? ""
+    static func currentInstanceID() -> String {
+        UserDefaults.standard.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty
+            ?? self.ensureStableInstanceID()
     }
 
     static func loadStableInstanceID() -> String? {
@@ -223,27 +221,100 @@ enum GatewaySettingsStore {
     /// Custom proxy headers are per-gateway credentials (Cloudflare Access-style service
     /// tokens). They live in the Keychain like the other gateway secrets and are read at
     /// connect time; never log their values.
+    private struct GatewayProxySettings: Codable {
+        var headers: [String: String] = [:]
+        var basicLogin: GatewayBasicProxyLogin?
+    }
+
+    private static func loadGatewayProxySettings(
+        stableID: String, service: String) -> GatewayProxySettings
+    {
+        let account = self.customHeadersAccount(stableID: stableID)
+        let legacyAccount = self.legacyCustomHeadersAccount(stableID: stableID)
+        let canonicalJSON = GenericPasswordKeychainStore.loadString(service: service, account: account)
+        let legacyJSON = canonicalJSON == nil && self.canSafelyReadLegacyRawStorageKey(stableID)
+            ? GenericPasswordKeychainStore.loadString(service: service, account: legacyAccount) : nil
+        guard let json = canonicalJSON ?? legacyJSON else { return GatewayProxySettings() }
+        let data = Data(json.utf8)
+        let settings: GatewayProxySettings
+        if let saved = try? JSONDecoder().decode(GatewayProxySettings.self, from: data) {
+            settings = saved
+        } else if let headers = try? JSONDecoder().decode([String: String].self, from: data) {
+            settings = GatewayProxySettings(headers: GatewayCustomHeaders.sanitized(headers))
+        } else {
+            return GatewayProxySettings()
+        }
+        if canonicalJSON == nil,
+           GenericPasswordKeychainStore.saveString(json, service: service, account: account)
+        {
+            _ = GenericPasswordKeychainStore.delete(service: service, account: legacyAccount)
+        }
+        return settings
+    }
+
+    private static func persistGatewayProxySettings(
+        _ settings: GatewayProxySettings, stableID: String, service: String) -> Bool
+    {
+        guard let data = try? JSONEncoder().encode(settings),
+              let json = String(data: data, encoding: .utf8),
+              GenericPasswordKeychainStore.saveString(
+                  json, service: service, account: self.customHeadersAccount(stableID: stableID))
+        else { return false }
+        if self.canSafelyReadLegacyRawStorageKey(stableID) {
+            _ = GenericPasswordKeychainStore.delete(
+                service: service, account: self.legacyCustomHeadersAccount(stableID: stableID))
+        }
+        if service == self.gatewayCustomHeadersService {
+            self.invalidateShareRelayTransport(gatewayStableID: stableID)
+        }
+        return true
+    }
+
     static func loadGatewayCustomHeaders(
         gatewayStableID: String,
         service: String = GatewaySettingsStore.gatewayCustomHeadersService) -> [String: String]
     {
         let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
         guard !stableID.isEmpty else { return [:] }
-        let account = self.customHeadersAccount(stableID: stableID)
-        let legacyAccount = self.legacyCustomHeadersAccount(stableID: stableID)
-        let canonicalJSON = GenericPasswordKeychainStore.loadString(service: service, account: account)
-        let legacyJSON = self.canSafelyReadLegacyRawStorageKey(stableID)
-            ? GenericPasswordKeychainStore.loadString(service: service, account: legacyAccount)
-            : nil
-        guard let json = canonicalJSON ?? legacyJSON,
-              let headers = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))
-        else { return [:] }
-        if canonicalJSON == nil,
-           GenericPasswordKeychainStore.saveString(json, service: service, account: account)
-        {
-            _ = GenericPasswordKeychainStore.delete(service: service, account: legacyAccount)
+        return GatewayCustomHeaders.sanitized(
+            self.loadGatewayProxySettings(stableID: stableID, service: service).headers)
+    }
+
+    static func loadGatewayBasicProxyLogin(
+        gatewayStableID: String,
+        service: String = GatewaySettingsStore.gatewayCustomHeadersService) -> GatewayBasicProxyLogin?
+    {
+        let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
+        guard !stableID.isEmpty else { return nil }
+        return self.loadGatewayProxySettings(stableID: stableID, service: service).basicLogin
+    }
+
+    static func saveGatewayBasicProxyLogin(
+        _ login: GatewayBasicProxyLogin,
+        gatewayStableID: String,
+        convertingExistingHeader: Bool = false,
+        service: String = GatewaySettingsStore.gatewayCustomHeadersService) throws
+    {
+        let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
+        guard !stableID.isEmpty else { throw GatewayProxyLoginError.invalidDestination }
+        var settings = self.loadGatewayProxySettings(stableID: stableID, service: service)
+        if let previous = settings.basicLogin, !previous.username.utf8.elementsEqual(login.username.utf8) {
+            throw GatewayProxyLoginError.accountLocked
         }
-        return GatewayCustomHeaders.sanitized(headers)
+        let authorizations = settings.headers.filter {
+            $0.key.caseInsensitiveCompare("Authorization") == .orderedSame
+        }
+        if !authorizations.isEmpty {
+            guard convertingExistingHeader, authorizations.count == 1,
+                  authorizations.values.first.flatMap(GatewayBasicProxyLogin.decodeHeader) != nil
+            else { throw GatewayProxyLoginError.authorizationConflict }
+            settings.headers = settings.headers.filter {
+                $0.key.caseInsensitiveCompare("Authorization") != .orderedSame
+            }
+        }
+        settings.basicLogin = login
+        guard self.persistGatewayProxySettings(settings, stableID: stableID, service: service)
+        else { throw GatewayProxyLoginError.storageFailed }
     }
 
     @discardableResult
@@ -254,21 +325,13 @@ enum GatewaySettingsStore {
     {
         let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
         guard !stableID.isEmpty else { return false }
+        var settings = self.loadGatewayProxySettings(stableID: stableID, service: service)
         let sanitized = GatewayCustomHeaders.sanitized(headers)
-        guard !sanitized.isEmpty else {
-            return self.clearGatewayCustomHeaders(gatewayStableID: stableID, service: service)
-        }
-        let account = self.customHeadersAccount(stableID: stableID)
-        guard let data = try? JSONEncoder().encode(sanitized),
-              let json = String(data: data, encoding: .utf8)
-        else { return false }
-        guard GenericPasswordKeychainStore.saveString(json, service: service, account: account) else { return false }
-        if self.canSafelyReadLegacyRawStorageKey(stableID) {
-            _ = GenericPasswordKeychainStore.delete(
-                service: service,
-                account: self.legacyCustomHeadersAccount(stableID: stableID))
-        }
-        return true
+        guard settings.basicLogin == nil || !sanitized.keys.contains(where: {
+            $0.caseInsensitiveCompare("Authorization") == .orderedSame
+        }) else { return false }
+        settings.headers = sanitized
+        return self.persistGatewayProxySettings(settings, stableID: stableID, service: service)
     }
 
     @discardableResult
@@ -278,6 +341,9 @@ enum GatewaySettingsStore {
     {
         let stableID = self.authenticationOwnerID(routeStableID: gatewayStableID)
         guard !stableID.isEmpty else { return false }
+        if service == self.gatewayCustomHeadersService {
+            self.invalidateShareRelayTransport(gatewayStableID: stableID)
+        }
         let account = self.customHeadersAccount(stableID: stableID)
         let canonicalDeleted = GenericPasswordKeychainStore.delete(service: service, account: account)
         var legacyCleared = true
@@ -297,7 +363,19 @@ enum GatewaySettingsStore {
     /// Full onboarding reset is the explicit forget boundary for every gateway's proxy secrets.
     @discardableResult
     static func clearGatewayCustomHeaders(service: String = GatewaySettingsStore.gatewayCustomHeadersService) -> Bool {
-        GenericPasswordKeychainStore.deleteAll(service: service)
+        if service == self.gatewayCustomHeadersService {
+            ShareGatewayRelaySettings.clearConfig()
+        }
+        return GenericPasswordKeychainStore.deleteAll(service: service)
+    }
+
+    private static func invalidateShareRelayTransport(gatewayStableID: String) {
+        guard GatewayStableIdentifier.matches(
+            ShareGatewayRelaySettings.loadConfig()?.gatewayStableID, gatewayStableID)
+        else { return }
+        // Reconnect republishes the accepted transport. Until then, a removed
+        // service token must not survive in the extension's shared bundle.
+        ShareGatewayRelaySettings.clearConfig()
     }
 
     private static func customHeadersAccount(stableID: String) -> String {
@@ -358,13 +436,6 @@ enum GatewaySettingsStore {
             instanceId: trimmedInstanceID)
     }
 
-    static func saveLegacyGatewayTokenForMigrationTest(_ token: String, instanceId: String) {
-        _ = GenericPasswordKeychainStore.saveString(
-            token,
-            service: self.gatewayService,
-            account: self.gatewayTokenAccount(instanceId: instanceId))
-    }
-
     private struct LegacyLastGatewayConnectionData: Codable {
         var kind: GatewayRegistryEntry.Kind
         var stableID: String
@@ -391,9 +462,16 @@ enum GatewaySettingsStore {
             GatewayStableIdentifier.matches($0.stableID, normalized.stableID)
         }) {
             var replacement = normalized
+            let saved = registry.entries[index]
+            // Connection and discovery callbacks supply defaults, not user edits.
+            if !saved.hasAutomaticAddressName, saved.name != saved.stableID {
+                replacement.name = saved.name
+            }
             // Connection/Bonjour updates do not own ingress identity. Retain the
             // last admitted origin until its owner retires or replaces the grant.
             replacement.accessOrigin = replacement.accessOrigin ?? registry.entries[index].accessOrigin
+            // Connection updates do not own the user's sign-in choice.
+            replacement.personalTailscaleAuthentication = saved.personalTailscaleAuthentication
             if replacement.lastConnectedAtMs == nil {
                 replacement.lastConnectedAtMs = registry.entries[index].lastConnectedAtMs
             }
@@ -415,6 +493,22 @@ enum GatewaySettingsStore {
         }) else { return false }
         registry.entries[index].accessOrigin = origin
         return self.saveGatewayRegistry(registry)
+    }
+
+    @discardableResult
+    static func savePersonalTailscaleAuthentication(stableID: String, enabled: Bool) -> Bool {
+        var registry = self.loadGatewayRegistry()
+        guard let index = registry.entries.firstIndex(where: {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }) else { return false }
+        registry.entries[index].personalTailscaleAuthentication = enabled ? true : nil
+        return self.saveGatewayRegistry(registry)
+    }
+
+    static func usesPersonalTailscaleAuthentication(stableID: String) -> Bool {
+        self.loadGatewayRegistry().entries.first {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }?.personalTailscaleAuthentication == true
     }
 
     @discardableResult
@@ -459,16 +553,6 @@ enum GatewaySettingsStore {
                 _ = GenericPasswordKeychainStore.delete(service: self.gatewayService, account: account)
             }
         }
-    }
-
-    private static func gatewayRegistryMutationsAllowed() -> Bool {
-        guard let json = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount)
-        else { return true }
-        guard let registry = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(json.utf8))
-        else { return false }
-        return (1...2).contains(registry.version)
     }
 
     private static func normalizedGatewayRegistry(_ registry: GatewayRegistry) -> GatewayRegistry {
@@ -617,11 +701,11 @@ enum GatewaySettingsStore {
         return deletedAll
     }
 
-    static func loadGatewaySelectedAgentId(stableID: String) -> String? {
+    private static func loadGatewayDefault(prefix: String, stableID: String) -> String? {
         guard let stableID = GatewayStableIdentifier.exact(stableID) else { return nil }
         let defaults = UserDefaults.standard
-        let key = self.selectedAgentDefaultsKey(stableID: stableID)
-        let legacyKey = self.selectedAgentDefaultsPrefix + stableID
+        let key = self.gatewayDefaultsKey(prefix: prefix, stableID: stableID)
+        let legacyKey = prefix + stableID
         let value = (defaults.string(forKey: key) ??
             (self.canSafelyReadLegacyRawStorageKey(stableID) ? defaults.string(forKey: legacyKey) : nil))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -635,22 +719,22 @@ enum GatewaySettingsStore {
         return nil
     }
 
-    static func saveGatewaySelectedAgentId(stableID: String, agentId: String?) {
+    private static func saveGatewayDefault(_ value: String?, prefix: String, stableID: String) {
         guard let stableID = GatewayStableIdentifier.exact(stableID) else { return }
-        let key = self.selectedAgentDefaultsKey(stableID: stableID)
-        let trimmed = agentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let key = self.gatewayDefaultsKey(prefix: prefix, stableID: stableID)
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
             UserDefaults.standard.removeObject(forKey: key)
         } else {
             UserDefaults.standard.set(trimmed, forKey: key)
         }
         if self.canSafelyReadLegacyRawStorageKey(stableID) {
-            UserDefaults.standard.removeObject(forKey: self.selectedAgentDefaultsPrefix + stableID)
+            UserDefaults.standard.removeObject(forKey: prefix + stableID)
         }
     }
 
-    private static func selectedAgentDefaultsKey(stableID: String) -> String {
-        "\(self.selectedAgentDefaultsPrefix)v2.\(GatewayStableIdentifier.storageComponent(stableID)!)"
+    private static func gatewayDefaultsKey(prefix: String, stableID: String) -> String {
+        "\(prefix)v2.\(GatewayStableIdentifier.storageComponent(stableID)!)"
     }
 
     private static func gatewayTokenAccount(instanceId: String) -> String {
@@ -772,24 +856,26 @@ enum GatewaySettingsStore {
             account: "gateway-credential-metadata.\(instanceId)")
     }
 
-    private static func ensureStableInstanceID() {
+    @discardableResult
+    private static func ensureStableInstanceID() -> String {
         let defaults = UserDefaults.standard
 
         if let existing = defaults.string(forKey: self.instanceIdDefaultsKey)?.trimmedNonEmpty {
             if self.loadStableInstanceID() == nil {
                 self.saveStableInstanceID(existing)
             }
-            return
+            return existing
         }
 
         if let stored = self.loadStableInstanceID() {
             defaults.set(stored, forKey: self.instanceIdDefaultsKey)
-            return
+            return stored
         }
 
         let fresh = UUID().uuidString
         self.saveStableInstanceID(fresh)
         defaults.set(fresh, forKey: self.instanceIdDefaultsKey)
+        return fresh
     }
 
     private static func ensureGatewayStableID(defaultsKey: String, account: String) {
@@ -811,7 +897,29 @@ enum GatewaySettingsStore {
 }
 
 extension GatewaySettingsStore {
+    private static let selectedAgentDefaultsPrefix = "gateway.selectedAgentId."
+    private static let focusedChatSessionDefaultsPrefix = "gateway.focusedChatSessionKey."
+
+    static func loadGatewaySelectedAgentId(stableID: String) -> String? {
+        self.loadGatewayDefault(prefix: self.selectedAgentDefaultsPrefix, stableID: stableID)
+    }
+
+    static func saveGatewaySelectedAgentId(stableID: String, agentId: String?) {
+        self.saveGatewayDefault(agentId, prefix: self.selectedAgentDefaultsPrefix, stableID: stableID)
+    }
+
+    static func loadGatewayFocusedChatSessionKey(stableID: String) -> String? {
+        self.loadGatewayDefault(prefix: self.focusedChatSessionDefaultsPrefix, stableID: stableID)
+    }
+
+    static func saveGatewayFocusedChatSessionKey(stableID: String, sessionKey: String?) {
+        self.saveGatewayDefault(sessionKey, prefix: self.focusedChatSessionDefaultsPrefix, stableID: stableID)
+    }
+}
+
+extension GatewaySettingsStore {
     /// Invalidates read-only UI projections after the registry owner commits a mutation.
+    /// The notification's object is the committed active stable ID, or nil if there is none.
     static let gatewayRegistryDidChange = Notification.Name("GatewaySettingsStore.gatewayRegistryDidChange")
 
     static func clearGatewayRegistry() {
@@ -827,18 +935,21 @@ extension GatewaySettingsStore {
     }
 
     static func saveGatewayRegistry(_ registry: GatewayRegistry) -> Bool {
-        guard self.gatewayRegistryMutationsAllowed() else { return false }
+        let stored = GenericPasswordKeychainStore.loadString(
+            service: self.gatewayService,
+            account: self.gatewayRegistryAccount)
+        if let stored {
+            guard let existing = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(stored.utf8)),
+                  (1...2).contains(existing.version)
+            else { return false }
+        }
         let normalized = self.normalizedGatewayRegistry(registry)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(normalized),
               let json = String(data: data, encoding: .utf8)
         else { return false }
-        if let stored = GenericPasswordKeychainStore.loadString(
-            service: self.gatewayService,
-            account: self.gatewayRegistryAccount),
-            stored.utf8.elementsEqual(json.utf8)
-        {
+        if let stored, stored.utf8.elementsEqual(json.utf8) {
             return true
         }
         guard GenericPasswordKeychainStore.saveString(
@@ -846,7 +957,7 @@ extension GatewaySettingsStore {
             service: self.gatewayService,
             account: self.gatewayRegistryAccount)
         else { return false }
-        NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: nil)
+        NotificationCenter.default.post(name: self.gatewayRegistryDidChange, object: normalized.activeStableID)
         return true
     }
 }
@@ -866,6 +977,9 @@ extension GatewaySettingsStore {
         var useTLS: Bool
         var contextPath: String?
         var accessOrigin: CloudflareAccessOrigin?
+        /// User choice: operator sessions sign in as the Tailscale person instead of sending
+        /// the shared Gateway token or password. Nil (off) keeps rows written by older apps unchanged.
+        var personalTailscaleAuthentication: Bool?
         var lastConnectedAtMs: Int?
 
         init(
@@ -903,6 +1017,7 @@ extension GatewaySettingsStore {
                 lhs.useTLS == rhs.useTLS &&
                 lhs.contextPath == rhs.contextPath &&
                 lhs.accessOrigin == rhs.accessOrigin &&
+                lhs.personalTailscaleAuthentication == rhs.personalTailscaleAuthentication &&
                 lhs.lastConnectedAtMs == rhs.lastConnectedAtMs
         }
     }

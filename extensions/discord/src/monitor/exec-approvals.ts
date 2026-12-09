@@ -143,7 +143,7 @@ export function createExecApprovalButton(
           await interaction.followUp({
             content:
               result.reason === "not-found"
-                ? `That approval request is no longer pending. It may have expired or already been resolved.`
+                ? "OpenClaw couldn't apply this decision. Open the Control UI to see pending approvals."
                 : `Failed to submit approval decision for **${decisionLabel}**. The request may have expired or already been resolved.`,
             ephemeral: true,
           });
@@ -196,7 +196,6 @@ export function createDiscordExecApprovalButtonContext(params: {
   cfg: OpenClawConfig;
   accountId: string;
   config: DiscordExecApprovalConfig;
-  gatewayUrl?: string;
 }): ExecApprovalButtonContext {
   return {
     getApprovers: () =>
@@ -215,7 +214,6 @@ export function createDiscordExecApprovalButtonContext(params: {
           channel: "discord",
           accountId: params.accountId,
           senderId,
-          gatewayUrl: params.gatewayUrl,
         });
         return { ok: true, resolution };
       } catch (err) {

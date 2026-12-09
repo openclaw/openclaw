@@ -381,6 +381,7 @@ export async function assertBrowserDashboardTargetCurrent(
       cdpUrl: profile.cdpUrl,
       nativeTargetId: current.nativeTargetId,
       signal: authority.signal,
+      ssrfPolicy: resolveCdpControlPolicy(profile),
     });
     await assertDefinitionCurrent(definition, authority);
     const retained = (await tabsForDefinition(definition, authority, current.storageKey)).find(
@@ -430,7 +431,7 @@ export async function requestBrowserDashboard(
 ): Promise<BrowserDashboardResponse> {
   return await serializeDashboardOperation(request, authority, (definition, current) =>
     withBrowserRequestScope(
-      { managedOnly: true, assertCurrent: () => assertDefinitionCurrent(definition, current) },
+      { assertCurrent: () => assertDefinitionCurrent(definition, current) },
       async () => await materialize(definition, request.resume === true, current),
     ),
   );

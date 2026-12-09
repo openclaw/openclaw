@@ -2,16 +2,15 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
-import {
-  buildConfiguredModelCatalog,
-  resolveConfiguredModelRef,
-} from "../agents/model-selection.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveConfiguredModelRef } from "../agents/model-selection.js";
+import { buildThinkingCatalog } from "../agents/model-thinking-default-core.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { isActiveRunSafePluginCommand } from "../plugins/plugin-command-runtime.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { CommandTurnContext } from "./command-turn-context.js";
@@ -225,49 +224,21 @@ export function isActiveRunSafeCommandTurn(params: {
             ? resolveTextCommand(`/${commandTurn.commandName}`, params.cfg)
             : null)
         )?.command;
-  return (
-    command?.activeRunSafe === true ||
-    (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
-  );
-}
-
-function parsePositionalArgs(definitions: CommandArgDefinition[], raw: string): CommandArgValues {
-  const values: CommandArgValues = {};
-  const tokens = raw.split(/\s+/);
-  for (const [index, definition] of definitions.entries()) {
-    if (index >= tokens.length) {
-      break;
-    }
-    if (definition.captureRemaining) {
-      // CaptureRemaining keeps freeform prompts intact after the fixed leading args.
-      values[definition.name] = tokens.slice(index).join(" ");
-      break;
-    }
-    values[definition.name] = expectDefined(tokens[index], "command argument token");
+  if (!command) {
+    return isActiveRunSafePluginCommand(commandTurn.body ?? `/${commandTurn.commandName ?? ""}`, {
+      channel: params.provider ?? "",
+    });
   }
-  return values;
-}
-
-function formatPositionalArgs(
-  definitions: CommandArgDefinition[],
-  values: CommandArgValues,
-): string | undefined {
-  const parts: string[] = [];
-  for (const definition of definitions) {
-    const value = values[definition.name];
-    if (value == null) {
-      continue;
-    }
-    const rendered = typeof value === "string" ? value.trim() : String(value);
-    if (!rendered) {
-      continue;
-    }
-    parts.push(rendered);
-    if (definition.captureRemaining) {
-      break;
-    }
+  const policy = command.activeRunSafe;
+  if (policy === undefined) {
+    return false;
   }
-  return parts.length > 0 ? parts.join(" ") : undefined;
+  if (policy === true) {
+    return true;
+  }
+  // Argument-scoped safety needs the typed arguments; a body that is not this command is not safe.
+  const typed = resolveTextCommand(commandTurn.body ?? "", params.cfg);
+  return typed?.command.key === command.key && policy(typed.args ?? "");
 }
 
 /** Parses raw command arguments according to the command definition. */
@@ -282,10 +253,20 @@ export function parseCommandArgs(
   if (!command.args || command.argsParsing === "none") {
     return { raw: trimmed };
   }
-  return {
-    raw: trimmed,
-    values: parsePositionalArgs(command.args, trimmed),
-  };
+  const values: CommandArgValues = {};
+  const tokens = trimmed.split(/\s+/);
+  for (const [index, definition] of command.args.entries()) {
+    if (index >= tokens.length) {
+      break;
+    }
+    if (definition.captureRemaining) {
+      // CaptureRemaining keeps freeform prompts intact after the fixed leading args.
+      values[definition.name] = tokens.slice(index).join(" ");
+      break;
+    }
+    values[definition.name] = expectDefined(tokens[index], "command argument token");
+  }
+  return { raw: trimmed, values };
 }
 
 /** Serializes parsed command arguments back into a raw argument string. */
@@ -306,7 +287,23 @@ export function serializeCommandArgs(
   if (command.formatArgs) {
     return command.formatArgs(args.values);
   }
-  return formatPositionalArgs(command.args, args.values);
+  const values = args.values;
+  const parts: string[] = [];
+  for (const definition of command.args) {
+    const value = values[definition.name];
+    if (value == null) {
+      continue;
+    }
+    const rendered = typeof value === "string" ? value.trim() : String(value);
+    if (!rendered) {
+      continue;
+    }
+    parts.push(rendered);
+    if (definition.captureRemaining) {
+      break;
+    }
+  }
+  return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
 /** Builds slash-command text from a command definition and parsed args. */
@@ -334,16 +331,19 @@ export function resolveCommandArgChoices(
     const defaults = resolveConfiguredModelRef({
       cfg: cfg ?? {},
       defaultProvider: DEFAULT_PROVIDER,
-      defaultModel: DEFAULT_MODEL,
     });
+    const provider = params.provider ?? defaults?.provider;
+    const model = params.model ?? defaults?.model;
     choices = choices({
       cfg,
       command: params.command,
       arg,
-      provider: params.provider ?? defaults.provider ?? DEFAULT_PROVIDER,
-      model: params.model ?? defaults.model ?? DEFAULT_MODEL,
+      provider,
+      model,
       agentRuntime: params.agentRuntime,
-      catalog: params.catalog ?? (cfg ? buildConfiguredModelCatalog({ cfg }) : undefined),
+      catalog:
+        params.catalog ??
+        (cfg && provider && model ? buildThinkingCatalog({ cfg, provider, model }) : undefined),
     });
   }
   return choices.map((choice) =>
@@ -435,7 +435,11 @@ function resolveCommandArgMenuChoices(params: CommandArgMenuParams): ResolvedCom
     return null;
   }
   const { command, args, cfg, provider, model, agentRuntime, catalog } = params;
-  const resolvedCatalog = catalog ?? (cfg ? buildConfiguredModelCatalog({ cfg }) : undefined);
+  // Without an explicit model, resolveCommandArgChoices resolves the default first and builds
+  // the catalog for it.
+  const resolvedCatalog =
+    catalog ??
+    (cfg && provider && model ? buildThinkingCatalog({ cfg, provider, model }) : undefined);
   const resolveChoices = (arg: CommandArgDefinition) =>
     resolveCommandArgChoices({
       command,

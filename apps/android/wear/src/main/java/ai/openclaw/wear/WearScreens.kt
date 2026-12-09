@@ -38,6 +38,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +60,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -143,6 +146,10 @@ internal fun OpenClawWearScreens(
   notificationsGranted: Boolean,
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
+  draftText: String? = null,
+  recoveryActions: (@Composable () -> Unit)? = null,
+  onDraftChange: (String) -> Unit = {},
+  onSendDraft: () -> Unit = {},
   voiceSwipeHintEnabled: Boolean = true,
   speechFailed: Boolean = false,
   realtimeStopping: Boolean = false,
@@ -260,12 +267,18 @@ internal fun OpenClawWearScreens(
   var showVoiceSwipeHint by remember { mutableStateOf(voiceSwipeHintEnabled) }
   var realtimeStartedAtMillis by remember { mutableLongStateOf(0L) }
   var realtimeElapsedSeconds by remember { mutableLongStateOf(0L) }
-  LaunchedEffect(navigationRequest?.id) {
+  val chatPicker = remember { mutableStateOf<WearContextPicker?>(null) }
+  LaunchedEffect(navigationRequest?.id, realtimeActive) {
     val request = navigationRequest ?: return@LaunchedEffect
     openReply = null
     val destination = wearLaunchPage(request.target, realtimeActive)
     val destinationIndex = homePages.indexOf(destination).takeIf { it >= 0 } ?: 0
     pagerState.scrollToPage(destinationIndex)
+    val chooseChat = request.target == WearLaunchTarget.ChooseChat
+    if (chooseChat && realtimeActive) return@LaunchedEffect
+    if (chatPicker.value == WearContextPicker.Model) onClearModelSearch()
+    if (chatPicker.value != null || chooseChat) onClearSessionSearch()
+    chatPicker.value = WearContextPicker.Session.takeIf { chooseChat }
     onNavigationRequestHandled(request.id)
   }
   LaunchedEffect(pagerState.currentPage, showVoiceSwipeHint) {
@@ -311,12 +324,17 @@ internal fun OpenClawWearScreens(
         when (homePages.getOrNull(page)) {
           WearHomePage.Chat -> {
             ChatPage(
+              pickerState = chatPicker,
               snapshot = snapshot,
               interaction = interaction,
               speaking = speaking,
               actionBusy = actionBusy,
               inputEnabled = inputEnabled,
               canAbort = canAbort,
+              draftText = draftText,
+              recoveryActions = recoveryActions,
+              onDraftChange = onDraftChange,
+              onSendDraft = onSendDraft,
               onTalk = onTalk,
               onType = onType,
               onAbort = onAbort,
@@ -406,6 +424,7 @@ internal fun wearLaunchPage(
 
 @Composable
 private fun ChatPage(
+  pickerState: MutableState<WearContextPicker?>,
   onOpenReply: (WearChatMessage) -> Unit,
   snapshot: WearConversationSnapshot,
   speechFailed: Boolean,
@@ -414,6 +433,10 @@ private fun ChatPage(
   actionBusy: Boolean,
   inputEnabled: Boolean,
   canAbort: Boolean,
+  draftText: String?,
+  recoveryActions: (@Composable () -> Unit)?,
+  onDraftChange: (String) -> Unit,
+  onSendDraft: () -> Unit,
   onTalk: () -> Unit,
   onType: () -> Unit,
   onAbort: () -> Unit,
@@ -448,7 +471,7 @@ private fun ChatPage(
     )
   val followState =
     rememberThreadFollowState(listState, contentRevision, latestAnchorIndex, sessionId = snapshot.activeSessionId)
-  var contextPicker by remember { mutableStateOf<WearContextPicker?>(null) }
+  var contextPicker by pickerState
 
   fun clearContextPickerSearch() {
     when (contextPicker) {
@@ -530,28 +553,59 @@ private fun ChatPage(
           )
         }
       }
-      item {
-        Row(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          WearButton(
-            primary = true,
-            label = stringResource(R.string.talk),
-            enabled = inputEnabled && !actionBusy && !speaking,
-            onClick = onTalk,
-            modifier = Modifier.weight(1f),
-          )
-          WearButton(
-            primary = true,
-            label = stringResource(R.string.type),
-            enabled = inputEnabled && !actionBusy && !speaking,
-            onClick = onType,
-            modifier = Modifier.weight(1f),
-          )
+      if (draftText != null) {
+        item(key = snapshot.draftTarget) {
+          if (recoveryActions != null) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { recoveryActions() }
+            return@item
+          }
+          val colors = OpenClawWearTheme.colors
+          val label = stringResource(R.string.draft)
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(label, color = OpenClawWearTheme.canvasColors.textMuted)
+            BasicTextField(
+              value = draftText,
+              onValueChange = onDraftChange,
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .background(colors.surfaceRaised, RoundedCornerShape(12.dp))
+                  .semantics { contentDescription = label }
+                  .padding(12.dp),
+              textStyle = TextStyle(color = colors.text, fontSize = 14.sp),
+              cursorBrush = SolidColor(colors.text),
+              maxLines = 4,
+            )
+            WearButton(primary = true, label = stringResource(R.string.send), enabled = inputEnabled && !actionBusy && draftText.isNotBlank(), onClick = onSendDraft)
+          }
+        }
+      } else {
+        item {
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            WearButton(
+              primary = true,
+              label = stringResource(R.string.talk),
+              enabled = inputEnabled && !actionBusy && !speaking,
+              onClick = onTalk,
+              modifier = Modifier.weight(1f),
+            )
+            WearButton(
+              primary = true,
+              label = stringResource(R.string.type),
+              enabled = inputEnabled && !actionBusy && !speaking,
+              onClick = onType,
+              modifier = Modifier.weight(1f),
+            )
+          }
         }
       }
       item {
@@ -1565,7 +1619,7 @@ private fun selectedAgentName(snapshot: WearConversationSnapshot): String {
 }
 
 @Composable
-private fun selectedModelName(snapshot: WearConversationSnapshot): String = snapshot.models.firstOrNull(WearModelSummary::selected)?.name ?: snapshot.selectedModelRef ?: stringResource(R.string.model)
+private fun selectedModelName(snapshot: WearConversationSnapshot): String = snapshot.models.firstOrNull { it.ref == snapshot.selectedModelRef }?.name ?: snapshot.selectedModelRef ?: stringResource(R.string.model)
 
 internal enum class WearContextPicker {
   Agent,
@@ -1714,7 +1768,7 @@ private fun ContextPickerOverlay(
               title = model.name,
               detail = model.ref,
               status = null,
-              selected = model.selected,
+              selected = model.ref == snapshot.selectedModelRef,
               enabled = !actionBusy,
               onClick = { onSelectModel(model.ref) },
             )
@@ -2159,7 +2213,7 @@ private fun SelectionButton(
 }
 
 @Composable
-private fun WearButton(
+internal fun WearButton(
   label: String,
   enabled: Boolean,
   onClick: () -> Unit,

@@ -21,10 +21,13 @@ import {
 } from "./manager-vector-rebuild-state.js";
 
 const SOURCE_WRITE_BATCH_SIZE = 128;
+const SOURCE_HEADER_BATCH_BYTES = 64 * 1024;
 const MAX_VECTOR_POINT_DELETES = 32;
 
 export type MemorySourceIndexReplacement = {
   entry: { path: string; hash: string; mtimeMs: number; size: number };
+  /** Final file metadata when an atomic save superseded the discovery snapshot. */
+  verifiedFile?: { mtimeMs: number; size: number };
   chunks: IndexedMemoryChunk[];
   embeddings: number[][];
   model: string;
@@ -166,6 +169,30 @@ export class MemorySourceIndexKernel {
     sources: Iterable<{ header: MemorySourceIndexHeader; rows: Iterable<MemorySourceIndexRow> }>,
   ): void {
     let pending: MemoryChunkWrite[] = [];
+    const headers = new Map<string, SourceIndexDatabase["memory_index_sources"]>();
+    let headerBytes = 0;
+    const sizeOfHeader = (row: SourceIndexDatabase["memory_index_sources"]) =>
+      Buffer.byteLength(row.path) + Buffer.byteLength(row.hash) + 64;
+    const flushHeaders = () => {
+      if (headers.size === 0) {
+        return;
+      }
+      executeSqliteQuerySync(
+        this.database,
+        getNodeSqliteKysely<SourceIndexDatabase>(this.database)
+          .insertInto("memory_index_sources")
+          .values([...headers.values()])
+          .onConflict((conflict) =>
+            conflict.columns(["path", "source"]).doUpdateSet((eb) => ({
+              hash: eb.ref("excluded.hash"),
+              mtime: eb.ref("excluded.mtime"),
+              size: eb.ref("excluded.size"),
+            })),
+          ),
+      );
+      headers.clear();
+      headerBytes = 0;
+    };
     const pendingSources = new Set<string>();
     const flush = () => {
       writeMemoryChunks(this.database, pending);
@@ -193,8 +220,55 @@ export class MemorySourceIndexKernel {
         flush();
       }
       this.replaceSourceRows(header, rows, writeRows);
+      const { entry, source, verifiedFile } = header;
+      if (verifiedFile && verifiedFile.mtimeMs !== entry.mtimeMs) {
+        // A delta may omit unchanged chunks completely. Apply the file observation
+        // after pending inserts, to every surviving chunk in this same transaction.
+        flush();
+        const db = getNodeSqliteKysely<SourceIndexDatabase>(this.database);
+        const observedAt = Math.max(0, Math.floor(verifiedFile.mtimeMs));
+        executeSqliteQuerySync(
+          this.database,
+          db
+            .updateTable("memory_index_chunk_provenance")
+            .set({ observed_at: observedAt })
+            .where("observed_at", "!=", observedAt)
+            .where(
+              "chunk_id",
+              "in",
+              db
+                .selectFrom("memory_index_chunks")
+                .select("id")
+                .where("source", "=", source)
+                .where("path", "=", entry.path),
+            ),
+        );
+      }
+      const key = `${source}:${entry.path}`;
+      const row = {
+        path: entry.path,
+        source,
+        hash: entry.hash,
+        mtime: verifiedFile?.mtimeMs ?? entry.mtimeMs,
+        size: verifiedFile?.size ?? entry.size,
+      };
+      const bytes = sizeOfHeader(row);
+      const previous = headers.get(key);
+      const replacedBytes = previous ? sizeOfHeader(previous) : 0;
+      if (headerBytes - replacedBytes + bytes > SOURCE_HEADER_BATCH_BYTES) {
+        flushHeaders();
+      } else {
+        headerBytes -= replacedBytes;
+      }
+      // PostgreSQL cannot update one conflict key twice in a statement.
+      headers.set(key, row);
+      headerBytes += bytes;
+      if (headers.size === SOURCE_WRITE_BATCH_SIZE || headerBytes >= SOURCE_HEADER_BATCH_BYTES) {
+        flushHeaders();
+      }
     }
     flush();
+    flushHeaders();
   }
 
   private replaceSourceRows(
@@ -290,25 +364,6 @@ export class MemorySourceIndexKernel {
     if (previous?.size) {
       this.deleteIds(entry.path, source, [...previous], "complete-replacement");
     }
-    executeSqliteQuerySync(
-      this.database,
-      db
-        .insertInto("memory_index_sources")
-        .values({
-          path: entry.path,
-          source,
-          hash: entry.hash,
-          mtime: entry.mtimeMs,
-          size: entry.size,
-        })
-        .onConflict((conflict) =>
-          conflict.columns(["path", "source"]).doUpdateSet((eb) => ({
-            hash: eb.ref("excluded.hash"),
-            mtime: eb.ref("excluded.mtime"),
-            size: eb.ref("excluded.size"),
-          })),
-        ),
-    );
     if (!vectorReady && hasEmbeddings) {
       markMemoryVectorRebuildRequired(this.database);
     }

@@ -1,14 +1,20 @@
 import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import { isCompactionSummaryRequest } from "../../../test/helpers/compaction-summary-request.js";
+import { writeOpenAiResponsesItem } from "../../../test/helpers/openai-responses-item.test-support.js";
+import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.js";
 import { setSessionMcpRuntimeScheduler } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { getSessionMcpRuntimeTestManager } from "../../agents/agent-bundle-mcp-manager.test-support.js";
 import { waitForSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
+import { checkpointText } from "../../agents/sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
+import { createUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
 import {
@@ -17,19 +23,29 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
+import { createReplyParams } from "./test-helpers.js";
 import { createTypingController } from "./typing.js";
 
-// Real reply turns: preflight compaction, the native compaction delegate, and the
-// foreground run all reach a local OpenAI-compatible provider. Summary requests time out
-// at the provider, so the turn takes no host deadline wait.
-it("answers through a timed-out compaction summary and does not re-run it next turn", async () => {
+// Real reply/session/attempt owners reach a deterministic local provider. The
+// Responses tool loop must compact before the next oversized request.
+it("answers after compaction without repeating it next turn", async () => {
   await withOpenClawTestState({ label: "compaction-summary-fallback" }, async (state) => {
     let summaryRequests = 0;
     let answers = 0;
+    let toolRounds = 0;
+    const invalidBudgets: Array<{ input: number; output?: number }> = [];
+    let summariesBeforeAnswer = 0;
+    let publishedBeforeSummary = 0;
+    let rateLimitedAfterSummary = false;
+    const requests: Array<{ body: string; input: unknown[]; tokens: number }> = [];
+    const contextWindow = 1_000_000;
+    const reportPath = path.join(state.workspaceDir, "report.txt");
+    await writeFile(reportPath, "Project evidence row.\n".repeat(1_800));
     const server = createServer((request, response) => {
       let body = "";
       request.setEncoding("utf8");
@@ -37,33 +53,85 @@ it("answers through a timed-out compaction summary and does not re-run it next t
         body += chunk;
       });
       request.on("end", () => {
-        // Built-in summarization requests carry SUMMARIZATION_SYSTEM_PROMPT.
-        if (body.includes("context summarization assistant")) {
-          summaryRequests += 1;
-          response.writeHead(408, { "content-type": "application/json" });
-          response.end(JSON.stringify({ error: { message: "upstream request timed out" } }));
+        const wire = JSON.parse(body) as {
+          input: unknown[];
+          instructions?: string;
+          tools?: unknown[];
+          max_output_tokens?: number;
+        };
+        const tokens = Math.ceil(
+          JSON.stringify({
+            input: wire.input,
+            instructions: wire.instructions,
+            tools: wire.tools,
+          }).length / 4,
+        );
+        const output = wire.max_output_tokens;
+        if (summaryRequests === 0) {
+          publishedBeforeSummary = Math.max(
+            publishedBeforeSummary,
+            loadSessionEntry(scope)?.totalTokens ?? 0,
+          );
+        }
+        if (typeof output !== "number" || output <= 0 || tokens + output > contextWindow) {
+          invalidBudgets.push({ input: tokens, output });
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              error: { message: "Your input exceeds the context window of this model." },
+            }),
+          );
           return;
         }
-        answers += 1;
-        const chunk = (payload: object) =>
-          `data: ${JSON.stringify({ id: "answer", object: "chat.completion.chunk", created: 1, model: "test-model", ...payload })}\n\n`;
-        response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
-        response.end(
-          chunk({
-            choices: [
-              {
-                index: 0,
-                delta: { role: "assistant", content: `ANSWER-${answers}` },
-                finish_reason: null,
-              },
-            ],
-          }) +
-            chunk({
-              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-              usage: { prompt_tokens: 3_000, completion_tokens: 5, total_tokens: 3_005 },
-            }) +
-            "data: [DONE]\n\n",
-        );
+        requests.push({ body, input: wire.input, tokens });
+        if (isCompactionSummaryRequest(body)) {
+          summaryRequests += 1;
+          writeOpenAiResponsesText(response, {
+            text: checkpointText({ Goal: "Earlier report evidence summarized; finish the task." }),
+            messageId: "summary",
+            responseId: "response-summary",
+          });
+          return;
+        }
+        if (summaryRequests > 0 && !rateLimitedAfterSummary) {
+          rateLimitedAfterSummary = true;
+          response.writeHead(429, { "content-type": "application/json", "retry-after-ms": "10" });
+          response.end(
+            JSON.stringify({
+              error: { message: "Rate limit reached", code: "rate_limit_exceeded" },
+            }),
+          );
+          return;
+        }
+        const toolCall = summaryRequests === 0 && toolRounds < 64;
+        if (toolCall) {
+          toolRounds += 1;
+        } else {
+          answers += 1;
+          summariesBeforeAnswer = summaryRequests;
+        }
+        const usage = { input_tokens: tokens, output_tokens: 5, total_tokens: tokens + 5 };
+        if (toolCall) {
+          writeOpenAiResponsesItem(
+            response,
+            `response-${toolRounds}`,
+            {
+              type: "function_call",
+              id: `fc-${toolRounds}`,
+              call_id: `read-${toolRounds}`,
+              name: "read",
+              arguments: JSON.stringify({ path: reportPath, offset: 1 + toolRounds * 10 }),
+            },
+            usage,
+          );
+        } else {
+          writeOpenAiResponsesText(response, {
+            text: `ANSWER-${answers}`,
+            messageId: `answer-${answers}`,
+            responseId: `response-answer-${answers}`,
+            usage,
+          });
+        }
       });
     });
     server.listen(0, "127.0.0.1");
@@ -78,14 +146,15 @@ it("answers through a timed-out compaction summary and does not re-run it next t
         defaults: {
           workspace: state.workspaceDir,
           model: { primary: "test-provider/test-model" },
-          compaction: { keepRecentTokens: 2_000 },
+          compaction: { keepRecentTokens: 2_000, memoryFlush: { enabled: false } },
         },
       },
+      tools: { allow: ["read"], codeMode: false, toolSearch: false },
       session: { store: storePath },
       models: {
         providers: {
           "test-provider": {
-            api: "openai-completions",
+            api: "openai-responses",
             apiKey: "synthetic-test-key",
             baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
             models: [
@@ -94,8 +163,8 @@ it("answers through a timed-out compaction summary and does not re-run it next t
                 name: "Synthetic model",
                 reasoning: false,
                 input: ["text"],
-                contextWindow: 32_768,
-                contextTokens: 32_768,
+                contextWindow,
+                contextTokens: contextWindow,
                 maxTokens: 4_096,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               },
@@ -112,33 +181,26 @@ it("answers through a timed-out compaction summary and does not re-run it next t
       await replaceSessionEntry(scope, {
         sessionId,
         updatedAt: Date.now(),
-        totalTokens: 30_000,
+        totalTokens: 560_000,
         totalTokensFresh: true,
         totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       });
-      const seed = SessionManager.open(scope, state.workspaceDir);
-      for (let turn = 0; turn < 12; turn += 1) {
-        seed.appendMessage({
+      const seed = await SessionManager.openAsync(scope, state.workspaceDir);
+      for (let turn = 0; turn < 56; turn += 1) {
+        await seed.appendMessageAsync({
           role: "user",
-          content: `Earlier question ${turn}. ${"Background detail. ".repeat(250)}`,
+          content: `Earlier question ${turn}. ${"Background detail. ".repeat(2_200)}`,
           timestamp: turn + 1,
         });
-        seed.appendMessage(
+        await seed.appendMessageAsync(
           makeAssistantMessageFixture({
             provider: "test-provider",
-            api: "openai-completions",
+            api: "openai-responses",
             model: "test-model",
             content: [{ type: "text", text: `Earlier answer ${turn}.` }],
             stopReason: "stop",
             errorMessage: undefined,
-            usage: {
-              input: 30_000,
-              output: 5,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 30_005,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
+            usage: createUsageFixture(560_000, 5, 560_005),
           }),
         );
       }
@@ -159,48 +221,91 @@ it("answers through a timed-out compaction summary and does not re-run it next t
           senderIsOwner: true,
         });
         followupRun.prompt = prompt;
-        const entry = loadSessionEntry(scope)!;
-        return await runReplyAgent({
-          commandBody: prompt,
-          transcriptCommandBody: prompt,
-          followupRun,
-          queueKey: sessionKey,
-          resolvedQueue: { mode: "interrupt" },
-          shouldSteer: false,
-          shouldFollowup: false,
-          isActive: false,
-          opts: { runId },
-          typing: createTypingController({}),
-          sessionCtx: { Provider: "webchat", MessageSid: runId, SessionKey: sessionKey },
-          sessionEntry: entry,
-          sessionStore: { [sessionKey]: entry },
-          sessionKey,
-          storePath,
-          defaultModel: "test-model",
-          resolvedVerboseLevel: "off",
-          isNewSession: false,
-          blockStreamingEnabled: false,
-          resolvedBlockStreamingBreak: "message_end",
-          shouldInjectGroupIntro: false,
-          typingMode: "never",
+        // Channel ingress keys each user turn, so a retry can resend it in place.
+        followupRun.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+          target: { ...scope, sessionEntry: undefined },
+          input: { text: prompt, timestamp: Date.now(), idempotencyKey: `${runId}:user` },
         });
+        const entry = loadSessionEntry(scope)!;
+        return await runReplyAgent(
+          createReplyParams(followupRun, {
+            commandBody: prompt,
+            transcriptCommandBody: prompt,
+            queueKey: sessionKey,
+            opts: { runId },
+            typing: createTypingController({}),
+            sessionCtx: { Provider: "webchat", MessageSid: runId, SessionKey: sessionKey },
+            sessionEntry: entry,
+            sessionStore: { [sessionKey]: entry },
+            sessionKey,
+            storePath,
+            defaultModel: "test-model",
+          }),
+        );
       };
 
-      expect(await turn("First question after the long history.", "turn-1")).toMatchObject({
+      const turnOneResult = await turn("First question after the long history.", "turn-1");
+      // The warm summary request is the previous request plus one instruction.
+      const summaryIndex = requests.findIndex((request) =>
+        isCompactionSummaryRequest(request.body),
+      );
+      expect(summaryIndex).toBeGreaterThan(0);
+      const [previous, summary] = [requests[summaryIndex - 1]!, requests[summaryIndex]!];
+      // The first settled tool result over the threshold gets one chance to answer.
+      const firstCrossing = requests.findIndex((request) => request.tokens >= contextWindow * 0.85);
+      expect(firstCrossing).toBe(summaryIndex - 1);
+      const previousItems = JSON.stringify(previous.input).slice(0, -1);
+      expect(JSON.stringify(summary.input).startsWith(previousItems)).toBe(true);
+      const added = summary.input.slice(previous.input.length) as Array<Record<string, unknown>>;
+      expect(added.map((item) => item.type ?? item.role)).toEqual([
+        "function_call",
+        "function_call_output",
+        "message",
+      ]);
+      expect(added.at(-1)).toMatchObject({ role: "user" });
+      // The retry after compaction continues the split turn: its completed tool calls stay
+      // last, so the request is not resent after them as a new task. The first retry is rate
+      // limited; the second retry after the same compaction extends its request.
+      const [limited, retry] = [requests[summaryIndex + 1]!, requests[summaryIndex + 2]!];
+      const limitedPrefix = JSON.stringify(limited.input).slice(0, -1);
+      expect(JSON.stringify(retry.input).slice(0, limitedPrefix.length)).toBe(limitedPrefix);
+      const retryItems = retry.input as Array<Record<string, unknown>>;
+      const lastToolOutput = retryItems.findLastIndex(
+        (item) => item.type === "function_call_output",
+      );
+      expect(lastToolOutput).toBeGreaterThan(-1);
+      expect(JSON.stringify(retryItems.slice(lastToolOutput + 1))).not.toContain(
+        "First question after the long history.",
+      );
+      expect(turnOneResult).toMatchObject({
         text: "ANSWER-1",
       });
-      expect(summaryRequests, "the summary request was never sent").toBeGreaterThan(0);
+      expect(summaryRequests).toBeGreaterThan(0);
+      expect(toolRounds).toBeGreaterThan(1);
+      expect(summariesBeforeAnswer).toBeGreaterThan(0);
+      expect(publishedBeforeSummary).toBeGreaterThan(700_000);
       const compactions = (await loadTranscriptEvents(scope))
         .map(asOptionalRecord)
         .filter((event) => event?.type === "compaction");
       expect(compactions).toHaveLength(1);
-      expect(compactions[0]?.summary).toContain("removed without a summary");
-      expect(loadSessionEntry(scope)?.compactionCount).toBe(1);
-
+      expect(compactions[0]?.summary).toContain("Earlier report evidence summarized");
       const summariesAfterFirstTurn = summaryRequests;
+      const turnTwoStart = requests.length;
       expect(await turn("Second question.", "turn-2")).toMatchObject({ text: "ANSWER-2" });
+      // The next turn extends turn one's last request: the summary keeps the question.
+      const turnOneLast = requests[turnTwoStart - 1]!;
+      const next = requests[turnTwoStart]!;
+      expect(
+        JSON.stringify(next.input).startsWith(JSON.stringify(turnOneLast.input).slice(0, -1)),
+      ).toBe(true);
+      expect(
+        (next.input as Array<Record<string, unknown>>).filter((item) =>
+          JSON.stringify(item.content ?? "").includes("First question after the long history."),
+        ),
+      ).toHaveLength(1);
       expect(summaryRequests).toBe(summariesAfterFirstTurn);
       expect(loadSessionEntry(scope)?.compactionCount).toBe(1);
+      expect(invalidBudgets).toEqual([]);
     } finally {
       await waitForSessionMaintenance(sessionKey);
       const mcpManager = getSessionMcpRuntimeTestManager();

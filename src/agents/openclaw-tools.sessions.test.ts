@@ -4,7 +4,7 @@ import "./test-helpers/fast-openclaw-tools-sessions.js";
 import path from "node:path";
 import type { Static } from "typebox";
 import { Value } from "typebox/value";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentParamsSchema } from "../../packages/gateway-protocol/src/schema/agent.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { configureExecutionDecisionWorkSink } from "../audit/execution-decision-work.js";
@@ -25,11 +25,7 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
-import {
-  drainSystemEventEntries,
-  peekSystemEventEntries,
-  resetSystemEventsForTest,
-} from "../infra/system-events.js";
+import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { createSessionVisibilityChecker } from "../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
@@ -37,34 +33,33 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import * as controllerSteer from "../sessions/session-controller.steer.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
 import { testing as embeddedRunsTesting } from "./embedded-agent-runner/runs.test-support.js";
 import { registerSessionsSendParticipantTests } from "./openclaw-tools.sessions-participants.test-support.js";
 import { registerSessionsSendResumeTests } from "./openclaw-tools.sessions-resume.test-support.js";
+import { registerSessionsSendRejectedSteeringTests } from "./openclaw-tools.sessions-steering.rejection.cases.js";
 import {
   activeRun,
+  registerSessionsSendActiveSteeringTests,
   createSessionsSendTestCaller,
 } from "./openclaw-tools.sessions-steering.test-support.js";
 import {
   observeSessionSendContinuations,
-  registerSessionsSendLateReplyTests,
   registerSessionsSendTimeoutTests,
 } from "./openclaw-tools.sessions-timeout.test-support.js";
 import {
-  createSessionsSendGatewayScope,
   getSessionTool,
-  installMessagingTestRegistry,
+  createSessionsSendGatewayScope,
   mockAcceptedChildFollowup,
+  installMessagingTestRegistry,
   TEST_CONFIG,
   type GatewayCall,
 } from "./openclaw-tools.sessions.test-support.js";
 import { textAssistant } from "./test-helpers/sparse-transcript.test-support.js";
 import { compactToolOutputHint, toolSchemaDeclaration } from "./tool-schema-hints.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-import * as sessionsSendFollowup from "./tools/sessions-send-followup-custody.js";
 import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 
 const { callGatewayMock } = await import("./openclaw-tools.sessions.mocks.test-support.js");
@@ -72,7 +67,6 @@ const { callGatewayMock } = await import("./openclaw-tools.sessions.mocks.test-s
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-scoped-session-send-");
 const continuations = observeSessionSendContinuations();
 const mainKey = "agent:main:main";
-const portalKey = "agent:re-portal:main";
 
 async function seedSession(
   sessionKey: string,
@@ -95,7 +89,7 @@ async function activeSession(
   return activeRun(key, options);
 }
 
-async function writeFinal(sessionKey: string, runId: string, text: string, sessionId = sessionKey) {
+async function writeFinal(sessionKey: string, runId: string, text: string, sessionId: string) {
   await persistSessionTranscriptTurn(
     { agentId: parseAgentSessionKey(sessionKey)!.agentId, sessionKey, sessionId },
     {
@@ -132,7 +126,12 @@ function gatewayCalls(method: string) {
 }
 
 async function readHistory(callId: string, messages: unknown[], includeTools?: true) {
-  mockGatewayResponses({ "chat.history": { messages } });
+  callGatewayMock.mockImplementation(async (request: GatewayCall) => {
+    const limit = (request.params as { limit?: number } | undefined)?.limit;
+    return request.method === "chat.history"
+      ? { messages: limit ? messages.slice(-limit) : messages }
+      : {};
+  });
   const result = await getSessionTool("sessions_history").execute(callId, {
     sessionKey: "main",
     ...(includeTools ? { includeTools } : {}),
@@ -171,38 +170,7 @@ describe("sessions tools", () => {
 
   registerSessionsSendResumeTests({ getSessionTool, callGatewayMock });
 
-  it("sessions_send notify queues next-turn context without starting or steering work", async () => {
-    const targetKey = "agent:main:dashboard:notification-target";
-    await seedSession(targetKey);
-    callGatewayMock.mockImplementation(async () => ({}));
-    const tool = sessionSender(mainKey);
-    const result = await tool.execute("notify", {
-      sessionKey: targetKey,
-      message: "Evidence is ready",
-      mode: "notify",
-    });
-    const queuedReceipt = {
-      status: "queued",
-      sessionKey: targetKey,
-      durability: "process",
-      runStarted: false,
-    };
-    expect(result.details).toMatchObject(queuedReceipt);
-    expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
-    const schemaReceipt = { ...queuedReceipt, notificationId: "notification-fixture" };
-    expect(Value.Check(tool.outputSchema!, { ...schemaReceipt, durability: "durable" })).toBe(
-      false,
-    );
-    expect(Value.Check(tool.outputSchema!, { ...schemaReceipt, runStarted: true })).toBe(false);
-    expect(callGatewayMock.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
-    const queued = peekSystemEventEntries(targetKey);
-    expect(queued).toHaveLength(1);
-    expect(queued[0]?.text).toContain("Evidence is ready");
-    expect(drainSystemEventEntries(targetKey)).toEqual(queued);
-    expect(peekSystemEventEntries(targetKey)).toEqual([]);
-  });
-
-  it("sessions_send steer refuses idle work and followup bypasses an active steering route", async () => {
+  it("sessions_send steer to idle work and followup each start a separate turn", async () => {
     const targetKey = "agent:main:cron:followup:run:active";
     await seedSession(targetKey, "active-target");
     mockGatewayResponses({
@@ -215,46 +183,29 @@ describe("sessions tools", () => {
       message: "Adjust this",
       mode: "steer",
     });
-    expect(idle.details).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("no active run"),
-    });
-    expect(gatewayCalls("agent")).toHaveLength(0);
+    expect(idle.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    await continuations.settle();
+    expect(gatewayCalls("agent")).toHaveLength(1);
+    callGatewayMock.mockClear();
     const queueMessage = await activeRun(targetKey, {
       config: TEST_CONFIG,
+      requesterSessionKey: "agent:main:main",
       sessionId: "active-target",
       sourceReplyDeliveryMode: "automatic",
     });
-    const followup = await tool.execute("followup", {
-      sessionKey: targetKey,
-      message: "Do this next",
-      mode: "followup",
-      timeoutSeconds: 0,
-    });
+    const followup = await withGatewayToolCallerIdentity(
+      createSessionsSendTestCaller("agent:main:main"),
+      () =>
+        tool.execute("followup", {
+          sessionKey: targetKey,
+          message: "Do this next",
+          mode: "followup",
+          timeoutSeconds: 0,
+        }),
+    );
     expect(followup.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     expect(queueMessage).not.toHaveBeenCalled();
     expect(gatewayCalls("agent")).toHaveLength(1);
-  });
-
-  it("sessions_send does not enqueue a notification beyond an exact session grant", async () => {
-    const targetKey = "agent:main:dashboard:notification-target";
-    callGatewayMock.mockImplementation(async () => ({}));
-    const tool = createSessionsSendTool({
-      agentSessionKey: mainKey,
-      expectedTargetSessionId: "exact-incarnation",
-      config: TEST_CONFIG,
-      callGateway: callGatewayMock,
-    });
-    const result = await tool.execute("notify", {
-      sessionKey: targetKey,
-      message: "Evidence is ready",
-      mode: "notify",
-    });
-    expect(result.details).toMatchObject({
-      status: "forbidden",
-      error: expect.stringContaining("exact-session access grant"),
-    });
-    expect(peekSystemEventEntries(targetKey)).toEqual([]);
   });
 
   it("sessions_send requires canonical message instead of hidden alias text", async () => {
@@ -404,6 +355,18 @@ describe("sessions tools", () => {
     });
   });
 
+  it("sessions_history does not report truncation when only usage metadata is stripped", async () => {
+    const details = await readHistory("usage-only", [
+      { ...textAssistant("hello"), usage: { output: 1 } },
+    ]);
+    expect(details).toMatchObject({
+      contentTruncated: false,
+      truncated: false,
+      droppedMessages: false,
+    });
+    expect(details.messages?.[0]).not.toHaveProperty("usage");
+  });
+
   it("sessions_history preserves credential text while reporting truncation", async () => {
     const secret = "sk-9876543210fedcba9876";
     const details = await readHistory("preserved", [
@@ -473,7 +436,7 @@ describe("sessions tools", () => {
     expect(gatewayCalls("chat.history")).toHaveLength(0);
   });
 
-  it("keeps scoped sends from creating post-return work or durable watches", async () => {
+  it("keeps scoped sends from creating post-return work", async () => {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const requesterSessionKey = "agent:main:clickclack:discussion-proof";
     const targetSessionKey = mainKey;
@@ -521,7 +484,6 @@ describe("sessions tools", () => {
             sessionKey: targetSessionKey,
             message: "Please check the main session",
             timeoutSeconds: 0,
-            watch: true,
           }),
       );
 
@@ -529,7 +491,6 @@ describe("sessions tools", () => {
         status: "accepted",
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watched: false,
       });
       expect(callGatewayMock.mock.calls.map(([call]) => call.method)).toEqual(["agent"]);
       expect(decisionWork).toHaveLength(1);
@@ -604,201 +565,27 @@ describe("sessions tools", () => {
     expect(params.extraSystemPrompt).toBeUndefined();
   });
 
-  registerSessionsSendLateReplyTests({
-    getSessionTool: (name, options) =>
-      getSessionTool(name, { ...options, config: cloneTestConfig() }),
+  registerSessionsSendActiveSteeringTests({
+    mockAcceptedChildFollowup,
+    runChildFollowup: (run) =>
+      withPluginRuntimeGatewayRequestScope(createSessionsSendGatewayScope(), run),
+    getSessionTool,
+    seedSession,
     callGatewayMock,
+    mockGatewayResponses,
     settleContinuations: () => continuations.settle(),
+    cloneTestConfig,
+    createSessionsSendTool: (options) =>
+      createSessionsSendTool({ ...options, callGateway: callGatewayMock }),
   });
 
-  it.each([
-    {
-      name: "runtime rejection",
-      key: "agent:leasing-ops:cron:monthly-utility:run:run-fast",
-      rejects: true,
-      reason: "runtime_rejected",
-    },
-    {
-      name: "delivery mode mismatch",
-      key: "agent:leasing-ops:cron:monthly-utility:run:run-fast",
-      deliveryMode: "automatic" as const,
-      reason: "source_reply_delivery_mode_mismatch",
-    },
-    {
-      name: "non-Cron run-looking key",
-      key: "agent:leasing-ops:slack:channel:c-room:run:run-fast",
-      streaming: false,
-      reason: "injection_unavailable",
-    },
-  ])(
-    "rejects $name without durable-session fallback",
-    async ({ key, rejects, deliveryMode, streaming, reason }) => {
-      await seedSession(portalKey);
-      const caller = createSessionsSendTestCaller(portalKey);
-      const config = cloneTestConfig();
-      const queueMessage = await activeSession(key, {
-        config,
-        rejects,
-        streaming,
-        sourceReplyDeliveryMode: deliveryMode,
-      });
-      mockGatewayResponses({
-        agent: { runId: "fallback-run", status: "accepted", acceptedAt: 2000 },
-      });
-      const result = await withGatewayToolCallerIdentity(caller, () =>
-        sessionSender(portalKey, "telegram", config).execute("active-send", {
-          sessionKey: key,
-          message: "[TASK-COMPLETE] occupancy ready",
-          timeoutSeconds: 0,
-        }),
-      );
-      expect(result.details).toMatchObject({
-        status: "error",
-        sessionKey: key,
-        error: expect.stringContaining(`queue_message_failed reason=${reason}`),
-      });
-      expect(gatewayCalls("agent")).toHaveLength(0);
-      if (rejects) {
-        expect(result.details).toHaveProperty(
-          "error",
-          expect.stringContaining("caller-active-session"),
-        );
-        expect(result.details).toHaveProperty(
-          "error",
-          expect.not.stringContaining("fallback_failed"),
-        );
-        const queuedText = queueMessage.mock.calls[0]?.[0];
-        expect(queuedText).toContain("[Inter-session message]");
-        expect(queuedText).toContain("[TASK-COMPLETE] occupancy ready");
-        expect(queueMessage).toHaveBeenCalledWith(queuedText, {
-          abortSignal: expect.any(AbortSignal),
-          toolAuthorityFingerprint: expect.any(String),
-          steeringMode: "all",
-          debounceMs: 0,
-          deliveryTimeoutMs: 30_000,
-          waitForTranscriptCommit: true,
-          sourceReplyDeliveryMode: "message_tool_only",
-          onQueueAccepted: expect.any(Function),
-          userTurnTranscriptRecorder: expect.any(Object),
-        });
-      } else {
-        expect(queueMessage).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it.each([
-    { name: "steers a child after durable admission", steered: true },
-    {
-      name: "starts the same child during compaction",
-      rejection: "injection_unavailable" as const,
-    },
-  ])("sessions_send $name", async (testCase) => {
-    const { steered, rejection } = testCase;
-    const requesterKey = mainKey;
-    const targetKey = "agent:main:subagent:steering-child";
-    const sessionId = "own-child-active-session";
-    const queueMessage = await activeSession(
-      targetKey,
-      { config: TEST_CONFIG, sessionId, requesterSessionKey: requesterKey },
-      { spawnedBy: requesterKey, spawnDepth: 1 },
-    );
-    const queue = vi.spyOn(controllerSteer, "steerSessionControllerOperation");
-    const prepare = vi.spyOn(sessionsSendFollowup, "prepareSessionsSendFollowup");
-    try {
-      if (rejection) {
-        queue.mockResolvedValueOnce({ status: "rejected", reason: rejection });
-      }
-      mockAcceptedChildFollowup();
-      const caller = createSessionsSendTestCaller(requesterKey);
-      const result = await withPluginRuntimeGatewayRequestScope(
-        createSessionsSendGatewayScope(),
-        () =>
-          withGatewayToolCallerIdentity(caller, () =>
-            sessionSender(requesterKey).execute("child-send", {
-              sessionKey: targetKey,
-              message: "deps are ready",
-              timeoutSeconds: 0,
-            }),
-          ),
-      );
-      expect(result.details).toMatchObject({
-        status: "accepted",
-        sessionKey: targetKey,
-        targetDisposition: steered ? "steered" : "queued",
-        delivery: { status: steered ? "skipped" : "pending" },
-      });
-      expect(queue).toHaveBeenCalledOnce();
-      expect(queue).toHaveBeenCalledWith({
-        operation: expect.objectContaining({ sessionId }),
-        text: expect.stringContaining("deps are ready"),
-        abortOnUnconfirmedTranscript: false,
-        options: {
-          assertCurrent: expect.any(Function),
-          steeringMode: "all",
-          debounceMs: 0,
-          deliveryTimeoutMs: undefined,
-          waitForTranscriptCommit: true,
-          requesterToolAuthority: { requesterOrigin: caller.requesterOrigin, config: TEST_CONFIG },
-          onQueueAccepted: expect.any(Function),
-          userTurnTranscriptRecorder: expect.any(Object),
-        },
-      });
-      if (steered) {
-        expect(queueMessage).toHaveBeenCalledOnce();
-      }
-      const agentCalls = gatewayCalls("agent");
-      expect(agentCalls).toHaveLength(steered ? 0 : 1);
-      expect(prepare).toHaveBeenCalledTimes(steered ? 0 : 1);
-      if (agentCalls.length) {
-        expect(agentCalls[0]?.params).toMatchObject({ sessionKey: targetKey });
-        if (rejection) {
-          expect(queue.mock.invocationCallOrder[0]).toBeLessThan(
-            prepare.mock.invocationCallOrder[0]!,
-          );
-        }
-        expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(
-          callGatewayMock.mock.invocationCallOrder[
-            callGatewayMock.mock.calls.findIndex(([request]) => request.method === "agent")
-          ]!,
-        );
-      }
-    } finally {
-      await continuations.settle();
-      queue.mockRestore();
-      prepare.mockRestore();
-    }
-  });
-
-  it("sessions_send keeps ordinary active session targets on the gateway agent path", async () => {
-    const ordinaryActiveKey = mainKey;
-    await seedSession(portalKey);
-    const queueMessage = await activeSession(ordinaryActiveKey, {
-      config: TEST_CONFIG,
-      sessionId: "ordinary-active-session",
-      sourceReplyDeliveryMode: "automatic",
-    });
-    mockGatewayResponses({
-      agent: { runId: "ordinary-agent-run", status: "accepted", acceptedAt: 2000 },
-    });
-
-    const tool = sessionSender(portalKey, "telegram", cloneTestConfig());
-
-    const result = await tool.execute("call-ordinary-active", {
-      sessionKey: ordinaryActiveKey,
-      message: "ordinary active target should stay gateway routed",
-      timeoutSeconds: 0,
-    });
-
-    expect(result.details).toMatchObject({
-      status: "accepted",
-      runId: "ordinary-agent-run",
-      sessionKey: ordinaryActiveKey,
-    });
-    expect(queueMessage).not.toHaveBeenCalled();
-    const agentCalls = gatewayCalls("agent");
-    expect(agentCalls).toHaveLength(1);
-    expect(agentParams(agentCalls[0] ?? {}).sessionKey).toBe(ordinaryActiveKey);
+  registerSessionsSendRejectedSteeringTests({
+    getSessionTool,
+    cloneTestConfig,
+    seedSession,
+    callGatewayMock,
+    mockGatewayResponses,
+    settleContinuations: () => continuations.settle(),
   });
 
   it("sessions_send falls back from stranded cron run key to durable cron parent", async () => {
@@ -930,27 +717,6 @@ describe("sessions tools", () => {
 
   registerSessionsSendTimeoutTests({ getSessionTool, callGatewayMock });
 
-  it("sessions_history resolves sessionId inputs", async () => {
-    const sessionId = "sess-group";
-    const targetKey = "agent:main:discord:channel:1457165743010611293";
-    mockGatewayResponses({
-      "sessions.resolve": { key: targetKey },
-      "chat.history": {
-        messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
-      },
-    });
-
-    const tool = getSessionTool("sessions_history");
-
-    const result = await tool.execute("call5", { sessionKey: sessionId });
-    const details = result.details as { messages?: unknown[] };
-    expect(details.messages).toStrictEqual([textAssistant("ok")]);
-    expect(gatewayCalls("chat.history")[0]).toMatchObject({
-      method: "chat.history",
-      params: { sessionKey: targetKey },
-    });
-  });
-
   it("sessions_history enforces a hard byte cap even when a single message is huge", async () => {
     const details = await readHistory(
       "call4c",
@@ -960,7 +726,7 @@ describe("sessions tools", () => {
     expect(details).toMatchObject({
       truncated: true,
       droppedMessages: true,
-      contentTruncated: false,
+      contentTruncated: true,
       contentRedacted: false,
       bytes: expect.any(Number),
     });
@@ -969,23 +735,5 @@ describe("sessions tools", () => {
     expect(details.messages?.[0]?.content).toContain(
       "[sessions_history omitted: message too large]",
     );
-  });
-
-  it("sessions_history errors on missing sessionId", async () => {
-    const sessionId = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
-    callGatewayMock.mockImplementation(async (opts: unknown) => {
-      const request = opts as { method?: string };
-      if (request.method === "sessions.resolve") {
-        throw new Error("No session found");
-      }
-      return {};
-    });
-
-    const tool = getSessionTool("sessions_history");
-
-    const result = await tool.execute("call6", { sessionKey: sessionId });
-    const details = result.details as { status?: string; error?: string };
-    expect(details.status).toBe("error");
-    expect(details.error).toMatch(/Session not found|No session found/);
   });
 });

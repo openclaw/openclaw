@@ -1,7 +1,6 @@
 import {
   prepareHarnessNativeMcpAppPreview,
   loadAgentHarnessMcpConfig,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type McpToolCatalog,
   type SessionMcpRuntime,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -17,9 +16,11 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { protectCodexAppServerLiveThread } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { jsonObjectSchema, jsonValueSchema } from "./json-schema.js";
+import { listCodexMcpServerStatuses } from "./mcp-server-status.js";
 import {
   projectCodexMcpServerMetadata,
   projectCodexMcpToolMetadata,
@@ -66,7 +67,7 @@ export function createNativeMcpRuntime(params: {
   client: CodexAppServerClient;
   threadId: string;
   attempt: Pick<
-    EmbeddedRunAttemptParams,
+    CodexRunAttemptParams,
     "sessionId" | "sessionKey" | "workspaceDir" | "senderId" | "config" | "toolOverrides"
   >;
   originCallId: string;
@@ -91,32 +92,26 @@ export function createNativeMcpRuntime(params: {
     if (statuses) {
       return statuses;
     }
-    const loaded: CodexMcpServerStatus[] = [];
-    const cursors = new Set<string>();
-    let cursor: string | undefined;
-    for (let page = 0; page < 100; page += 1) {
-      const response = await params.client.request(
-        "mcpServerStatus/list",
-        {
-          threadId: params.threadId,
-          detail: "full",
-          ...(cursor ? { cursor } : {}),
-        },
-        { assertCurrent: params.assertCurrent },
-      );
-      params.assertCurrent?.();
-      loaded.push(...response.data);
-      if (!response.nextCursor) {
-        statuses = loaded;
-        return statuses;
-      }
-      if (cursors.has(response.nextCursor)) {
-        throw new Error("Native MCP status cursor repeated");
-      }
-      cursor = response.nextCursor;
-      cursors.add(cursor);
-    }
-    throw new Error("Native MCP status exceeded the page limit");
+    statuses = await listCodexMcpServerStatuses(
+      async (cursor) => {
+        const response = await params.client.request(
+          "mcpServerStatus/list",
+          {
+            threadId: params.threadId,
+            detail: "full",
+            ...(cursor ? { cursor } : {}),
+          },
+          { assertCurrent: params.assertCurrent },
+        );
+        params.assertCurrent?.();
+        return response;
+      },
+      {
+        repeatedCursor: "Native MCP status cursor repeated",
+        pageLimit: "Native MCP status exceeded the page limit",
+      },
+    );
+    return statuses;
   };
   const getCatalog = async (): Promise<McpToolCatalog> => {
     if (catalog) {
@@ -303,7 +298,7 @@ export function createNativeMcpRuntime(params: {
 export function createCodexNativeMcpAppResultDetailsPreparer(params: {
   client: CodexAppServerClient;
   threadId: string;
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
 }): ((item: CodexThreadItem) => Promise<unknown>) | undefined {
   if (params.attempt.config?.mcp?.apps?.enabled !== true) {
     return undefined;
@@ -364,7 +359,7 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
 export async function prepareCodexNativeMcpFormResourceContext(params: {
   client: CodexAppServerClient;
   threadId: string;
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   request: { requestId: string | number; snapshot: Record<string, unknown>; signal: AbortSignal };
   readOrigin: (serverName: string) => { id: string; server: string; tool: string } | undefined;
 }) {

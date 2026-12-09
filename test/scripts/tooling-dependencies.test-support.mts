@@ -107,6 +107,7 @@ console.log("qualified bootstrap OK");
   return {
     checkout,
     tooling,
+    env,
     writePackage,
     run: (entrypoint = "crabbox-wrapper.mjs") =>
       spawnSync(process.execPath, [join(checkout, "scripts", entrypoint), "--help"], {

@@ -3,10 +3,6 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "./provider-runtime-model.types.js";
 
-type ProviderReplaySanitizeMode = "full" | "images-only";
-
-type ProviderReplayToolCallIdMode = "strict" | "strict9";
-
 export type ProviderReasoningOutputMode = "native" | "tagged";
 
 /**
@@ -17,19 +13,24 @@ export type ProviderReasoningOutputMode = "native" | "tagged";
  * with its default policy.
  */
 export type ProviderReplayPolicy = {
-  sanitizeMode?: ProviderReplaySanitizeMode;
+  sanitizeMode?: "full" | "images-only";
   sanitizeToolCallIds?: boolean;
-  toolCallIdMode?: ProviderReplayToolCallIdMode;
+  toolCallIdMode?: "strict" | "strict9";
   duplicateToolCallIdStyle?: "openai";
   preserveNativeAnthropicToolUseIds?: boolean;
   preserveSignatures?: boolean;
-  /** Keep per-turn runtime context in place to preserve signed thinking prefixes. */
+  /** @deprecated Ignored. Runtime context always stays in history. */
   appendOnlyRuntimeContext?: boolean;
-  /** Append system-authority updates instead of rewriting the stable prompt prefix. */
+  /** @deprecated Ignored. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    /**
+     * Keep serialized `reasoning.encrypted` details, which Chat Completions routes replay as
+     * `reasoning_details` rather than as a Gemini thought signature.
+     */
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks?: boolean;
   dropReasoningFromHistory?: boolean;
@@ -55,7 +56,7 @@ export type ProviderReplayPolicyContext = {
   modelId?: string;
   modelApi?: string | null;
   model?: ProviderRuntimeModel;
-  /** Host-resolved model, endpoint, and authentication eligibility. */
+  /** @deprecated No longer supplied. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
 };
 

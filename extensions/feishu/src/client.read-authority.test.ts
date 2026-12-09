@@ -8,7 +8,9 @@ import { setImmediate } from "node:timers/promises";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { createFeishuClient, type FeishuClientCredentials } from "./client.js";
+import { resolveFeishuOutboundSessionRoute } from "./session-route.js";
 
 const { captureReadAuthority, resolveProxy } = vi.hoisted(() => ({
   captureReadAuthority: vi.fn<() => (() => void) | undefined>(),
@@ -155,15 +157,7 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
         reply({ code: 0, data: { message_id: "om_result", items: [] } });
       })().catch((error: unknown) => reply({ error: String(error) }, 500));
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected a loopback TCP listener");
-    }
-    const origin = `http://127.0.0.1:${address.port}`;
+    const origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
     interceptors.push(
       http.interceptors.request.use(
         (options) => {
@@ -228,6 +222,9 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
       { status: "fulfilled", value: { code: 0 } },
     ]);
     expect(paths()).toEqual([AUTH_PATH, `${MESSAGE_PATH}/om_current`]);
+    for (const request of requests) {
+      expect(request.headers["user-agent"]).toMatch(/^openclaw-feishu-builtin\//);
+    }
   });
 
   it.each([false, true])(
@@ -297,6 +294,27 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
       `GET ${MESSAGE_PATH}/om_fresh`,
       `POST ${MESSAGE_PATH}`,
     ]);
+  });
+
+  it("does not fall back to group routing when the read scope closes during cold auth", async () => {
+    const scope = createReadScope();
+    handleRequest = (request) => {
+      if (request.path === AUTH_PATH) {
+        scope.close();
+      }
+      return false;
+    };
+    const { accountId, appId, appSecret } = credentials;
+    const routing = scope.run(() =>
+      resolveFeishuOutboundSessionRoute({
+        cfg: { channels: { feishu: { appId, appSecret } } },
+        accountId,
+        agentId: "main",
+        target: "oc_loopback",
+      }),
+    );
+    await expect(track(routing)).rejects.toThrow(CLOSED_READ);
+    expect(methods()).toEqual([`POST ${AUTH_PATH}`]);
   });
 
   it("keeps credentials out of default diagnostics when a cold auth redirect closes the read", async () => {

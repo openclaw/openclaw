@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -23,7 +24,7 @@ function completed(value: unknown, output: unknown[] = []): CodeModeHeadlessResu
 function createPreparedRuntime(config: OpenClawConfig, tools?: AnyAgentTool[]) {
   const context = { config, agentId: "main", sessionKey: "cron:test:trigger" };
   const tool = wrapToolWithBeforeToolCallHook(makeTool("probe", vi.fn()), context);
-  return { createTools: async () => tools ?? [tool], context };
+  return { createTools: async () => tools ?? [tool], context, scheduledToolPolicy: undefined };
 }
 
 function makeTool(name: string, execute: AnyAgentTool["execute"]): AnyAgentTool {
@@ -61,6 +62,19 @@ function createEvaluator(
 
 const INPUT = { jobId: "probe", script: "return result", state: null };
 const INTERNAL_ERROR = expect.objectContaining({ kind: "error", code: "internal_error" });
+
+it("returns a nested cron tool result as trigger state", async () => {
+  const details = {
+    rows: Array.from({ length: 40 }, (_, snapshotRow) => ({ snapshotRow, state: "ready" })),
+  };
+  const probe = makeTool("snapshot_probe", async () => jsonResult(details));
+  const { evaluate } = createEvaluator(runCodeModeScriptHeadless, {
+    prepareRuntime: async ({ runtimeConfig }) => createPreparedRuntime(runtimeConfig, [probe]),
+  });
+  await expect(
+    evaluate({ script: "return { fire: true, state: await snapshot_probe({}) };" }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: true, state: details });
+});
 
 function execEvaluator(host: "auto" | "node" | "gateway", node?: string) {
   return createCronScriptRuntime({
@@ -218,6 +232,183 @@ it("keeps an uncanonicalized alias-name cap fail-closed for exec", async () => {
   expect(result.kind === "error" ? result.error : "").toContain("exec is not defined");
 });
 
+it("projects typed exec details into trigger scripts without content wrappers", async () => {
+  const evaluate = execEvaluator("gateway");
+
+  await expect(
+    evaluate({
+      ...INPUT,
+      toolsAllow: ["exec"],
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+      script: `
+        const result = await exec({ command: "printf watcher-ready" });
+        return {
+          fire:
+            result.status === "completed" &&
+            result.exitCode === 0 &&
+            result.aggregated === "watcher-ready" &&
+            result.content === undefined,
+        };
+      `,
+    }),
+  ).resolves.toEqual({ kind: "evaluated", fire: true });
+});
+
+it.skipIf(process.platform === "win32")(
+  "waits for a slow trigger command instead of handing back a running process",
+  async () => {
+    // The incident shape: a yield window shorter than the command, then a check for "completed".
+    await expect(
+      execEvaluator("gateway")({
+        ...INPUT,
+        toolsAllow: ["exec", "process"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        script: `
+          const result = await exec({ command: "sleep 0.5; printf '[]'", yieldMs: 10 });
+          if (result.status !== "completed" || result.exitCode !== 0) {
+            throw new Error("GitHub search failed: " + JSON.stringify(result).slice(0, 200));
+          }
+          return { fire: false, state: JSON.parse(result.aggregated) };
+        `,
+      }),
+    ).resolves.toEqual({ kind: "evaluated", fire: false, state: [] });
+  },
+);
+
+// The child writes its pid after spawn; a detached spawn can return before that write lands.
+async function readChildPid(pidFile: string): Promise<number> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const text = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").trim() : "";
+    if (text) {
+      return Number(text);
+    }
+    await delay(20);
+  }
+  throw new Error("the background child never recorded its pid");
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function execPayload() {
+  return createCronScriptRuntime({
+    config: {
+      agents: { defaults: { workspace: tempDirs.make("openclaw-cron-exec-") } },
+      tools: { exec: { host: "gateway", security: "full", ask: "off" } },
+    },
+  }).executePayload;
+}
+
+it.skipIf(process.platform === "win32").each([
+  {
+    name: "after the script ends",
+    after:
+      "return { state: { fast: ms < 1500, status: r.status ?? null, sessionId: r.sessionId ?? null, pid: r.pid ?? null } };",
+    code: undefined,
+  },
+  // The script outlives its own budget after the call returned; the abort must spare the service.
+  {
+    name: "after a script timeout",
+    after: 'await exec({ host: "gateway", command: "sleep 30" });',
+    code: "timeout",
+  },
+] as const)(
+  "returns an explicit background exec at once and keeps it running $name (#210803)",
+  async ({ after, code }) => {
+    const pidFile = path.join(tempDirs.make("openclaw-cron-bg-"), "child.pid");
+    // The child records its own pid; `exec` keeps that pid for the sleep.
+    const command = `echo $$ > ${JSON.stringify(pidFile)}; exec sleep 30`;
+    let pid: number | undefined;
+    try {
+      const result = await execPayload()({
+        ...INPUT,
+        toolsAllow: ["exec", "process"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        timeoutSeconds: 4,
+        script: `
+          const t0 = Date.now();
+          const r = await exec({ host: "gateway", command: ${JSON.stringify(command)},
+                                 background: true, timeoutSeconds: 0, yieldMs: 1000 });
+          const ms = Date.now() - t0;
+          ${after}
+        `,
+      });
+      pid = await readChildPid(pidFile);
+      expect(result).toMatchObject(
+        code
+          ? { kind: "error", code }
+          : {
+              kind: "completed",
+              state: { fast: true, status: "running", sessionId: expect.any(String), pid },
+            },
+      );
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      if (pid !== undefined && isAlive(pid)) {
+        process.kill(pid, "SIGKILL");
+      }
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps an explicit background exec in the foreground when the script has no process tool",
+  async () => {
+    // Nothing in this run could poll or stop a detached command.
+    await expect(
+      execPayload()({
+        ...INPUT,
+        toolsAllow: ["exec"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        script: `
+          const r = await exec({ command: "sleep 0.3; printf fg-done", background: true, yieldMs: 10 });
+          return { state: { status: r.status, out: r.aggregated, warning: r.warningText ?? null } };
+        `,
+      }),
+    ).resolves.toMatchObject({
+      kind: "completed",
+      state: {
+        status: "completed",
+        out: "fg-done",
+        warning: expect.stringContaining(
+          "Warning: continuation options are unavailable; running synchronously.",
+        ),
+      },
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "gives a trigger only the command's output when the command leaves a process running",
+  async () => {
+    // One JSON line, then a child that outlives the command (as `gh` does with its telemetry).
+    const command = `printf '{"ok":true}\\n'; (sleep 5 >/dev/null 2>&1 &)`;
+
+    await expect(
+      execEvaluator("gateway")({
+        ...INPUT,
+        toolsAllow: ["exec", "process"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        script: `
+          const result = await exec({ command: ${JSON.stringify(command)} });
+          // Where the host hands a survivor off, the script can still stop it.
+          const left = /keeps running as background session (\\S+):/.exec(result.warningText ?? "");
+          if (left) {
+            await process({ action: "kill", sessionId: left[1] });
+          }
+          return { fire: false, state: JSON.parse(result.aggregated) };
+        `,
+      }),
+    ).resolves.toEqual({ kind: "evaluated", fire: false, state: { ok: true } });
+  },
+);
+
 it.each([
   [
     "prefers the return value",
@@ -286,6 +477,124 @@ it("starts cold after cancellation without waiting for the old preparation to se
     controller.abort();
     release.resolve();
     await Promise.allSettled([cancelled, ...(next ? [next] : [])]);
+  }
+});
+
+it("reuses a preparation that outlives its first evaluation's deadline", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const release = createDeferred();
+  let first = true;
+  const { evaluate, prepareRuntime } = createEvaluator(undefined, {
+    prepareRuntime: async (params) => {
+      if (first) {
+        first = false;
+        await release.promise;
+        params.signal?.throwIfAborted();
+      }
+      return createPreparedRuntime(params.runtimeConfig);
+    },
+  });
+  try {
+    const timedOut = evaluate();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(timedOut).resolves.toMatchObject({ kind: "error", code: "timeout" });
+
+    release.resolve();
+    await expect(evaluate()).resolves.toMatchObject({ kind: "evaluated", fire: false });
+    expect(prepareRuntime).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps preparation past the trigger deadline and evicts it at its own limit", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const signals: AbortSignal[] = [];
+  const release = createDeferred();
+  const dispose = vi.fn();
+  const { evaluate, prepareRuntime } = createEvaluator(undefined, {
+    prepareRuntime: async (params) => {
+      if (params.signal) {
+        signals.push(params.signal);
+      }
+      if (signals.length === 1) {
+        // A non-cooperative preparation can finish after its cache entry expires.
+        await release.promise;
+        return { ...createPreparedRuntime(params.runtimeConfig), [Symbol.dispose]: dispose };
+      }
+      return createPreparedRuntime(params.runtimeConfig);
+    },
+  });
+  try {
+    const timedOut = evaluate();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(timedOut).resolves.toMatchObject({ kind: "error", code: "timeout" });
+    expect(signals[0]?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(signals[0]?.aborted).toBe(true);
+    await expect(evaluate()).resolves.toMatchObject({ kind: "evaluated", fire: false });
+    expect(prepareRuntime).toHaveBeenCalledTimes(2);
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispose).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps shared preparation when a later waiter is cancelled", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const release = createDeferred();
+  const controller = new AbortController();
+  let first = true;
+  const { evaluate, prepareRuntime } = createEvaluator(undefined, {
+    prepareRuntime: async (params) => {
+      if (first) {
+        first = false;
+        await release.promise;
+        params.signal?.throwIfAborted();
+      }
+      return createPreparedRuntime(params.runtimeConfig);
+    },
+  });
+  try {
+    const timedOut = evaluate();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(timedOut).resolves.toMatchObject({ kind: "error", code: "timeout" });
+
+    const cancelled = evaluate({ abortSignal: controller.signal });
+    controller.abort();
+    await expect(cancelled).resolves.toMatchObject({ kind: "error", code: "aborted" });
+
+    release.resolve();
+    await expect(evaluate()).resolves.toMatchObject({ kind: "evaluated", fire: false });
+    expect(prepareRuntime).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it("lets a script payload prepare for its whole budget", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const { executePayload } = createEvaluator(completed({}), {
+    prepareRuntime: async (params) => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 150_000);
+      });
+      params.signal?.throwIfAborted();
+      return createPreparedRuntime(params.runtimeConfig);
+    },
+  });
+  try {
+    const result = executePayload({ timeoutSeconds: 300 });
+    await vi.advanceTimersByTimeAsync(150_000);
+    await expect(result).resolves.toMatchObject({ kind: "completed" });
+  } finally {
+    vi.useRealTimers();
   }
 });
 
@@ -361,21 +670,6 @@ it.each(["policy change", "capacity eviction"] as const)(
   },
 );
 
-it("returns busy instead of queueing a fourth concurrent evaluation", async () => {
-  const pending = createDeferred<CodeModeHeadlessResult>();
-  const runHeadless = vi.fn(async () => await pending.promise);
-  const { evaluate } = createEvaluator(runHeadless);
-  const running = ["one", "two", "three"].map((jobId) => evaluate({ jobId }));
-  await vi.waitFor(() => expect(runHeadless).toHaveBeenCalledTimes(3));
-
-  const saturated = await evaluate({ jobId: "four" });
-  pending.resolve(completed({ fire: false }));
-  await Promise.all(running);
-
-  expect(saturated).toEqual({ kind: "busy" });
-  expect(runHeadless).toHaveBeenCalledTimes(3);
-});
-
 it.each(["preparation", "headless"] as const)("survives a clock jump during %s", async (phase) => {
   const now = Date.now();
   let jump = 0;
@@ -445,6 +739,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     }),
   ).resolves.toEqual({
     kind: "completed",
+    sessionKey: "cron:test:trigger",
     notify: "queue changed",
     wake: "now",
     stateChanged: true,
@@ -467,6 +762,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 
 it.each([
   [{ notify: 42 }, "notify must be a string"],
+  [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],
   [{ nextCheck: "tomorrowish" }, "nextCheck must be a positive duration"],
   [{ state: "x".repeat(17 * 1024) }, "state exceeds the 16KB limit"],

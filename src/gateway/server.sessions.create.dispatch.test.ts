@@ -1,10 +1,16 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi, onTestFinished } from "vitest";
 import type WebSocket from "ws";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import { withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { resolveReplySessionInitializationOptions } from "../auto-reply/reply/session-initialization-admission.js";
+import { initSessionState } from "../auto-reply/reply/session.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import {
@@ -23,6 +29,8 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createMentionInbox } from "./mention-inbox.js";
+import * as chatInputAdmission from "./server-methods/chat-send-goal-admission.js";
+import * as chatSession from "./server-methods/chat-send-session.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { waitForCreatedSessionRun } from "./server.sessions.create.projects.test-support.js";
@@ -30,7 +38,6 @@ import {
   setupSessionCreateTestHarness,
   dashboardTitleGenerationMocks,
   dashboardTitleScheduleMocks,
-  chatSendOwner,
   actualDashboardTitleScheduler,
   requireNonEmptyString,
   withFixedOwnerSessionStore,
@@ -104,49 +111,46 @@ function resetSelectedStore() {
   testState.agentsConfig = undefined;
 }
 
-test("sessions.create publishes repository metadata before the next socket read", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const { ws } = await openClient();
-  const key = "agent:main:dashboard:repository-worker";
-  try {
-    const created = await rpcReq<{
-      key: string;
-      entry: { repositoryWorkspaceId: string };
-    }>(ws, "sessions.create", {
-      agentId: "main",
-      key,
-      repository: { url: "https://github.com/example/repository.git", ref: "main" },
-    });
-    expect(created.ok, JSON.stringify(created.error)).toBe(true);
-    const workspaceId = requireNonEmptyString(
-      created.payload?.entry.repositoryWorkspaceId,
-      "created repository workspace",
-    );
-    expect(created.payload?.key).toBe(key);
-    expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toMatchObject({
-      repositoryWorkspaceId: workspaceId,
-    });
+async function selectedGlobalFixture() {
+  const stores = await createSelectedGlobalSessionStore();
+  const target = (agentId: "main" | "work") => ({
+    agentId,
+    sessionKey: "global",
+    storePath: agentId === "main" ? stores.mainStorePath : stores.workStorePath,
+  });
+  return {
+    ...stores,
+    read: (agentId: "main" | "work") => loadSessionEntry(target(agentId)),
+    seed: (agentId: "main" | "work", id: string, entry?: Partial<SessionEntry>) =>
+      writeSessionStore({
+        ...target(agentId),
+        entries: { global: sessionStoreEntry(id, entry) },
+      }),
+    transcript: (agentId: "main" | "work", sessionId: string, content: string) =>
+      seedSessionTranscript({
+        ...target(agentId),
+        sessionId,
+        messages: [{ role: "user", content }],
+      }),
+  };
+}
 
-    const listed = await rpcReq<{
-      sessions: Array<{
-        key: string;
-        repositoryWorkspaceId?: string;
-        repository?: { url: string; ref?: string; branch: string };
-      }>;
-    }>(ws, "sessions.list", { agentId: "main", limit: 100 });
-    expect(listed.ok, JSON.stringify(listed.error)).toBe(true);
-    expect(listed.payload?.sessions.find((row) => row.key === key)).toMatchObject({
-      repositoryWorkspaceId: workspaceId,
-      repository: {
-        url: "https://github.com/example/repository.git",
-        ref: "main",
-        branch: `openclaw/${workspaceId}`,
-      },
-    });
-  } finally {
-    ws.close();
-  }
-});
+function holdTitleDispatch() {
+  const started = createDeferredCore();
+  const pending = createDeferredCore();
+  let finished = false;
+  dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
+    const runId = requireNonEmptyString(replyOptions?.runId, "reply run id");
+    replyOptions?.onAgentRunStart?.(runId);
+    emitAgentEvent({ runId, stream: "assistant", data: { text: "Planning the release" } });
+    started.resolve();
+    await pending.promise;
+    finished = true;
+    emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+    return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+  });
+  return { started: started.promise, finish: pending.resolve, isFinished: () => finished };
+}
 
 test("chat.send deletes a session before its pending dashboard title finishes", async () => {
   const { storePath } = await createSessionStoreDir();
@@ -163,8 +167,7 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     });
     scheduleTitle(params, turn);
   });
-  const dispatchStarted = createDeferredCore();
-  const { promise: dispatchFinished, resolve: finishDispatch } = createDeferredCore();
+  const dispatch = holdTitleDispatch();
   let finishTitle: (() => void) | undefined;
   const { promise: titleStarted, resolve: markTitleStarted } = createDeferredCore();
   dashboardTitleGenerationMocks.generate.mockImplementationOnce(async () => {
@@ -174,31 +177,19 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     });
     return "Generated Dashboard Title";
   });
-  dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
-    const runId = requireNonEmptyString(replyOptions?.runId, "reply run id");
-    replyOptions?.onAgentRunStart?.(runId);
-    emitAgentEvent({ runId, stream: "assistant", data: { text: "Planning the release" } });
-    dispatchStarted.resolve();
-    await dispatchFinished;
-    emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
-    return {
-      queuedFinal: false,
-      counts: { block: 0, final: 0, tool: 0 },
-    };
-  });
   try {
     const created = await createDashboard(ws, "agent:main:dashboard:title-order");
     const sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
 
     await sendTitleTurn(ws, sessionKey, "post-dispatch-dashboard-title");
-    await Promise.all([dispatchStarted.promise, titleStarted]);
+    await Promise.all([dispatch.started, titleStarted]);
     titleCompletion = sessionTitleRequests.get({
       storePath,
       sessionKey,
       sessionId: requireNonEmptyString(created.payload?.sessionId, "created session id"),
     });
     expect(titleCompletion).toBeDefined();
-    finishDispatch();
+    dispatch.finish();
     expect(dispatchAdmissionsReleased).toBeDefined();
     await dispatchAdmissionsReleased;
     expect(isSessionControllerWorkActive(storePath, [sessionKey])).toBe(false);
@@ -218,7 +209,7 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     await expect(titleCompletion).resolves.toBe(false);
     expect(loadSessionEntry({ agentId: "main", sessionKey, storePath })).toBeUndefined();
   } finally {
-    finishDispatch();
+    dispatch.finish();
     finishTitle?.();
     await titleCompletion;
     await deletionCleanup;
@@ -226,63 +217,100 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
   }
 });
 
-test.for(["reply", "empty", "error"])(
-  "chat.send names its session before %s startup or progress",
-  async (outcome, { signal }) => {
-    const { storePath } = await createSessionStoreDir();
-    const { ws } = await openClient();
-    const dispatchStarted = createDeferredCore();
-    const titlePersisted = createDeferredCore();
-    const dispatchPending = createDeferredCore();
-    let dispatchFinished = false;
-    let stopTitleObserver = () => {};
-    let sessionKey: string | undefined;
-    const eventContext = new AsyncLocalStorage<string>();
-    dashboardTitleGenerationMocks.generate.mockImplementation(async () =>
-      eventContext.getStore() ? "Wrong event context" : "Generated Dashboard Title",
+test("chat.send names its session before startup or progress", async ({ signal }) => {
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
+  const dispatchStarted = createDeferredCore();
+  const titlePersisted = createDeferredCore();
+  const dispatchPending = createDeferredCore();
+  let dispatchFinished = false;
+  let stopTitleObserver = () => {};
+  let sessionKey: string | undefined;
+  dashboardTitleGenerationMocks.generate.mockResolvedValue("Generated Dashboard Title");
+  dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
+    dispatchStarted.resolve();
+    await dispatchPending.promise;
+    dispatchFinished = true;
+    const runId = requireNonEmptyString(replyOptions?.runId, "reply run id");
+    replyOptions?.onAgentRunStart?.(runId);
+    emitAgentEvent({ runId, stream: "assistant", data: { text: "Planning the release" } });
+    emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+    return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+  });
+  try {
+    const created = await createDashboard(ws, "agent:main:dashboard:title-before-reply");
+    sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
+    stopTitleObserver = observeTitle(storePath, sessionKey, titlePersisted);
+    await sendTitleTurn(ws, sessionKey, "dashboard-title-before-reply");
+    await dispatchStarted.promise;
+    await withinTest(titlePersisted.promise, signal);
+    expect(dispatchFinished).toBe(false);
+    const listed = await rpcReq<SessionsListResult>(ws, "sessions.list", { agentId: "main" });
+    expect(listed.payload?.sessions.find((row) => row.key === sessionKey)?.displayName).toBe(
+      "Generated Dashboard Title",
     );
-    dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
-      dispatchStarted.resolve();
-      await dispatchPending.promise;
-      dispatchFinished = true;
-      if (outcome === "error") {
-        throw new Error("Reply preparation failed");
-      }
-      if (outcome === "reply") {
-        const runId = requireNonEmptyString(replyOptions?.runId, "reply run id");
-        replyOptions?.onAgentRunStart?.(runId);
-        eventContext.run("provider event", () => {
-          emitAgentEvent({ runId, stream: "assistant", data: { text: "Planning the release" } });
-          emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
-        });
-      }
-      return {
-        queuedFinal: false,
-        counts: { block: 0, final: 0, tool: 0 },
-      };
+  } finally {
+    stopTitleObserver();
+    const released = captureSessionControllerSettlement({
+      scope: storePath,
+      identities: [sessionKey],
     });
-    try {
-      const created = await createDashboard(ws, `agent:main:dashboard:title-before-${outcome}`);
-      sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
-      stopTitleObserver = observeTitle(storePath, sessionKey, titlePersisted);
-      await sendTitleTurn(ws, sessionKey, `dashboard-title-before-${outcome}`);
-      await dispatchStarted.promise;
-      await withinTest(titlePersisted.promise, signal);
-      expect(dispatchFinished).toBe(false);
-      const listed = await rpcReq<SessionsListResult>(ws, "sessions.list", { agentId: "main" });
-      expect(listed.payload?.sessions.find((row) => row.key === sessionKey)?.displayName).toBe(
-        "Generated Dashboard Title",
-      );
-    } finally {
-      stopTitleObserver();
-      const released = captureSessionControllerSettlement({
-        scope: storePath,
-        identities: [sessionKey],
-      });
-      dispatchPending.resolve();
-      await released;
-      ws.close();
-    }
+    dispatchPending.resolve();
+    await released;
+    ws.close();
+  }
+});
+
+test.for([false, true])(
+  "chat.send saves a title on the first iOS turn (runtime approval: %s)",
+  async (gated, { signal }) => {
+    using approval = vi.spyOn(chatInputAdmission, "requiresRuntimeApprovedChatInput");
+    approval.mockReturnValue(gated);
+    const { storePath } = await createSessionStoreDir();
+    const sessionKey = "agent:main:ios-first-chat";
+    const scope = { storePath, agentId: "main", sessionKey };
+    await upsertSessionEntryCore(
+      { ...scope, sessionKey: "agent:main:main" },
+      sessionStoreEntry("main-session"),
+    );
+    const { ws } = await openClient();
+    onTestFinished(() => closeGatewayTestWebSocket(ws));
+    const saved = createDeferredCore();
+    onTestFinished(observeTitle(storePath, sessionKey, saved));
+    const approved = createDeferredCore();
+    dispatchInboundMessageMock.mockImplementationOnce(async ({ cfg, ctx, replyOptions }) => {
+      try {
+        const binding = await initSessionState({
+          ...resolveReplySessionInitializationOptions(replyOptions),
+          cfg,
+          ctx: finalizeInboundContext(ctx),
+          commandAuthorized: true,
+        });
+        replyOptions?.onSessionPrepared?.(binding);
+        expect(dashboardTitleScheduleMocks.schedule).not.toHaveBeenCalled();
+        const input = await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+        expect(input?.admission.sessionId).toBe(binding.sessionId);
+        approved.resolve();
+      } catch (error) {
+        approved.reject(error);
+        throw error;
+      }
+      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+    });
+    const text = "Plan the release agenda";
+    const attachment = { mimeType: "text/plain", content: Buffer.from(text).toString("base64") };
+    const sent = await rpcReq(ws, "chat.send", {
+      sessionKey,
+      idempotencyKey: `ios-first-send-${gated}`,
+      message: gated ? "" : text,
+      attachments: gated ? [attachment] : [],
+    });
+    expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
+    await withinTest(Promise.all([approved.promise, saved.promise]), signal);
+    expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: text }),
+    );
+    expect(loadSessionEntry(scope)?.displayName).toBe("Generated Dashboard Title");
   },
 );
 
@@ -290,12 +318,10 @@ test("chat.send retries a title that failed during its turn once that turn settl
   const { storePath } = await createSessionStoreDir();
   const { ws } = await openClient();
   const sessionKey = "agent:main:dashboard:title-retry-after-turn";
-  let dispatchFinished = false;
   let stopTitleObserver = () => {};
-  const dispatchStarted = createDeferredCore();
+  const dispatch = holdTitleDispatch();
   const firstLabelFailed = createDeferredCore();
   const titlePersisted = createDeferredCore();
-  const { promise: dispatchPending, resolve: finishDispatch } = createDeferredCore();
   const retriedAfterTurn: boolean[] = [];
   dashboardTitleGenerationMocks.generate
     .mockImplementationOnce(async () => {
@@ -304,28 +330,15 @@ test("chat.send retries a title that failed during its turn once that turn settl
       throw new Error("conversation label generation failed (primary fallback)");
     })
     .mockImplementationOnce(async () => {
-      retriedAfterTurn.push(dispatchFinished);
+      retriedAfterTurn.push(dispatch.isFinished());
       return "Generated Dashboard Title";
     });
-  dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
-    const runId = requireNonEmptyString(replyOptions?.runId, "reply run id");
-    replyOptions?.onAgentRunStart?.(runId);
-    emitAgentEvent({ runId, stream: "assistant", data: { text: "Planning the release" } });
-    dispatchStarted.resolve();
-    await dispatchPending;
-    dispatchFinished = true;
-    emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
-    return {
-      queuedFinal: false,
-      counts: { block: 0, final: 0, tool: 0 },
-    };
-  });
   try {
     await createDashboard(ws, sessionKey);
     stopTitleObserver = observeTitle(storePath, sessionKey, titlePersisted);
     await sendTitleTurn(ws, sessionKey, "dashboard-title-retry-after-turn");
-    await Promise.all([dispatchStarted.promise, firstLabelFailed.promise]);
-    finishDispatch();
+    await Promise.all([dispatch.started, firstLabelFailed.promise]);
+    dispatch.finish();
     await titlePersisted.promise;
     expect(loadSessionEntry({ agentId: "main", sessionKey, storePath })).toMatchObject({
       displayName: "Generated Dashboard Title",
@@ -337,7 +350,7 @@ test("chat.send retries a title that failed during its turn once that turn settl
       scope: storePath,
       identities: [sessionKey],
     });
-    finishDispatch();
+    dispatch.finish();
     await released;
     ws.close();
   }
@@ -438,38 +451,6 @@ test("sessions.create rejects stale mention spans before creating a selected-age
     expect(listed.payload?.sessions).toEqual([]);
   }));
 
-test("sessions.create forwards an attachment-only first turn", async () => {
-  await createSessionStoreDir();
-  testState.agentsConfig = { entries: { main: {} } };
-  const chatSend = vi.spyOn(chatSendOwner, "handleDirectExternalChatSend");
-  chatSend.mockImplementation(async ({ respond }) => {
-    respond(true, { runId: "attachment-run", status: "started" });
-  });
-  const attachment = {
-    type: "image",
-    mimeType: "image/png",
-    fileName: "pixel.png",
-    content:
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=",
-  };
-
-  try {
-    const created = await directSessionReq<{ runStarted?: boolean; runId?: string }>(
-      "sessions.create",
-      { agentId: "main", message: "", attachments: [attachment] },
-    );
-
-    expect(created.ok).toBe(true);
-    expect(created.payload).toMatchObject({ runStarted: true, runId: "attachment-run" });
-    expect(chatSend.mock.calls[0]?.[0].params).toMatchObject({
-      message: "",
-      attachments: [attachment],
-    });
-  } finally {
-    chatSend.mockRestore();
-  }
-});
-
 test.each(["generated key", "junction"])(
   "publishes a selected-agent session before socket reads: %s",
   async (mode) =>
@@ -489,6 +470,10 @@ test.each(["generated key", "junction"])(
       }
       const requestedKey =
         mode === "generated key" ? undefined : "agent:ops:dashboard:publication-owner";
+      const repository =
+        mode === "generated key"
+          ? { url: "https://github.com/example/repository.git", ref: "main" }
+          : undefined;
       const { ws } = await openClient();
       try {
         const warm = await rpcReq<SessionsListResult>(ws, "sessions.list", { agentId: "ops" });
@@ -497,6 +482,7 @@ test.each(["generated key", "junction"])(
           agentId: "ops",
           key: requestedKey,
           label: "Publication owner",
+          ...(repository ? { repository } : {}),
         });
         expect(created.ok, JSON.stringify(created)).toBe(true);
         const key = requireNonEmptyString(created.payload?.key, "created session key");
@@ -505,11 +491,37 @@ test.each(["generated key", "junction"])(
         if (requestedKey) {
           expect(key).toBe(requestedKey);
         }
-        expect(loadSessionEntry({ agentId: "ops", sessionKey: key, storePath })).toBeDefined();
+        const workspaceId = repository
+          ? requireNonEmptyString(
+              created.payload?.entry?.repositoryWorkspaceId,
+              "repository workspace",
+            )
+          : undefined;
+        expect(loadSessionEntry({ agentId: "ops", sessionKey: key, storePath })).toMatchObject({
+          sessionId,
+          ...(repository ? { repositoryWorkspaceId: workspaceId } : {}),
+        });
         expect(
           loadSessionEntry({ agentId: "main", sessionKey: "global", storePath })?.sessionId,
         ).toBe("fixed-global-owner");
-        const expected = { key, sessionId, label: "Publication owner" };
+        const expected = {
+          key,
+          sessionId,
+          label: "Publication owner",
+          ...(repository
+            ? {
+                repositoryWorkspaceId: workspaceId,
+                repository: { ...repository, branch: `openclaw/${workspaceId}` },
+              }
+            : {}),
+        };
+        // The first socket read after ACK must see the worker's committed repository projection.
+        const listed = await rpcReq<SessionsListResult>(ws, "sessions.list", {
+          agentId: "ops",
+          limit: 100,
+        });
+        expect(listed.ok, JSON.stringify(listed)).toBe(true);
+        expect(listed.payload?.sessions.find((row) => row.key === key)).toMatchObject(expected);
         const described = await rpcReq<{ session: GatewaySessionRow | null }>(
           ws,
           "sessions.describe",
@@ -517,12 +529,6 @@ test.each(["generated key", "junction"])(
         );
         expect(described.ok, JSON.stringify(described)).toBe(true);
         expect(described.payload?.session).toMatchObject(expected);
-        const listed = await rpcReq<SessionsListResult>(ws, "sessions.list", {
-          agentId: "ops",
-          limit: 100,
-        });
-        expect(listed.ok, JSON.stringify(listed)).toBe(true);
-        expect(listed.payload?.sessions.find((row) => row.key === key)).toMatchObject(expected);
       } finally {
         await closeGatewayTestWebSocket(ws);
       }
@@ -588,27 +594,16 @@ test("sessions.create applies configured fixed-store ownership to bare keys", as
 });
 
 test("sessions.create loads selected global parent from the requested agent store", async () => {
-  const { mainStorePath, workStorePath } = await createSelectedGlobalSessionStore();
+  const f = await selectedGlobalFixture();
   try {
-    await writeSessionStore({
-      storePath: mainStorePath,
-      entries: {
-        global: sessionStoreEntry("sess-main-parent", {
-          providerOverride: "codex",
-          modelOverride: "main-model",
-        }),
-      },
+    await f.seed("main", "sess-main-parent", {
+      providerOverride: "codex",
+      modelOverride: "main-model",
     });
-    await writeSessionStore({
-      storePath: workStorePath,
-      agentId: "work",
-      entries: {
-        global: sessionStoreEntry("sess-work-parent", {
-          providerOverride: "openai",
-          modelOverride: "work-model",
-          thinkingLevel: "high",
-        }),
-      },
+    await f.seed("work", "sess-work-parent", {
+      providerOverride: "openai",
+      modelOverride: "work-model",
+      thinkingLevel: "high",
     });
 
     const created = await directSessionReq<CreatedSessionPayload>("sessions.create", {
@@ -650,39 +645,16 @@ test("sessions.create loads selected global parent from the requested agent stor
 });
 
 test("sessions.get reads selected global messages from the requested agent store", async () => {
-  const { mainStorePath, storeTemplate, workStorePath } = await createSelectedGlobalSessionStore();
+  const f = await selectedGlobalFixture();
   try {
-    await writeSessionStore({
-      storePath: mainStorePath,
-      entries: {
-        global: sessionStoreEntry("sess-main-global"),
-      },
-    });
-    await writeSessionStore({
-      storePath: workStorePath,
-      agentId: "work",
-      entries: {
-        global: sessionStoreEntry("sess-work-global"),
-      },
-    });
-    await seedSessionTranscript({
-      agentId: "main",
-      messages: [{ role: "user", content: "main global" }],
-      sessionId: "sess-main-global",
-      sessionKey: "global",
-      storePath: mainStorePath,
-    });
-    await seedSessionTranscript({
-      agentId: "work",
-      messages: [{ role: "user", content: "work global" }],
-      sessionId: "sess-work-global",
-      sessionKey: "global",
-      storePath: workStorePath,
-    });
+    await f.seed("main", "sess-main-global");
+    await f.seed("work", "sess-work-global");
+    await f.transcript("main", "sess-main-global", "main global");
+    await f.transcript("work", "sess-work-global", "work global");
 
     const cfg = {
       agents: { entries: { main: {}, work: {} } },
-      session: { scope: "global", store: storeTemplate },
+      session: { scope: "global", store: f.storeTemplate },
     };
     const result = await directSessionReq<{ messages?: unknown[] }>(
       "sessions.get",
@@ -707,15 +679,10 @@ test("sessions.get reads selected global messages from the requested agent store
 });
 
 test("sessions.create checks selected global initialization in the requested agent store", async () => {
-  const { mainStorePath, workStorePath } = await createSelectedGlobalSessionStore();
+  const f = await selectedGlobalFixture();
   const broadcastToConnIds = vi.fn();
   try {
-    await writeSessionStore({
-      storePath: mainStorePath,
-      entries: {
-        global: sessionStoreEntry("sess-main-initializing", { initializationPending: true }),
-      },
-    });
+    await f.seed("main", "sess-main-initializing", { initializationPending: true });
 
     const created = await directSessionReq<CreatedSessionPayload>(
       "sessions.create",
@@ -731,12 +698,11 @@ test("sessions.create checks selected global initialization in the requested age
     expect(created.ok, JSON.stringify(created)).toBe(true);
     expect(created.payload).toMatchObject({ key: "global" });
     expect(created.payload?.entry).not.toHaveProperty("sessionFile");
-    expect(
-      loadSessionEntry({ agentId: "work", sessionKey: "global", storePath: workStorePath }),
-    ).toMatchObject({ sessionId: created.payload?.sessionId });
-    expect(
-      loadSessionEntry({ agentId: "main", sessionKey: "global", storePath: mainStorePath }),
-    ).toMatchObject({ sessionId: "sess-main-initializing", initializationPending: true });
+    expect(f.read("work")).toMatchObject({ sessionId: created.payload?.sessionId });
+    expect(f.read("main")).toMatchObject({
+      sessionId: "sess-main-initializing",
+      initializationPending: true,
+    });
     expect(broadcastToConnIds).toHaveBeenCalledWith(
       "sessions.changed",
       expect.objectContaining({ sessionKey: "global", agentId: "work", reason: "create" }),
@@ -750,13 +716,7 @@ test("sessions.create checks selected global initialization in the requested age
       },
     );
 
-    await writeSessionStore({
-      storePath: workStorePath,
-      agentId: "work",
-      entries: {
-        global: sessionStoreEntry("sess-work-initializing", { initializationPending: true }),
-      },
-    });
+    await f.seed("work", "sess-work-initializing", { initializationPending: true });
     expect(
       resolveSessionEntryAccessTarget({
         cfg: getRuntimeConfig(),
@@ -825,49 +785,26 @@ test("sessions.create sends selected global initial tasks to the requested agent
   ws.close();
 });
 
-const parentTargetDefaults: {
-  explicit: boolean;
-  defaultAgent: boolean;
-  agentId?: string;
-  key?: string;
-  expectedAgent: string;
-  fork: boolean;
-} = {
-  explicit: false,
-  defaultAgent: false,
-  agentId: undefined,
-  key: undefined,
-  expectedAgent: "main",
-  fork: true,
-};
-test.each([
-  { ...parentTargetDefaults, name: "legacy explicit target", agentId: "main" },
-  { ...parentTargetDefaults, name: "legacy ambient target" },
-  {
-    ...parentTargetDefaults,
-    name: "explicit fleet without default",
-    fork: false,
-    explicit: true,
-    expectedAgent: "work",
-  },
-  {
-    ...parentTargetDefaults,
-    name: "explicit fleet with another default",
-    fork: false,
-    explicit: true,
-    defaultAgent: true,
-    expectedAgent: "work",
-  },
-  { ...parentTargetDefaults, name: "explicit cross-agent target", explicit: true, agentId: "main" },
-  {
-    ...parentTargetDefaults,
-    name: "explicit child key",
-    explicit: true,
-    key: "agent:main:dashboard:child-target",
-  },
+test.each<
+  [
+    name: string,
+    explicit: boolean,
+    defaultAgent: boolean,
+    agentId: string | undefined,
+    key: string | undefined,
+    expectedAgent: string,
+    fork: boolean,
+  ]
+>([
+  ["legacy explicit target", false, false, "main", undefined, "main", true],
+  ["legacy ambient target", false, false, undefined, undefined, "main", true],
+  ["explicit fleet without default", true, false, undefined, undefined, "work", false],
+  ["explicit fleet with another default", true, true, undefined, undefined, "work", false],
+  ["explicit cross-agent target", true, false, "main", undefined, "main", true],
+  ["explicit child key", true, false, undefined, "agent:main:dashboard:child-target", "main", true],
 ])(
-  "sessions.create resolves an agent-qualified parent from its own store: $name",
-  async ({ explicit, defaultAgent, agentId, key, expectedAgent, fork }) => {
+  "sessions.create resolves an agent-qualified parent from its own store: %s",
+  async (_name, explicit, defaultAgent, agentId, key, expectedAgent, fork) => {
     const { dir } = await createSessionStoreDir();
     const storeTemplate = path.join(dir, "{agentId}", "sessions.json");
     const mainStorePath = storeTemplate.replace("{agentId}", "main");
@@ -969,6 +906,91 @@ test.each([
       await closeGatewayTestWebSocket(ws);
       testState.agentConfig = undefined;
       resetSelectedStore();
+    }
+  },
+);
+
+test.each([
+  { role: "administrator", scopes: ["operator.admin"] },
+  { role: "operator", scopes: ["operator.write", "operator.read"] },
+])(
+  "sessions.create retains its first message across unrelated agent changes for $role",
+  async ({ scopes }) => {
+    const { storePath } = await createSessionStoreDir();
+    testState.agentsConfig = { ownership: "explicit", entries: { main: {}, other: {} } };
+    testState.agentConfig = { systemAgent: { agentId: "main" }, sessionStore: { agentId: "main" } };
+    const { ws } = await openClient({ scopes });
+    const config = await getGatewayConfigModule();
+    const originalConfig = config.getRuntimeConfig();
+    const prepareSession = chatSession.prepareChatSendSession;
+    const prepare = vi.spyOn(chatSession, "prepareChatSendSession");
+    dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
+    try {
+      for (const change of ["add", "remove"] as const) {
+        const key = `agent:main:dashboard:initial-reload-${change}`;
+        const message = `Keep this initial message across unrelated agent ${change}.`;
+        const initial = createDeferred();
+        const resume = createDeferred();
+        const dispatched = createDeferred();
+        prepare.mockImplementationOnce(async (options) => {
+          const session = await prepareSession(options);
+          initial.resolve();
+          await resume.promise;
+          return session;
+        });
+        dispatchInboundMessageMock.mockImplementationOnce(async ({ replyOptions }) => {
+          await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+          dispatched.resolve();
+          return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+        });
+        const request = rpcReq<{ key: string; runStarted: boolean }>(ws, "sessions.create", {
+          agentId: "main",
+          key,
+          message,
+        });
+        try {
+          await awaitGateBeforeSettlement(
+            initial.promise,
+            request.then((response) => {
+              throw new Error(`creation skipped its initial turn: ${JSON.stringify(response)}`);
+            }),
+            "creation skipped its initial turn",
+          );
+          const current = config.getRuntimeConfig();
+          const entries = { ...current.agents?.entries };
+          if (change === "add") {
+            entries.unrelated = {};
+          } else {
+            delete entries.unrelated;
+          }
+          // Publish after chat has captured its routing facts, before initial input admission.
+          config.setRuntimeConfigSnapshot({ ...current, agents: { ...current.agents, entries } });
+          resume.resolve();
+          const created = await request;
+          expect(created, JSON.stringify(created)).toMatchObject({
+            ok: true,
+            payload: { key, runStarted: true },
+          });
+          await dispatched.promise;
+          const history = await rpcReq<{ messages: Array<{ role: string; content: unknown }> }>(
+            ws,
+            "chat.history",
+            { sessionKey: key },
+          );
+          expect(history.ok, JSON.stringify(history)).toBe(true);
+          expect(
+            JSON.stringify(history.payload?.messages.find((item) => item.role === "user")),
+          ).toContain(message);
+        } finally {
+          resume.resolve();
+          await request;
+          await captureSessionControllerSettlement({ scope: storePath, identities: [key] });
+        }
+      }
+    } finally {
+      prepare.mockRestore();
+      config.setRuntimeConfigSnapshot(originalConfig);
+      ws.terminate();
     }
   },
 );

@@ -1,5 +1,3 @@
-/** Transport-independent CLI node-host runtime shared by Gateway and app workers. */
-import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
@@ -7,22 +5,31 @@ import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-pro
 import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+  NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+  NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
 } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { ensureTerminalUploadCleanup } from "../infra/terminal-file-upload.js";
 import { logDebug } from "../logger.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node-host.js";
 import { BoundedBuffer } from "../shared/bounded-buffer.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  parseNodeExecutionContext,
+} from "../worker/node-execution-context.js";
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
 import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
+import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
 import { startNodeHostMcpManager, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import {
@@ -34,8 +41,14 @@ import { createNodeInvokeProgressWriter } from "./node-invoke-progress.js";
 import { NodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
 import { resolveNodeWorkerContainerEngine } from "./node-worker-container-engine.js";
 import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
+import {
+  captureNodeWorkerManagedIdentityTransport,
+  captureNodeWorkerPlatformTrust,
+} from "./node-worker-environment.js";
+import { NodeWorkerMcpPolicy } from "./node-worker-mcp.js";
 import { snapshotNodeWorkerNativeInference } from "./node-worker-native-inference.js";
 import { createNodeWorkerSupervisor } from "./node-worker-supervisor.js";
+import type { NodeWorkerTransferGateway } from "./node-worker-transfer-client.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 import {
   ensureNodeHostPluginRegistry,
@@ -46,6 +59,7 @@ import {
   watchRegisteredNodeHostCommandAvailability,
 } from "./plugin-node-host.js";
 import {
+  requireRequestedCommands,
   buildNodeHostManifest,
   createNodeHostInventory,
   sameNodeHostManifest,
@@ -58,6 +72,7 @@ export type { NodeHostInventory } from "./runtime-manifest.js";
 
 const DEFAULT_NODE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const WORKER_INITIALIZATION_RETRY_MS = 5_000;
+const workerLog = createSubsystemLogger("node/worker");
 
 function createNodeHostUpdatePause(params: {
   hasLocalActiveWork: () => boolean;
@@ -98,6 +113,7 @@ type ActiveNodeInvoke = {
 };
 
 const MAX_PENDING_INVOKE_INPUT_BYTES = 64 * 1024;
+declare const WORKER_DEPLOY_BUILD: boolean;
 
 function ensureNodePathEnv(): string {
   ensureOpenClawCliOnPath();
@@ -117,11 +133,14 @@ async function settleNodeHostCleanup(owners: Array<Promise<unknown> | undefined>
   throwCollectedErrors(errors, "node-host runtime cleanup failed");
 }
 
+/** Transport-independent CLI node-host runtime shared by Gateway and app workers. */
 export async function prepareNodeHostRuntime(params?: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   /** The embedded app worker never advertises native agent runs. */
   enableAgentRuns?: boolean;
+  /** This transport delivers Gateway permission changes to the worker MCP client. */
+  receivesLocalMcpPolicy?: true;
   /** Process-scoped worker hosting for environment-managed disposable nodes. */
   forceWorkerRuns?: boolean;
   /** Disposable cloud nodes expose computer control only through the private carrier. */
@@ -159,14 +178,30 @@ export async function prepareNodeHostRuntime(params?: {
   // cannot advertise or enable this command on the host's behalf.
   const claudePath =
     params?.enableAgentRuns === true && config.nodeHost?.agentRuns?.claude?.enabled === true
-      ? resolveExecutableTrustPathFromEnv("claude", pathEnv)
+      ? await resolveExecutableTrustPathFromEnv("claude", pathEnv)
       : null;
   let workerRunsEnabled =
     !commandAllowlist &&
     (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+  // Provider transport belongs to this dedicated node, not the Gateway or a paired host.
+  const dedicatedNodeExecution =
+    workerRunsEnabled &&
+    params?.ephemeral === true &&
+    config.nodeHost?.workerRuns?.isolation !== "container";
+  const managedIdentityTransport = dedicatedNodeExecution
+    ? captureNodeWorkerManagedIdentityTransport(env)
+    : undefined;
+  const platformTrust = dedicatedNodeExecution ? captureNodeWorkerPlatformTrust(env) : undefined;
+  const executionContext = dedicatedNodeExecution
+    ? parseNodeExecutionContext(env[NODE_WORKER_EXECUTION_ENV])
+    : undefined;
   const workspaceOptions = {
     env,
+    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
+    filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
+    managedIdentityTransport,
+    platformTrust,
     folders: config.nodeHost?.workerRuns?.folders,
   };
   let preparedWorkerWorkspace: NodeWorkerWorkspaceRuntime | undefined;
@@ -215,9 +250,7 @@ export async function prepareNodeHostRuntime(params?: {
         capacity: config.nodeHost?.workerRuns?.capacity,
         workspace: preparedWorkerWorkspace,
         containerEngine,
-        ...(config.nodeHost?.workerRuns?.containerImage
-          ? { containerImage: config.nodeHost.workerRuns.containerImage }
-          : {}),
+        containerImage: config.nodeHost?.workerRuns?.containerImage || undefined,
         onCapacityChanged: (capacity) => {
           preparedContainerCapacity = capacity;
           publishContainerCapacity?.(capacity);
@@ -239,32 +272,39 @@ export async function prepareNodeHostRuntime(params?: {
       await disablePreparedWorkerHosting(error);
     }
   }
+  const subprocessWorkers =
+    workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
+  const localMcpEnabled =
+    params?.receivesLocalMcpPolicy === true &&
+    subprocessWorkers &&
+    listEnabledNodeHostMcpServers(config.nodeHost?.mcp?.servers).length > 0;
   const nativeInferenceSnapshot =
-    workerRunsEnabled &&
-    platform !== "win32" &&
-    config.nodeHost?.workerRuns?.isolation !== "container"
+    subprocessWorkers && platform !== "win32"
       ? snapshotNodeWorkerNativeInference(config, env, platform)
       : undefined;
   const skills =
     commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
+  // node-pty's platform binary is an optional dependency. Check once, without launching a shell.
+  const systemRunPty =
+    platform === "linux" &&
+    !(typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) &&
+    (!commandAllowlist || commandAllowlist.has("system.run")) &&
+    (await import("@lydell/node-pty").then(
+      () => true,
+      () => false,
+    ));
   const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
     buildNodeHostManifest({
       pluginManifest,
       commandAllowlist,
+      systemRunPty,
       claudeEnabled: Boolean(claudePath),
       installedAppsSharingEnabled,
       desktopStreamingEnabled: desktopHostConfig.enabled,
       ephemeral: params?.ephemeral === true,
       pathEnv,
     });
-  const manifest = buildManifest(pluginNodeHost);
-  if (commandAllowlist && manifest.commands.length === 0) {
-    const requested = [...commandAllowlist].toSorted().join(", ") || "(empty allowlist)";
-    throw new Error(
-      `Node command allowlist retained no available commands. Unknown or unavailable ids: ${requested}. Check --commands and enable the plugin that provides each command.`,
-    );
-  }
-  const initialInventory = createNodeHostInventory(skills, pluginNodeHost.nodePluginTools);
+  const manifest = requireRequestedCommands(buildManifest(pluginNodeHost), commandAllowlist);
 
   return {
     manifest,
@@ -273,10 +313,11 @@ export async function prepareNodeHostRuntime(params?: {
       ? { deviceFoldersEnabled: true as const }
       : {}),
     preparedWorkspacesEnabled: workerRunsEnabled && params?.ephemeral === true,
+    ...(localMcpEnabled ? { localMcpEnabled: true as const } : {}),
     nativeInferenceEnabled: workerRunsEnabled && nativeInferenceSnapshot !== undefined,
     ...(commandAllowlist ? { restrictedSurface: true as const } : {}),
     ...(workerHostingDisabledReason ? { workerHostingDisabledReason } : {}),
-    initialInventory,
+    initialInventory: createNodeHostInventory(skills, pluginNodeHost.nodePluginTools),
     start({
       client,
       onInventoryChanged,
@@ -304,6 +345,8 @@ export async function prepareNodeHostRuntime(params?: {
       const workerBundleInstaller = workerRunsEnabled
         ? new NodeWorkerBundleInstaller({ env })
         : undefined;
+      let manager: NodeHostMcpManager | undefined;
+      const localMcpPolicy = localMcpEnabled ? new NodeWorkerMcpPolicy() : undefined;
       let workerSupervisor =
         preparedContainerSupervisor ??
         (workerRunsEnabled
@@ -311,6 +354,10 @@ export async function prepareNodeHostRuntime(params?: {
               env,
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
+              executionContext,
+              filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
+              managedIdentityTransport,
+              platformTrust,
               onCapacityChanged: onRunnerCapacityChanged,
               onProcessesChanged: publishProcessChanges,
               workspace: workerWorkspace,
@@ -355,6 +402,8 @@ export async function prepareNodeHostRuntime(params?: {
       let skillBins = new SkillBinsCache(client, pathEnv);
       const activeInvokes = new Map<string, ActiveNodeInvoke>();
       const pendingInvokes = new Set<Promise<void>>();
+      let provisioningInvokes = 0;
+      let manifestChangePending = false;
       let disconnectCleanup: Promise<void> = Promise.resolve();
       let pendingDisconnectCleanups = 0;
       let disconnectCleanupFailed = false;
@@ -372,14 +421,7 @@ export async function prepareNodeHostRuntime(params?: {
       };
       let currentPluginNodeHost = pluginNodeHost;
       let currentManifest = manifest;
-      let gatewayConnection:
-        | {
-            url: string;
-            tlsFingerprint?: string;
-            cloudflareAccess?: CloudflareAccessCredentials;
-          }
-        | undefined;
-      let manager: NodeHostMcpManager | undefined;
+      let gatewayConnection: NodeWorkerTransferGateway | undefined;
       let mcpStartupComplete = Boolean(commandAllowlist);
       const publishInventory = () =>
         onInventoryChanged?.(
@@ -392,6 +434,7 @@ export async function prepareNodeHostRuntime(params?: {
       const startup = commandAllowlist
         ? Promise.resolve(undefined)
         : startNodeHostMcpManager(config.nodeHost?.mcp?.servers, {
+            ...(config.mcp?.apps?.enabled === true ? { elicitationClient: client } : {}),
             signal: mcpAbort.signal,
             onDescriptorsChanged: () => {
               if (!closing && manager) {
@@ -414,6 +457,11 @@ export async function prepareNodeHostRuntime(params?: {
         const nextManifest = buildManifest(nextPluginNodeHost);
         currentPluginNodeHost = nextPluginNodeHost;
         if (!sameNodeHostManifest(currentManifest, nextManifest)) {
+          // Manifest publication reconnects the socket; settle provisioning responses first.
+          if (provisioningInvokes > 0) {
+            manifestChangePending = true;
+            return;
+          }
           currentManifest = nextManifest;
           onManifestChanged?.(nextManifest);
         }
@@ -450,6 +498,13 @@ export async function prepareNodeHostRuntime(params?: {
       });
       return {
         async invoke(frame: NodeInvokeRequestPayload) {
+          if (frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND) {
+            workerLog.debug("Worker launch phase", {
+              phase: "rpc-received",
+              invokeId: frame.id,
+              launchId: frame.idempotencyKey,
+            });
+          }
           if (closing) {
             return;
           }
@@ -464,6 +519,14 @@ export async function prepareNodeHostRuntime(params?: {
           // not release update ownership before the original command settles.
           const settled = createDeferredCore();
           pendingInvokes.add(settled.promise);
+          const provisioning =
+            frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
+            frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
+          if (provisioning) {
+            provisioningInvokes++;
+          }
+          // A queued launch cannot inherit a later generation's MCP permission.
+          const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
           try {
             const generation = connectionGeneration;
             try {
@@ -581,6 +644,7 @@ export async function prepareNodeHostRuntime(params?: {
                 ...(claudePath ? { claudePath } : {}),
                 signal: controller.signal,
                 pluginCommandIo,
+                localMcp,
                 flushPluginCommandIo: framedIo?.drain,
                 canReportAbortedFailure: (error) =>
                   controller.signal.aborted &&
@@ -616,6 +680,10 @@ export async function prepareNodeHostRuntime(params?: {
           } finally {
             pendingInvokes.delete(settled.promise);
             settled.resolve();
+            if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
+              manifestChangePending = false;
+              refreshAvailability();
+            }
           }
         },
         handleInput(invokeId: string, seq: number, payloadJSON: string) {
@@ -627,8 +695,10 @@ export async function prepareNodeHostRuntime(params?: {
         cancel(invokeId: string) {
           activeInvokes.get(invokeId)?.controller.abort();
         },
+        setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
         cancelAll() {
           connectionGeneration += 1;
+          localMcpPolicy?.setAllowed(false);
           // Retired refreshes may still finish; their cache must never serve the next connection.
           skillBins = new SkillBinsCache(client, pathEnv);
           // Close can reenter from an abort listener and must see this cleanup barrier.

@@ -13,7 +13,7 @@ import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { createDefaults, createTurn as createBaseTurn } from "./followup-delivery.test-helpers.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
 const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: ChannelPlugin }>({
   pluginId: "a2a",
@@ -264,7 +264,7 @@ describe("follow-up delivery channel boundary", () => {
           runId: "run-1",
           outcome: { kind: "rejected", payload: { text, isError: true } },
         },
-        opts: { isHeartbeat: true },
+        opts: {},
       });
 
       expect(decision).toMatchObject(
@@ -340,6 +340,7 @@ describe("follow-up delivery channel boundary", () => {
         replyToId: testCase.expectedReply,
       }),
       undefined,
+      undefined,
     );
   });
 
@@ -352,6 +353,22 @@ describe("follow-up delivery channel boundary", () => {
 
     expect(channelState.deliver).toHaveBeenCalledWith(
       expect.objectContaining({ replyToId: "111.000" }),
+      undefined,
+      undefined,
+    );
+  });
+
+  it("keeps queued compaction notices at the DM root when reply threading is off", async () => {
+    const turn = createTurn("slack");
+    turn.queued.originatingChatType = "direct";
+    turn.queued.originatingTo = "channel:D1";
+    turn.queued.originatingReplyToMode = "off";
+    turn.queued.messageId = currentReply.replyToId;
+    channelState.outcomes = ["delivered"];
+    await sendToOrigin(turn, [currentReply], { kind: "block" });
+    expect(channelState.deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ replyToId: null, threadId: null }),
+      undefined,
       undefined,
     );
   });

@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 // Whatsapp tests cover on message.audio preflight plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -51,11 +52,6 @@ vi.mock("./group-activation.js", async (importOriginal) => ({
 
 vi.mock("./last-route.js", () => ({
   updateLastRouteInBackground: (...args: unknown[]) => updateLastRouteInBackgroundMock(...args),
-}));
-
-vi.mock("./peer.js", () => ({
-  resolvePeerId: (msg: { admission: { conversation: { id: string } } }) =>
-    msg.admission.conversation.id,
 }));
 
 vi.mock("../config.runtime.js", () => ({
@@ -149,6 +145,7 @@ function mockObjectArg(mockFn: ReturnType<typeof vi.fn>, label: string, callInde
 
 function makeHandler(overrides: Partial<Parameters<typeof createWebOnMessageHandler>[0]> = {}) {
   return createWebOnMessageHandler({
+    buildContext: buildChannelInboundEventContext,
     cfg: {
       channels: {
         whatsapp: {

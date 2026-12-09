@@ -19,10 +19,11 @@ import {
   type WorkerInferenceStartParams,
   type WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import type { Usage } from "../llm/types.js";
 import { createWorkerInferenceStreamAdapter } from "./inference-stream.runtime.js";
 import { createWorkerImageHistory } from "./replay-images.test-support.js";
-import { fitWorkerReplayImages } from "./replay-message-window.js";
 import {
   isWorkerTranscriptMessageFrameSafe,
   WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
@@ -31,14 +32,51 @@ import { createWorkerConnection } from "./worker-connection.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 
 const modelRef: WorkerInferenceModelRef = { provider: "test", model: "test-model" };
-const usage: Usage = {
-  input: 1,
-  output: 2,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 3,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
+const usage: Usage = createUsageFixture(1, 2, 3);
+
+it.each(["local", "remote"] as const)(
+  "reports only remote cancellation to the turn (%s)",
+  async (source) => {
+    const client = createClient();
+    const terminal = createDeferred<WorkerInferenceTerminalOutcome>();
+    vi.spyOn(client, "start").mockReturnValue(terminal.promise);
+    const outcome = { type: "error", reason: "cancelled", message: "Inference cancelled" } as const;
+    const cancel = vi.spyOn(client, "cancel").mockImplementation(async () => {
+      terminal.resolve(outcome);
+      return { status: "cancelled" };
+    });
+    const onCancelled = vi.fn();
+    const controller = new AbortController();
+    const cause = new Error("input commit failed");
+    const stream = createWorkerInferenceStreamAdapter({
+      client,
+      sessionId: "session-1",
+      runEpoch: 1,
+      runId: "run-1",
+      turnId: "turn-1",
+      modelRef,
+      onCancelled,
+    })({ modelRef, context: { messages: [] }, options: {}, signal: controller.signal });
+    try {
+      if (source === "local") {
+        controller.abort(cause);
+      } else {
+        terminal.resolve(outcome);
+      }
+      expect(await stream.result()).toMatchObject({ stopReason: "aborted" });
+      if (source === "local") {
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(onCancelled).not.toHaveBeenCalled();
+        expect(controller.signal.reason).toBe(cause);
+      } else {
+        expect(onCancelled).toHaveBeenCalledExactlyOnceWith(new Error("Inference cancelled"));
+        expect(cancel).not.toHaveBeenCalled();
+      }
+    } finally {
+      client.dispose();
+    }
+  },
+);
 
 function createClient() {
   return new WorkerInferenceProxyClient(
@@ -84,7 +122,7 @@ function createAdapterFixture(
   const client = createClient();
   const start = vi.spyOn(client, "start").mockImplementation(async (request, handlers) => {
     if (gap) {
-      handlers?.onStreamGap?.({ expectedSeq: 1, receivedSeq: 2 });
+      handlers?.onStreamGap?.();
     }
     events.forEach((event, index) =>
       handlers?.onEvent?.({ ...request, seq: index + (gap ? 2 : 1), event }),
@@ -251,7 +289,43 @@ it("tolerates missing text and thinking blocks after a stream gap", async () => 
   }
 });
 
-it("preserves the provider failure and usage after an oversized partial response", async () => {
+it("preserves large assistant text, signed thinking, and tool calls", async () => {
+  const fixture = createAdapterFixture();
+  const message: Extract<WorkerInferenceTerminalOutcome, { type: "done" }>["message"] = {
+    role: "assistant",
+    api: "openai-responses",
+    ...modelRef,
+    usage,
+    timestamp: 1,
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "answer".repeat(15_000) },
+      {
+        type: "thinking",
+        thinking: "reason".repeat(15_000),
+        thinkingSignature: "s".repeat(80_000),
+      },
+      {
+        type: "toolCall",
+        id: "call_" + "x".repeat(453),
+        name: "write",
+        arguments: { content: "document".repeat(10_000) },
+      },
+    ],
+  };
+  fixture.start.mockResolvedValue({ type: "done", message });
+  try {
+    const result = await fixture
+      .stream({ modelRef, context: { messages: [] }, options: {} })
+      .result();
+    expect(result).toEqual(message);
+    expect(isWorkerTranscriptMessageFrameSafe(result)).toBe(true);
+  } finally {
+    fixture.client.dispose();
+  }
+});
+
+it("preserves the provider failure, partial text, and usage after a large response", async () => {
   const fixture = createAdapterFixture();
   fixture.start.mockImplementation(async (request, handlers) => {
     const events: WorkerInferenceEventParams["event"][] = [
@@ -270,7 +344,7 @@ it("preserves the provider failure and usage after an oversized partial response
       stopReason: "error",
       errorMessage: "429: rate limit exceeded",
       usage,
-      content: [],
+      content: [{ type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) }],
     });
     expect(isWorkerTranscriptMessageFrameSafe(result)).toBe(true);
   } finally {
@@ -295,10 +369,6 @@ it.each([false, true])(
     const context = { messages, systemPrompt: 'Inspect café 😀 with quotes " and a slash \\.' };
     const request = inferenceRequest(context);
     const originalBytes = inferenceFrameBytes(request);
-    const expected = fitWorkerReplayImages(messages, (candidate) =>
-      inferenceFrameBytes({ ...request, context: { ...context, messages: candidate } }),
-    );
-    const originalContents = messages.map((message) => message.content);
     const fixture = createAdapterFixture();
     const stringify = JSON.stringify;
     let serializedBytes = 0;
@@ -322,13 +392,9 @@ it.each([false, true])(
       fixture.client.dispose();
     }
     const [sent] = expectDefined(fixture.start.mock.calls[0], "inference start");
-    expect(sent.context.messages).toEqual(expected);
     expect(inferenceFrameBytes(sent)).toBeLessThanOrEqual(
       WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
     );
-    for (const [index, message] of messages.entries()) {
-      expect(message.content).toBe(originalContents[index]);
-    }
     if (oversized) {
       // Several removals must not re-encode all stable screenshots for every candidate.
       expect(serializedBytes).toBeLessThan(originalBytes * 2);

@@ -8,6 +8,7 @@ import type {
   SessionGitHubPublicationResult,
   SessionGitHubStatusResult,
 } from "../../../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import type { SessionsDiffResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../format-error.ts";
 import { generateUUID } from "../uuid.ts";
@@ -31,11 +32,12 @@ type PublicationOwner = {
 type Presentation = {
   scope: GitHubPublicationPresentation | null;
   listeners: Set<() => void>;
+  lifetime: PromiseWithResolvers<void> | null;
 };
 export type GitHubPublicationPresentationBinding = {
   subscribe: (listener: () => void) => () => void;
-  sync: (scope: GitHubPublicationPresentation) => void;
-  view: () => GitHubPublicationView | undefined;
+  sync: (scope: GitHubPublicationPresentation | null) => void;
+  view: (worktreeWithoutPr?: boolean) => GitHubPublicationView | undefined;
   reset: () => void;
   detach: () => void;
   readonly result: SessionGitHubPublicationResult | null;
@@ -43,9 +45,11 @@ export type GitHubPublicationPresentationBinding = {
 type GitHubPublicationActivity = "read" | "publish" | "confirm";
 
 export type GitHubPublicationView = {
+  readiness: { read: Promise<void> | null; retired: Promise<void> };
   activity: GitHubPublicationActivity | null;
   canPublishShared: boolean;
   canPublishPersonal: boolean;
+  choosingNewPublication?: boolean;
   locked: boolean;
   options: GitHubPublicationOptions | null;
   selection: GitHubPublicationSelection | null;
@@ -56,10 +60,10 @@ export type GitHubPublicationView = {
   optionsUnavailable: boolean;
   personalReady: boolean;
   onSelect?: (source: "shared" | "personal") => void;
-  onPublish?: () => void;
-  onConfirm?: () => void;
-  onRefresh: () => void;
-  onNewAction?: () => void;
+  onPublish?: () => void | Promise<void>;
+  onConfirm?: () => void | Promise<void>;
+  onRefresh: () => void | Promise<void>;
+  onNewAction?: () => void | Promise<void>;
 };
 
 function terminal(result: SessionGitHubPublicationResult | null): boolean {
@@ -95,8 +99,9 @@ export class GitHubPublicationOwner {
   private confirmation: SessionGitHubStatusResult["confirmation"] = null;
   private error: string | null = null;
   private errorActivity: GitHubPublicationActivity | null = null;
-  private reviewedRequestId: string | null = null;
+  private reviewedRequest: { id: string; hasChanges?: boolean } | null = null;
   private refreshPending = false;
+  private readCompletion: PromiseWithResolvers<void> | null = null;
 
   constructor(private readonly owner: PublicationOwner) {}
 
@@ -109,6 +114,14 @@ export class GitHubPublicationOwner {
   }
 
   reset(): void {
+    this.readCompletion?.resolve();
+    this.readCompletion = null;
+    for (const presentation of this.presentations) {
+      presentation.lifetime?.resolve();
+      if (presentation.lifetime) {
+        presentation.lifetime = Promise.withResolvers<void>();
+      }
+    }
     this.owner.release();
     this.version += 1;
     this.activity = null;
@@ -119,14 +132,16 @@ export class GitHubPublicationOwner {
     this.confirmation = null;
     this.error = null;
     this.errorActivity = null;
-    this.reviewedRequestId = null;
+    this.reviewedRequest = null;
     this.refreshPending = false;
   }
 
-  private resetPresentation(): void {
-    const reviewed = terminal(this.result) ? this.result!.requestId : this.reviewedRequestId;
+  private resetPresentation(checkChanges = false): void {
+    const reviewed = terminal(this.result)
+      ? { id: this.result!.requestId, ...(checkChanges ? { hasChanges: false } : {}) }
+      : this.reviewedRequest;
     this.reset();
-    this.reviewedRequestId = reviewed;
+    this.reviewedRequest = reviewed;
   }
 
   invalidate(): void {
@@ -177,7 +192,7 @@ export class GitHubPublicationOwner {
   }
 
   bind(): GitHubPublicationPresentationBinding {
-    const presentation: Presentation = { scope: null, listeners: new Set() };
+    const presentation: Presentation = { scope: null, listeners: new Set(), lifetime: null };
     this.presentations.add(presentation);
     const getResult = () => this.result;
     return {
@@ -190,6 +205,12 @@ export class GitHubPublicationOwner {
           return;
         }
         presentation.scope = scope;
+        if (this.presented(presentation)) {
+          presentation.lifetime ??= Promise.withResolvers<void>();
+        } else {
+          presentation.lifetime?.resolve();
+          presentation.lifetime = null;
+        }
         this.retireIdleOptions();
         if (
           this.presented(presentation) &&
@@ -202,7 +223,7 @@ export class GitHubPublicationOwner {
         }
         this.flushRefresh();
       },
-      view: () => this.view(presentation),
+      view: (worktreeWithoutPr) => this.view(presentation, worktreeWithoutPr),
       get result() {
         return getResult();
       },
@@ -213,6 +234,8 @@ export class GitHubPublicationOwner {
         }
       },
       detach: () => {
+        presentation.lifetime?.resolve();
+        presentation.lifetime = null;
         presentation.scope = null;
         presentation.listeners.clear();
         this.presentations.delete(presentation);
@@ -270,17 +293,25 @@ export class GitHubPublicationOwner {
     const version = ++this.version;
     const current = () => this.version === version && this.owner.isCurrent();
     this.activity = activity;
+    const readCompletion = activity === "read" ? Promise.withResolvers<void>() : null;
+    this.readCompletion = readCompletion;
     this.error = null;
     this.errorActivity = null;
-    this.changed();
     try {
-      await action(this.owner, current);
+      const completion = action(this.owner, current);
+      // Publish the admitted attempt together with its activity to every pane.
+      this.changed();
+      await completion;
     } catch (error) {
       if (current()) {
         this.error = formatUiError(error);
         this.errorActivity = activity;
       }
     } finally {
+      if (this.readCompletion === readCompletion) {
+        this.readCompletion = null;
+      }
+      readCompletion?.resolve();
       if (this.version === version) {
         if (current()) {
           this.activity = null;
@@ -367,7 +398,23 @@ export class GitHubPublicationOwner {
       ) {
         recovered = options.latestShared;
       }
-      if (recovered && recovered.result.requestId !== this.reviewedRequestId) {
+      const reviewed = this.reviewedRequest;
+      if (
+        reviewed?.hasChanges !== undefined &&
+        options.latestShared?.result.requestId === reviewed.id
+      ) {
+        reviewed.hasChanges = false;
+        const diff = await scope.client.request<SessionsDiffResult>("sessions.diff", {
+          ...scope.target,
+          scope: "all",
+          summaryOnly: true,
+        });
+        if (!current()) {
+          return;
+        }
+        reviewed.hasChanges = !diff.unavailableReason && !diff.computing && diff.files.length > 0;
+      }
+      if (recovered && recovered.result.requestId !== reviewed?.id) {
         const publisher = recovered.result.publisher;
         if (recovered === options.pendingPersonal || !terminal(recovered.result)) {
           this.owner.reserve();
@@ -475,9 +522,12 @@ export class GitHubPublicationOwner {
     });
   }
 
-  private view(presentation: Presentation): GitHubPublicationView | undefined {
+  private view(
+    presentation: Presentation,
+    worktreeWithoutPr = false,
+  ): GitHubPublicationView | undefined {
     const scope = presentation.scope;
-    if (!scope || !this.presented(presentation)) {
+    if (!scope || !this.presented(presentation) || !presentation.lifetime) {
       return undefined;
     }
     const version = this.version;
@@ -486,17 +536,30 @@ export class GitHubPublicationOwner {
       presentation,
       selection?.source ?? (this.options?.shared ? "shared" : "personal"),
     );
+    // A dismissed rejection can still offer another publisher while its receipt is current.
+    const latest = this.options?.latestShared?.result;
     // Each callback belongs to the displayed operation state, not whichever
     // publication or confirmation happens to occupy this session later.
-    const invoke = (action: () => void) => {
+    const invoke = <T>(action: () => T): T | undefined => {
       if (version === this.version && this.presented(presentation)) {
-        action();
+        return action();
       }
+      return undefined;
     };
     return {
+      readiness: {
+        read: this.readCompletion?.promise ?? null,
+        retired: presentation.lifetime.promise,
+      },
       activity: this.activity,
       canPublishShared: scope.canPublishShared,
       canPublishPersonal: scope.canPublishPersonal,
+      choosingNewPublication:
+        worktreeWithoutPr &&
+        this.reviewedRequest?.hasChanges === true &&
+        latest?.requestId === this.reviewedRequest.id &&
+        ((scope.canPublishShared && Boolean(this.options?.shared)) ||
+          (scope.canPublishPersonal && Boolean(personalGitHubPublicationSelection(this.options)))),
       locked: this.locked,
       options: this.options,
       selection,
@@ -512,22 +575,26 @@ export class GitHubPublicationOwner {
           : undefined,
       onPublish:
         canPublish && (!this.locked || this.attempt !== null) && !terminal(this.result)
-          ? () => invoke(() => void this.publish(presentation))
+          ? () => invoke(() => this.publish(presentation))
           : undefined,
       onConfirm:
         scope.canPublishPersonal && this.confirmation
-          ? () => invoke(() => void this.confirm(presentation))
+          ? () => invoke(() => this.confirm(presentation))
           : undefined,
-      onRefresh: () => invoke(() => void this.refresh(presentation)),
+      onRefresh: () => invoke(() => this.refresh(presentation)),
       // Acknowledgement releases local custody; publication and confirmation remain write-gated.
       onNewAction: terminal(this.result)
         ? () =>
             invoke(() => {
               if (this.busy) {
-                return;
+                return undefined;
               }
-              this.resetPresentation();
-              void this.refresh(presentation);
+              this.resetPresentation(
+                worktreeWithoutPr &&
+                  this.result?.status === "failed" &&
+                  this.result.code === "push_rejected",
+              );
+              return this.refresh(presentation);
             })
         : undefined,
     };

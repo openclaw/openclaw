@@ -36,7 +36,7 @@ async function resolveHelloWithModelDefaults(params: {
   body?: string;
   sessionEntry?: SessionEntry;
   sessionStore?: Record<string, SessionEntry>;
-  agentCfg?: { reasoningDefault?: "off" | "on" | "stream" };
+  agentCfg?: { reasoningDefault?: "off" | "on" | "stream"; verboseDefault?: "off" | "on" | "full" };
   commandAuthorized?: boolean;
   ctx?: Parameters<typeof buildTestCtx>[0];
   sessionCtx?: Partial<TemplateContext>;
@@ -151,10 +151,6 @@ vi.mock("./directive-handling.parse.js", async () => {
 // mock-isolation: Capture target-session directive application without mutating a real session.
 vi.mock("./get-reply-directives-apply.js", () => ({
   applyInlineDirectiveOverrides: mocks.applyInlineDirectiveOverrides,
-}));
-
-vi.mock("./runtime-policy-session-key.js", () => ({
-  resolveRuntimePolicySessionKey: ({ sessionKey }: { sessionKey?: string }) => sessionKey,
 }));
 
 // mock-isolation: Observe execution overrides without modifying real session state.
@@ -318,5 +314,18 @@ describe("resolveReplyDirectives", () => {
     const { result, resolveDefaultReasoningLevel } = await resolveHelloWithModelDefaults(params);
     await expectContinueResult(result, { resolvedReasoningLevel: expected });
     expect(resolveDefaultReasoningLevel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["this agent's default over the global default", "main", undefined, "full"],
+    ["the global default when only another agent overrides it", "ops", undefined, "on"],
+    ["a session override over this agent's default", "main", "off", "off"],
+  ] as const)("resolves verbose to %s", async (_name, entryId, sessionVerbose, expected) => {
+    mocks.listAgentEntries.mockReturnValue([{ id: entryId, verboseDefault: "full" }]);
+    const { result } = await resolveHelloWithModelDefaults({
+      agentCfg: { verboseDefault: "on" },
+      sessionEntry: makeSessionEntry(sessionVerbose ? { verboseLevel: sessionVerbose } : {}),
+    });
+    await expectContinueResult(result, { resolvedVerboseLevel: expected });
   });
 });

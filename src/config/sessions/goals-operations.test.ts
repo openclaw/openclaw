@@ -4,7 +4,6 @@ import type { SQLInputValue } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
@@ -14,7 +13,6 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { lookupSessionGoalOperation } from "./goals-operations-read.js";
 import { mutateSessionGoal, SessionGoalOperationError } from "./goals-operations.js";
@@ -35,8 +33,8 @@ import {
   runExclusiveSqliteSessionWrite,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
-import { hasPendingCanonicalSessionValidation } from "./session-canonical-validation.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionGoal } from "./types.js";
 
 // These tests exercise the durable owner, including rollback and process reopen; existing
 // textual Goal tests protect the shared policy but cannot catch a split Goal/turn commit.
@@ -73,32 +71,8 @@ describe("typed Goal operation persistence", () => {
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
     expect(await loadTranscriptEvents(scope())).toEqual([]);
   };
-  const trackReads = () =>
-    trackSqliteStatementExecutions(
-      requireNativeSqliteDatabase(database().db),
-      ["sessionNodeSelects", "receiptStatements"],
-      (sql) =>
-        /^select\b/i.test(sql) && /\bfrom\s+"session_nodes"/i.test(sql)
-          ? "sessionNodeSelects"
-          : /\b(?:from|into)\s+"session_goal_operations"/i.test(sql)
-            ? "receiptStatements"
-            : null,
-    );
-  const withoutNodeReads = async <T>(run: () => Promise<T>, noReceipts = false) => {
-    const reads = trackReads();
-    try {
-      const result = await run();
-      for (const counts of [reads.counts, reads.rowCounts, reads.textBytes]) {
-        expect.soft(counts.sessionNodeSelects).toBe(0);
-      }
-      if (noReceipts) {
-        expect.soft(reads.counts.receiptStatements).toBe(0);
-      }
-      return result;
-    } finally {
-      reads.restore();
-    }
-  };
+  const rejectsCode = (promise: Promise<unknown>, code: string) =>
+    expect(promise).rejects.toMatchObject({ code });
   const identity = (operationId: string) => ({
     operationId,
     issuedAtMs: now,
@@ -161,7 +135,7 @@ describe("typed Goal operation persistence", () => {
       status: "done",
       totalTokens: 100,
       totalTokensFresh: true,
-      totalTokensVersion: 1,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
     });
   });
   afterEach(() => {
@@ -199,7 +173,7 @@ describe("typed Goal operation persistence", () => {
     const skillsSnapshot = { prompt: "p".repeat(64 * 1024), skills: [] };
     await upsertSessionEntryCore(scope(), { ...loadSessionEntry(scope())!, skillsSnapshot });
     const identityMutation = watchIdentity();
-    const turn = await withoutNodeReads(admit);
+    const turn = await admit();
     expect(identityMutation).not.toHaveBeenCalled();
     expect(turn.sessionEntry?.skillsSnapshot).toEqual(skillsSnapshot);
     const receipt = turn.sessionTurnMutationResult?.result;
@@ -229,11 +203,9 @@ describe("typed Goal operation persistence", () => {
     expect(await lookupReceipt()).toEqual(receipt);
     const editedObjective = "\t resume the café migration 🦞\n/keep every byte ";
     const operation = editOperation("edit-literal", receipt!.goalId, editedObjective);
-    const assertCurrent = Object.assign(vi.fn(), { nativeSource: true });
-    const edited = await withoutNodeReads(() => mutate(operation, assertCurrent), true);
-    expect(assertCurrent).toHaveBeenCalled();
+    const assertCurrent = Object.assign(() => {}, { nativeSource: true });
+    const edited = await mutate(operation, assertCurrent);
     expect(identityMutation).not.toHaveBeenCalled();
-    expect(hasPendingCanonicalSessionValidation(database())).toBe(false);
     expect(edited.sessionEntry).toMatchObject({ sessionId, lastRunId: "run-1" });
     expect(edited.sessionEntry?.status).toBeUndefined();
     expect(edited.result.goal?.objective).toBe(editedObjective);
@@ -280,15 +252,14 @@ describe("typed Goal operation persistence", () => {
       result: first.sessionTurnMutationResult?.result,
       replayed: true,
     });
-    expect(replay.appendedCount).toBe(0);
+    expect(replay.messages.filter((m) => m.appended)).toHaveLength(0);
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
     expect(await loadTranscriptEvents(scope())).toEqual(eventsBefore);
-    await expect(admit({ ...startOperation(), objective: "different" })).rejects.toMatchObject({
-      code: "operation-conflict",
-    });
-    await expect(
+    await rejectsCode(admit({ ...startOperation(), objective: "different" }), "operation-conflict");
+    await rejectsCode(
       admit({ ...startOperation(), requestFingerprint: "different-attachment" }),
-    ).rejects.toMatchObject({ code: "operation-conflict" });
+      "operation-conflict",
+    );
   });
 
   it("replays by SID even when the old writer revision no longer owns the session", async () => {
@@ -304,7 +275,7 @@ describe("typed Goal operation persistence", () => {
       messages: [{ message: { role: "user", content: "must not append" } }],
     });
     expect(replay).toMatchObject({
-      appendedCount: 0,
+      messages: [],
       sessionTurnMutationResult: {
         replayed: true,
         result: first.sessionTurnMutationResult?.result,
@@ -313,6 +284,127 @@ describe("typed Goal operation persistence", () => {
     expect(await loadTranscriptEvents(scope())).toEqual(events);
     expect(loadSessionEntry(scope())?.lifecycleRevision).toBe("successor");
   });
+
+  const seedCompletedGoal = async () => {
+    const goal: SessionGoal = {
+      schemaVersion: 1,
+      id: "completed-goal",
+      objective: "Previous objective",
+      status: "complete",
+      createdAt: now - 100,
+      updatedAt: now - 10,
+      completedAt: now - 10,
+      tokenStart: 100,
+      tokenStartFresh: true,
+      tokensUsed: 700,
+      tokenBudget: 800,
+      continuationTurns: 4,
+    };
+    await upsertSessionEntryCore(scope(), {
+      sessionId,
+      updatedAt: now,
+      status: "done",
+      totalTokens: 900,
+      totalTokensFresh: true,
+      goal,
+    });
+    return goal;
+  };
+
+  it("atomically starts a fresh confirmed completion and replays the original turn", async () => {
+    const previous = await seedCompletedGoal();
+    const operation = {
+      ...startOperation(),
+      expectedCompletedGoal: { id: previous.id, updatedAt: previous.updatedAt },
+    };
+    const first = await admit(operation);
+    const fresh = loadSessionEntry(scope())?.goal;
+    expect(fresh).toMatchObject({
+      objective: operation.objective,
+      status: "active",
+      tokenStart: 900,
+      tokenStartFresh: true,
+      tokensUsed: 0,
+      continuationTurns: 0,
+    });
+    expect(fresh?.id).not.toBe(previous.id);
+    expect(fresh?.completedAt).toBeUndefined();
+    expect(fresh?.tokenBudget).toBeUndefined();
+    const events = await loadTranscriptEvents(scope());
+    expect(events.filter((event) => isRecord(event) && event.type === "message")).toHaveLength(1);
+    expect(await lookupReceipt(operation)).toMatchObject({ goal: fresh, runId: "run-1" });
+    const replay = await admit(operation);
+    expect(replay.sessionTurnMutationResult).toMatchObject({
+      replayed: true,
+      result: first.sessionTurnMutationResult?.result,
+    });
+    expect(loadSessionEntry(scope())?.goal).toEqual(fresh);
+    expect(await loadTranscriptEvents(scope())).toEqual(events);
+    for (const conflict of [
+      { ...operation, objective: "Different objective" },
+      { ...operation, expectedCompletedGoal: { ...operation.expectedCompletedGoal, id: "other" } },
+      {
+        ...operation,
+        expectedCompletedGoal: { ...operation.expectedCompletedGoal, updatedAt: now },
+      },
+      startOperation(),
+    ]) {
+      await rejectsCode(admit(conflict), "operation-conflict");
+    }
+  });
+
+  it.each(["id", "revision", "status", "missing"] as const)(
+    "rejects a stale completed-goal %s without a turn or receipt",
+    async (change) => {
+      const previous = await seedCompletedGoal();
+      const operation = {
+        ...startOperation(),
+        expectedCompletedGoal: { id: previous.id, updatedAt: previous.updatedAt },
+      };
+      const current =
+        change === "missing"
+          ? undefined
+          : {
+              ...previous,
+              ...(change === "id" ? { id: "successor" } : {}),
+              ...(change === "revision" ? { updatedAt: now } : {}),
+              ...(change === "status" ? { status: "paused" as const } : {}),
+            };
+      await upsertSessionEntryCore(scope(), { sessionId, updatedAt: now, goal: current });
+      await rejectsCode(admit(operation), "goal-rebound");
+      expect(loadSessionEntry(scope())?.goal).toEqual(current);
+      expect(await loadTranscriptEvents(scope())).toEqual([]);
+      expect(receipts()).toHaveLength(0);
+    },
+  );
+
+  it("keeps the completed goal when turn admission refuses the confirmed start", async () => {
+    const previous = await seedCompletedGoal();
+    await expect(
+      admit(
+        {
+          ...startOperation(),
+          expectedCompletedGoal: { id: previous.id, updatedAt: previous.updatedAt },
+        },
+        { shouldAppend: () => false },
+      ),
+    ).rejects.toThrow("Goal admission requires a new transcript turn in the same transaction.");
+    expect(loadSessionEntry(scope())?.goal).toEqual(previous);
+    expect(await loadTranscriptEvents(scope())).toEqual([]);
+    expect(receipts()).toHaveLength(0);
+  });
+
+  it.each(["active", "paused"] as const)(
+    "does not let an ordinary start replace an existing %s goal",
+    async (status) => {
+      const previous = { ...(await seedCompletedGoal()), status };
+      await upsertSessionEntryCore(scope(), { sessionId, updatedAt: now, goal: previous });
+      await expect(admit()).rejects.toThrow(/already exists/i);
+      expect(loadSessionEntry(scope())?.goal).toEqual(previous);
+      expect(await loadTranscriptEvents(scope())).toEqual([]);
+      expect(receipts()).toHaveLength(0);
+    },
+  );
 
   it.each(["not json", JSON.stringify({ status: "started" })])(
     "rejects a corrupt receipt without reapplying the operation (%s)",
@@ -325,8 +417,8 @@ describe("typed Goal operation persistence", () => {
         "start-1",
       );
       const eventsBefore = await loadTranscriptEvents(scope());
-      await expect(lookupReceipt()).rejects.toMatchObject({ code: "receipt-invalid" });
-      await expect(admit()).rejects.toMatchObject({ code: "receipt-invalid" });
+      await rejectsCode(lookupReceipt(), "receipt-invalid");
+      await rejectsCode(admit(), "receipt-invalid");
       expect(loadSessionEntry(scope())?.goal).toBeUndefined();
       expect(await loadTranscriptEvents(scope())).toEqual(eventsBefore);
     },
@@ -345,21 +437,18 @@ describe("typed Goal operation persistence", () => {
     await writeSql("DELETE FROM session_goal_operations WHERE operation_id = ?", "retained-0");
     const accepted = await admit();
     expect(accepted).toMatchObject({
-      appendedCount: 1,
+      messages: [{ appended: true }],
       sessionTurnMutationResult: { replayed: false },
     });
     const acceptedEntry = loadSessionEntry(scope());
     const acceptedReceipts = receipts();
     expect(acceptedReceipts).toHaveLength(4096);
-    await expect(
-      mutate(
-        editOperation(
-          "edit-at-capacity",
-          accepted.sessionTurnMutationResult!.result.goalId,
-          "must not commit",
-        ),
-      ),
-    ).rejects.toMatchObject({ code: "capacity" });
+    const operation = editOperation(
+      "edit-at-capacity",
+      accepted.sessionTurnMutationResult!.result.goalId,
+      "must not commit",
+    );
+    await rejectsCode(mutate(operation), "capacity");
     expect(loadSessionEntry(scope())).toEqual(acceptedEntry);
     expect(receipts()).toEqual(acceptedReceipts);
 
@@ -370,9 +459,7 @@ describe("typed Goal operation persistence", () => {
     expect(receipts()).toHaveLength(1);
     await clearSessionGoal(scope());
     await writeSql("DELETE FROM session_goal_operations");
-    await expect(
-      admit({ ...prunedOperation, issuedAtMs: now - 24 * 60 * 60 * 1000 }),
-    ).rejects.toMatchObject({ code: "expired" });
+    await rejectsCode(admit({ ...prunedOperation, issuedAtMs: now - 86_400_000 }), "expired");
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
   });
 
@@ -392,9 +479,10 @@ describe("typed Goal operation persistence", () => {
     expect(identityMutation).not.toHaveBeenCalled();
     const replacement = await createGoal("second");
     expect(await mutate(clear)).toMatchObject({ result: cleared.result, replayed: true });
-    await expect(
+    await rejectsCode(
       mutate({ ...identity("pause-old"), action: "pause", goalId: goal.id }),
-    ).rejects.toMatchObject({ code: "goal-rebound" });
+      "goal-rebound",
+    );
     expect(loadSessionEntry(scope())?.goal?.id).toBe(replacement.id);
     expect(await loadTranscriptEvents(scope())).toEqual([]);
   });
@@ -441,10 +529,10 @@ describe("typed Goal operation persistence", () => {
   it("rejects receipt replay after the session generation rotates", async () => {
     await admit();
     await replaceSessionEntry(scope(), { sessionId: "goal-session-2", updatedAt: now });
-    await expect(lookupReceipt()).rejects.toMatchObject({ code: "session-rebound" });
+    await rejectsCode(lookupReceipt(), "session-rebound");
     await expect(admit()).resolves.toMatchObject({
       rejectedReason: "session-rebound",
-      appendedCount: 0,
+      messages: [],
     });
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
   });

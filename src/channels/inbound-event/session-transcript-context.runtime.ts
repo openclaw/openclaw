@@ -1,7 +1,11 @@
+import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
-import { readRecentUserAssistantTextForSession } from "../../config/sessions/transcript.js";
+import {
+  readRecentUserAssistantTextForSession,
+  readRecentUserAssistantTurnsForSession,
+} from "../../config/sessions/transcript.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { stripInlineDirectiveTagsForDelivery } from "../../utils/directive-tags.js";
 
@@ -37,56 +41,6 @@ function compareMessages(left: PromptMessage, right: PromptMessage): number {
   return leftTimestamp - rightTimestamp;
 }
 
-function mergeMessages(params: {
-  existing: PromptMessage[];
-  transcript: TranscriptMessage[];
-  dedupeAssistantTextKeys: Set<string>;
-  dedupeTranscriptIds: Set<string>;
-  limit: number;
-}): { added: number; messages: PromptMessage[] } {
-  const seen = new Set(params.existing.flatMap(messageKeys));
-  const seenTranscript = new Set<string>();
-  const added: PromptMessage[] = [];
-  for (const item of params.transcript) {
-    if (item.transcriptId && params.dedupeTranscriptIds.has(item.transcriptId)) {
-      continue;
-    }
-    const message = historyMessage(item.entry);
-    const keys = messageKeys(message);
-    const assistantTextKeys =
-      item.role === "assistant"
-        ? messageKeys({
-            ...message,
-            body: stripInlineDirectiveTagsForDelivery(item.entry.body).text,
-          })
-        : keys;
-    if (
-      keys.some((key) => seenTranscript.has(key)) ||
-      (item.role === "assistant" &&
-        assistantTextKeys.some((key) => params.dedupeAssistantTextKeys.has(key))) ||
-      (item.role === "user" && keys.some((key) => seen.has(key)))
-    ) {
-      continue;
-    }
-    keys.forEach((key) => seenTranscript.add(key));
-    added.push(message);
-  }
-  const sorted = [...added, ...params.existing].toSorted(compareMessages);
-  if (sorted.length <= params.limit) {
-    return { added: added.length, messages: sorted };
-  }
-  const pinned = sorted.filter((message) => message.is_reply_target === true);
-  const available = Math.max(0, params.limit - pinned.length);
-  const recent =
-    available === 0
-      ? []
-      : sorted.filter((message) => message.is_reply_target !== true).slice(-available);
-  return {
-    added: added.length,
-    messages: [...pinned.slice(-params.limit), ...recent].toSorted(compareMessages),
-  };
-}
-
 function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
   return (ctx.ChannelStructuredContext ?? []).filter(
     (entry): entry is typeof entry & { payload: Record<string, unknown> } =>
@@ -96,6 +50,80 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
       typeof entry.payload === "object" &&
       !Array.isArray(entry.payload),
   );
+}
+
+const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
+
+/**
+ * A platform-selected recent window keeps its own rows, except rows the model
+ * already answered as user turns of this session: the conversation (and a
+ * native runtime thread fed by it) holds them, so quoting them again on every
+ * later turn only duplicates context. Completed answers cover their admitted run
+ * inputs, or the preceding request when run identity is unavailable. Changed
+ * platform text and requests with incomplete output stay eligible.
+ */
+async function omitAnsweredRecentHistory(params: {
+  agentId: string;
+  ctx: FinalizedMsgContext;
+  sessionKey: string;
+  storePath: string;
+}): Promise<void> {
+  const history = params.ctx.InboundHistory ?? [];
+  const candidates = history.filter((entry) => entry.messageId);
+  if (candidates.length === 0) {
+    return;
+  }
+  const timestamps = candidates.map((entry) => entry.timestamp);
+  // Internal runtime activity is not a channel candidate; follow the selected identities.
+  // A session row is never older than its platform message, give or take clock skew,
+  // so the oldest candidate bounds the lookup.
+  const turns = await readRecentUserAssistantTurnsForSession({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    storePath: params.storePath,
+    candidateMessageIds: candidates.map((entry) => entry.messageId!),
+    ...(timestamps.every((timestamp) => timestamp !== undefined)
+      ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
+      : {}),
+    includeMessageToolSourceReplies: true,
+  });
+  // Accepted steering belongs to the completed run even with intervening user rows.
+  // Without that identity, retain the conservative nearest-user fallback: an
+  // unrelated earlier request must not disappear merely because a later one finished.
+  const answered = new Map<string, string>();
+  const completedRuns = new Set<string>();
+  let replied = false;
+  let unidentifiedReply = false;
+  for (let index = turns.length - 1; index >= 0; index--) {
+    const turn = turns[index]!;
+    if (turn.role === "assistant") {
+      replied ||= turn.isCompletedAnswer === true;
+      if (turn.isCompletedAnswer && turn.runId) {
+        completedRuns.add(turn.runId);
+      }
+      unidentifiedReply ||= turn.isCompletedAnswer === true && !turn.runId;
+      continue;
+    }
+    const runId = turn.steerTargetRunId ?? turn.runId;
+    if (
+      ((replied && (!runId || unidentifiedReply)) || (runId && completedRuns.has(runId))) &&
+      turn.messageId &&
+      !answered.has(turn.messageId)
+    ) {
+      answered.set(turn.messageId, turn.text);
+    }
+    replied = false;
+    unidentifiedReply = false;
+  }
+  if (answered.size > 0) {
+    params.ctx.InboundHistory = history.filter(
+      // Text equality cannot prove that historical attachments are unchanged.
+      (entry) =>
+        !entry.messageId ||
+        Boolean(entry.media?.length) ||
+        answered.get(entry.messageId) !== entry.body.trim(),
+    );
+  }
 }
 
 /** Merges active canonical transcript turns into the prepared channel history in place. */
@@ -108,7 +136,6 @@ export async function mergeSessionTranscriptContext(params: {
   const options = params.ctx.SessionTranscriptContext;
   const limit = Math.max(0, Math.floor(options?.historyLimit ?? 0));
   if (
-    options?.historyKind === "recent" ||
     limit === 0 ||
     isSessionBoundaryCommandText(params.ctx.CommandBody ?? params.ctx.RawBody, {
       botUsername: params.ctx.BotUsername,
@@ -119,17 +146,39 @@ export async function mergeSessionTranscriptContext(params: {
   // Routed channel turns provide agentId; direct callers may derive only an
   // explicitly scoped owner. Unscoped keys without routing context fail closed.
   const agentId = params.agentId?.trim() || parseAgentSessionKey(params.sessionKey)?.agentId;
+  if (options?.historyKind === "recent") {
+    if (agentId) {
+      await omitAnsweredRecentHistory({ ...params, agentId });
+    }
+    return;
+  }
   if (!agentId) {
     throw new Error("Session transcript context requires an agent owner.");
   }
   const windows = mergeableChatWindowEntries(params.ctx);
+  // The session that runs this turn already replays these user and assistant
+  // turns (bounded by the same history limits). Copying them into the flat
+  // inbound history would send each one twice on every later turn.
+  if (
+    windows.length === 0 &&
+    !options?.chatWindow &&
+    (params.ctx.SessionKey ?? params.sessionKey) === params.sessionKey
+  ) {
+    return;
+  }
   const turns = await readRecentUserAssistantTextForSession({
     agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
     limit,
+    // A session-generated window must retain delivered close-outs alongside
+    // their questions. Native channel windows already own their delivery history.
     ...(windows.length === 0 && options?.chatWindow === true
-      ? { includeCronDirectDeliveryContext: true }
+      ? {
+          includeCronDirectDeliveryContext: true,
+          includeMessageToolSourceReplies: true,
+          ...(options.deliveryOnly ? { deliveryOnly: true } : {}),
+        }
       : {}),
     ...((options?.beforeTimestampMs ?? params.ctx.Timestamp) !== undefined
       ? { beforeTimestampMs: options?.beforeTimestampMs ?? params.ctx.Timestamp }
@@ -198,18 +247,47 @@ export async function mergeSessionTranscriptContext(params: {
       : [];
     const dedupeIds = window.sessionTranscriptDedupeMessageIds;
     const assistantTextKeys = window.sessionTranscriptAssistantTextDedupeKeys;
-    const ids = Array.isArray(dedupeIds)
-      ? new Set(dedupeIds.filter((id): id is string => typeof id === "string"))
-      : new Set<string>();
-    const merged = mergeMessages({
-      existing,
-      transcript,
-      dedupeTranscriptIds: ids,
-      dedupeAssistantTextKeys: new Set(assistantTextKeys ?? []),
-      limit,
-    });
-    window.payload = { ...window.payload, messages: merged.messages };
-    if (merged.added > 0) {
+    const ids = new Set(filterStringEntries(dedupeIds));
+    const assistantDedupeKeys = new Set(assistantTextKeys ?? []);
+    const seen = new Set(existing.flatMap(messageKeys));
+    const seenTranscript = new Set<string>();
+    const added: PromptMessage[] = [];
+    for (const item of transcript) {
+      if (item.transcriptId && ids.has(item.transcriptId)) {
+        continue;
+      }
+      const message = historyMessage(item.entry);
+      const keys = messageKeys(message);
+      const visibleAssistantKeys =
+        item.role === "assistant"
+          ? messageKeys({
+              ...message,
+              body: stripInlineDirectiveTagsForDelivery(item.entry.body).text,
+            })
+          : keys;
+      if (
+        keys.some((key) => seenTranscript.has(key)) ||
+        (item.role === "assistant" &&
+          visibleAssistantKeys.some((key) => assistantDedupeKeys.has(key))) ||
+        (item.role === "user" && keys.some((key) => seen.has(key)))
+      ) {
+        continue;
+      }
+      keys.forEach((key) => seenTranscript.add(key));
+      added.push(message);
+    }
+    let messages = [...added, ...existing].toSorted(compareMessages);
+    if (!(messages.length <= limit)) {
+      const pinned = messages.filter((message) => message.is_reply_target === true);
+      const available = Math.max(0, limit - pinned.length);
+      const recent =
+        available === 0
+          ? []
+          : messages.filter((message) => message.is_reply_target !== true).slice(-available);
+      messages = [...pinned.slice(-limit), ...recent].toSorted(compareMessages);
+    }
+    window.payload = { ...window.payload, messages };
+    if (added.length > 0) {
       window.source = "session";
     }
   }

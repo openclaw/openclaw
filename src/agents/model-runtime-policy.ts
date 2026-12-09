@@ -23,23 +23,26 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderResolveModelRoutesContext } from "../plugin-sdk/provider-model-types.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
-import { resolveAgentEntry, resolveNativeModelPrimary } from "./agent-scope-config.js";
-import { resolveSessionAgentIds } from "./agent-scope.js";
+import {
+  resolveAgentEntry,
+  resolveNativeModelPrimary,
+  resolveSessionAgentIds,
+} from "./agent-scope-config.js";
 import { resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
-/** A stored-row owner is already selected; request hints still require normal admission. */
+/** A prepared owner is already selected; defaults deliberately have no agent owner. */
 export type AgentRuntimePolicyScope = { sessionKey?: string } & (
   | { agentId?: string; agentScope?: never }
-  | { agentId?: never; agentScope: { kind: "prepared"; agentId: string } }
+  | { agentId?: never; agentScope: { kind: "prepared"; agentId: string } | { kind: "defaults" } }
 );
 
 /** Resolve request hints; prepared owner facts never re-admit a canonical sentinel. */
 export function resolveAgentRuntimePolicyAgentId(
   params: AgentRuntimePolicyScope & { config?: OpenClawConfig },
 ): string | undefined {
-  if (params.agentScope?.kind === "prepared") {
-    return params.agentScope.agentId;
+  if (params.agentScope) {
+    return params.agentScope.kind === "prepared" ? params.agentScope.agentId : undefined;
   }
   return params.config && (params.agentId?.trim() || params.sessionKey?.trim())
     ? resolveSessionAgentIds({
@@ -50,13 +53,11 @@ export function resolveAgentRuntimePolicyAgentId(
     : params.agentId;
 }
 
-/** Config surface that supplied a resolved model runtime policy. */
-type ModelRuntimePolicySource = "model" | "provider";
-
 /** Runtime policy plus the config surface that supplied it. */
 type ResolvedModelRuntimePolicy = {
   policy?: AgentRuntimePolicyConfig;
-  source?: ModelRuntimePolicySource;
+  /** Config surface that supplied a resolved model runtime policy. */
+  source?: "model" | "provider";
   matchedProvider?: string;
   forcedByEnvironment?: true;
 };
@@ -100,13 +101,13 @@ function readAgentModelPolicyIndex(
     }
     const parsed = parseModelCatalogRef(entryId.trim());
     const match = { entryId, provider: parsed?.provider ?? "", policy };
-    for (const key of parsed ? [entryId.trim(), parsed.modelId] : [entryId.trim()]) {
-      const matches = index.get(key);
-      if (matches) {
-        matches.push(match);
-      } else {
-        index.set(key, [match]);
-      }
+    // A full ref can itself be another provider's model ID. Index only the model segment.
+    const key = parsed?.modelId ?? entryId.trim();
+    const matches = index.get(key);
+    if (matches) {
+      matches.push(match);
+    } else {
+      index.set(key, [match]);
     }
   }
   // Published revisions and immutable captures own these facts; unbound mutable callers rebuild.
@@ -215,7 +216,7 @@ function resolveAgentModelEntryRuntimePolicy(params: {
     return {};
   }
   // Point lookup: projecting the whole roster per model ref made runtime
-  // collection O(agents² × models) on large fleets (#135743).
+  // collection O(agents² × models) on large fleets.
   const agentEntry = params.agentId ? resolveAgentEntry(params.config, params.agentId) : undefined;
   const modelMaps: Array<Record<string, AgentModelEntryConfig> | undefined> = [
     agentEntry?.models,

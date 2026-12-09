@@ -12,15 +12,17 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "../../harness/support.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   resolveAliasedParamValue,
   resolveModelExtraParamSources,
 } from "../../model-extra-params.js";
 import { resolveProviderRequestCapabilities } from "../../provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
-import type { PreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/prepare-auth.js";
-import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
+import type {
+  PreparedAgentRuntimeAuthAttempt,
+  AgentRuntimeAuthPlan,
+} from "../../runtime-plan/types.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import { resolveEmbeddedRuntimeModelPolicy } from "./setup.js";
 
@@ -152,7 +154,7 @@ export function selectEmbeddedRunHarness(
   params: Parameters<typeof buildHarnessModelProvider>[0] & {
     attempts?: readonly PreparedAgentRuntimeAuthAttempt[];
   },
-): AgentHarness {
+): AgentHarnessImplementation {
   const selection = {
     provider: params.provider,
     modelId: params.modelId,

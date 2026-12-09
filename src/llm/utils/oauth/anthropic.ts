@@ -1,11 +1,14 @@
 import { readResponseWithLimit } from "../../../infra/http-body.js";
 import { startOAuthLoopbackCallbackServer } from "../../../infra/oauth-loopback-callback.js";
 import {
+  createOAuthRefreshError,
+  createOAuthRefreshResponseError,
   generateOAuthState,
   generatePKCE,
   parseOAuthAuthorizationInput,
   resolveOAuthTokenExpiresAt,
 } from "../../../plugin-sdk/provider-oauth-runtime.js";
+import { providerAuthFailureFromOAuthError } from "../../../plugins/provider-auth-failure.js";
 import {
   buildOAuthRequestSignal,
   createOAuthLoginCancelledError,
@@ -63,6 +66,9 @@ function formatErrorDetails(error: unknown): string {
   return String(error);
 }
 
+// Only locally constructed, body-free diagnostics may reach refresh messages.
+class TokenResponseError extends Error {}
+
 function formatTokenResponseParseContext(responseBody: string): string {
   return `bodyBytes=${Buffer.byteLength(responseBody, "utf8")}`;
 }
@@ -77,15 +83,14 @@ function parseTokenCredentials(
   let data: unknown;
   try {
     data = JSON.parse(responseBody);
-  } catch (error) {
-    throw new Error(
-      `${options.invalidJsonMessage} url=${TOKEN_URL}; ${formatTokenResponseParseContext(responseBody)}; details=${formatErrorDetails(error)}`,
-      { cause: error },
+  } catch {
+    throw new TokenResponseError(
+      `${options.invalidJsonMessage} url=${TOKEN_URL}; ${formatTokenResponseParseContext(responseBody)}`,
     );
   }
 
   if (!data || typeof data !== "object") {
-    throw new Error(
+    throw new TokenResponseError(
       `${options.invalidFieldsMessage} url=${TOKEN_URL}; ${formatTokenResponseParseContext(responseBody)}`,
     );
   }
@@ -99,7 +104,7 @@ function parseTokenCredentials(
     !record.refresh_token ||
     expires === undefined
   ) {
-    throw new Error(
+    throw new TokenResponseError(
       `${options.invalidFieldsMessage} url=${TOKEN_URL}; ${formatTokenResponseParseContext(responseBody)}`,
     );
   }
@@ -127,7 +132,7 @@ async function startCallbackServer(expectedState: string) {
       try {
         const result = await callback.waitForCallback();
         if (result.type === "oauth_error") {
-          throw new Error(`Anthropic OAuth error: ${result.error}`);
+          throw providerAuthFailureFromOAuthError(result.error);
         }
         return { code: result.code, state: result.state };
       } catch (error) {
@@ -161,9 +166,22 @@ async function postJson(
   });
 
   const buffer = await readResponseWithLimit(response, OAUTH_RESPONSE_MAX_BYTES, {
-    onOverflow: ({ size }) => new Error(`Anthropic OAuth response too large: ${size} bytes`),
+    onOverflow: ({ size }) =>
+      new TokenResponseError(`Anthropic OAuth response too large: ${size} bytes`),
   });
-  const responseBody = new TextDecoder().decode(buffer);
+  const responseBody = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+
+  if (body.grant_type === "refresh_token") {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(responseBody);
+    } catch {
+      /* Invalid success is handled below. */
+    }
+    if (!response.ok || (payload && typeof payload === "object" && "error" in payload)) {
+      throw createOAuthRefreshResponseError("Anthropic token refresh", response.status, payload);
+    }
+  }
 
   if (!response.ok) {
     throw new Error(
@@ -216,13 +234,11 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
   const expectedState = generateOAuthState();
   const server = await startCallbackServer(expectedState);
 
-  const parseAuthorizationInput = (input: string) => {
-    const parsed = parseOAuthAuthorizationInput(input);
-    if (parsed.state && parsed.state !== expectedState) {
-      throw new Error("OAuth state mismatch");
-    }
-    return { code: parsed.code, state: parsed.state ?? expectedState };
-  };
+  // A pasted state must match; a bare code is bound to this attempt by PKCE.
+  const parseAuthorizationInput = (input: string) => ({
+    code: parseOAuthAuthorizationInput(input, { state: expectedState }).code,
+    state: expectedState,
+  });
 
   try {
     throwIfOAuthLoginAborted(options.signal);
@@ -247,7 +263,8 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
     const manualPromise = options.onManualCodeInput?.().then(
       (input) => {
         server.cancelWait();
-        return parseAuthorizationInput(input);
+        // An empty manual entry falls back to the prompt below.
+        return input.trim() ? parseAuthorizationInput(input) : null;
       },
       (err: unknown) => {
         server.cancelWait();
@@ -266,7 +283,7 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
       server.cancelWait,
     );
 
-    if (!result?.code) {
+    if (!result) {
       const input = await withOAuthLoginAbort(
         options.onPrompt({
           message: "Paste the authorization code or full redirect URL:",
@@ -276,14 +293,6 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
         server.cancelWait,
       );
       result = parseAuthorizationInput(input);
-    }
-
-    if (!result.code) {
-      throw new Error("Missing authorization code");
-    }
-
-    if (!result.state) {
-      throw new Error("Missing OAuth state");
     }
 
     options.onProgress?.("Exchanging authorization code for tokens...");
@@ -308,16 +317,29 @@ async function refreshAnthropicToken(refreshToken: string): Promise<OAuthCredent
       refresh_token: refreshToken,
     });
   } catch (error) {
-    throw new Error(
-      `Anthropic token refresh request failed. url=${TOKEN_URL}; details=${formatErrorDetails(error)}`,
+    throw createOAuthRefreshError(
+      error instanceof TokenResponseError
+        ? `${error.message} Sign in again.`
+        : "Anthropic token refresh request failed. Sign in again.",
+      { version: 1, phase: "token-response", outcome: "unknown" },
       { cause: error },
     );
   }
 
-  return parseTokenCredentials(responseBody, {
-    invalidJsonMessage: "Anthropic token refresh returned invalid JSON.",
-    invalidFieldsMessage: "Anthropic token refresh returned invalid token fields.",
-  });
+  try {
+    return parseTokenCredentials(responseBody, {
+      invalidJsonMessage: "Anthropic token refresh returned invalid JSON.",
+      invalidFieldsMessage: "Anthropic token refresh returned invalid token fields.",
+    });
+  } catch (cause) {
+    throw createOAuthRefreshError(
+      cause instanceof TokenResponseError
+        ? `${cause.message} Sign in again.`
+        : "Anthropic token refresh returned invalid credentials. Sign in again.",
+      { version: 1, phase: "after-token-response", outcome: "unknown" },
+      { cause },
+    );
+  }
 }
 
 export const anthropicOAuthProvider: OAuthProviderInterface = {

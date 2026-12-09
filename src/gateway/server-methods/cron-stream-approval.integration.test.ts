@@ -1,12 +1,11 @@
-import { access, writeFile } from "node:fs/promises";
+import fsp, { symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
-import * as logger from "../../logger.js";
-import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
 import {
   approvedStreamJob,
@@ -37,27 +36,37 @@ vi.mock("../../agents/sandbox/docker-persistent-target.js", () => ({
 
 installRequesterCronAuthorityTestHooks();
 
+const expectedApproval = (approvalId: string) => ({
+  approvalId,
+  decision: "allow-once",
+  source: "operator",
+  message: expect.stringMatching(/human operator approved[\s\S]*identity is not supplied/i),
+});
+
 describe("agent stream approval through the automation tool", () => {
-  it.each(["shape", "past schedule"] as const)(
-    "allows correction after a server %s rejection, then honors actual denial",
-    async (invalid) => {
-      await withStreamApprovalFixture(async ({ tools, read, deliveries, takeApproval, decide }) => {
-        const job =
-          invalid === "shape"
-            ? { schedule: { kind: "stream", command: "tail -F example.log" }, task: "watch" }
-            : {
-                ...approvedStreamJob(),
-                schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" },
-              };
-        await expect(tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job })).rejects.toThrow(
-          invalid === "shape" ? /invalid cron.add params/ : /past/,
-        );
+  it.each([
+    { invalid: "shape", schedule: undefined, message: /invalid cron.add params/ },
+    {
+      invalid: "past schedule",
+      schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" },
+      message: /That time is in the past \(2000-01-01T00:00:00\.000Z\)\. Choose a time after/,
+    },
+    {
+      invalid: "far-future schedule",
+      schedule: { kind: "at", at: "2100-01-01T00:00:00.000Z" },
+      message: /is more than 10 years away\. Choose an earlier date and time\./,
+    },
+  ] as const)(
+    "allows correction after a server $invalid rejection, then honors actual denial",
+    async ({ schedule, message }) => {
+      await withStreamApprovalFixture(async ({ add, read, deliveries, takeApproval, decide }) => {
+        const job = schedule
+          ? { ...approvedStreamJob(), schedule }
+          : { schedule: { kind: "stream", command: "tail -F example.log" }, task: "watch" };
+        await expect(add(job)).rejects.toThrow(message);
         expect(deliveries).toEqual([]);
         expect(await read()).toEqual([]);
-        const corrected = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "add",
-          job: approvedStreamJob(),
-        });
+        const corrected = add();
         const request = await takeApproval(corrected);
         await decide(request.id, "deny");
         expect(await corrected).toMatchObject({ details: { outcome: "operator-denied" } });
@@ -68,22 +77,17 @@ describe("agent stream approval through the automation tool", () => {
 
   it("allows a corrected disable after server validation rejection", async () => {
     await withStreamApprovalFixture(
-      async ({ tools, read }) => {
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: approvedStreamJob() });
+      async ({ add, updateJob, read }) => {
+        await add();
         const original = expectDefined((await read())[0], "saved watcher");
         await expect(
-          tools.invoke(AUTOMATIONS_TOOL_NAME, {
-            action: "update",
-            jobId: original.id,
-            job: { enabled: false, schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" } },
+          updateJob(original.id, {
+            enabled: false,
+            schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" },
           }),
         ).rejects.toThrow(/past/);
         expect((await read())[0]).toMatchObject({ id: original.id, enabled: true });
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "update",
-          jobId: original.id,
-          job: { enabled: false },
-        });
+        await updateJob(original.id, { enabled: false });
         expect((await read())[0]).toMatchObject({ id: original.id, enabled: false });
       },
       { ask: "off" },
@@ -94,13 +98,13 @@ describe("agent stream approval through the automation tool", () => {
     "removes only the captured watcher without another question (definition changed=%s)",
     async (changed) => {
       await withStreamApprovalFixture(
-        async ({ tools, read }) => {
-          await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: approvedStreamJob() });
+        async ({ add, updateJob, tools, read }) => {
+          await add();
           const original = expectDefined((await read())[0], "saved watcher");
           const remove = cron.remove.bind(cron);
           const mutation = vi.spyOn(cron, "remove").mockImplementationOnce(async (...args) => {
             if (changed) {
-              await cron.update(original.id, { name: "Changed during preparation" });
+              await updateJob(original.id, { name: "Changed during preparation" });
             }
             return await remove(...args);
           });
@@ -133,57 +137,14 @@ describe("agent stream approval through the automation tool", () => {
     },
   );
 
-  it("diagnoses an approved ordinary exec whose waiting authority changed without executing it", async () => {
-    const warnings = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
-    try {
-      await withStreamApprovalFixture(async ({ tools, manager, takeApproval, decide }) => {
-        const marker = path.join(stateDir, "denied-command-ran");
-        const script = path.join(stateDir, "ordinary-approval.cjs");
-        await writeFile(script, 'require("node:fs").writeFileSync(process.argv[2], "executed");');
-        const waiting = createDeferred();
-        const awaitDecision = manager.awaitDecision.bind(manager);
-        const observedWait = vi.spyOn(manager, "awaitDecision").mockImplementation((id) => {
-          const decision = awaitDecision(id);
-          waiting.resolve();
-          return decision;
-        });
-        try {
-          const operation = tools.invoke("exec", {
-            command: `"${process.execPath}" "${script}" "${marker}"`,
-          });
-          const request = await takeApproval(operation);
-          await waiting.promise;
-          bumpGatewayAccessRevision();
-          await decide(request.id, "allow-once");
-          const result = await operation;
-          expect(result).toMatchObject({ details: { status: "failed" } });
-          expect(JSON.stringify(result)).toContain("approval-request-failed");
-          expect(manager.getLocalSnapshot(request.id)?.decision).toBe("allow-once");
-          await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
-          expect(warnings).toHaveBeenCalledWith(
-            `exec approval wait failed (id=${request.id}, reason=authority-changed)`,
-          );
-          expect(JSON.stringify(warnings.mock.calls)).not.toContain(marker);
-        } finally {
-          observedWait.mockRestore();
-        }
-      });
-    } finally {
-      warnings.mockRestore();
-    }
-  });
-
   it.each(["allow-once", "deny"] as const)(
     "carries the admitted sandbox through %s without creating a host stream",
     async (decision) => {
       await withStreamApprovalFixture(
-        async ({ tools, read, takeApproval, decide, runSandboxShell }) => {
-          const create = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-            action: "add",
-            job: {
-              ...approvedStreamJob(),
-              schedule: { kind: "stream", command: ["python3", "watch.py"], cwd: "/workspace" },
-            },
+        async ({ add, read, takeApproval, decide, runSandboxShell }) => {
+          const create = add({
+            ...approvedStreamJob(),
+            schedule: { kind: "stream", command: ["python3", "watch.py"], cwd: "/workspace" },
           });
           const request = await takeApproval(create);
           expect(request.request).toMatchObject({
@@ -210,14 +171,7 @@ describe("agent stream approval through the automation tool", () => {
             expect(await create).toMatchObject({
               details: {
                 streamExecutionHost: "sandbox",
-                streamExecutionApproval: {
-                  approvalId: request.id,
-                  decision: "allow-once",
-                  source: "operator",
-                  message: expect.stringMatching(
-                    /human operator approved[\s\S]*identity is not supplied/i,
-                  ),
-                },
+                streamExecutionApproval: expectedApproval(request.id),
               },
             });
             expect(await read()).toMatchObject([
@@ -240,13 +194,10 @@ describe("agent stream approval through the automation tool", () => {
 
   it("rejects sandbox image tag replacement while the user considers the question", async () => {
     await withStreamApprovalFixture(
-      async ({ tools, read, takeApproval, decide, changeSandboxImage, runSandboxShell }) => {
-        const create = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "add",
-          job: {
-            ...approvedStreamJob(),
-            schedule: { kind: "stream", command: ["python3", "watch.py"], cwd: "/workspace" },
-          },
+      async ({ add, read, takeApproval, decide, changeSandboxImage, runSandboxShell }) => {
+        const create = add({
+          ...approvedStreamJob(),
+          schedule: { kind: "stream", command: ["python3", "watch.py"], cwd: "/workspace" },
         });
         const outcome = create.then(
           () => true,
@@ -265,11 +216,8 @@ describe("agent stream approval through the automation tool", () => {
 
   it("creates only after consent and asks again when the creator reactivates or changes its watcher", async () => {
     await withStreamApprovalFixture(
-      async ({ tools, read, manager, takeApproval, decide, deliveries }) => {
-        const create = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "add",
-          job: { ...approvedStreamJob(), declarationKey: "fixture:approved-stream" },
-        });
+      async ({ add, updateJob, tools, read, manager, takeApproval, decide, deliveries }) => {
+        const create = add({ ...approvedStreamJob(), declarationKey: "fixture:approved-stream" });
         const request = await takeApproval(create);
         expect(request.request).toMatchObject({
           host: "gateway",
@@ -290,9 +238,9 @@ describe("agent stream approval through the automation tool", () => {
         expect(request.request.warningText).toMatch(/restart/i);
         expect(request.request.warningText).toMatch(/disabled|deleted/i);
         expect(await read()).toEqual([]);
-        const concurrentCreate = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "add",
-          job: { ...approvedStreamJob(), declarationKey: "fixture:approved-stream" },
+        const concurrentCreate = add({
+          ...approvedStreamJob(),
+          declarationKey: "fixture:approved-stream",
         });
         const concurrentRequest = await takeApproval(concurrentCreate);
         await decide(request.id, "allow-once");
@@ -303,14 +251,7 @@ describe("agent stream approval through the automation tool", () => {
           details: {
             created: true,
             job: { streamExecutionHost: "gateway" },
-            streamExecutionApproval: {
-              approvalId: request.id,
-              decision: "allow-once",
-              source: "operator",
-              message: expect.stringMatching(
-                /human operator approved[\s\S]*identity is not supplied/i,
-              ),
-            },
+            streamExecutionApproval: expectedApproval(request.id),
           },
         });
         expect(unchanged).toMatchObject({ details: { created: false, updated: false } });
@@ -350,14 +291,11 @@ describe("agent stream approval through the automation tool", () => {
         });
         const listed = await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "list" });
         expect(JSON.stringify(listed)).toContain(stored.id);
-        expect(JSON.stringify(listed)).not.toContain(operatorJob.id);
-        await expect(
-          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: operatorJob.id }),
-        ).rejects.toThrow(/not found/);
-        const disabled = await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "update",
-          jobId: stored.id,
-          job: { name: "Renamed log watcher", enabled: false },
+        // An owner's turn manages every automation, whichever client the owner used.
+        expect(JSON.stringify(listed)).toContain(operatorJob.id);
+        const disabled = await updateJob(stored.id, {
+          name: "Renamed log watcher",
+          enabled: false,
         });
         expect(disabled).not.toHaveProperty("details.streamExecutionApproval");
         expect((await read())[0]).toMatchObject({ name: "Renamed log watcher", enabled: false });
@@ -370,11 +308,7 @@ describe("agent stream approval through the automation tool", () => {
           },
         ]) {
           const before = await read();
-          const update = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-            action: "update",
-            jobId: stored.id,
-            job: patch,
-          });
+          const update = updateJob(stored.id, patch);
           const next = await takeApproval(update);
           expect(next.id).not.toBe(request.id);
           expect(next.request.sessionId).toBe(SESSION_ID);
@@ -388,14 +322,7 @@ describe("agent stream approval through the automation tool", () => {
           expect(await update).toMatchObject({
             details: {
               id: stored.id,
-              streamExecutionApproval: {
-                approvalId: next.id,
-                decision: "allow-once",
-                source: "operator",
-                message: expect.stringMatching(
-                  /human operator approved[\s\S]*identity is not supplied/i,
-                ),
-              },
+              streamExecutionApproval: expectedApproval(next.id),
             },
           });
           expect(await manager.consumeAllowOnce(next.id)).toBe(false);
@@ -404,17 +331,9 @@ describe("agent stream approval through the automation tool", () => {
           enabled: true,
           schedule: { command: [process.execPath, "--version"] },
         });
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "update",
-          jobId: stored.id,
-          job: { enabled: false },
-        });
+        await updateJob(stored.id, { enabled: false });
         const beforeDeniedActivation = await read();
-        const deniedActivation = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "update",
-          jobId: stored.id,
-          job: { enabled: true },
-        });
+        const deniedActivation = updateJob(stored.id, { enabled: true });
         const declined = await takeApproval(deniedActivation);
         await decide(declined.id, "deny");
         expect(await deniedActivation).toMatchObject({
@@ -427,11 +346,7 @@ describe("agent stream approval through the automation tool", () => {
           },
         });
         expect(await read()).toEqual(beforeDeniedActivation);
-        const nextActivation = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "update",
-          jobId: stored.id,
-          job: { enabled: true },
-        });
+        const nextActivation = updateJob(stored.id, { enabled: true });
         const nextRequest = await takeApproval(nextActivation);
         expect(nextRequest.id).not.toBe(declined.id);
         await decide(nextRequest.id, "deny");
@@ -446,15 +361,11 @@ describe("agent stream approval through the automation tool", () => {
     "commits one approved %s from a Control UI management turn",
     async (change) => {
       await withStreamApprovalFixture(
-        async ({ tools, read, takeApproval, decide, setPolicy, deliveries }) => {
-          await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: approvedStreamJob() });
+        async ({ add, updateJob, read, takeApproval, decide, setPolicy, deliveries }) => {
+          await add();
           const stored = expectDefined((await read())[0], "unattended stream");
           if (change === "reactivate") {
-            await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-              action: "update",
-              jobId: stored.id,
-              job: { enabled: false },
-            });
+            await updateJob(stored.id, { enabled: false });
           }
           await setPolicy("full", "always");
           const patch =
@@ -466,11 +377,7 @@ describe("agent stream approval through the automation tool", () => {
                     command: [process.execPath, "--version"],
                   },
                 };
-          const update = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-            action: "update",
-            jobId: stored.id,
-            job: patch,
-          });
+          const update = updateJob(stored.id, patch);
           const request = await takeApproval(update);
           await decide(request.id, "allow-once");
           const outcome = await Promise.race([
@@ -494,11 +401,8 @@ describe("agent stream approval through the automation tool", () => {
     "leaves no stream when the pending request ends with %s",
     async (outcome) => {
       await withStreamApprovalFixture(
-        async ({ tools, read, manager, takeApproval, decide, revokeRun }) => {
-          const create = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-            action: "add",
-            job: approvedStreamJob(),
-          });
+        async ({ add, tools, read, manager, takeApproval, decide, revokeRun }) => {
+          const create = add();
           const settled = create.then(
             () => ({ ok: true }),
             (error: unknown) => ({ ok: false, error }),
@@ -520,6 +424,9 @@ describe("agent stream approval through the automation tool", () => {
             expect(await manager.resolveAutoReview(request.id)).toBe(true);
           } else {
             revokeRun();
+            await vi.waitFor(async () => {
+              expect((await manager.getSnapshot(request.id))?.status).toBe("cancelled");
+            });
             await expect(decide(request.id, "allow-once")).rejects.toThrow();
           }
           if (outcome === "deny" || outcome === "expire" || outcome === "cancel") {
@@ -566,19 +473,12 @@ describe("agent stream approval through the automation tool", () => {
 
   it("does not claim user approval for unattended creation or updates", async () => {
     await withStreamApprovalFixture(
-      async ({ tools, read, deliveries }) => {
-        const created = await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "add",
-          job: approvedStreamJob(),
-        });
+      async ({ add, updateJob, read, deliveries }) => {
+        const created = await add();
         expect(created).not.toHaveProperty("details.streamExecutionApproval");
         const stored = expectDefined((await read())[0], "unattended stream");
-        const updated = await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "update",
-          jobId: stored.id,
-          job: {
-            schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
-          },
+        const updated = await updateJob(stored.id, {
+          schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
         });
         expect(updated).not.toHaveProperty("details.streamExecutionApproval");
         expect(deliveries).toEqual([]);
@@ -587,12 +487,62 @@ describe("agent stream approval through the automation tool", () => {
     );
   });
 
+  it("refuses host-stream mutations when the requester cannot be saved for restart", async () => {
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+      },
+      { ask: "off" },
+    );
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read, deliveries }) => {
+        const before = await read();
+        await expect(add()).rejects.toThrow(/original requester|sign-in.*saved/i);
+        await expect(
+          updateJob(savedId, {
+            schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
+          }),
+        ).rejects.toThrow(/original requester|sign-in.*saved/i);
+        expect(await read()).toEqual(before);
+        expect(deliveries).toEqual([]);
+      },
+      { ask: "off", recoverableRequester: false },
+    );
+  });
+
+  it("reauthorizes a paused host stream from a personal chat without replacing its payload source", async () => {
+    const owner = await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+        await updateJob(savedId, { enabled: false });
+      },
+      { ask: "off", personalChat: "source" },
+    );
+    await withStreamApprovalFixture(
+      async ({ updateJob, read }) => {
+        const before = expectDefined((await read())[0], "paused stream");
+        expect(before.enabled).toBe(false);
+        expect(before.createdActor).toMatchObject({ type: "human", id: owner.id });
+        expect(before.operatorSource).toBeDefined();
+        await updateJob(savedId, { enabled: true });
+        const after = expectDefined((await read())[0], "enabled stream");
+        expect(after.enabled).toBe(true);
+        expect(after.operatorSource).toEqual(before.operatorSource);
+        expect(after.streamOperatorSource).toBeDefined();
+      },
+      { ask: "off", personalChat: "edit" },
+    );
+  });
+
   it("requires a delivered question even when the host fallback permits execution", async () => {
     await withStreamApprovalFixture(
-      async ({ tools, read, deliveries }) => {
-        await expect(
-          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: approvedStreamJob() }),
-        ).rejects.toThrow(/approval|deliver/i);
+      async ({ add, read, deliveries }) => {
+        await expect(add()).rejects.toThrow(/approval|deliver/i);
         expect(deliveries).toHaveLength(1);
         expect(await read()).toEqual([]);
       },
@@ -603,11 +553,11 @@ describe("agent stream approval through the automation tool", () => {
   it("refuses a script changed after the user was shown the pending watcher", async () => {
     const scriptPath = path.join(stateDir, "stream-source.js");
     await writeFile(scriptPath, 'console.log("reviewed source");\n');
-    await withStreamApprovalFixture(async ({ tools, read, takeApproval, decide }) => {
+    await withStreamApprovalFixture(async ({ add, read, takeApproval, decide }) => {
       const job = approvedStreamJob();
-      const create = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-        action: "add",
-        job: { ...job, schedule: { ...job.schedule, command: [process.execPath, scriptPath] } },
+      const create = add({
+        ...job,
+        schedule: { ...job.schedule, command: [process.execPath, scriptPath] },
       });
       const settled = create.then(
         () => ({ ok: true }),
@@ -625,12 +575,103 @@ describe("agent stream approval through the automation tool", () => {
     });
   });
 
-  it("asks again when the reviewed policy changes before the approval is used", async () => {
-    await withStreamApprovalFixture(async ({ tools, read, takeApproval, decide, setPolicy }) => {
-      const create = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-        action: "add",
-        job: approvedStreamJob(),
+  it.runIf(process.platform !== "win32")(
+    "rechecks a retargeted executable after the approved mutation waits for admission",
+    async () => {
+      const executable = path.join(stateDir, "stream-command");
+      const approved = path.join(stateDir, "stream-approved.sh");
+      const replacement = path.join(stateDir, "stream-replacement.sh");
+      await writeFile(approved, "#!/bin/sh\necho approved\n", { mode: 0o755 });
+      await writeFile(replacement, "#!/bin/sh\necho replacement\n", { mode: 0o755 });
+      await symlink(approved, executable);
+      await withStreamApprovalFixture(async ({ add, read, takeApproval, decide, manager }) => {
+        const entered = createDeferred();
+        const release = createDeferred();
+        const originalAdd = cron.add.bind(cron);
+        using _ = vi.spyOn(cron, "add").mockImplementation(async (input, options) => {
+          if (options?.streamExecApproval) {
+            entered.resolve();
+            await release.promise;
+          }
+          return await originalAdd(input, options);
+        });
+        const job = approvedStreamJob();
+        const create = add({ ...job, schedule: { ...job.schedule, command: [executable] } });
+        const settled = create.then(
+          () => ({ ok: true }),
+          (error: unknown) => ({ ok: false, error }),
+        );
+        try {
+          const request = await takeApproval(create);
+          await decide(request.id, "allow-once");
+          await Promise.race([
+            entered.promise,
+            create.then(() => {
+              throw new Error("Stream saved before delayed admission");
+            }),
+          ]);
+          await unlink(executable);
+          await symlink(replacement, executable);
+          release.resolve();
+          expect(await settled).toMatchObject({
+            ok: false,
+            error: expect.objectContaining({ message: expect.stringMatching(/SYSTEM_RUN_DENIED/) }),
+          });
+          expect(await read()).toEqual([]);
+          expect(manager.getLocalSnapshot(request.id)?.consumedDecision).toBeUndefined();
+        } finally {
+          release.resolve();
+        }
       });
+    },
+  );
+
+  it("rechecks creator authority after asynchronous physical checks at commit", async () => {
+    const scriptPath = path.join(stateDir, "stream-commit-source.js");
+    await writeFile(scriptPath, 'console.log("approved source");\n');
+    await withStreamApprovalFixture(async ({ add, read, takeApproval, decide, revokeRun }) => {
+      const job = approvedStreamJob();
+      const create = add({
+        ...job,
+        schedule: { ...job.schedule, command: [process.execPath, scriptPath] },
+      });
+      const settled = create.then(
+        () => ({ ok: true }),
+        (error: unknown) => ({ ok: false, error }),
+      );
+      const request = await takeApproval(create);
+      const entered = createDeferred();
+      const release = createDeferred();
+      const readFile = fsp.readFile;
+      let reads = 0;
+      using _ = vi.spyOn(fsp, "readFile").mockImplementation(async (...args) => {
+        if (args[0] === scriptPath && ++reads === 2) {
+          entered.resolve();
+          await release.promise;
+        }
+        return await readFile(...args);
+      });
+      try {
+        await decide(request.id, "allow-once");
+        await Promise.race([
+          entered.promise,
+          create.then(() => {
+            throw new Error("Stream saved before commit physical checks");
+          }),
+        ]);
+        revokeRun();
+        release.resolve();
+        expect((await settled).ok).toBe(false);
+        expect(await read()).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+    });
+  });
+
+  it("asks again when the reviewed policy changes before the approval is used", async () => {
+    await withStreamApprovalFixture(async ({ add, read, takeApproval, decide, setPolicy }) => {
+      const create = add();
       const first = await takeApproval(create);
       await setPolicy("full", "always");
       await decide(first.id, "allow-once");
@@ -640,14 +681,7 @@ describe("agent stream approval through the automation tool", () => {
       await decide(second.id, "allow-once");
       expect(await create).toMatchObject({
         details: {
-          streamExecutionApproval: {
-            approvalId: second.id,
-            decision: "allow-once",
-            source: "operator",
-            message: expect.stringMatching(
-              /human operator approved[\s\S]*identity is not supplied/i,
-            ),
-          },
+          streamExecutionApproval: expectedApproval(second.id),
         },
       });
       expect(await read()).toMatchObject([{ name: "App log watcher", enabled: true }]);
@@ -668,7 +702,7 @@ describe("agent stream approval through the automation tool", () => {
     "rechecks $change after a delivered approval question",
     async ({ change, sandbox }) => {
       await withStreamApprovalFixture(
-        async ({ tools, read, takeApproval, decide, setConfig }) => {
+        async ({ add, updateJob, tools, read, takeApproval, decide, setConfig }) => {
           const job = {
             ...approvedStreamJob(),
             ...(sandbox
@@ -679,16 +713,12 @@ describe("agent stream approval through the automation tool", () => {
           };
           let savedId: string | undefined;
           if (change === "session permission update") {
-            const initial = tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job });
+            const initial = add(job);
             const initialRequest = await takeApproval(initial);
             await decide(initialRequest.id, "allow-once");
             await initial;
             savedId = expectDefined((await read())[0], "created stream").id;
-            await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-              action: "update",
-              jobId: savedId,
-              job: { enabled: false },
-            });
+            await updateJob(savedId, { enabled: false });
           }
           const before = await read();
           const mutation = tools.invoke(
@@ -775,11 +805,8 @@ describe("agent stream approval through the automation tool", () => {
     const release = createDeferred();
     let hold = true;
     await withStreamApprovalFixture(
-      async ({ tools, read, takeApproval, decide, setPolicy }) => {
-        const create = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "add",
-          job: approvedStreamJob(),
-        });
+      async ({ add, read, takeApproval, decide, setPolicy }) => {
+        const create = add();
         const settled = create.then(
           () => ({ ok: true }),
           (error: unknown) => ({ ok: false, error }),

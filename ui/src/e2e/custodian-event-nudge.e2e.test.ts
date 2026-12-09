@@ -1,14 +1,13 @@
 // Control UI tests cover event-reactive custodian presence against a mocked Gateway.
-import path from "node:path";
 import type { Locator, Page } from "playwright";
-import { beforeEach, expect, it } from "vitest";
-import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/index.js";
+import { expect, it } from "vitest";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ChannelsStatusSnapshot, WizardStep } from "../api/types.ts";
-import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { polledCount } from "./chat-presentation.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -18,14 +17,6 @@ const suite = createControlUiE2eSuite({
   name: "Control UI custodian event nudge mocked Gateway E2E",
   startServerBeforeBrowser: true,
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
-});
-
-const captureUiProofEnabled = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
-let uiProofArtifactDir: string;
-beforeEach(() => {
-  if (captureUiProofEnabled) {
-    uiProofArtifactDir = createControlUiE2eArtifactDir("custodian-event-nudge");
-  }
 });
 
 function install(page: Page, scenario: ControlUiMockGatewayScenario = {}) {
@@ -47,15 +38,6 @@ function wizardReply(reply: string, step: WizardStep) {
     step,
     ...(step.sensitive ? { sensitive: true } : {}),
   };
-}
-async function capture(page: Page, name: string, fullPage = false) {
-  if (captureUiProofEnabled) {
-    await page.screenshot({
-      animations: "disabled",
-      fullPage,
-      path: path.join(uiProofArtifactDir, `${name}.png`),
-    });
-  }
 }
 async function disconnected(
   gateway: Awaited<ReturnType<typeof install>>,
@@ -134,12 +116,10 @@ suite.define(() => {
     await suite.withPage(
       {
         colorScheme: "dark",
+        reducedMotion: "reduce",
         locale: "en-US",
         serviceWorkers: "block",
         viewport: { height: 900, width: 1280 },
-        ...(captureUiProofEnabled
-          ? { recordVideo: { dir: uiProofArtifactDir, size: { height: 900, width: 1280 } } }
-          : {}),
       },
       async ({ page }) => {
         const gateway = await install(page, {
@@ -157,8 +137,6 @@ suite.define(() => {
         await page.getByRole("heading", { name: "OpenClaw", exact: true }).waitFor();
         await expect.poll(async () => (await gateway.getRequests("openclaw.chat")).length).toBe(1);
 
-        await capture(page, "01-before-event");
-
         await gateway.emitGatewayEvent("config.changed", {
           hash: "config-hash",
           path: "/tmp/openclaw.json",
@@ -173,7 +151,6 @@ suite.define(() => {
           name: "Telegram just disconnected — ask me what happened",
         });
         await nudge.waitFor();
-        await capture(page, "02-disconnected-nudge");
 
         await gateway.deferNext("openclaw.chat");
         await nudge.click();
@@ -186,12 +163,24 @@ suite.define(() => {
         await page
           .locator(".chat-group.user", { hasText: "what happened with telegram?" })
           .waitFor();
+        await expect
+          .poll(() =>
+            page
+              .locator(".custodian__thinking-row canvas")
+              .evaluate((canvas: HTMLCanvasElement) => {
+                const pixels = canvas
+                  .getContext("2d")!
+                  .getImageData(0, 0, canvas.width, canvas.height).data;
+                return pixels.some((value, index) => index % 4 === 3 && value > 0);
+              }),
+          )
+          .toBe(true);
         await gateway.resolveDeferred("openclaw.chat", {
           sessionId: "e2e-custodian",
           reply: "I'm watching the system.",
           action: "none",
         });
-        await expect.poll(() => page.locator(".chat-group.assistant").count()).toBe(2);
+        await polledCount(page.locator(".chat-group.assistant")).toBe(2);
         expect(await nudge.count()).toBe(0);
 
         await gateway.emitGatewayEvent("health", {
@@ -199,50 +188,34 @@ suite.define(() => {
         });
         await settleUi(page);
         expect(await page.locator(".custodian__nudge").count()).toBe(0);
-
-        await capture(page, "03-message-sent");
       },
     );
   });
 
-  it("keeps a blocking startup error next to the composer", async () => {
-    await suite.withPage(
-      {
-        ...createControlUiE2eContextOptions(),
-        colorScheme: "dark",
-        viewport: { height: 1200, width: 1600 },
-      },
-      async ({ page }) => {
-        const gateway = await install(page, {
-          deferredMethods: ["openclaw.chat"],
-        });
-
-        const response = await page.goto(`${suite.server.baseUrl}custodian`);
-        expect(response?.status()).toBe(200);
-        await gateway.waitForRequest("openclaw.chat");
-        await gateway.rejectDeferred("openclaw.chat", {
-          code: "UNAVAILABLE",
-          message:
-            "OpenClaw requires working inference: No agent model is configured. Run `openclaw onboard` first.",
-          retryable: true,
-        });
-
-        const alert = page.getByRole("alert");
-        await alert.waitFor();
-        const composer = page.locator(".agent-chat__composer-shell");
-        const [alertBox, composerBox] = await Promise.all([
-          alert.boundingBox(),
-          composer.boundingBox(),
-        ]);
-        expect(alertBox).not.toBeNull();
-        expect(composerBox).not.toBeNull();
-
-        await capture(page, "04-inference-error");
-
-        const verticalGap = composerBox!.y - (alertBox!.y + alertBox!.height);
-        expect(verticalGap).toBeLessThanOrEqual(32);
-      },
-    );
+  it("keeps the composer docked and shows Retry when startup fails", async () => {
+    const viewport = { height: 844, width: 390 };
+    await suite.withPage({ ...createControlUiE2eContextOptions(), viewport }, async ({ page }) => {
+      const gateway = await install(page, { deferredMethods: ["openclaw.chat"] });
+      await page.goto(`${suite.server.baseUrl}custodian`);
+      await gateway.waitForRequest("openclaw.chat");
+      const composer = page.locator(".agent-chat__composer-shell");
+      await page.locator(".custodian__thinking-row").waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await settleUi(page);
+      const pendingTop = await composer.evaluate((el) => el.getBoundingClientRect().top);
+      await gateway.rejectDeferred("openclaw.chat", {
+        code: "UNAVAILABLE",
+        message: "The AI service is unavailable.",
+        retryable: true,
+      });
+      const alert = page.getByRole("alert");
+      await alert.getByRole("button", { name: "Retry", exact: true }).waitFor();
+      await settleUi(page);
+      const top = await composer.evaluate((el) => el.getBoundingClientRect().top);
+      const alertBottom = await alert.evaluate((el) => el.getBoundingClientRect().bottom);
+      expect(Math.abs(top - pendingTop)).toBeLessThanOrEqual(1);
+      expect(top - alertBottom).toBeLessThanOrEqual(32);
+    });
   });
 
   it("keeps event nudges out of sensitive wizard input", async () => {
@@ -266,7 +239,8 @@ suite.define(() => {
   });
 
   it("keeps nudges out of a closed question and sends a parseable skip answer", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+    const options = { ...createControlUiE2eContextOptions(), reducedMotion: "reduce" as const };
+    await suite.withPage(options, async ({ page }) => {
       const gateway = await install(page, {
         methodResponses: {
           "openclaw.chat": {
@@ -289,11 +263,7 @@ suite.define(() => {
       await skip.waitFor();
       await expectBlockedNudge(page, gateway);
 
-      await gateway.setMethodResponse("openclaw.chat", {
-        sessionId: "e2e-wizard-custodian",
-        reply: "Moving on.",
-        action: "none",
-      });
+      await gateway.deferNext("openclaw.chat");
       await skip.click();
 
       await expect.poll(async () => (await gateway.getRequests("openclaw.chat")).length).toBe(2);
@@ -303,6 +273,26 @@ suite.define(() => {
         sessionId: "e2e-wizard-custodian",
       });
       await page.locator(".chat-group.user", { hasText: "Skip for now" }).waitFor();
+      const card = page.locator("openclaw-option-card");
+      await expect.poll(() => card.count()).toBe(0);
+      const composer = page.locator(".custodian-surface textarea");
+      expect(await composer.evaluate((element) => element === document.activeElement)).toBe(true);
+      await composer.fill("Tell me about scheduling.");
+      await gateway.rejectDeferred("openclaw.chat", {
+        code: "INVALID_REQUEST",
+        message: "Please choose again.",
+      });
+      await skip.waitFor();
+      await page.getByRole("alert").filter({ hasText: "Please choose again." }).waitFor();
+      expect(await composer.inputValue()).toBe("Tell me about scheduling.");
+      await gateway.deferNext("openclaw.chat");
+      await skip.click();
+      await expect.poll(async () => (await gateway.getRequests("openclaw.chat")).length).toBe(3);
+      await gateway.resolveDeferred("openclaw.chat", {
+        sessionId: "e2e-wizard-custodian",
+        reply: "Moving on.",
+        action: "none",
+      });
       await page.getByText("Moving on.").waitFor();
       expect(await page.locator("openclaw-option-card").count()).toBe(0);
     });
@@ -337,7 +327,7 @@ suite.define(() => {
         });
         const channelPicker = page.getByRole("button", { name: "Which channel?", exact: true });
         await channelPicker.click();
-        await expect.poll(() => page.getByRole("option").count()).toBe(5);
+        await polledCount(page.getByRole("option")).toBe(5);
         await gateway.setMethodResponse(
           "openclaw.chat",
           wizardReply("Choose features.", {
@@ -412,7 +402,6 @@ suite.define(() => {
               () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
             ),
           ).toBe(true);
-          await capture(page, `05-rich-wizard-actions-${viewport.name}`, true);
         }
 
         await gateway.setMethodResponse(
@@ -480,8 +469,9 @@ suite.define(() => {
             message: "Connect Twitch now?",
           }),
         );
-        const noButton = page.getByRole("button", { name: "No" });
-        const yesButton = page.getByRole("button", { name: "Yes" });
+        const confirmation = page.getByRole("region", { name: "Connect Twitch now?", exact: true });
+        const noButton = confirmation.getByRole("button", { name: "No", exact: true });
+        const yesButton = confirmation.getByRole("button", { name: "Yes", exact: true });
         await noButton.waitFor();
 
         await gateway.deferNext("openclaw.chat");

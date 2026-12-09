@@ -1,6 +1,18 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { readBackgroundProcesses, stopBackgroundProcess } from "./bash-process-observation.js";
-import { addSession, appendOutput, deleteSession, markExited } from "./bash-process-registry.js";
+import {
+  prepareBackgroundProcessActivity,
+  readBackgroundProcessActivity,
+  readBackgroundProcesses,
+  stopBackgroundProcess,
+} from "./bash-process-observation.js";
+import {
+  addSession,
+  appendOutput,
+  deleteSession,
+  markBackgrounded,
+  markExited,
+  markProcessAwaitedByYield,
+} from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 
@@ -19,6 +31,36 @@ const seed = (id: string, scopeKey = scope.scopeKeys[0]) => {
   addSession(session);
   return session;
 };
+
+it("indexes unique scope matches with live foreground, exit, removal and global ownership", () => {
+  const canonical = seed("canonical");
+  seed("legacy", "legacy").agentId = undefined;
+  seed("session-id", "session-id");
+  seed("other-agent").agentId = "other";
+  seed("global", "global");
+  seed("unowned-global", "global").agentId = undefined;
+  seed("exited").exited = true;
+  const foreground = seed("foreground");
+  foreground.backgrounded = false;
+  const query = {
+    scopeKeys: [scope.scopeKeys[0]!, "legacy", "session-id", "legacy"],
+    agentId: "main",
+  };
+  const read = prepareBackgroundProcessActivity();
+  expect(read(query)).toEqual({ count: 3, waiting: false });
+  expect(read({ ...query, agentId: "other" }).count).toBe(2);
+  expect(read({ scopeKeys: ["global", "global"], agentId: "main" }).count).toBe(1);
+  expect(read({ scopeKeys: ["global"], agentId: "other" }).count).toBe(0);
+  expect(read({ scopeKeys: ["missing"], agentId: "main" }).count).toBe(0);
+  markBackgrounded(foreground);
+  markProcessAwaitedByYield(canonical);
+  expect(prepareBackgroundProcessActivity()(query)).toEqual({ count: 4, waiting: true });
+  expect(readBackgroundProcessActivity(scope).waiting).toBe(true);
+  expect(readBackgroundProcessActivity({ ...scope, agentId: "other" }).waiting).toBe(false);
+  markExited(canonical, 0, null, "completed");
+  deleteSession("legacy");
+  expect(prepareBackgroundProcessActivity()(query)).toEqual({ count: 2, waiting: false });
+});
 
 it("keeps the observed incarnation through completion and refuses a same-slug successor", () => {
   const first = seed("same-slug");
@@ -50,6 +92,7 @@ it("bounds encoded output and rows without consuming agent output or crossing gl
     appendOutput(session, "stdout", "界".repeat(2200));
   }
   const result = readBackgroundProcesses(scope);
+  expect(readBackgroundProcessActivity(scope).count).toBe(80);
   expect(result.truncated).toBe(true);
   expect(result.processes.length).toBeGreaterThan(0);
   expect(result.processes.length).toBeLessThanOrEqual(50);
@@ -58,8 +101,10 @@ it("bounds encoded output and rows without consuming agent output or crossing gl
   const global = seed("global-main", "global");
   const readGlobal = { scopeKeys: ["global"], agentId: "other" };
   expect(readBackgroundProcesses(readGlobal).processes).toEqual([]);
+  expect(readBackgroundProcessActivity(readGlobal).count).toBe(0);
   global.agentId = undefined;
   expect(readBackgroundProcesses({ ...readGlobal, agentId: "main" }).processes).toEqual([]);
+  expect(readBackgroundProcessActivity({ ...readGlobal, agentId: "main" }).count).toBe(0);
 });
 
 it.each([

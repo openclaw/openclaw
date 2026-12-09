@@ -4,9 +4,9 @@ import type {
   ConfiguredModelProviderRequest,
   ConfiguredProviderRequest,
 } from "../config/types.provider-request.js";
-import { assertSecretInputResolved } from "../config/types.secrets.js";
+import { assertSecretInputResolved, type SecretInput } from "../config/types.secrets.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
-import type { Api } from "../llm/types.js";
+import type { Api, ModelRequestHeaders } from "../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import {
   attachProviderAuthAuthority,
@@ -47,10 +47,10 @@ type ResolveProviderRequestPolicyConfigParams = {
   defaultBaseUrl?: string;
   capability?: ProviderRequestCapability;
   transport?: ProviderRequestTransport;
-  discoveredHeaders?: Record<string, string>;
-  providerHeaders?: Record<string, string>;
-  modelHeaders?: Record<string, string>;
-  callerHeaders?: Record<string, string>;
+  discoveredHeaders?: ModelRequestHeaders;
+  providerHeaders?: ModelRequestHeaders;
+  modelHeaders?: ModelRequestHeaders;
+  callerHeaders?: ModelRequestHeaders;
   precedence?: ProviderRequestHeaderPrecedence;
   authHeader?: boolean;
   compat?: unknown;
@@ -69,6 +69,14 @@ function sanitizeConfiguredRequestString(value: unknown, path: string): string |
   }
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
+}
+
+export function resolveConfiguredBearerToken(value: SecretInput): string {
+  const token = sanitizeConfiguredRequestString(value, "request.auth.token");
+  if (!token) {
+    throw new Error("request.auth.token must resolve to a non-empty value");
+  }
+  return token;
 }
 
 /** Sanitizes provider-level request overrides after secret resolution. */
@@ -99,11 +107,7 @@ export function sanitizeConfiguredProviderRequest(
     if (rawAuth.mode === "provider-default") {
       auth = { mode: "provider-default" };
     } else if (rawAuth.mode === "authorization-bearer") {
-      const token = sanitizeConfiguredRequestString(rawAuth.token, "request.auth.token");
-      if (!token) {
-        throw new Error("request.auth.token must resolve to a non-empty value");
-      }
-      auth = { mode: "authorization-bearer", token };
+      auth = { mode: "authorization-bearer", token: resolveConfiguredBearerToken(rawAuth.token) };
     } else if (rawAuth.mode === "header") {
       const headerName = sanitizeConfiguredRequestString(
         rawAuth.headerName,
@@ -242,17 +246,17 @@ export function normalizeBaseUrl(
 
 // Header keys are compared case-insensitively and prototype-polluting names are
 // dropped before values are attached to outbound provider requests.
-function mergeProviderRequestHeaders(
-  ...headerSets: Array<Record<string, string> | undefined>
-): Record<string, string> | undefined {
-  let merged: Record<string, string> | undefined;
+export function mergeProviderRequestHeaders<T>(
+  ...headerSets: Array<Record<string, T> | undefined>
+): Record<string, T> | undefined {
+  let merged: Record<string, T> | undefined;
   const headerNamesByLowerKey = new Map<string, string>();
   for (const headers of headerSets) {
     if (!headers) {
       continue;
     }
     if (!merged) {
-      merged = Object.create(null) as Record<string, string>;
+      merged = Object.create(null) as Record<string, T>;
     }
     for (const [key, value] of Object.entries(headers)) {
       const normalizedKey = normalizeLowercaseStringOrEmpty(key);
@@ -311,7 +315,6 @@ function resolveAuthOverride(params: {
         mode: "authorization-bearer",
         headerName: "Authorization",
         value,
-        injectAuthorizationHeader: true,
       } as const;
     }
   }
@@ -326,14 +329,12 @@ function resolveAuthOverride(params: {
         headerName,
         value,
         ...(prefix ? { prefix } : {}),
-        injectAuthorizationHeader: false,
       } as const;
     }
   }
   return {
     configured: false,
     mode: params.authHeader ? "authorization-bearer" : "provider-default",
-    injectAuthorizationHeader: params.authHeader === true,
   } as const;
 }
 
@@ -366,7 +367,7 @@ export function applyPreparedRuntimeAuthToModel<
     provider: string;
     api?: RequestApi;
     baseUrl?: string;
-    headers?: Record<string, string>;
+    headers?: ModelRequestHeaders;
   },
 >(
   model: T,
@@ -444,9 +445,9 @@ function resolveProxyOverride(request: ProviderRequestTransportOverrides | undef
 }
 
 function applyResolvedAuthHeader(
-  headers: Record<string, string> | undefined,
+  headers: ModelRequestHeaders | undefined,
   auth: ResolvedProviderRequestAuthConfig,
-): Record<string, string> | undefined {
+): ModelRequestHeaders | undefined {
   if (!auth.configured) {
     return headers;
   }
@@ -551,7 +552,10 @@ export function resolveProviderRequestPolicyConfig(
         ),
       )
     : undefined;
-  const mergedDefaults = mergeProviderRequestHeaders(extraHeaders, capabilities.attributionHeaders);
+  const mergedDefaults = mergeProviderRequestHeaders<ModelRequestHeaders[string]>(
+    extraHeaders,
+    capabilities.attributionHeaders,
+  );
   const headers =
     params.precedence === "caller-wins"
       ? mergeProviderRequestHeaders(mergedDefaults, unprotectedCallerHeaders)
@@ -586,9 +590,9 @@ export function resolveProviderRequestConfig(params: {
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
   capability?: ProviderRequestCapability;
   transport?: ProviderRequestTransport;
-  discoveredHeaders?: Record<string, string>;
-  providerHeaders?: Record<string, string>;
-  modelHeaders?: Record<string, string>;
+  discoveredHeaders?: ModelRequestHeaders;
+  providerHeaders?: ModelRequestHeaders;
+  modelHeaders?: ModelRequestHeaders;
   authHeader?: boolean;
   request?: ProviderRequestTransportOverrides;
 }) {
@@ -615,11 +619,11 @@ export function resolveProviderRequestHeaders(params: {
   baseUrl?: string;
   capability?: ProviderRequestCapability;
   transport?: ProviderRequestTransport;
-  callerHeaders?: Record<string, string>;
-  defaultHeaders?: Record<string, string>;
+  callerHeaders?: ModelRequestHeaders;
+  defaultHeaders?: ModelRequestHeaders;
   precedence?: ProviderRequestHeaderPrecedence;
   request?: ProviderRequestTransportOverrides;
-}): Record<string, string> | undefined {
+}): ModelRequestHeaders | undefined {
   return resolveProviderRequestPolicyConfig({
     provider: params.provider,
     api: params.api,

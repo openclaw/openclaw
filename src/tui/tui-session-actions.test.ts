@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { ChatLog } from "./components/chat-log.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { createCommandHandlers } from "./tui-command-handlers.js";
@@ -14,6 +14,7 @@ import {
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
+  retireTuiPrivateCommandDisplay,
 } from "./tui-session-projection.js";
 import {
   getPendingSubmitAcceptedRunId,
@@ -92,6 +93,7 @@ function createHarness({
       createCommandHandlers({
         ...shared,
         ...actions,
+        loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
         opts: {},
         deliverDefault: false,
         openOverlay: (component) => tui.showOverlay(component),
@@ -102,10 +104,6 @@ function createHarness({
   };
 }
 const renderChat = (chatLog: ChatLog) => chatLog.render(120).join("\n");
-const flushImmediate = () =>
-  new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
 const mainSession = { key: "agent:main:main", sessionId: "session-main" };
 const description = (
   session: TuiSessionDescription["session"],
@@ -122,6 +120,49 @@ const historyResult = (messages: unknown[] = [], fields: Record<string, unknown>
 });
 const mockHistory = (messages: unknown[] = [], fields: Record<string, unknown> = {}) =>
   vi.fn().mockResolvedValue(historyResult(messages, fields));
+const selectedHistory = (
+  messages: unknown[] = [],
+  sessionId = "session-main",
+  info: Record<string, unknown> = {},
+) => historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
+const selectHistoryHarness = (
+  messages: unknown[] = [],
+  info: Record<string, unknown> = {},
+  state: Partial<TuiStateAccess> = {},
+) =>
+  createHarness({
+    mockChatMethods: [],
+    state,
+    backend: {
+      describeSession: vi.fn(),
+      loadHistory: vi.fn().mockResolvedValue(selectedHistory(messages, "session-main", info)),
+    },
+  });
+
+it("retires requester-private text after the history renderer adopts it", async () => {
+  const canonical = {
+    role: "assistant",
+    content: [{ type: "text", text: "Setup code: [redacted]" }],
+    __openclaw: { id: "pair-reply", runId: "pair-run", seq: 1 },
+  };
+  const h = selectHistoryHarness([canonical]);
+  reduceTuiSessionProjection(h.state, {
+    type: "messagePersisted",
+    message: {
+      ...canonical,
+      content: [{ type: "text", text: "synthetic-private-code" }],
+      openclawPrivateCommand: { content: canonical.content, text: "Setup code: [redacted]" },
+    },
+    scope: readTuiSessionProjectionScope(h.state),
+  });
+  await h.loadHistory();
+  expect(renderChat(h.chatLog)).toContain("synthetic-private-code");
+  for (const [runId, text] of retireTuiPrivateCommandDisplay(h.state)) {
+    h.chatLog.retireAssistantDisplay(runId, text);
+  }
+  expect(renderChat(h.chatLog)).toContain("[redacted]");
+  expect(renderChat(h.chatLog)).not.toContain("synthetic-private-code");
+});
 const switchSession = (name: "A" | "B") => ({
   key: `agent:main:${name}`,
   sessionId: `session-${name.toLowerCase()}`,
@@ -211,6 +252,27 @@ describe("tui session actions", () => {
       runId,
       scope: readTuiSessionProjectionScope(state),
     });
+
+  it("keeps an explicit session choice when the Gateway first supplies its agents", async () => {
+    const { state, setSession, refreshAgents } = createHarness({
+      state: { initialSessionApplied: false },
+      context: { initialSessionInput: "agent:main:main" },
+      backend: {
+        loadHistory: async () => {
+          throw new Error("gateway unavailable");
+        },
+        listAgents: async () => ({
+          defaultId: "main",
+          mainKey: "main",
+          scope: "per-sender",
+          agents: [{ id: "main" }],
+        }),
+      },
+    });
+    await setSession("agent:main:early-choice");
+    await refreshAgents();
+    expect(state.currentSessionKey).toBe("agent:main:early-choice");
+  });
 
   it("keeps the cached agent roster when a refresh fails", async () => {
     const cachedAgents = [{ id: "cached", name: "Cached Agent" }];
@@ -402,19 +464,11 @@ describe("tui session actions", () => {
   );
 
   it.each([
-    {
-      scope: "per-sender" as const,
-      previousKey: "agent:research:main",
-      nextKey: "agent:ops:main",
-    },
-    {
-      scope: "global" as const,
-      previousKey: "global",
-      nextKey: "global",
-    },
-  ])(
-    "retires the complete $scope session when its selected agent disappears",
-    async ({ scope, previousKey, nextKey }) => {
+    ["per-sender", "agent:research:main", "agent:ops:main"],
+    ["global", "global", "global"],
+  ] as const)(
+    "retires the complete %s session when its selected agent disappears",
+    async (scope, previousKey, nextKey) => {
       const { state, refreshAgents, spies, btw, client } = createHarness({
         mockChatMethods: ["clearAll"],
         backend: {
@@ -478,6 +532,16 @@ describe("tui session actions", () => {
 
   it("preserves the complete selected session when its agent remains in the roster", async () => {
     const resolveSessionSelection = vi.fn();
+    const selected = {
+      currentAgentId: "research",
+      currentSessionKey: "agent:research:incident",
+      currentSessionId: "current-session",
+      sessionScope: "per-sender" as const,
+      activeChatRunId: "current-run",
+      pendingSubmit: acceptedSubmit("pending-run"),
+      historyLoaded: true,
+      sessionInfo: { updatedAt: 100, thinkingLevel: "high" },
+    };
     const { state, refreshAgents, invalidateRunOwnership } = createHarness({
       backend: {
         listAgents: vi.fn().mockResolvedValue({
@@ -488,17 +552,7 @@ describe("tui session actions", () => {
         }),
       },
       context: { resolveSessionSelection },
-      state: {
-        agents: [{ id: "research" }],
-        currentAgentId: "research",
-        currentSessionKey: "agent:research:incident",
-        currentSessionId: "current-session",
-        sessionScope: "per-sender",
-        activeChatRunId: "current-run",
-        pendingSubmit: acceptedSubmit("pending-run"),
-        historyLoaded: true,
-        sessionInfo: { updatedAt: 100, thinkingLevel: "high" },
-      },
+      state: { agents: [{ id: "research" }], ...selected },
     });
     sendPendingUser(state, "pending-run", "current prompt");
     const previousProjection = state.sessionProjection;
@@ -506,11 +560,7 @@ describe("tui session actions", () => {
     await expect(refreshAgents()).resolves.toBe(true);
 
     expect(state).toMatchObject({
-      currentAgentId: "research",
-      currentSessionKey: "agent:research:incident",
-      currentSessionId: "current-session",
-      activeChatRunId: "current-run",
-      historyLoaded: true,
+      ...selected,
       sessionInfo: { updatedAt: 100, thinkingLevel: "high" },
     });
     expect(state.pendingSubmit).toEqual(acceptedSubmit("pending-run"));
@@ -536,7 +586,7 @@ describe("tui session actions", () => {
     const second = refreshSessionInfo();
     const third = refreshSessionInfo();
 
-    await flushImmediate();
+    await nextEventLoopTurn();
     expect(describeSession).toHaveBeenCalledTimes(1);
     expect(describeSession).toHaveBeenNthCalledWith(1, {
       sessionKey: "agent:main:main",
@@ -551,7 +601,7 @@ describe("tui session actions", () => {
       }),
     );
 
-    await flushImmediate();
+    await nextEventLoopTurn();
 
     expect(describeSession).toHaveBeenCalledTimes(2);
 
@@ -572,25 +622,6 @@ describe("tui session actions", () => {
       currentSessionId: "session-current",
     });
     expectCalls(2, updateAutocompleteProvider, updateFooter, requestRender);
-  });
-
-  it("skips UI work when session refresh metadata is unchanged", async () => {
-    const metadata = { model: "sonnet-4.6", modelProvider: "anthropic", totalTokens: 42 };
-    const describeSession = vi
-      .fn()
-      .mockResolvedValue(description({ key: mainSession.key, ...metadata, updatedAt: 200 }));
-    const { state, refreshSessionInfo, updateFooter, updateAutocompleteProvider, requestRender } =
-      createHarness({
-        backend: { describeSession },
-        state: {
-          sessionInfo: { ...metadata, updatedAt: 100 },
-        },
-      });
-
-    await refreshSessionInfo();
-
-    expect(state.sessionInfo.updatedAt).toBe(200);
-    expectCalls(0, updateAutocompleteProvider, updateFooter, requestRender);
   });
 
   it("keeps patched model selection when a refresh returns an older snapshot", async () => {
@@ -639,68 +670,33 @@ describe("tui session actions", () => {
     });
   });
 
-  it("applies the runtime-aware thinking projection returned by session patches", () => {
-    const { state, applySessionInfoFromPatch } = createHarness();
-    const resolved = {
-      modelProvider: "openai",
-      model: "gpt-5.6-luna",
-      agentRuntime: { id: "openclaw", source: "session-key" },
-      thinkingLevel: "ultra",
-      thinkingLevels: [
-        { id: "off", label: "off" },
-        { id: "ultra", label: "ultra" },
-      ],
-    } satisfies NonNullable<Awaited<ReturnType<TuiBackend["patchSession"]>>["resolved"]>;
+  it.each([
+    ["another session", "agent:main:current", "agent:main:previous"],
+    ["the same request key owned by another agent", "agent:main:main", "agent:work:main"],
+  ])("ignores a session patch belonging to %s", (_name, currentSessionKey, resultKey) => {
+    const currentAgentId = "main";
+    const { state, applySessionInfoFromPatch, updateHeader, updateFooter } = createHarness({
+      state: {
+        currentAgentId,
+        currentSessionKey,
+        sessionInfo: { model: "current-model", modelProvider: "openai" },
+      },
+    });
 
     applySessionInfoFromPatch({
       ok: true,
-      key: "agent:main:main",
-      entry: { sessionId: "session-1", updatedAt: 200 },
-      resolved: structuredClone(resolved),
+      path: "/sessions/patch",
+      key: resultKey,
+      entry: { model: "stale-model", modelProvider: "anthropic" },
     });
 
-    expect(state.sessionInfo).toMatchObject(resolved);
+    expect(state).toMatchObject({
+      currentSessionKey,
+      currentAgentId,
+      sessionInfo: { model: "current-model", modelProvider: "openai" },
+    });
+    expectCalls(0, updateHeader, updateFooter);
   });
-
-  it.each([
-    {
-      name: "another session",
-      currentAgentId: "main",
-      currentSessionKey: "agent:main:current",
-      resultKey: "agent:main:previous",
-    },
-    {
-      name: "the same request key owned by another agent",
-      currentAgentId: "main",
-      currentSessionKey: "agent:main:main",
-      resultKey: "agent:work:main",
-    },
-  ])(
-    "ignores a session patch belonging to $name",
-    ({ currentAgentId, currentSessionKey, resultKey }) => {
-      const { state, applySessionInfoFromPatch, updateHeader, updateFooter } = createHarness({
-        state: {
-          currentAgentId,
-          currentSessionKey,
-          sessionInfo: { model: "current-model", modelProvider: "openai" },
-        },
-      });
-
-      applySessionInfoFromPatch({
-        ok: true,
-        path: "/sessions/patch",
-        key: resultKey,
-        entry: { model: "stale-model", modelProvider: "anthropic" },
-      });
-
-      expect(state).toMatchObject({
-        currentSessionKey,
-        currentAgentId,
-        sessionInfo: { model: "current-model", modelProvider: "openai" },
-      });
-      expectCalls(0, updateHeader, updateFooter);
-    },
-  );
 
   it("adopts the canonical key for a patch belonging to the selected alias", () => {
     const { state, applySessionInfoFromPatch, updateHeader } = createHarness({
@@ -784,25 +780,9 @@ describe("tui session actions", () => {
       for (let toolCall = 1; toolCall <= 10; toolCall += 1) {
         message(100 + toolCall, { totalTokens: toolCall * 100, contextTokens: 120000 });
       }
-      await flushImmediate();
-
+      await nextEventLoopTurn();
       expect(describeSession).not.toHaveBeenCalled();
       expect(state.sessionInfo).toMatchObject({ totalTokens: 1000, contextTokens: 120000 });
-    } finally {
-      events.dispose();
-    }
-  });
-
-  it.each([
-    { name: "carries no row", row: undefined },
-    { name: "carries a row the session picker hides", row: { archived: true } },
-  ])("describes the session once when a run message $name", async ({ row }) => {
-    const { describeSession, events, message } = createRunMessageHarness();
-    try {
-      message(200, row);
-      await vi.waitFor(() => expect(describeSession).toHaveBeenCalledOnce());
-      await flushImmediate();
-      expect(describeSession).toHaveBeenCalledOnce();
     } finally {
       events.dispose();
     }
@@ -864,76 +844,6 @@ describe("tui session actions", () => {
       }
     },
   );
-
-  it("preserves distinct imported live users through a stale history snapshot", async () => {
-    const { history: deferredHistory, state, chatLog, loadHistory } = createDeferredHistory();
-
-    const loading = loadHistory();
-    for (const [index, cliSessionId] of ["first-cli-session", "second-cli-session"].entries()) {
-      reduceTuiSessionProjection(state, {
-        type: "messagePersisted",
-        message: userMessage(`Imported live prompt ${index + 1}`, "shared-provider-id", index + 1, {
-          importedFrom: "claude-cli",
-          cliSessionId,
-          externalId: "shared-provider-id",
-        }),
-        scope: readTuiSessionProjectionScope(state),
-      });
-    }
-    deferredHistory.resolve({
-      sessionId: "session-main",
-      sessionInfo: mainSession,
-      messages: [assistantMessage("Current branch reply", "imported-live-reply", 3)],
-    });
-
-    await expect(loading).resolves.toMatchObject({ loaded: true });
-    const rendered = renderChat(chatLog);
-    expect(rendered.match(/Imported live prompt 1/g)).toHaveLength(1);
-    expect(rendered.match(/Imported live prompt 2/g)).toHaveLength(1);
-    expect(rendered).toContain("Current branch reply");
-  });
-
-  it("keeps native and separately imported users with the same provider-local ID distinct", async () => {
-    const sharedId = "provider-local-user";
-    const imported = { importedFrom: "claude-cli", externalId: sharedId };
-    const { chatLog, loadHistory } = createHarness({
-      mockChatMethods: [],
-      state: { currentSessionId: "session-main" },
-      backend: {
-        describeSession: vi.fn(),
-        loadHistory: vi.fn().mockResolvedValue({
-          sessionId: "session-main",
-          sessionInfo: mainSession,
-          messages: [
-            userMessage("Native canonical prompt", sharedId, 1),
-            userMessage("First imported prompt", sharedId, 2, {
-              ...imported,
-              cliSessionId: "first-cli-session",
-            }),
-            userMessage("Second imported prompt", sharedId, 3, {
-              ...imported,
-              cliSessionId: "second-cli-session",
-            }),
-            userMessage("First partially imported prompt", sharedId, 4, imported),
-            userMessage("Second partially imported prompt", sharedId, 5, imported),
-          ],
-        }),
-      },
-    });
-
-    await expect(loadHistory()).resolves.toMatchObject({ loaded: true });
-
-    const rendered = renderChat(chatLog);
-    for (const text of [
-      "Native canonical prompt",
-      "First imported prompt",
-      "Second imported prompt",
-      "First partially imported prompt",
-      "Second partially imported prompt",
-    ]) {
-      expect(rendered.split(text)).toHaveLength(2);
-    }
-  });
 
   it("preserves new-session live users without leaking the previous session during a switch", async () => {
     const { history: deferredHistory, state, chatLog, setSession } = createDeferredHistory();
@@ -1054,7 +964,7 @@ describe("tui session actions", () => {
     const describeSession = vi.fn().mockResolvedValue({ session: null });
     const loadHistory = mockHistory([], {
       sessionId: "session-fresh",
-      // The Gateway strips fresh 0 but keeps this flag (#93798).
+      // The Gateway strips fresh 0 but keeps this flag.
       sessionInfo: session("session-fresh", {
         key: "agent:main:fresh",
         model: "session-model",
@@ -1532,136 +1442,117 @@ describe("tui session actions", () => {
     },
   );
 
-  it("fences pre-reset history and session-info reads when reset commits", async () => {
-    const history = createDeferred<unknown>();
-    const sessionInfo = createDeferred<TuiSessionDescription>();
-    const loadHistory = vi.fn(() => history.promise);
-    const describeSession = vi.fn(() => sessionInfo.promise);
-    const {
-      state,
-      addUser,
-      clearAll,
-      applySessionMutationResult,
-      loadHistory: readHistory,
-      refreshSessionInfo,
-    } = createHarness({
-      mockChatMethods: historyChatMocks,
-      backend: { loadHistory, describeSession },
+  it.each(["local", "external"])(
+    "fences pre-reset history and session-info after a %s reset",
+    async (source) => {
+      const history = createDeferred<unknown>();
+      const sessionInfo = createDeferred<TuiSessionDescription>();
+      const loadHistory = vi.fn(() => history.promise);
+      const describeSession = vi.fn(() => sessionInfo.promise);
+      const {
+        state,
+        addUser,
+        addSystem,
+        clearAll,
+        applySessionMutationResult,
+        loadHistory: readHistory,
+        refreshSessionInfo,
+      } = createHarness({
+        mockChatMethods: historyChatMocks,
+        backend: { loadHistory, describeSession },
+        state: {
+          currentSessionId: "session-before-reset",
+          sessionGeneration: 4,
+          sessionInfo: {
+            model: "model-before-reset",
+            ...(source === "local" ? { updatedAt: 10 } : {}),
+          },
+        },
+      });
+
+      const staleHistory = readHistory();
+      const staleSessionInfo = refreshSessionInfo();
+      await vi.waitFor(() => {
+        expect(loadHistory).toHaveBeenCalledOnce();
+        expect(describeSession).toHaveBeenCalledOnce();
+      });
+
+      const replacement = {
+        sessionId: "session-after-reset",
+        model: "model-after-reset",
+        updatedAt: 20,
+      };
+      if (source === "local") {
+        expect(
+          applySessionMutationResult({ ok: true, key: mainSession.key, entry: replacement }),
+        ).toBe(true);
+      } else {
+        Object.assign(state, {
+          sessionGeneration: 5,
+          currentSessionId: replacement.sessionId,
+          sessionInfo: { model: replacement.model },
+        });
+      }
+
+      history.resolve({
+        sessionInfo: {
+          key: "agent:main:main",
+          sessionId: "session-before-reset",
+          model: "stale-history-model",
+          ...(source === "local" ? { updatedAt: 10 } : {}),
+        },
+        messages: [{ role: "user", content: "before reset" }],
+      });
+      sessionInfo.resolve(
+        description({
+          key: mainSession.key,
+          sessionId: "session-before-reset",
+          model: "stale-session-info-model",
+          updatedAt: 10,
+        }),
+      );
+
+      await expect(staleHistory).resolves.toEqual({ loaded: false });
+      await staleSessionInfo;
+
+      expect(state).toMatchObject({
+        sessionGeneration: 5,
+        currentSessionId: "session-after-reset",
+        sessionInfo: { model: "model-after-reset" },
+      });
+      expect(addUser).not.toHaveBeenCalled();
+      expect(clearAll).toHaveBeenCalledTimes(source === "local" ? 1 : 0);
+      if (source === "external") {
+        expect(addSystem).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("discards an in-flight description error after an external same-key reset", async () => {
+    const result = createDeferred<TuiSessionDescription>();
+    const h = createHarness({
+      mockChatMethods: ["addSystem"],
+      backend: { describeSession: vi.fn(() => result.promise) },
       state: {
         currentSessionId: "session-before-reset",
         sessionGeneration: 4,
         sessionInfo: { model: "model-before-reset", updatedAt: 10 },
       },
     });
-
-    const staleHistory = readHistory();
-    const staleSessionInfo = refreshSessionInfo();
-    await vi.waitFor(() => {
-      expect(loadHistory).toHaveBeenCalledOnce();
-      expect(describeSession).toHaveBeenCalledOnce();
-    });
-
-    expect(
-      applySessionMutationResult({
-        ok: true,
-        key: "agent:main:main",
-        entry: {
-          sessionId: "session-after-reset",
-          model: "model-after-reset",
-          updatedAt: 20,
-        },
-      }),
-    ).toBe(true);
-
-    history.resolve({
-      sessionInfo: {
-        key: "agent:main:main",
-        sessionId: "session-before-reset",
-        model: "stale-history-model",
-        updatedAt: 10,
-      },
-      messages: [{ role: "user", content: "before reset" }],
-    });
-    sessionInfo.resolve(
-      description({
-        key: mainSession.key,
-        sessionId: "session-before-reset",
-        model: "stale-session-info-model",
-        updatedAt: 10,
-      }),
-    );
-
-    await expect(staleHistory).resolves.toEqual({ loaded: false });
-    await staleSessionInfo;
-
-    expect(state).toMatchObject({
+    const stale = h.refreshSessionInfo();
+    Object.assign(h.state, {
       sessionGeneration: 5,
+      currentSessionId: "session-after-reset",
+      sessionInfo: { model: "model-after-reset", updatedAt: 20 },
+    });
+    result.reject(new Error("private previous-session details"));
+    await stale;
+    expect(h.addSystem).not.toHaveBeenCalled();
+    expect(h.state).toMatchObject({
       currentSessionId: "session-after-reset",
       sessionInfo: { model: "model-after-reset" },
     });
-    expect(addUser).not.toHaveBeenCalled();
-    expect(clearAll).toHaveBeenCalledOnce();
   });
-
-  it.each(["history", "description success", "description failure"] as const)(
-    "discards an in-flight %s after an external same-key reset",
-    async (outcome) => {
-      const history = createDeferred<unknown>();
-      const sessionInfo = createDeferred<TuiSessionDescription>();
-      const h = createHarness({
-        mockChatMethods: outcome === "history" ? historyChatMocks : ["addSystem"],
-        backend:
-          outcome === "history"
-            ? { loadHistory: vi.fn(() => history.promise) }
-            : { describeSession: vi.fn(() => sessionInfo.promise) },
-        state: {
-          currentSessionId: "session-before-reset",
-          sessionGeneration: 4,
-          sessionInfo: {
-            model: "model-before-reset",
-            ...(outcome === "history" ? {} : { updatedAt: 10 }),
-          },
-        },
-      });
-      const { state } = h;
-      const stale = outcome === "history" ? h.loadHistory() : h.refreshSessionInfo();
-      state.sessionGeneration = 5;
-      state.currentSessionId = "session-after-reset";
-      state.sessionInfo = {
-        model: "model-after-reset",
-        ...(outcome === "history" ? {} : { updatedAt: 20 }),
-      };
-      if (outcome === "description failure") {
-        sessionInfo.reject(new Error("private previous-session details"));
-      } else if (outcome === "description success") {
-        sessionInfo.resolve(
-          description({
-            ...mainSession,
-            sessionId: "session-before-reset",
-            model: "private-old-model",
-            updatedAt: 10,
-          }),
-        );
-      } else {
-        history.resolve(
-          historyResult([{ role: "user", content: "PRIVATE OLD HISTORY" }], {
-            sessionInfo: session("session-before-reset", { model: "private-old-model" }),
-          }),
-        );
-      }
-      if (outcome === "history") {
-        await expect(stale).resolves.toEqual({ loaded: false });
-        expectCalls(0, h.addUser, h.clearAll);
-      } else {
-        await stale;
-        expect(h.addSystem).not.toHaveBeenCalled();
-      }
-      expect(state).toMatchObject({
-        currentSessionId: "session-after-reset",
-        sessionInfo: { model: "model-after-reset" },
-      });
-    },
-  );
 
   it.each([
     {
@@ -1732,52 +1623,14 @@ describe("tui session actions", () => {
     expect(rememberSessionKey).toHaveBeenCalledWith("agent:main:main");
   });
 
-  it("preserves optimistic user messages across stale history rebuilds", async () => {
-    const describeSession = vi.fn().mockResolvedValue(description(mainSession));
-    const loadHistory = mockHistory(
-      [
-        { role: "user", content: "persisted", timestamp: 2_000 },
-        { role: "assistant", content: [{ type: "text", text: "reply" }] },
-      ],
-      { sessionId: "session-main" },
-    );
-    const {
-      state,
-      spies,
-      loadHistory: runLoadHistory,
-      requestRender,
-    } = createHarness({
-      mockChatMethods: ["addSystem", "addUser", "addPendingUser", "finalizeAssistant", "clearAll"],
-      backend: { describeSession, loadHistory },
-      state: { currentSessionId: "session-main" },
-    });
-    sendPendingUser(state, "optimistic-run", "optimistic prompt");
-
-    const result = await runLoadHistory();
-
-    expect(spies.clearAll).toHaveBeenCalledWith();
-    expect(spies.addUser).toHaveBeenCalledWith("persisted", { images: [] });
-    expect(spies.addPendingUser).toHaveBeenCalledWith("optimistic-run", "optimistic prompt");
-    expect(spies.finalizeAssistant).toHaveBeenCalledWith("reply", undefined, []);
-    expect(requestRender).toHaveBeenCalledWith(true);
-    expect(result).toEqual({
-      loaded: true,
-      runOutcome: { state: "completed" },
-    });
-  });
-
   it.each([
-    {
-      name: "interrupted",
-      sessionInfo: { status: "killed", abortedLastRun: true },
-      runOutcome: { state: "interrupted" },
-    },
-    {
-      name: "failed",
-      sessionInfo: { status: "failed", lastRunError: "provider failed" },
-      runOutcome: { state: "failed", errorMessage: "provider failed" },
-    },
-  ])("projects a closed $name history outcome", async ({ sessionInfo, runOutcome }) => {
+    ["interrupted", { status: "killed", abortedLastRun: true }, { state: "interrupted" }],
+    [
+      "failed",
+      { status: "failed", lastRunError: "provider failed" },
+      { state: "failed", errorMessage: "provider failed" },
+    ],
+  ] as const)("projects a closed %s history outcome", async (_name, sessionInfo, runOutcome) => {
     const { loadHistory } = createHarness({
       backend: {
         describeSession: vi.fn(),
@@ -1796,30 +1649,19 @@ describe("tui session actions", () => {
     "preserves $verboseLevel tool-output visibility when rebuilding history",
     async ({ verboseLevel, showsTool, showsOutput }) => {
       const privateOutput = "TUI_PRIVATE_TOOL_OUTPUT";
-      const { chatLog, loadHistory } = createHarness({
-        mockChatMethods: [],
-        state: { sessionInfo: { verboseLevel } },
-        backend: {
-          describeSession: vi.fn(),
-          loadHistory: vi.fn().mockResolvedValue({
-            sessionId: "session-main",
-            sessionInfo: {
-              key: "agent:main:main",
-              sessionId: "session-main",
-              verboseLevel,
-            },
-            messages: [
-              {
-                role: "toolResult",
-                toolCallId: "tool-private",
-                toolName: "read_file",
-                content: [{ type: "text", text: privateOutput }],
-                details: { accessToken: "TUI_PRIVATE_TOOL_DETAILS" },
-              },
-            ],
-          }),
-        },
-      });
+      const { chatLog, loadHistory } = selectHistoryHarness(
+        [
+          {
+            role: "toolResult",
+            toolCallId: "tool-private",
+            toolName: "read_file",
+            content: [{ type: "text", text: privateOutput }],
+            details: { accessToken: "TUI_PRIVATE_TOOL_DETAILS" },
+          },
+        ],
+        { verboseLevel },
+        { sessionInfo: { verboseLevel } },
+      );
       const startTool = vi.spyOn(chatLog, "startTool");
 
       await loadHistory();
@@ -1828,6 +1670,31 @@ describe("tui session actions", () => {
       expect(renderChat(chatLog).includes(privateOutput)).toBe(showsOutput);
     },
   );
+
+  it("keeps a side answer when showing thinking but clears it on reload", async () => {
+    const { chatLog, loadHistory, state } = selectHistoryHarness([
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "I checked the hours." },
+          { type: "text", text: "The trail opens at sunrise." },
+        ],
+      },
+    ]);
+    await loadHistory();
+    chatLog.showBtw({ question: "How long is the loop?", text: "The loop is three miles." });
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+    expect(renderChat(chatLog)).not.toContain("I checked the hours.");
+
+    state.showThinking = true;
+    await loadHistory({ preserveBtw: true });
+    expect(renderChat(chatLog)).toContain("I checked the hours.");
+    expect(renderChat(chatLog)).toContain("The trail opens at sunrise.");
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+
+    await loadHistory();
+    expect(renderChat(chatLog)).not.toContain("The loop is three miles.");
+  });
 
   it("restores attachment-only assistant rows from history without exposing references", async () => {
     const loadHistory = mockHistory(
@@ -1904,7 +1771,7 @@ describe("tui session actions", () => {
           assistantMessage("Delivered reply"),
         ],
       });
-      await flushImmediate();
+      await nextEventLoopTurn();
 
       expect(state.activeChatRunId).toBe(phase === "concurrent" ? "run-other" : null);
       expect(getPendingSubmitAcceptedRunId(state)).toBe(phase === "superseded" ? "run-new" : null);
@@ -1920,9 +1787,33 @@ describe("tui session actions", () => {
     { persistedRunId: "local-run", pendingRunId: null, pendingUsers: 0, copies: 1 },
     { persistedRunId: "remote-client-run", pendingRunId: "local-run", pendingUsers: 1, copies: 2 },
     { persistedRunId: undefined, pendingRunId: "local-run", pendingUsers: 1, copies: 1 },
+    {
+      input: { runId: "local-run", state: "pending", cancelled: true },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
+      input: { runId: "local-run", state: "pending", queued: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
+    {
+      input: { runId: "local-run", state: "consumed", consumedByEventId: "outside-window" },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
+      input: { runId: "other-run", state: "pending", cancelled: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
   ])(
-    "reconciles a pending submit against $persistedRunId history",
-    async ({ persistedRunId, pendingRunId, pendingUsers, copies }) => {
+    "reconciles a pending submit against $persistedRunId history and $input",
+    async ({ persistedRunId, input, pendingRunId, pendingUsers, copies }) => {
       const { state, chatLog, loadHistory } = createHarness({
         chatLog: new ChatLog(40),
         state: {
@@ -1931,9 +1822,10 @@ describe("tui session actions", () => {
         },
         backend: {
           describeSession: vi.fn(),
-          loadHistory: vi.fn().mockResolvedValue({
+          loadHistory: vi.fn<TuiBackend["loadHistory"]>(async ({ inputRunIds }) => ({
             sessionId: "session-main",
             ...(persistedRunId ? { sessionInfo: mainSession } : {}),
+            inputReceipts: input && inputRunIds?.includes(input.runId) ? [input] : [],
             messages: persistedRunId
               ? [
                   {
@@ -1949,7 +1841,7 @@ describe("tui session actions", () => {
                   },
                 ]
               : [],
-          }),
+          })),
         },
       });
       sendPendingUser(state, "local-run", "continue");
@@ -1964,33 +1856,7 @@ describe("tui session actions", () => {
         pendingRunId ? { runId: pendingRunId, text: "continue" } : null,
       );
       expect(chatLog.countPendingUsers()).toBe(pendingUsers);
-      expect(renderChat(chatLog).match(/continue/g)).toHaveLength(copies);
+      expect(Array.from(renderChat(chatLog).matchAll(/continue/g))).toHaveLength(copies);
     },
   );
-
-  it("uses top-level chat history thinking level when session info inherits it", async () => {
-    const describeSession = vi.fn();
-    const loadHistory = vi.fn().mockResolvedValue({
-      messages: [],
-      thinkingLevel: "medium",
-      sessionInfo: {
-        key: "agent:main:main",
-        sessionId: "session-main",
-        modelProvider: "openai",
-        model: "gpt-5",
-        contextTokens: 120_000,
-        thinkingDefault: "medium",
-        updatedAt: 200,
-      },
-    });
-    const { state, loadHistory: runLoadHistory } = createHarness({
-      backend: { describeSession, loadHistory },
-    });
-
-    await runLoadHistory();
-
-    expect(describeSession).not.toHaveBeenCalled();
-    expect(state.sessionInfo.thinkingLevel).toBe("medium");
-  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

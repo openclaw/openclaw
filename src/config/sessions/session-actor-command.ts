@@ -4,12 +4,13 @@ import type {
   SessionActorOperations,
 } from "./session-actor-contract.js";
 
-/** Admission carries authority and receipt identity, not the resident transcript indexes. */
+/** True refers to this command's exact first admission preimage. */
 export function projectSessionActorAuthority(
   state: SessionActorAuthorityFacts,
-): SessionActorAuthorityFacts {
-  const { target, version, writeToken, dependencySessionIds, entry } = state;
-  return { target, version, writeToken, dependencySessionIds, entry };
+  reference: SessionActorAuthorityFacts,
+): SessionActorAuthorityFacts | true {
+  const { target, entry } = state;
+  return target === reference.target && entry === reference.entry ? true : { target, entry };
 }
 
 export function isSessionActorCommand(command: {

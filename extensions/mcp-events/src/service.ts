@@ -44,14 +44,12 @@ export class McpEventsService {
   private readonly state: McpEventsState;
   readonly authority: McpEventsSourceAuthority;
   readonly bindings = new Map<string, LiveBinding>();
-  private readonly controller = new AbortController();
   private readonly signal: AbortSignal;
   private readonly scheduled = new Map<
     string,
     ReturnType<McpEventsDependencies["scheduler"]["schedule"]>
   >();
   private readonly work = new Set<Promise<unknown>>();
-  private stopped = false;
   initialization: "restoring" | "reconciling" | "ready" = "restoring";
   private reconcileWork?: Promise<void>;
   private reconcileRequested = false;
@@ -60,14 +58,14 @@ export class McpEventsService {
   constructor(readonly deps: McpEventsDependencies) {
     this.state = createMcpEventsState(deps.runtime);
     this.authority = new McpEventsSourceAuthority(deps.prepareSource, this.assertService);
-    this.signal = AbortSignal.any([this.controller.signal, deps.scheduler.signal]);
+    this.signal = deps.scheduler.signal;
   }
 
   get now() {
     return this.deps.scheduler.now();
   }
   assertService = () => {
-    if (this.stopped || this.signal.aborted) {
+    if (this.signal.aborted) {
       throw new SourceRevokedError("MCP Events service stopped");
     }
   };
@@ -77,7 +75,7 @@ export class McpEventsService {
     return promise;
   }
   private schedule(id: string, atMs: number, run: () => Promise<unknown>, earliest = false) {
-    if (this.stopped || this.signal.aborted) {
+    if (this.signal.aborted) {
       return;
     }
     this.scheduled.set(
@@ -139,11 +137,7 @@ export class McpEventsService {
   }
 
   async stop(): Promise<void> {
-    this.stopped = true;
-    this.controller.abort();
-    for (const job of this.scheduled.values()) {
-      job.cancel();
-    }
+    this.deps.scheduler.beginClose();
     this.scheduled.clear();
     // Ordinary restart retains subscriptions and cursors. It is not a user unsubscribe.
     for (const binding of this.bindings.values()) {
@@ -162,7 +156,7 @@ export class McpEventsService {
   }
 
   requestReconcile() {
-    if (this.stopped) {
+    if (this.signal.aborted) {
       return;
     }
     if (this.initialization === "restoring" || this.reconcileWork) {
@@ -284,7 +278,7 @@ export class McpEventsService {
           // Reconciliation alone creates bindings; retries must not race it into a second subscription.
           await this.reconcile();
         } catch {
-          if (!this.stopped) {
+          if (!this.signal.aborted) {
             this.retrySource(source);
           }
         }
@@ -298,6 +292,37 @@ export class McpEventsService {
         await this.begin(binding, this.refresh.bind(this, binding));
       }
     });
+  }
+
+  private async readDefinition(
+    source: NonNullable<SourceBinding["source"]>,
+    name: string,
+    args: Record<string, unknown>,
+  ) {
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    for (let page = 0; page < 100; page++) {
+      const catalog = parseEventCatalog(
+        await source.request("events/list", cursor ? { cursor } : {}, this.signal),
+      );
+      source.assertCurrent();
+      const definition = catalog.events.find((event) => event.name === name);
+      if (definition) {
+        if (validateJsonSchemaValue({ schema: definition.inputSchema, value: args }).ok) {
+          return definition;
+        }
+        break;
+      }
+      if (!catalog.nextCursor) {
+        break;
+      }
+      if (seen.has(catalog.nextCursor)) {
+        throw new Error("MCP event catalog cursor repeated");
+      }
+      seen.add(catalog.nextCursor);
+      cursor = catalog.nextCursor;
+    }
+    throw new Error("MCP event or subscription arguments are unavailable");
   }
 
   private async createBinding(snapshot: EventSourceSnapshot): Promise<LiveBinding> {
@@ -316,30 +341,7 @@ export class McpEventsService {
       ) {
         throw new Error("Configured MCP server does not advertise MCP 2.0 events");
       }
-      let cursor: string | undefined;
-      const seen = new Set<string>();
-      let definition;
-      for (let page = 0; page < 100; page++) {
-        const catalog = parseEventCatalog(
-          await source.request("events/list", cursor ? { cursor } : {}, this.signal),
-        );
-        source.assertCurrent();
-        definition = catalog.events.find((event) => event.name === options.name);
-        if (definition || !catalog.nextCursor) {
-          break;
-        }
-        if (seen.has(catalog.nextCursor)) {
-          throw new Error("MCP event catalog cursor repeated");
-        }
-        seen.add(catalog.nextCursor);
-        cursor = catalog.nextCursor;
-      }
-      if (
-        !definition ||
-        !validateJsonSchemaValue({ schema: definition.inputSchema, value: options.arguments }).ok
-      ) {
-        throw new Error("MCP event or subscription arguments are unavailable");
-      }
+      const definition = await this.readDefinition(source, options.name, options.arguments);
       this.assertService();
       source.assertCurrent();
       const bindingId = randomUUID();
@@ -402,9 +404,15 @@ export class McpEventsService {
       await this.authority.refresh(binding);
       const source = binding.source!;
       const guard = this.authority.guard(binding);
-      if (binding.facts.status === "active" && !binding.facts.pendingSecret) {
+      if (binding.facts.status === "active") {
+        const definition = await this.readDefinition(
+          source,
+          binding.facts.definition.name,
+          binding.facts.arguments,
+        );
         await this.mutate(binding, (facts) => {
-          facts.pendingSecret = createSigningSecret();
+          facts.definition = definition;
+          facts.pendingSecret ??= createSigningSecret();
         });
       }
       const secret = binding.facts.pendingSecret ?? binding.facts.secret;
@@ -440,7 +448,7 @@ export class McpEventsService {
           this.now + Math.max(1, Math.floor((result.refreshBefore - this.now) * 0.8));
       });
     } catch (error) {
-      if (!binding.live || this.stopped) {
+      if (!binding.live || this.signal.aborted) {
         return;
       }
       if (error instanceof SourceRevokedError) {
@@ -557,7 +565,7 @@ export class McpEventsService {
       // A refresh in flight may still activate remotely; join it before cleanup.
       await binding.pending?.catch(() => {});
       if (
-        !this.stopped &&
+        !this.signal.aborted &&
         !binding.live &&
         this.bindings.get(binding.facts.bindingId) === binding
       ) {
@@ -594,7 +602,7 @@ export class McpEventsService {
         );
         await this.forgetBinding(binding);
       } catch {
-        if (this.stopped) {
+        if (this.signal.aborted) {
           return;
         }
         await this.mutate(
@@ -679,7 +687,7 @@ export class McpEventsService {
   /** Hooks and durable enqueue wake the existing host scheduler; empty queues have no timer. */
   requestDrain(jobId?: string) {
     if (
-      this.stopped ||
+      this.signal.aborted ||
       (jobId && ![...this.bindings.values()].some((binding) => binding.facts.jobId === jobId))
     ) {
       return;
@@ -718,7 +726,7 @@ export class McpEventsService {
           "mcp-events: ingress inspection/admission unavailable; retained work will retry",
         );
       } finally {
-        if (backlog && !this.stopped) {
+        if (backlog && !this.signal.aborted) {
           this.schedule("drain", this.now + this.drainRetryMs, () => this.drain(), true);
           this.drainRetryMs = Math.min(30_000, this.drainRetryMs * 2);
         }

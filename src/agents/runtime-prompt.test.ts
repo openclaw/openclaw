@@ -1,6 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as activeNodeContext from "../infra/active-node-context.js";
+import { captureEnv } from "../test-utils/env.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { resolveSessionGitCoauthorPrompt } from "./git-coauthor-prompt.js";
 import { resolveAgentRuntimePrompt } from "./runtime-prompt.js";
+import { resolveRuntimeShell } from "./shell-utils.js";
+import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 
 const {
   resolveChannelCapabilitiesMock,
@@ -33,8 +42,9 @@ vi.mock("../config/channel-capabilities.js", async (importOriginal) => ({
   resolveChannelCapabilities: resolveChannelCapabilitiesMock,
 }));
 
+// mock-isolation: Fix host shell facts; shell-utils tests cover actual resolution.
 vi.mock("./shell-utils.js", () => ({
-  detectRuntimeShell: vi.fn(() => "zsh"),
+  resolveRuntimeShell: vi.fn(async () => "zsh"),
 }));
 
 vi.mock("./git-coauthor-prompt.js", () => ({
@@ -56,6 +66,7 @@ describe("resolveAgentRuntimePrompt", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(resolveRuntimeShell).mockReset().mockResolvedValue("zsh");
     vi.mocked(resolveSessionGitCoauthorPrompt).mockResolvedValue(gitCoauthorPrompt);
   });
 
@@ -105,6 +116,99 @@ describe("resolveAgentRuntimePrompt", () => {
       }),
     );
   });
+
+  it.runIf(process.platform !== "win32").each([
+    { name: "local exec", expected: "sh" },
+    { name: "sandbox", sandboxed: true },
+    { name: "node exec", config: { tools: { exec: { host: "node" } } } },
+    { name: "remote workspace", remoteWorkspace: true },
+  ] as const)("reports the headless shell only for $name", async (scenario) => {
+    const keys = ["SHELL", "PATH"];
+    const env = captureEnv(keys);
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-headless-shell-"));
+    onTestFinished(() => {
+      env.restore();
+      fs.rmSync(bin, { recursive: true, force: true });
+    });
+    for (const key of keys) {
+      delete process.env[key];
+    }
+    fs.symlinkSync("/bin/sh", path.join(bin, "sh"));
+    process.env.PATH = bin;
+    const actual = await vi.importActual<typeof import("./shell-utils.js")>("./shell-utils.js");
+    vi.mocked(resolveRuntimeShell).mockImplementationOnce(actual.resolveRuntimeShell);
+    const options: {
+      config?: OpenClawConfig;
+      sandboxed?: boolean;
+      remoteWorkspace?: boolean;
+      expected?: string;
+    } = scenario;
+    const result = await resolveAgentRuntimePrompt({
+      ...options,
+      agentId: "main",
+      model: "openai/gpt-test",
+      workspaceDir: "/tmp/workspace",
+      preparedGitCoauthorPrompt: null,
+    });
+
+    expect(result.runtimeInfo.shell).toBe(options.expected);
+    const prompt = await buildConfiguredAgentSystemPrompt({
+      ...result,
+      workspaceDir: "/tmp/workspace",
+    });
+    expect(prompt.includes("shell=sh")).toBe(options.expected === "sh");
+  });
+
+  it("prepares independent runtime facts before waiting for active-node context", async () => {
+    const ready = Promise.withResolvers<void>();
+    const preparation = vi
+      .spyOn(activeNodeContext, "prepareActiveNodeContext")
+      .mockReturnValueOnce(ready.promise);
+    const loading = resolveAgentRuntimePrompt({ agentId: "main", model: "openai/gpt-test" });
+    try {
+      expect(resolveSessionGitCoauthorPrompt).toHaveBeenCalledTimes(1);
+      expect(getMachineDisplayNameMock).toHaveBeenCalledTimes(1);
+    } finally {
+      ready.resolve();
+      await loading;
+      preparation.mockRestore();
+    }
+  });
+
+  it.each([
+    { delivery: { kind: "internal" as const }, expectedChannel: "webchat" },
+    { delivery: { kind: "none" as const }, expectedChannel: undefined },
+    {
+      delivery: normalizeSessionDeliveryState({
+        context: { channel: "telegram", to: "123", accountId: "work", threadId: "4" },
+      }),
+      expectedChannel: "telegram",
+    },
+  ])(
+    "keeps session presentation for $delivery.kind delivery",
+    async ({ delivery, expectedChannel }) => {
+      const prompts = [];
+      for (const channel of ["webchat", undefined]) {
+        const result = await resolveAgentRuntimePrompt({
+          config: {},
+          agentId: "main",
+          workspaceDir: "/tmp/workspace",
+          sessionKey: "agent:main:prompt-continuity",
+          sessionId: "session-1",
+          preparedSessionEntry: { sessionId: "session-1", updatedAt: 1, delivery },
+          model: "local/qwen3:8b",
+          channel,
+        });
+        expect(result.runtimeInfo.channel).toBe(expectedChannel);
+        expect(result.runtimeChannel).toBe(channel);
+        prompts.push(
+          await buildConfiguredAgentSystemPrompt({ ...result, workspaceDir: "/tmp/workspace" }),
+        );
+      }
+      expect(prompts[1]).toBe(prompts[0]);
+      expect(prompts[0]?.includes("## Control UI Embed")).toBe(delivery.kind === "internal");
+    },
+  );
 
   it.each([
     { name: "prepared credit", preparedGitCoauthorPrompt: gitCoauthorPrompt },

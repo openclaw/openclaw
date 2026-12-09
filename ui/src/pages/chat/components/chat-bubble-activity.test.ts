@@ -1,10 +1,14 @@
 /* @vitest-environment jsdom */
-import { createComponent, flush } from "solid-js";
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
-import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { OpenClawCanvasWidgetView } from "../../../components/canvas-widget-view.tsx";
+import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
+import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { render, renderChatThread } from "../test-helpers/chat-transcript-native.tsx";
+import { agentEvent, createHost, useToolStreamFakeTimers } from "../tool-stream.test-helpers.ts";
+import { handleAgentEvent } from "../tool-stream.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import {
   installTranscriptDomMocks,
@@ -16,165 +20,112 @@ import { ChatWorkingIndicator } from "./chat-working-indicator.tsx";
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
 
-it("keeps streaming text and open status details stable behind the dot preview", async () => {
-  const container = document.body.appendChild(document.createElement("div"));
+function mountThread(id: string, overrides: Partial<ChatThreadProps> = {}) {
+  const container = document.body.appendChild(
+    overrides.applicationContext
+      ? createApplicationContextProvider(overrides.applicationContext)
+      : document.createElement("div"),
+  );
   const transcript = createTestTranscript();
-  let connected = false;
   onTestFinished(() => {
     render(null, container);
     transcript.dispose();
     container.remove();
   });
   const props: ChatThreadProps = {
-    ...threadProps("bubble-stream", "agent:main:main", [
-      { role: "user", content: "Check this", timestamp: 1 },
-    ]),
+    ...threadProps(id, "agent:main:main", [{ role: "user", content: "Check this", timestamp: 1 }]),
     chatBubbleMode: true,
     runActive: true,
     runWorking: true,
     runId: "bubble-run",
     stream: "Here is the first part",
     streamStartedAt: 2,
+    ...overrides,
   };
   const draw = () => {
     render(renderChatThread(props, transcript), container);
-    if (!connected) {
-      transcript.start();
-      connected = true;
-    }
     transcript.update();
   };
-  draw();
-  await waitForSolid(() => {
-    expect(container.querySelector(".chat-bubble.streaming p")?.textContent).toBe(
-      "Here is the first part",
-    );
-    expect(container.querySelector(".chat-bubble-activity")).not.toBeNull();
+  render(renderChatThread(props, transcript), container);
+  transcript.start();
+  transcript.update();
+  const find = (selector: string) => container.querySelector(selector);
+  return { container, props, draw, find };
+}
+
+it("switches between bubble disclosure and inline work without losing the status", () => {
+  const options = { bubbleMode: true, startupLabel: "Starting model", outputTokens: 42 };
+  const part = { kind: "reading-indicator" as const, key: "status", startedAt: 1 };
+  const view = mountSolid(ChatWorkingIndicator, {
+    part,
+    options,
   });
-  const paragraph = container.querySelector(".chat-bubble.streaming p");
-  expect(paragraph?.textContent).toBe("Here is the first part");
-  const details = container.querySelector<HTMLDetailsElement>(".chat-bubble-activity");
-  expect(details).not.toBeNull();
-  expect(details?.open).toBe(false);
-  expect(details?.querySelectorAll(".chat-bubble-dots > span")).toHaveLength(3);
-  details!.querySelector("summary")!.click();
-  expect(details?.open).toBe(true);
-  expect(details?.querySelector(".chat-working-indicator")).not.toBeNull();
-  props.stream += " and the rest of the answer.";
-  draw();
-  await waitForSolid(() => {
-    expect(container.querySelector(".chat-bubble.streaming p")).toBe(paragraph);
-    expect(paragraph?.textContent).toContain("the rest of the answer.");
-    expect(container.querySelector(".chat-bubble-activity")).toBe(details);
-    expect(details?.open).toBe(true);
-  });
-  props.chatBubbleMode = false;
-  draw();
-  await waitForSolid(() => {
-    expect(container.querySelector(".chat-bubble-activity")).toBeNull();
-    expect(container.querySelector(".chat-working-indicator")).not.toBeNull();
-  });
+  onTestFinished(view.dispose);
+  const query = (selector: string) => view.container.querySelector(selector);
+  expect(query("details.chat-bubble-activity")).not.toBeNull();
+  view.update({ part, options: { ...options, bubbleMode: false } });
+  expect(query(".chat-bubble-activity")).toBeNull();
+  expect(query(".chat-working-indicator")?.textContent).toContain("Starting model");
 });
 
-it("labels tool activity and exposes existing cards without hiding the answer", async () => {
-  const container = document.body.appendChild(document.createElement("div"));
-  const transcript = createTestTranscript();
-  let connected = false;
-  onTestFinished(() => {
-    render(null, container);
-    transcript.dispose();
-    container.remove();
+it("keeps approval actionable instead of quiet bubble dots", () => {
+  const { container, dispose } = mountSolid(ChatWorkingIndicator, {
+    part: { kind: "reading-indicator", key: "approval", startedAt: 1 },
+    options: { bubbleMode: true, waitingApproval: true },
   });
-  const props: ChatThreadProps = {
-    ...threadProps("bubble-tools", "agent:main:main", [
-      { role: "user", content: "Check this", timestamp: 1 },
-    ]),
-    chatBubbleMode: true,
-    showToolCalls: true,
-    runActive: true,
-    runWorking: true,
-    runId: "bubble-run",
-    stream: "The answer keeps streaming.",
-    streamStartedAt: 2,
-    toolMessages: [
-      {
-        role: "toolResult",
-        toolName: "read",
-        toolCallId: "bubble-read",
-        runId: "bubble-run",
-        content: "Detailed file contents.",
-        timestamp: 3,
-      },
-    ],
-  };
-  const draw = () => {
-    render(renderChatThread(props, transcript), container);
-    if (!connected) {
-      transcript.start();
-      connected = true;
-    }
-    transcript.update();
-  };
-  draw();
-  await waitForSolid(() => {
-    expect(container.querySelector(".chat-activity-group--bubble > button")?.textContent).toContain(
-      "Raw details",
-    );
-    expect(container.textContent).toContain("The answer keeps streaming.");
-  });
-  const button = container.querySelector<HTMLButtonElement>(
-    ".chat-activity-group--bubble > button",
-  );
-  expect(button?.textContent).toContain("Raw details");
-  expect(button?.querySelector(".chat-bubble-dots")).toBeNull();
-  expect(container.textContent).not.toContain("Detailed file contents.");
-  expect(container.textContent).toContain("The answer keeps streaming.");
-  const status = container.querySelector<HTMLDetailsElement>(".chat-bubble-activity");
-  expect(status).not.toBeNull();
-  status!.querySelector("summary")!.click();
-  expect(status!.open).toBe(true);
-  expect(status!.querySelector(".chat-working-indicator")).not.toBeNull();
-  button!.click();
-  await waitForSolid(() =>
-    expect(container.querySelector(".chat-activity-group.is-open")).not.toBeNull(),
-  );
-  const tool = container.querySelector<HTMLButtonElement>(
-    ".chat-activity-group__body .chat-tool-msg-summary",
-  );
-  expect(tool).not.toBeNull();
-  tool!.click();
-  await waitForSolid(() => {
-    expect(container.textContent).toContain("Detailed file contents.");
-    expect(container.textContent).toContain("The answer keeps streaming.");
-  });
-  props.runActive = false;
-  props.runWorking = false;
-  props.stream = null;
-  props.runId = null;
-  props.streamStartedAt = null;
-  draw();
-  await waitForSolid(() => {
-    expect(container.querySelector(".chat-bubble-dots--working")).toBeNull();
-    expect(container.textContent).toContain("Detailed file contents.");
-  });
+  onTestFinished(dispose);
+  expect(container.querySelector("summary")?.textContent).toContain("Waiting for approval");
+  expect(container.querySelector("summary .chat-bubble-dots")).toBeNull();
+  expect(container.querySelector("svg")).toBeNull();
 });
 
-it.each([
-  { label: "Starting model", options: { startupLabel: "Starting model" } },
-  { label: "Waiting for approval", options: { waitingApproval: true } },
-])("keeps $label visible instead of replacing it with working dots", ({ label, options }) => {
-  const container = document.createElement("div");
-  const view = mountSolid(
-    () =>
-      createComponent(ChatWorkingIndicator, {
-        part: { kind: "reading-indicator", key: "status", startedAt: 1 },
-        options: { bubbleMode: true, ...options },
+it("renders unfinished widget input through the transcript with tool details hidden", async () => {
+  const applicationContext = createInitializationContext();
+  const host = createHost({ chatRunId: "bubble-run" });
+  const receive = (seq: number, data: Record<string, unknown>) => {
+    useToolStreamFakeTimers();
+    handleAgentEvent(
+      host,
+      agentEvent("bubble-run", seq, "tool", {
+        name: "show_widget",
+        toolCallId: "survey",
+        ...data,
       }),
-    { container },
-  );
-  onTestFinished(view.unmount);
-  flush();
-  expect(container.querySelector("details")).toBeNull();
-  expect(container.querySelector(".chat-working-indicator")?.textContent).toContain(label);
-  expect(container.querySelector(".chat-bubble-dots--working")).toBeNull();
+    );
+    vi.advanceTimersByTime(100);
+    vi.useRealTimers();
+  };
+  const first = { title: "Survey", html: "<h2>Survey</h2>" };
+  receive(1, { phase: "widget_preview", preview: first });
+  const { container, props, draw, find } = mountThread("widget-input", {
+    sessionKey: "main",
+    applicationContext,
+    stream: null,
+    showToolCalls: false,
+    toolMessages: host.chatToolMessages,
+  });
+  const widget = () =>
+    container.querySelector<OpenClawCanvasWidgetView>("openclaw-canvas-widget-view");
+  await waitForSolid(() => expect(widget()?.inputPreview).toEqual(first));
+  const original = widget();
+  const next = { title: "Survey", html: "<h2>Survey</h2><p>24 sites</p>" };
+  receive(2, { phase: "widget_preview", preview: next });
+  props.toolMessages = host.chatToolMessages;
+  draw();
+  await waitForSolid(() => expect(widget()?.inputPreview).toEqual(next));
+  expect(widget()).toBe(original);
+  expect(find("[data-widget-actions]")).toBeNull();
+  props.mediaReadAllowed = false;
+  draw();
+  await waitForSolid(() => expect(widget()).toBeNull());
+  expect(find('[data-content-kind="widget-input"]')).not.toBeNull();
+  props.mediaReadAllowed = true;
+  receive(3, {
+    phase: "result",
+    isError: true,
+    result: { content: [{ type: "text", text: "Invalid script" }] },
+  });
+  props.toolMessages = host.chatToolMessages;
+  draw();
+  await waitForSolid(() => expect(find('[data-content-kind="widget-input"]')).toBeNull());
 });

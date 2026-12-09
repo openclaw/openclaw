@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { SessionRowFacts } from "../../sessions/session-row-changes.js";
 import type {
   SessionEntryPlaceholder,
@@ -8,6 +9,7 @@ import {
   sessionEntrySnapshotColumnsDefinition,
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
+import type { SessionMember } from "./session-membership-facts.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type PreparedSessionEntryPredicate = {
@@ -52,6 +54,7 @@ export type CommittedSessionSharingFacts = {
   entry: SessionSharingEntry | undefined;
   placeholder?: SessionEntryPlaceholder;
   membership: ReadonlySet<string>;
+  memberAccess?: Readonly<Record<string, NonNullable<SessionMember["access"]>>>;
 };
 
 export type SessionSharingAcquisition = {
@@ -59,12 +62,20 @@ export type SessionSharingAcquisition = {
   entry?: SessionSharingEntry;
   sessionId?: string;
   membership: Map<string, boolean>;
+  membershipPostimage?: ReadonlySet<string>;
+  memberAccess?: Record<string, NonNullable<SessionMember["access"]>>;
+  memberAccessPostimage?: CommittedSessionSharingFacts["memberAccess"];
 };
 
 export type PreparedSessionSharingRead = {
+  followLifecycle?: boolean;
+  /** Transcript compaction preserves the logical session incarnation. */
+  followTranscript?: boolean;
   predicate?: PreparedSessionEntryPredicate;
   pending: Set<object>;
   facts: CommittedSessionSharingFacts | undefined;
+  lastPublishedEntry?: SessionSharingEntry;
+  pendingEntries?: Map<object, SessionSharingEntry>;
   acquisition?: SessionSharingAcquisition;
   generation?: {
     initiallyAbsent?: true;
@@ -81,6 +92,10 @@ export type PreparedSessionSharingRead = {
 export type SessionSharingRetentionRequest = {
   databaseIdentity: string;
   sessionKey: string;
+  /** Input custody owns same-session rollovers; access facts follow committed postimages. */
+  followLifecycle?: boolean;
+  /** Transcript compaction preserves the logical session incarnation. */
+  followTranscript?: boolean;
   predicate?: PreparedSessionEntryPredicate;
 } & (
   | { acquiring: true }
@@ -193,8 +208,11 @@ export function publishRetainedSessionGeneration(
     generation.current.lifecycleRevision !== entry.lifecycleRevision
   ) {
     generation.current = null;
-  } else {
-    // Same-generation policy changes must narrow retained execution before its next effect.
+  } else if (
+    generation.current.permissionMode !== entry.permissionMode ||
+    !isDeepStrictEqual(generation.current.toolOverrides, entry.toolOverrides)
+  ) {
+    // Keep the same fact for metadata-only writes; policy changes narrow the next effect.
     generation.current = entry;
   }
 }
@@ -212,15 +230,24 @@ export function reconcileSessionSharingAcquisition(
   ) {
     throw new Error("Session sharing acquisition is no longer current");
   }
-  const membership = new Set(snapshot.membership);
+  const membership = new Set(acquisition.membershipPostimage ?? snapshot.membership);
+  const memberAccess = {
+    ...(acquisition.membershipPostimage
+      ? acquisition.memberAccessPostimage
+      : snapshot.memberAccess),
+  };
   for (const [identityId, present] of acquisition.membership) {
+    delete memberAccess[identityId];
+    if (present && acquisition.memberAccess?.[identityId]) {
+      memberAccess[identityId] = acquisition.memberAccess[identityId];
+    }
     if (present) {
       membership.add(identityId);
     } else {
       membership.delete(identityId);
     }
   }
-  return { ...snapshot, entry: acquisition.entry ?? snapshot.entry, membership };
+  return { ...snapshot, entry: acquisition.entry ?? snapshot.entry, membership, memberAccess };
 }
 
 /** The committing producer supplies both identities; a matching final snapshot cannot undo reset. */
@@ -257,6 +284,11 @@ export function recordAcquiringSessionMember(
   }
   acquisition.sessionId = member.sessionId;
   acquisition.membership.set(member.identityId, member.present);
+  acquisition.memberAccess ??= {};
+  delete acquisition.memberAccess[member.identityId];
+  if (member.present && member.access) {
+    acquisition.memberAccess[member.identityId] = member.access;
+  }
 }
 
 /** Apply a committed field postimage only to its original session generation. */
@@ -281,5 +313,10 @@ export function updateSessionSharingField(
   } else {
     membership.delete(change.identityId);
   }
-  return { ...facts, membership };
+  const memberAccess = { ...facts.memberAccess };
+  delete memberAccess[change.identityId];
+  if (change.present && change.access) {
+    memberAccess[change.identityId] = change.access;
+  }
+  return { ...facts, membership, memberAccess };
 }

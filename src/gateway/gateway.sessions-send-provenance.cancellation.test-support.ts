@@ -2,14 +2,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import {
   configureProofCollaboration,
   createScenario,
-  FOLLOWUP_REPLY,
+  expectProofIdle,
   humanReplies,
   proofDeliveries,
-  providerErrors,
   runHuman,
   settleProofScenario,
   waitForProofGate,
@@ -25,9 +23,9 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
   const { enqueueMessageInjection } =
     await import("../auto-reply/reply/message-injection-authority.js");
   const contracts = await import("../sessions/session-controller.contracts.js");
-  const previousSetting = getRuntimeConfig().messages?.queue?.allowCollaborativeSteering;
+  const previousQueue = getRuntimeConfig().messages?.queue;
   try {
-    await configureProofCollaboration(true, true);
+    await configureProofCollaboration({ allowCollaborativeSteering: true }, true);
     for (const phase of ["preparation", "injection", "queued"] as const) {
       for (const cancel of ["source", "incumbent"] as const) {
         const id = `collaborative_cancel_${phase}_${cancel}`;
@@ -160,16 +158,16 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
           scenario.releaseIncumbent.resolve();
           const [aliceResult, bobResult] = await Promise.all([aliceOutcome, bobOutcome]);
           await queuedPreparation;
-          await waitForGatewayActiveWork(30_000);
+          await expectProofIdle();
           const replies = humanReplies.slice(firstReply);
           const incumbentTexts = (cancel === "source" ? [1, 2] : [1]).map(
             (index) => `${scenario.marker}_INCUMBENT_${index}`,
           );
-          expect(providerErrors).toEqual([]);
           expect(proofDeliveries(scenario.recipient)).toEqual([]);
           expect(
             proofDeliveries(`${scenario.recipient}-incumbent`).map((entry) => entry.text),
           ).toEqual(incumbentTexts);
+          expect(replies.filter((reply) => reply.sender === "bob")).toEqual([]);
           if (cancel === "source") {
             expect(aliceResult.error).toBeUndefined();
             if (bobResult.error !== undefined) {
@@ -177,19 +175,14 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
             }
             expect(bobResult.result?.deferredToActiveRun).toBeUndefined();
             expect([scenario.sourceRequests, scenario.targetRequests]).toEqual([[], []]);
-            expect(replies.filter((reply) => reply.sender === "bob")).toEqual([]);
           } else {
             expect(bobResult.error, id).toBeUndefined();
             expect(bobResult.result?.deferredToActiveRun).toBe("followup");
-            expect(replies).toContainEqual({
-              sender: "bob",
-              text: FOLLOWUP_REPLY,
-            });
             expect(scenario.accepted).toMatchObject({ status: "accepted" });
             expect(scenario.sourceRequests.length).toBeGreaterThan(0);
             expect(scenario.targetRequests.length).toBeGreaterThan(0);
-            expect(scenario.targetRequests[1]?.output).toMatch(
-              /^(Tool message not found|message is not available in this turn\.)/,
+            expect(scenario.targetRequests[1]?.output).toContain(
+              "message cannot send on this turn",
             );
           }
         } finally {
@@ -199,6 +192,6 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
       }
     }
   } finally {
-    await configureProofCollaboration(previousSetting);
+    await configureProofCollaboration(previousQueue);
   }
 }

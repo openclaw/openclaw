@@ -4,10 +4,10 @@ import type { AgentSelectionCapability } from "../app/agent-selection.ts";
 import { listSelectableAgents, normalizeAgentLabel } from "../lib/agents/display.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
-import type { AgentSelectOption } from "./agent-select.ts";
+import type { AgentSelectOption } from "./agent-select-types.ts";
 import "./agent-select-registration.ts";
 
-type AgentScopeControlProps = {
+export type AgentScopeParams = {
   agents: readonly GatewayAgentRow[];
   additionalAgentIds?: readonly string[];
   selection: AgentSelectionCapability;
@@ -15,17 +15,25 @@ type AgentScopeControlProps = {
   selectedId?: string | null;
 };
 
-export function AgentScopeControl(params: AgentScopeControlProps) {
+export function createAgentScopeChoice(params: AgentScopeParams) {
+  const roster = createMemo(() => params.agents);
+  const additionalAgentIds = createMemo(() => params.additionalAgentIds);
+  const requestedSelected = createMemo(
+    () => params.selectedId ?? params.selection.state.scopeId ?? "",
+  );
+  const includeAll = createMemo(() => params.allowAll !== false);
   const selection = createMemo(() => {
-    const requestedSelected = params.selectedId ?? params.selection.state.scopeId ?? "";
-    const selectedId = requestedSelected ? normalizeAgentId(requestedSelected) : "";
-    const allowAll = params.allowAll !== false;
+    const configuredAgents = roster();
+    const requestedId = requestedSelected();
+    const selectedId = requestedId ? normalizeAgentId(requestedId) : "";
+    const allowAll = includeAll();
     // Do not let historical or selected IDs reintroduce a typed system row.
-    const isSystemAgentId = (agentId: string) =>
-      params.agents.some(
-        (agent) => agent.kind === "system" && normalizeAgentId(agent.id) === agentId,
-      );
-    const selectableAgents = listSelectableAgents(params.agents);
+    const systemAgentIds = new Set(
+      configuredAgents
+        .filter((agent) => agent.kind === "system")
+        .map((agent) => normalizeAgentId(agent.id)),
+    );
+    const selectableAgents = listSelectableAgents(configuredAgents);
     if (selectableAgents.length <= 1) {
       return undefined;
     }
@@ -35,22 +43,22 @@ export function AgentScopeControl(params: AgentScopeControlProps) {
         return [agentId, agentId === agent.id ? agent : { ...agent, id: agentId }] as const;
       }),
     );
-    for (const value of params.additionalAgentIds ?? []) {
+    for (const value of additionalAgentIds() ?? []) {
       if (!value.trim()) {
         continue;
       }
       const agentId = normalizeAgentId(value);
-      if (!isSystemAgentId(agentId) && !agentsById.has(agentId)) {
+      if (!systemAgentIds.has(agentId) && !agentsById.has(agentId)) {
         agentsById.set(agentId, { id: agentId });
       }
     }
-    if (selectedId && !isSystemAgentId(selectedId) && !agentsById.has(selectedId)) {
+    if (selectedId && !systemAgentIds.has(selectedId) && !agentsById.has(selectedId)) {
       agentsById.set(selectedId, { id: selectedId });
     }
     const agents = [...agentsById.values()].toSorted((left, right) =>
       normalizeAgentLabel(left).localeCompare(normalizeAgentLabel(right)),
     );
-    const selected = isSystemAgentId(selectedId)
+    const selected = systemAgentIds.has(selectedId)
       ? allowAll
         ? ""
         : (agents[0]?.id ?? "")
@@ -67,6 +75,19 @@ export function AgentScopeControl(params: AgentScopeControlProps) {
     ];
     return { options, selected, allowAll };
   });
+  return selection;
+}
+
+export function selectAgentScope(params: AgentScopeParams, allowAll: boolean, value: string) {
+  if (allowAll) {
+    params.selection.setScope(value || null);
+  } else {
+    params.selection.set(value || null);
+  }
+}
+
+export function AgentScopeControl(params: AgentScopeParams) {
+  const selection = createAgentScopeChoice(params);
   return (
     <Show when={selection()}>
       {(control) => (
@@ -77,11 +98,7 @@ export function AgentScopeControl(params: AgentScopeControlProps) {
             prop:value={control().selected}
             prop:accessibleLabel={t("agentScope.label")}
             prop:menuLabel={t("agentScope.label")}
-            prop:onSelect={(value: string) =>
-              control().allowAll
-                ? params.selection.setScope(value || null)
-                : params.selection.set(value || null)
-            }
+            prop:onSelect={(value: string) => selectAgentScope(params, control().allowAll, value)}
           />
         </div>
       )}

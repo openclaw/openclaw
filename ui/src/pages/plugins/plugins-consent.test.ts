@@ -1,13 +1,11 @@
 /* @vitest-environment jsdom */
 
 import { createRoot, onCleanup } from "solid-js";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import {
-  GatewayRequestError,
-  type GatewayBrowserClient,
-  type GatewayEventListener,
-} from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayEventListener } from "../../api/gateway.ts";
 import { i18n } from "../../i18n/index.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import type {
@@ -18,12 +16,13 @@ import type {
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
+  type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { pluginInstallOperations } from "./install-progress.ts";
 import type { PluginRowMessage } from "./plugin-row-message.tsx";
 import { createPluginsConsent } from "./plugins-consent.ts";
 import {
-  createClient,
   createContext,
   createGateway,
   createPlugin,
@@ -33,83 +32,86 @@ import {
 beforeEach(() => i18n.setLocale("en"));
 
 function createConsentHarness(
-  client: GatewayBrowserClient,
-  initialResult: PluginListResult,
-  refreshConfig: ReturnType<typeof createContext>["runtimeConfig"]["refresh"],
+  handler: GatewayRequestHandler,
+  refreshConfig: ReturnType<typeof createContext>["runtimeConfig"]["refresh"] = async () =>
+    undefined,
 ) {
-  const { gateway: applicationGateway } = createGateway(client);
-  const gateway = new GatewayPageBinding(vi.fn(), {
-    getGateway: () => applicationGateway,
-  });
+  const request = createGatewayRequestMock(handler);
+  const client = createTestGatewayClient(request);
+  const listeners = new Set<GatewayEventListener>();
+  client.addEventListener = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const { gateway: applicationGateway, emit } = createGateway(client);
+  applicationGateway.subscribeEvents = (listener) => client.addEventListener(listener);
+  const gateway = new GatewayPageBinding(vi.fn(), { getGateway: () => applicationGateway });
   gateway.connect();
-  let result = initialResult;
-  let messages: Record<string, PluginRowMessage> = {};
-  const busy = new Set<string>();
+  let result = createResult(available);
+  let messages = new Map<string, PluginRowMessage>();
+  const busy = new Map<string, boolean>();
   const context = createContext(applicationGateway, refreshConfig);
   const applyMutationResult = vi.fn();
-  const refreshCatalog = async () => {
+  const refreshCatalog = async (): Promise<void> => {
     let next: PluginListResult;
     try {
       next = await client.request<PluginListResult>("plugins.list", {});
     } catch {
-      // A failed inventory read leaves the previously admitted result intact.
       return;
     }
-    messages = consent.reconcileInstallMessages(next);
+    messages = new Map(Object.entries(consent.reconcileInstallMessages(next)));
     result = next;
   };
-  let consent!: ReturnType<typeof createPluginsConsent>;
-  const dispose = createRoot((stop) => {
+  const consent: ReturnType<typeof createPluginsConsent> = createRoot((dispose) => {
+    onTestFinished(dispose);
     onCleanup(() => gateway.dispose());
-    consent = createPluginsConsent({
+    return createPluginsConsent({
       gateway,
       getContext: () => context,
       getResult: () => result,
       canMutate: () => true,
-      isBusy: (key) => busy.has(key),
-      setBusy: (key, action) => {
-        if (action) {
-          busy.add(key);
-        } else {
-          busy.delete(key);
-        }
-      },
-      setMessage: (key, message) => {
-        if (message) {
-          messages[key] = message;
-        } else {
-          delete messages[key];
-        }
-      },
-      getMessages: () => messages,
+      isBusy: (key) => busy.get(key) === true,
+      setBusy: (key, action) => busy.set(key, Boolean(action)),
+      setMessage: (key, message) => (message ? messages.set(key, message) : messages.delete(key)),
+      getMessages: () => Object.fromEntries(messages),
       clearPageNotice: () => {},
       closeDetails: () => {},
       applyMutationResult,
       refreshCatalogAfterMutation: refreshCatalog,
+      presentMutation: ({ result: pending }) => pending,
       onChange: () => {},
     });
-    return stop;
   });
   return {
     consent,
-    get messages() {
-      return messages;
+    reconnect: () => {
+      emit(client, false);
+      emit(client, true);
     },
-    refreshCatalog,
+    context,
+    request,
+    listeners,
+    progress: consent.read().installProgress,
+    message: (key: string) => messages.get(key),
+    emit: (requestId: string, status = "started") => {
+      for (const listener of listeners) {
+        listener({
+          type: "event",
+          event: "plugins.install.progress",
+          payload: activity(requestId, status),
+        });
+      }
+    },
+    refresh: refreshCatalog,
     applyMutationResult,
-    dispose,
   };
 }
 
 const available = createPlugin({
   id: "calendar-runtime",
-  name: "Calendar Plus",
   packageName: "community-calendar",
-  origin: "official",
   installed: false,
-  enabled: false,
   state: "not-installed",
-  install: { source: "clawhub", packageName: "community-calendar" },
 });
 const installed = { ...available, installed: true, enabled: true, state: "error" as const };
 const installRequest: PluginInstallRequest = {
@@ -117,179 +119,341 @@ const installRequest: PluginInstallRequest = {
   packageName: "community-calendar",
 };
 const rowKey = "plugin:calendar-runtime";
-const runtimeFailure = {
-  operationId: "install-1",
-  generation: 3,
-  pluginIds: [available.id],
-  phase: "activate",
-  committed: false,
-};
-const persistence = { operation: "install", pluginId: available.id };
+function serverFailure(
+  details?: Record<string, unknown>,
+  message = "Try again",
+  retryable = false,
+) {
+  const error = new GatewayRequestError({ code: "UNAVAILABLE", message, details, retryable });
+  retainGatewayResponsePayload(error, undefined);
+  return error;
+}
+const activity = (requestId: string, status = "started") => ({
+  requestId,
+  activityId: "activity",
+  stage: "dependencies",
+  status,
+});
 
 it("correlates concurrent install progress and retires listeners on success and failure", async () => {
-  const listeners = new Set<GatewayEventListener>();
   const firstResponse = deferred<PluginMutationResult>();
   const secondResponse = deferred<PluginMutationResult>();
   let nextRequest = 0;
-  const request = createGatewayRequestMock(async (method, _params, options) => {
-    if (method === "plugins.install") {
-      const index = nextRequest++;
-      options?.onSent?.(`request-${index}`);
-      return index === 0 ? firstResponse.promise : secondResponse.promise;
+  const { consent, progress, message, emit, listeners, applyMutationResult } = createConsentHarness(
+    async (method, _params, options) => {
+      if (method === "plugins.install") {
+        const index = nextRequest++;
+        options?.onSent?.(`request-${index}`);
+        return index === 0 ? firstResponse.promise : secondResponse.promise;
+      }
+      if (method === "plugins.list") {
+        return createResult(available);
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    },
+  );
+  const firstIdentity = "npm:one";
+  const secondIdentity = "npm:two";
+  const one = consent.install({ source: "npm", spec: "one" }, firstIdentity);
+  const two = consent.install({ source: "npm", spec: "two" }, secondIdentity);
+  emit("request-1");
+  expect(progress.get(firstIdentity)?.activities).toEqual([]);
+  expect(progress.get(secondIdentity)?.activities).toEqual([activity("request-1")]);
+  emit("request-0");
+  emit("request-0", "invented");
+  expect(progress.get(firstIdentity)?.activities).toEqual([activity("request-0")]);
+  const result: PluginMutationResult = {
+    ok: true,
+    plugin: createPlugin({ id: "one" }),
+    restartRequired: false,
+  };
+  firstResponse.resolve(result);
+  await one;
+  expect(applyMutationResult).toHaveBeenCalledWith(result);
+  emit("request-0", "completed");
+  expect(progress.has(firstIdentity)).toBe(false);
+  expect(listeners.size).toBe(1);
+  secondResponse.reject(new Error("registry unavailable"));
+  await two;
+  expect(message(secondIdentity)?.text).toContain("registry unavailable");
+  expect(listeners.size).toBe(0);
+});
+
+it.each(["transport", "saved"] as const)(
+  "retains admitted and %s outcomes across same-client reconnect",
+  async (kind) => {
+    const response = deferred<PluginMutationResult>();
+    const { consent, progress, reconnect } = createConsentHarness(async (method) => {
+      if (method === "plugins.install") {
+        return response.promise;
+      }
+      if (method === "plugins.list") {
+        return createResult(available);
+      }
+      throw new Error("Unexpected request: " + method);
+    });
+    const pending = consent.install(installRequest, rowKey);
+    const admitted = progress.get(rowKey);
+    expect(admitted).toBeDefined();
+    reconnect();
+    expect(progress.get(rowKey)).toBe(admitted);
+    response.reject(
+      kind === "saved"
+        ? new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Saved but not activated",
+            details: { persistence: { operation: "install", pluginId: available.id } },
+          })
+        : new Error("Connection lost before the receipt"),
+    );
+    await pending;
+    const finished = progress.get(rowKey);
+    expect(finished?.failure).toBeDefined();
+    expect(finished?.retry).toBeUndefined();
+    reconnect();
+    expect(progress.get(rowKey)).toBe(finished);
+  },
+);
+
+it("blocks repeat install when saved-state reads fail, then reconciles aliases", async () => {
+  let inventoryFails = true;
+  const otherInstall = deferred<never>();
+  const otherRequest: PluginInstallRequest = { source: "npm", spec: "another-plugin" };
+  const { consent, progress, message, refresh, request } = createConsentHarness(
+    async (method, params) => {
+      if (method === "plugins.install") {
+        if (params === otherRequest) {
+          return otherInstall.promise;
+        }
+        throw new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "Plugin startup failed",
+          details: {
+            persistence: { operation: "install", pluginId: available.id },
+            runtime: { phase: "activate", committed: false },
+            installPolicyCode: "install_policy_warning_acknowledgement_required",
+            targetName: "community-calendar",
+            targetType: "plugin",
+            requestMode: "install",
+            reason: "Do not retry a saved installation",
+          },
+        });
+      }
+      if (method === "plugins.list") {
+        if (inventoryFails) {
+          throw new Error("Catalog refresh unavailable");
+        }
+        return createResult(installed);
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    },
+    async () => {
+      throw new Error("Config refresh unavailable");
+    },
+  );
+  const installCalls = () => request.mock.calls.filter(([method]) => method === "plugins.install");
+  const alias = "clawhub:community-calendar";
+  await consent.install(installRequest, alias);
+  expect(message(rowKey)?.text).toContain("Plugin startup failed");
+  expect(message(rowKey)?.text).toContain("Config refresh unavailable");
+  expect(message(alias)?.savedInstall).toBe(available.id);
+  expect(message(alias)?.installPolicyWarning).toBeUndefined();
+  await consent.install(installRequest, alias);
+  await consent.install(installRequest, rowKey);
+  expect(installCalls()).toHaveLength(1);
+  const otherIdentity = "npm:another-plugin";
+  const installingOther = consent.install(otherRequest, otherIdentity);
+  await waitForSolid(() => expect(progress.has(otherIdentity)).toBe(true));
+  expect(progress.get(alias)).toMatchObject({ finishedAt: expect.any(Number), retry: undefined });
+  inventoryFails = false;
+  await refresh();
+  flush();
+  expect(progress.has(alias)).toBe(false);
+  expect(progress.has(otherIdentity)).toBe(true);
+  expect(progress.get(otherIdentity)?.finishedAt).toBeUndefined();
+  expect(message(alias)).toBeUndefined();
+  expect(message(rowKey)?.text).toContain("Plugin startup failed");
+  otherInstall.reject(new Error("Another registry is unavailable"));
+  await installingOther;
+  flush();
+  expect(message(otherIdentity)?.text).toContain("Another registry is unavailable");
+  expect(message(otherIdentity)?.text).toContain("Reconnect and check installed plugins");
+  expect(progress.get(otherIdentity)).toMatchObject({
+    failure: { title: "Installation status unknown" },
+    retry: undefined,
+    finishedAt: expect.any(Number),
+  });
+});
+
+it("reports an update-suspended install as blocked without sending it", async () => {
+  const { consent, context, message, progress, request } = createConsentHarness(async (method) => {
+    throw new Error(`Unexpected request: ${method}`);
+  });
+  vi.mocked(context.runtimeConfig.runExternalMutation).mockResolvedValueOnce({
+    ok: false,
+    reason: "suspended",
+    error: "Configuration writes are temporarily suspended.",
+  });
+  const identity = "clawhub:community-calendar";
+  await consent.install(installRequest, identity);
+  expect(request.mock.calls.some(([method]) => method === "plugins.install")).toBe(false);
+  expect(message(identity)).toEqual({
+    kind: "error",
+    text: "OpenClaw is updating. Try installing the plugin when the update finishes.",
+  });
+  expect(progress.has(identity)).toBe(false);
+});
+
+it.each([
+  ["unknown persistence", undefined],
+  [
+    "invalid configuration",
+    { pluginInstallRejected: true, pluginInstallCode: "config_mutation_blocked" },
+  ],
+  ["incomplete persistence", { pluginInstallRejected: true, persistence: {} }],
+] as const)("does not repeat an install after %s", async (_kind, details) => {
+  const { consent, progress, request } = createConsentHarness(async () => {
+    throw serverFailure(details);
+  });
+  await consent.install(installRequest, rowKey);
+  await consent.install(installRequest, rowKey);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["plugins.install"]);
+  expect(progress.get(rowKey)?.retry).toBeUndefined();
+  await consent.retryInstall(rowKey);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("retries the original unpersisted installation exactly once", async () => {
+  const next = deferred<PluginMutationResult>();
+  let attempts = 0;
+  const { consent, progress, request } = createConsentHarness(async (method) => {
+    if (method === "plugins.list") {
+      return createResult(installed);
     }
+    if (++attempts === 1) {
+      throw serverFailure({ pluginInstallRejected: true });
+    }
+    return next.promise;
+  });
+  const chatRequest = { ...installRequest, sessionKey: "global", agentId: "research" };
+  await consent.install(chatRequest, rowKey);
+  expect(progress.get(rowKey)?.retry).toEqual({ kind: "install", request: installRequest });
+  const pending = consent.retryInstall(rowKey);
+  await consent.retryInstall(rowKey);
+  next.resolve({ ok: true, plugin: installed, restartRequired: false });
+  await pending;
+  expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ["plugins.install", chatRequest],
+    ["plugins.install", installRequest],
+    ["plugins.list", {}],
+  ]);
+});
+
+const catalogKey = "install:catalog-id-not-runtime-id";
+const savedReceipt = { operation: "install", pluginId: available.id };
+const drain = {
+  operationId: "install-1",
+  generation: 4,
+  phase: "drain",
+  committed: false,
+  pluginIds: ["other", available.id],
+};
+
+it("never infers activation recovery from a saved phase or a timeout message", async () => {
+  const { consent, request, progress } = createConsentHarness(async (method) => {
     if (method === "plugins.list") {
       return createResult(available);
     }
-    throw new Error(`Unexpected request: ${method}`);
+    throw serverFailure({ persistence: savedReceipt, runtime: drain }, "Activation timed out");
   });
-  const client = createTestGatewayClient(request);
-  client.addEventListener = (listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  };
-  const fixture = createConsentHarness(client, createResult(available), async () => undefined);
-  const firstIdentity = "npm:one";
-  const secondIdentity = "npm:two";
-  const one = fixture.consent.install({ source: "npm", spec: "one" }, firstIdentity);
-  const two = fixture.consent.install({ source: "npm", spec: "two" }, secondIdentity);
-  const emit = (requestId: string, status = "started") => {
-    for (const listener of listeners) {
-      listener({
-        type: "event",
-        event: "plugins.install.progress",
-        payload: { requestId, activityId: "activity", stage: "dependencies", status },
-      });
-    }
-  };
-  try {
-    emit("request-1");
-    expect(fixture.consent.read().installProgress.get(firstIdentity)?.activities).toEqual([]);
-    expect(fixture.consent.read().installProgress.get(secondIdentity)?.activities).toEqual([
-      {
-        requestId: "request-1",
-        activityId: "activity",
-        stage: "dependencies",
-        status: "started",
-      },
-    ]);
-    emit("request-0");
-    emit("request-0", "invented");
-    expect(fixture.consent.read().installProgress.get(firstIdentity)?.activities).toEqual([
-      {
-        requestId: "request-0",
-        activityId: "activity",
-        stage: "dependencies",
-        status: "started",
-      },
-    ]);
-    const result: PluginMutationResult = {
-      ok: true,
-      plugin: createPlugin({ id: "one" }),
-      restartRequired: false,
-    };
-    firstResponse.resolve(result);
-    await one;
-    expect(fixture.applyMutationResult).toHaveBeenCalledWith(result);
-    emit("request-0", "completed");
-    expect(fixture.consent.read().installProgress.has(firstIdentity)).toBe(false);
-    expect(listeners.size).toBe(1);
-    secondResponse.reject(new Error("registry unavailable"));
-    await two;
-    expect(fixture.messages[secondIdentity]?.text).toContain("registry unavailable");
-    expect(listeners.size).toBe(0);
-  } finally {
-    fixture.dispose();
-  }
+  await consent.install(installRequest, catalogKey);
+  await consent.retryInstall(catalogKey);
+  expect(progress.get(catalogKey)?.retry).toBeUndefined();
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["plugins.install", "plugins.list"]);
 });
 
-it("blocks repeat install when saved-state reads fail, then reconciles aliases and later removal", async () => {
-  let inventoryFails = true;
-  let present = true;
-  const otherInstall = deferred<never>();
-  const otherRequest: PluginInstallRequest = { source: "npm", spec: "another-plugin" };
-  const { client, request: gatewayRequest } = createClient(async (method, params) => {
-    if (method === "plugins.install") {
-      if (params === otherRequest) {
-        return otherInstall.promise;
-      }
-      throw new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Plugin startup failed",
-        details: {
-          persistence,
-          runtime: runtimeFailure,
-          installPolicyCode: "install_policy_warning_acknowledgement_required",
-          targetName: "community-calendar",
-          targetType: "plugin",
-          requestMode: "install",
-          reason: "Do not retry a saved installation",
-        },
+it.each(["restart", "failure", "uninstall"] as const)(
+  "preserves only the saved reload across contention and respects %s outcomes",
+  async (outcome) => {
+    const reload = deferred<unknown>();
+    const { consent, request, context, progress, message, applyMutationResult } =
+      createConsentHarness(async (method) => {
+        if (method === "plugins.install") {
+          throw serverFailure(
+            { persistence: savedReceipt, runtime: drain, retryActivation: true },
+            "Did not finish draining",
+          );
+        }
+        if (method === "plugins.reload") {
+          return reload.promise;
+        }
+        if (method === "plugins.list") {
+          return createResult(installed);
+        }
+        throw new Error("Unexpected method: " + method);
+      });
+    await consent.install(installRequest, catalogKey);
+    expect(progress.get(catalogKey)?.retry).toEqual({ kind: "reload", pluginId: available.id });
+    if (outcome === "uninstall") {
+      pluginInstallOperations(context.gateway).reconcilePluginInventory(
+        "removed",
+        "catalog-id-not-runtime-id",
+        available.id,
+      );
+      await consent.retryInstall(catalogKey);
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "plugins.install",
+        "plugins.list",
+      ]);
+      return;
+    }
+    request.mockRejectedValueOnce(serverFailure({ mutationAccepted: false }, "Lease held", true));
+    await consent.retryInstall(catalogKey);
+    expect(progress.get(catalogKey)?.retry).toEqual({ kind: "reload", pluginId: available.id });
+    const pending = consent.retryInstall(catalogKey);
+    expect(consent.getActiveInstall(rowKey)?.finishedAt).toBeUndefined();
+    expect(consent.getActiveInstall(rowKey)).toBeDefined();
+    await consent.retryInstall(catalogKey);
+    await consent.install(installRequest, catalogKey);
+    await consent.mutateInstalledPlugin(available.id, "enable");
+    if (outcome === "failure") {
+      reload.reject(
+        serverFailure(
+          { mutationAccepted: false, retryActivation: true, runtime: drain },
+          "Reload status unknown",
+          true,
+        ),
+      );
+    } else {
+      reload.resolve({
+        ok: true,
+        pluginIds: [available.id],
+        runtime: { operationId: "reload", generation: 5, pluginIds: [available.id] },
+        restartRequired: true,
+        warnings: ["Review plugin settings."],
       });
     }
-    if (method === "plugins.list") {
-      if (inventoryFails) {
-        throw new Error("Catalog refresh unavailable");
-      }
-      return createResult(present ? installed : available);
+    await pending;
+    await consent.retryInstall(catalogKey);
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ["plugins.install", installRequest],
+      ["plugins.list", {}],
+      ["plugins.reload", { plugins: [{ pluginId: available.id }] }],
+      ["plugins.list", {}],
+      ["plugins.reload", { plugins: [{ pluginId: available.id }] }],
+      ["plugins.list", {}],
+    ]);
+    expect(applyMutationResult).not.toHaveBeenCalled();
+    if (outcome === "failure") {
+      expect(progress.get(catalogKey)?.failure?.detail).toContain("Reload status unknown");
+      expect(progress.get(catalogKey)?.retry).toBeUndefined();
+      expect(message(catalogKey)?.kind).toBe("error");
+    } else {
+      expect(progress.has(catalogKey)).toBe(false);
+      expect(message(catalogKey)).toMatchObject({
+        kind: "warning",
+        text: "Review plugin settings.\nGateway restart required.",
+      });
     }
-    throw new Error(`Unexpected request: ${method}`);
-  });
-  const fixture = createConsentHarness(
-    client,
-    createResult(available),
-    vi.fn(async () => {
-      throw new Error("Config refresh unavailable");
-    }),
-  );
-  const { consent } = fixture;
-  try {
-    const alias = "clawhub:community-calendar";
-    await consent.install(installRequest, alias);
-    expect(fixture.messages[rowKey]?.text).toContain("Plugin startup failed");
-    expect(fixture.messages[rowKey]?.text).toContain("Config refresh unavailable");
-    expect(fixture.messages[alias]?.savedInstall).toBe(available.id);
-    expect(fixture.messages[alias]?.installPolicyWarning).toBeUndefined();
-    await consent.install(installRequest, alias);
-    await consent.install(installRequest, rowKey);
-    expect(
-      gatewayRequest.mock.calls.filter(([method]) => method === "plugins.install"),
-    ).toHaveLength(1);
-    const otherIdentity = "npm:another-plugin";
-    const installingOther = consent.install(otherRequest, otherIdentity);
-    await waitForSolid(() => {
-      expect(consent.read().installProgress.has(otherIdentity)).toBe(true);
-    });
-    expect(consent.read().installProgress.get(alias)?.finishedAt).toBeTypeOf("number");
-    expect(consent.read().installProgress.get(alias)?.canRetry).toBe(false);
-    inventoryFails = false;
-    await fixture.refreshCatalog();
-    flush();
-    expect(consent.read().installProgress.has(alias)).toBe(false);
-    expect(consent.read().installProgress.has(otherIdentity)).toBe(true);
-    expect(consent.read().installProgress.get(otherIdentity)?.finishedAt).toBeUndefined();
-    expect(fixture.messages[alias]).toBeUndefined();
-    expect(fixture.messages[rowKey]?.text).toContain("Plugin startup failed");
-    present = false;
-    await fixture.refreshCatalog();
-    flush();
-    expect(fixture.messages[rowKey]).toBeUndefined();
-    await consent.install(installRequest, alias);
-    expect(
-      gatewayRequest.mock.calls.filter(([method]) => method === "plugins.install"),
-    ).toHaveLength(3);
-    otherInstall.reject(new Error("Another registry is unavailable"));
-    await installingOther;
-    flush();
-    expect(fixture.messages[otherIdentity]?.text).toContain("Another registry is unavailable");
-    expect(fixture.messages[otherIdentity]?.text).toContain(
-      "Reconnect and check installed plugins",
-    );
-    expect(consent.read().installProgress.get(otherIdentity)?.failure?.title).toBe(
-      "Installation status unknown",
-    );
-    expect(consent.read().installProgress.get(otherIdentity)?.canRetry).toBe(false);
-    expect(consent.read().installProgress.get(otherIdentity)?.finishedAt).toBeTypeOf("number");
-  } finally {
-    fixture.dispose();
-  }
-});
+  },
+);

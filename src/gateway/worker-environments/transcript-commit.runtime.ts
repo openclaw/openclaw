@@ -19,7 +19,6 @@ import {
   captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
 } from "../../config/sessions/transcript-write-context.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Base64Url, sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -30,7 +29,7 @@ import {
   attachSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
 } from "../../sessions/transcript-events.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import { readTranscriptMessageIdempotencyKey } from "../session-transcript-entry-message.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -41,10 +40,7 @@ import type {
   WorkerTranscriptCommitStore,
 } from "./transcript-commit-ledger.js";
 import { isCommittedAgentMessage } from "./transcript-commit-policy.js";
-import type {
-  WorkerTranscriptCommitApplication,
-  WorkerTranscriptCommitterOptions,
-} from "./transcript-commit.js";
+import type { WorkerTranscriptCommitApplication } from "./transcript-commit.js";
 import type {
   ApplyTranscriptCommitResult,
   CommittedAgentMessage,
@@ -57,7 +53,7 @@ const moduleUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workerTransc
 
 async function applyWorkerTranscriptCommit(params: {
   assertCurrent: () => undefined;
-  config: OpenClawConfig;
+  assertOwned: ReturnType<typeof captureOwnedTranscriptWriteAssertion>;
   identity: WorkerConnectionIdentity;
   messages: readonly CommittedAgentMessage[];
   assistantItemIds: ReadonlyMap<string, string>;
@@ -74,10 +70,9 @@ async function applyWorkerTranscriptCommit(params: {
     expectedLifecycleRevision: params.target.expectedLifecycleRevision,
     expectedWriterRunId: params.target.expectedWriterRunId,
   });
-  const assertOwned = captureOwnedTranscriptWriteAssertion(target);
   const assertCurrent = () => {
     params.assertCurrent();
-    assertOwned();
+    params.assertOwned();
   };
   assertCurrent();
   const normalizedMessages = params.messages.map((message) =>
@@ -138,7 +133,7 @@ async function applyWorkerTranscriptCommit(params: {
     const options = toDatabaseOptions(resolveSqliteTranscriptScope(target));
     await restoreSessionColdTranscript(target, assertCurrent);
     assertCurrent();
-    const execution = captureOpenClawAgentDatabaseExecution(options);
+    const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
     let worker:
       | Awaited<ReturnType<typeof openOpenClawAgentSqliteWorkerStore<WorkerTranscriptOperations>>>
       | undefined;
@@ -220,10 +215,19 @@ async function applyWorkerTranscriptCommit(params: {
     }
     applied = outcome.value;
   }
-  if (!applied.ok) {
-    return { ...applied, ...(memoryOutcome ? { memoryOutcome } : {}) };
-  }
+  return { ...applied, ...(memoryOutcome ? { memoryOutcome } : {}) };
+}
 
+async function publishWorkerTranscriptCommit(
+  applied: ApplyTranscriptCommitResult,
+  params: Pick<
+    Parameters<typeof applyWorkerTranscriptCommit>[0],
+    "assertCurrent" | "assertOwned" | "assistantItemIds" | "runId" | "target"
+  >,
+): Promise<void> {
+  if (!applied.ok) {
+    return;
+  }
   for (const message of applied.messages) {
     const itemId =
       message.message.role === "assistant"
@@ -235,7 +239,8 @@ async function applyWorkerTranscriptCommit(params: {
       continue;
     }
     const runId = resolveTerminalAssistantTranscriptRunId(message.message, params.runId);
-    assertCurrent();
+    params.assertCurrent();
+    params.assertOwned();
     await publishTranscriptUpdate(params.target, {
       lifecycleRevision: applied.lifecycleRevision,
       message: message.message,
@@ -245,11 +250,9 @@ async function applyWorkerTranscriptCommit(params: {
       ...(runId ? { runId } : {}),
     });
   }
-  return { ...applied, ...(memoryOutcome ? { memoryOutcome } : {}) };
 }
 
 export async function commitWorkerTranscript(
-  options: WorkerTranscriptCommitterOptions,
   store: WorkerTranscriptCommitStore | undefined,
   sessionId: string,
   params: Parameters<WorkerTranscriptCommitApplication>[0],
@@ -263,12 +266,12 @@ export async function commitWorkerTranscript(
       stableStringify({ baseLeafId: params.request.baseLeafId, messages: params.request.messages }),
     ),
   };
-  const config = options.getConfig();
   const target = withOwnedSessionTranscriptWriterFence({
     ...captureSessionTranscriptTargetBinding(params.sessionTarget),
     expectedLifecycleRevision: params.sessionTarget.expectedLifecycleRevision,
     expectedWriterRunId: params.sessionTarget.expectedWriterRunId,
   });
+  const assertOwned = captureOwnedTranscriptWriteAssertion(target);
   const assistantItemIds = new Map<string, string>();
   // Correlation belongs to the commit receipt, never stored or provider-visible content.
   const messages = params.request.messages.map((message, index) => {
@@ -284,34 +287,45 @@ export async function commitWorkerTranscript(
     }
     return { ...structuredClone(message), idempotencyKey };
   });
-  const requestedBaseLeafId = params.request.baseLeafId;
+  const application = {
+    assertCurrent: params.assertCurrent,
+    assertOwned,
+    identity: params.identity,
+    messages,
+    assistantItemIds,
+    requestedBaseLeafId: params.request.baseLeafId,
+    runId: params.identity.runId,
+    target,
+  };
   if (getSessionActorStorageBinding(target)) {
     const applied = await applyWorkerTranscriptCommit({
-      assertCurrent: params.assertCurrent,
-      config,
-      identity: params.identity,
-      messages,
-      assistantItemIds,
+      ...application,
       recoverPersistedBatch: false,
       memoryReceipt: input,
-      requestedBaseLeafId,
-      runId: params.identity.runId,
-      target,
     });
-    if (!applied.memoryOutcome) {
-      throw new Error("Memory transcript commit omitted its batch receipt");
+    try {
+      if (!applied.memoryOutcome) {
+        throw new Error("Memory transcript commit omitted its batch receipt");
+      }
+      await params.onCommitted?.(applied.memoryOutcome);
+      return applied.memoryOutcome;
+    } finally {
+      await publishWorkerTranscriptCommit(applied, application);
     }
-    return applied.memoryOutcome;
   }
   if (!store) {
     throw new Error("Durable transcript commit requires its ledger");
   }
-  const complete = (outcome: WorkerTranscriptCommitOutcome) =>
-    store.complete({ ...input, outcome }, params.assertCurrent);
+  const complete = async (outcome: WorkerTranscriptCommitOutcome) => {
+    const committed = await store.complete({ ...input, outcome }, params.assertCurrent);
+    await params.onCommitted?.(committed);
+    return committed;
+  };
   params.assertCurrent();
   const started = await store.begin(input, params.assertCurrent);
   if (started.kind === "replay") {
     params.assertCurrent();
+    await params.onCommitted?.(started.outcome);
     return started.outcome;
   }
   if (started.kind === "rejected") {
@@ -323,6 +337,7 @@ export async function commitWorkerTranscript(
   let applied: ApplyTranscriptCommitResult;
   try {
     applied = await applyWorkerTranscriptCommit({
+      ...application,
       assertCurrent: () => {
         try {
           params.assertCurrent();
@@ -331,14 +346,7 @@ export async function commitWorkerTranscript(
           throw error;
         }
       },
-      config,
-      identity: params.identity,
-      messages,
-      assistantItemIds,
       recoverPersistedBatch: started.kind === "recover",
-      requestedBaseLeafId,
-      runId: params.identity.runId,
-      target,
     });
   } catch (error) {
     // A callback refusal has rolled back the agent transaction. Free only
@@ -348,13 +356,18 @@ export async function commitWorkerTranscript(
     }
     throw error;
   }
-  if (!applied.ok) {
-    return await complete({ ok: false, reason: applied.reason });
+  try {
+    if (!applied.ok) {
+      return await complete({ ok: false, reason: applied.reason });
+    }
+    const entryIds = applied.messages.map((message) => message.messageId);
+    const newLeafId = entryIds.at(-1);
+    if (entryIds.length !== messages.length || !newLeafId) {
+      return await complete({ ok: false, reason: "invalid-batch" });
+    }
+    return await complete({ ok: true, result: { entryIds, newLeafId } });
+  } finally {
+    // Publication can replace the claim, and still runs if replay bookkeeping fails.
+    await publishWorkerTranscriptCommit(applied, application);
   }
-  const entryIds = applied.messages.map((message) => message.messageId);
-  const newLeafId = entryIds.at(-1);
-  if (entryIds.length !== messages.length || !newLeafId) {
-    return await complete({ ok: false, reason: "invalid-batch" });
-  }
-  return await complete({ ok: true, result: { entryIds, newLeafId } });
 }

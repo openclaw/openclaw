@@ -19,8 +19,13 @@ import {
   type WorkspaceStateIdentity,
 } from "./workspace-state-identity.js";
 import { workspaceStatePublication } from "./workspace-state-publication.js";
+import {
+  WORKSPACE_SETUP_STATE_VERSION,
+  type WorkspaceAttestation,
+  type WorkspaceSetupState,
+  type WorkspaceStateSnapshot,
+} from "./workspace-state-types.js";
 
-export const WORKSPACE_SETUP_STATE_VERSION = 1 as const;
 const WORKSPACE_ATTESTATION_RECENT_MS = 24 * 60 * 60 * 1000;
 export const WORKSPACE_LEGACY_STATE_MIGRATION_KIND = "legacy-workspace-setup-files";
 export const WORKSPACE_CONTENT_RELOCATION_MIGRATION_KIND = "workspace-content-relocation";
@@ -61,25 +66,6 @@ export function assertCanonicalIntegerTimestamp(value: number, label: string): v
   }
 }
 
-export type WorkspaceSetupState = {
-  version: typeof WORKSPACE_SETUP_STATE_VERSION;
-  bootstrapSeededAt?: string;
-  setupCompletedAt?: string;
-};
-
-export type WorkspaceAttestation = {
-  attestedAtMs: number;
-  generatedHashes: ReadonlyMap<string, string>;
-};
-
-export type WorkspaceStateSnapshot = {
-  identity: WorkspaceStateIdentity;
-  setupExists: boolean;
-  setupUpdatedAtMs?: number;
-  setup: WorkspaceSetupState;
-  attestation?: WorkspaceAttestation;
-};
-
 export type WorkspaceStateDatabase = Pick<
   OpenClawStateKyselyDatabase,
   | "workspace_setup_state"
@@ -91,7 +77,7 @@ export type WorkspaceStateDatabase = Pick<
 
 export type WorkspaceStateDatabaseHandle = Pick<OpenClawStateDatabase, "db" | "path">;
 
-export function workspacePathEntryExists(workspaceDir: string): boolean {
+function workspacePathEntryExists(workspaceDir: string): boolean {
   try {
     fs.lstatSync(path.resolve(resolveUserPath(workspaceDir)));
     return true;
@@ -106,11 +92,19 @@ type WorkspaceIdentityResolution = {
   missingAliasKeys: string[];
 };
 
+export type WorkspacePathFacts = {
+  aliases: WorkspaceStateIdentity[];
+  pathEntryExisted: boolean;
+};
+
 export function resolveWorkspaceIdentityFromDatabase(params: {
   workspaceDir: string;
   database: WorkspaceStateDatabaseHandle;
+  pathFacts?: WorkspacePathFacts;
 }): WorkspaceIdentityResolution {
-  const aliases = resolveWorkspaceStateAliases(params.workspaceDir);
+  // Runtime workers carry their observed target through the final host grant.
+  // Native Template/maintenance kernels retain their synchronous path discovery.
+  const aliases = params.pathFacts?.aliases ?? resolveWorkspaceStateAliases(params.workspaceDir);
   const canonicalIdentity = aliases.at(-1)!;
   const kysely = getNodeSqliteKysely<WorkspaceStateDatabase>(params.database.db);
   const rows = executeSqliteQuerySync(
@@ -138,7 +132,7 @@ export function resolveWorkspaceIdentityFromDatabase(params: {
     // A repointed alias can also resolve to an already initialized workspace.
     // Report the repairable alias failure before the two owners look like corruption.
     if (
-      workspacePathEntryExists(params.workspaceDir) &&
+      (params.pathFacts?.pathEntryExisted ?? workspacePathEntryExists(params.workspaceDir)) &&
       rowIdentity.workspaceKey !== canonicalIdentity.workspaceKey
     ) {
       throw new WorkspaceAliasRepointedError({
@@ -213,7 +207,7 @@ export function registerWorkspaceStateAliasIdentitiesInTransaction(params: {
       params.database.db,
       kysely.insertInto("workspace_path_aliases").values(missing),
     );
-    workspaceStatePublication.stagePostimages(params.database.db, [true]);
+    workspaceStatePublication.stageDeletions(params.database.db, ["aliases"]);
   }
 }
 
@@ -305,6 +299,7 @@ export function readWorkspaceStateSnapshotFromDatabase(params: {
     setup: {
       version: WORKSPACE_SETUP_STATE_VERSION,
       ...(setupRow?.bootstrap_seeded_at ? { bootstrapSeededAt: setupRow.bootstrap_seeded_at } : {}),
+      ...(setupRow?.bootstrap_deferred === 1 ? { bootstrapDeferred: true } : {}),
       ...(setupRow?.setup_completed_at ? { setupCompletedAt: setupRow.setup_completed_at } : {}),
     },
     ...(attestationPresent
@@ -338,6 +333,7 @@ export type WorkspaceAttestationInput = {
 export function replaceWorkspaceAttestationInDatabase(
   database: WorkspaceStateDatabaseHandle,
   params: WorkspaceAttestationInput,
+  pathFacts?: WorkspacePathFacts,
 ): WorkspaceAttestation {
   assertCanonicalIntegerTimestamp(params.attestedAtMs, "attestation");
   if (params.nowMs !== undefined) {
@@ -357,6 +353,7 @@ export function replaceWorkspaceAttestationInDatabase(
   const resolution = resolveWorkspaceIdentityFromDatabase({
     workspaceDir: params.workspaceDir,
     database,
+    pathFacts,
   });
   const identity = resolution.identity;
   const snapshot = readWorkspaceStateSnapshotFromDatabase({ identity, database });
@@ -390,7 +387,6 @@ export function replaceWorkspaceAttestationInDatabase(
       })
       .onConflict((conflict) => conflict.column("workspace_key").doUpdateSet(values)),
   );
-  workspaceStatePublication.stagePostimages(database.db, [true]);
   const committedHashes = snapshot.attestation?.generatedHashes;
   if (
     committedHashes?.size !== params.generatedHashes.size ||
@@ -421,10 +417,12 @@ export function replaceWorkspaceAttestationInDatabase(
     aliases: resolution.aliases,
     updatedAtMs,
   });
-  return {
+  const attestation = {
     attestedAtMs: params.attestedAtMs,
     generatedHashes: new Map(sortedHashes),
   };
+  workspaceStatePublication.stagePostimages(database.db, [{ ...snapshot, attestation }]);
+  return attestation;
 }
 
 export function deleteWorkspaceStateRowsInDatabase(
@@ -483,7 +481,7 @@ export function deleteWorkspaceStateRowsInDatabase(
       kysely.deleteFrom(table).where("workspace_key", "=", workspaceKey),
     );
   }
-  workspaceStatePublication.stagePostimages(database.db, [true]);
+  workspaceStatePublication.stageDeletions(database.db, [workspaceKey]);
 }
 
 export function recentWorkspaceAttestation(

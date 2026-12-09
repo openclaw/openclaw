@@ -1,5 +1,5 @@
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   createChannelInboundEnvelopeBuilderAsync,
   recordChannelBotPairLoopAndCheckSuppression,
 } from "openclaw/plugin-sdk/channel-inbound";
@@ -46,7 +46,7 @@ export async function handleClickClackInbound(params: {
   message: ClickClackMessage;
   access?: ClickClackInboundAccess;
   correlationId?: string;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const runtime = getClickClackRuntime();
   const message = params.message;
@@ -77,9 +77,9 @@ export async function handleClickClackInbound(params: {
           : { workspaceId: message.workspace_id, conversationId },
         turnId: message.id,
         agentLabel:
-          params.account.name?.trim() ||
+          params.account.name ||
           params.account.botHandle?.trim() ||
-          params.account.agentId?.trim() ||
+          params.account.agentId ||
           params.account.accountId,
         onError: (error) => {
           runtime.logging
@@ -199,7 +199,7 @@ export async function handleClickClackInbound(params: {
     timestamp: new Date(message.created_at),
     body: message.body,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = params.buildContext({
     channelIngress: access.channelIngress,
     channel: CHANNEL_ID,
     accountId: route.accountId ?? params.account.accountId,

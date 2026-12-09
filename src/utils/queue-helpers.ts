@@ -1,68 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { QueueDropPolicy } from "../config/types.queue.js";
 import { isFastTestRuntimeEnv } from "../infra/env.js";
 import { sleep } from "./sleep.js";
-
-type QueueSummaryState = {
-  droppedCount: number;
-  summaryLines: string[];
-};
-
-type QueueState<T> = QueueSummaryState & {
-  items: T[];
-  cap: number;
-  dropPolicy: QueueDropPolicy;
-};
-
-/** Build a summary prompt preview without mutating the source queue state. */
-export function previewQueueSummaryPrompt(state: QueueSummaryState): string | undefined {
-  if (state.droppedCount <= 0) {
-    return undefined;
-  }
-  const lines = [
-    `[Queue overflow] Dropped ${state.droppedCount} message${state.droppedCount === 1 ? "" : "s"} due to cap.`,
-  ];
-  if (state.summaryLines.length > 0) {
-    lines.push("Summary:");
-    for (const line of state.summaryLines) {
-      lines.push(`- ${line}`);
-    }
-  }
-  return lines.join("\n");
-}
-
-/** Apply runtime queue settings while preserving previous values for omitted fields. */
-export function applyQueueRuntimeSettings<TMode extends string>(params: {
-  target: {
-    mode: TMode;
-    debounceMs: number;
-    cap: number;
-    dropPolicy: QueueDropPolicy;
-  };
-  settings: {
-    mode: TMode;
-    debounceMs?: number;
-    cap?: number;
-    dropPolicy?: QueueDropPolicy;
-  };
-}): void {
-  params.target.mode = params.settings.mode;
-  params.target.debounceMs =
-    typeof params.settings.debounceMs === "number"
-      ? Math.max(0, params.settings.debounceMs)
-      : params.target.debounceMs;
-  params.target.cap =
-    typeof params.settings.cap === "number" && params.settings.cap > 0
-      ? Math.floor(params.settings.cap)
-      : params.target.cap;
-  params.target.dropPolicy = params.settings.dropPolicy ?? params.target.dropPolicy;
-}
-
-function buildQueueSummaryLine(text: string): string {
-  const cleaned = text.replace(/\s+/g, " ").trim();
-  return cleaned.length <= 160 ? cleaned : `${truncateUtf16Safe(cleaned, 159).trimEnd()}…`;
-}
 
 /** Count identities that are still pending in the queue, excluding active deliveries. */
 export function countPendingQueueItems<T>(items: readonly T[], inFlight?: ReadonlySet<T>): number {
@@ -72,12 +11,17 @@ export function countPendingQueueItems<T>(items: readonly T[], inFlight?: Readon
   return items.reduce((count, item) => count + (inFlight.has(item) ? 0 : 1), 0);
 }
 
-/** Apply overflow policy before enqueueing another item. */
+/**
+ * Apply overflow policy before enqueueing another item. Removed items go to
+ * `onDrop`; the caller decides whether they still reach the model.
+ */
 export function applyQueueDropPolicy<T>(params: {
-  queue: QueueState<T>;
-  summarize: (item: T) => string;
+  queue: {
+    items: T[];
+    cap: number;
+    dropPolicy: QueueDropPolicy;
+  };
   onDrop?: (items: T[]) => void;
-  onSummaryElide?: (lines: string[]) => void;
   inFlight?: ReadonlySet<T>;
   isProtected?: (item: T) => boolean;
 }): boolean {
@@ -114,19 +58,6 @@ export function applyQueueDropPolicy<T>(params: {
     );
   }
   params.onDrop?.(dropped);
-  if (params.queue.dropPolicy === "summarize") {
-    for (const item of dropped) {
-      params.queue.droppedCount += 1;
-      params.queue.summaryLines.push(buildQueueSummaryLine(params.summarize(item)));
-    }
-    // Summary memory is bounded independently from the item cap to avoid prompt blowups.
-    const summaryLines = params.queue.summaryLines;
-    if (summaryLines.length > cap) {
-      // Round the cutoff first; subtraction can erase a fraction just below an integer.
-      const elidedLines = summaryLines.splice(0, summaryLines.length - Math.floor(cap));
-      params.onSummaryElide?.(elidedLines);
-    }
-  }
   return true;
 }
 
@@ -163,17 +94,13 @@ export async function waitForQueueDebounce(
   }
 }
 
-/** Render a collect prompt from queued items and optional overflow summary. */
+/** Render a collect prompt from queued items. */
 export function buildCollectPrompt<T>(params: {
   title: string;
   items: T[];
-  summary?: string;
   renderItem: (item: T, index: number) => string;
 }): string {
   const blocks: string[] = [params.title];
-  if (params.summary) {
-    blocks.push(params.summary);
-  }
   params.items.forEach((item, idx) => {
     blocks.push(params.renderItem(item, idx));
   });

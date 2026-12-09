@@ -1,6 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import {
   lifecycleTestRuntime,
   lifecycleRuntimeLogs,
@@ -82,8 +83,10 @@ vi.mock("../../infra/gateway-lock.js", () => ({
   isSameGatewayLockIdentity: (a: { ownerId?: string }, b: { ownerId?: string }) =>
     a.ownerId === b.ownerId,
 }));
+// mock-isolation: The fixture owns process identities and signals without native process discovery.
 vi.mock("../../infra/gateway-processes.js", () => ({
   findVerifiedGatewayListenerPidsOnPortSync: () => [owner.pid],
+  findVerifiedGatewayListenerPidsOnPort: async () => [owner.pid],
   signalVerifiedGatewayPidSync: mocks.signalPid,
   formatGatewayPidList: (pids: number[]) => pids.join(", "),
 }));
@@ -210,4 +213,22 @@ it("restarts the selected foreground owner before reporting healthy recovery", a
   expect(before).toBeLessThan(request);
   expect(request).toBeLessThan(after!);
   expect(after).toBeLessThan(lifecycleTestRuntime.writeJson.mock.invocationCallOrder[0]!);
+});
+
+it("hands the update restart to the native service after its startup maintenance", async () => {
+  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+  service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
+  service.restart.mockResolvedValue({ outcome: "scheduled" });
+  mocks.readOwner.mockReturnValue(undefined).mockImplementationOnce(() => {
+    throw new StateDatabaseOfflineMaintenanceError(
+      "gateway.sqlite",
+      "startup maintenance",
+      owner.pid,
+      true,
+    );
+  });
+
+  const { runDaemonRestart } = await import("./lifecycle.js");
+  await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
+  expect(service.restart).toHaveBeenCalledOnce();
 });

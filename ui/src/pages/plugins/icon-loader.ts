@@ -1,14 +1,14 @@
 import { buildControlUiResourcePath } from "../../../../src/gateway/control-ui-resource-routes.js";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { resolveControlUiAuthCandidates } from "../../app/control-ui-auth.ts";
 import { hasSameOriginGatewayTransport } from "../../dev-gateway.ts";
 
 const ALLOWED_PLUGIN_ICON_MIME_TYPES = new Set(["image/png", "image/svg+xml", "image/x-icon"]);
 export const SVG_ARTWORK_MIME_TYPES = new Set(["image/svg+xml"]);
 export const THEME_BACKGROUND_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
-type PluginIconAuthSource = Parameters<typeof resolveControlUiAuthCandidates>[0];
 
 type FetchProxiedIconParams = {
-  auth: PluginIconAuthSource;
+  auth: Parameters<typeof resolveControlUiAuthCandidates>[0];
   authCandidates?: readonly string[];
   resourceBasePath: string;
   gatewayUrl: string;
@@ -42,7 +42,7 @@ export async function fetchProxiedIconBlobUrl(
     if (candidate) {
       headers.Authorization = `Bearer ${candidate}`;
     }
-    const response = await fetch(routeUrl, {
+    const response = await fetchControlUiResource(routeUrl, {
       method: "GET",
       headers,
       credentials: "same-origin",

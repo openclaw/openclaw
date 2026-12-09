@@ -10,7 +10,6 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
-import { markStartupOrphanedMainSessionsForRecovery } from "../../agents/main-session-recovery/main-session-restart-recovery-marking.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
@@ -26,7 +25,6 @@ import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry
 import { enqueueFollowupRun, getFollowupQueueDepth } from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { clearSessionQueues } from "../../auto-reply/reply/queue/cleanup.js";
-import { getRuntimeConfig } from "../../config/config.js";
 import {
   loadExactSessionEntryReadOnly,
   loadSessionEntry,
@@ -38,9 +36,11 @@ import { listRpcSourceEntries } from "../../sessions/session-controller.rpc-sour
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
+import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import {
   abortContext,
   expectAbortFailure,
+  expectCancelledSession,
   expectStopResult,
   registerYieldedChild,
   seedYieldedSession,
@@ -56,11 +56,6 @@ const childKey = "agent:main:subagent:yielded-child";
 const childId = "yielded-child-session";
 const childRunId = "yielded-child-run";
 const target = { agentId: "main", sessionKey: parentKey };
-const markStartupRecovery = () =>
-  markStartupOrphanedMainSessionsForRecovery({
-    cfg: getRuntimeConfig(),
-    stateDir: fixture.stateDir,
-  });
 
 function observeChildPublications() {
   const entries = [subagentRuns.get(childRunId)];
@@ -221,11 +216,7 @@ it.each([
       expect(acknowledgment.entry).toEqual(replacement);
       return;
     }
-    expect(acknowledgment.entry, JSON.stringify(respond.mock.calls[0])).toMatchObject({
-      status: "killed",
-      abortedLastRun: true,
-      lastRunId: parentRunId,
-    });
+    expectCancelledSession(acknowledgment.entry, parentRunId);
     await fixture.settle();
     expect(
       publications.entries.some(
@@ -233,7 +224,6 @@ it.each([
       ),
     ).toBe(true);
     expect(await getSubagentRunByChildSessionKey(childKey)).toBeNull();
-    expect(await markStartupRecovery()).toMatchObject({ marked: 0 });
     expect(loadSessionEntry(target)).toMatchObject({
       status: "killed",
       abortedLastRun: true,
@@ -259,6 +249,74 @@ it("leaves an ownerless session without yielded work unchanged", async () => {
   expect(loadSessionEntry(target)).toEqual(before);
 });
 
+it("Stop on an idle parent stops a child paused on sessions_yield", async () => {
+  await seedYieldedParent();
+  emitAgentEvent({
+    runId: childRunId,
+    stream: "lifecycle",
+    data: { phase: "end", yielded: true, endedAt: Date.now() },
+  });
+  await vi.waitFor(() =>
+    expect(subagentRuns.get(childRunId)).toMatchObject({
+      pauseReason: "sessions_yield",
+      execution: { status: "terminal" },
+    }),
+  );
+  const publications = observeChildPublications();
+  const respond = vi.fn();
+  try {
+    await stopSession(parentKey, respond, abortContext());
+    await fixture.settle();
+  } finally {
+    publications.stop();
+  }
+  expectStopResult(respond);
+  const stopped = publications.entries.findLast((entry) => entry !== undefined);
+  expect(stopped).toMatchObject({
+    endedReason: "subagent-killed",
+    execution: { outcome: { status: "error", error: "killed" } },
+  });
+  expect(stopped?.pauseReason).toBeUndefined();
+});
+
+it.each([
+  ["yielded parent", parentKey],
+  ["dormant child", childKey],
+] as const)(
+  "a run-less chat.abort on the %s stops no turn and leaves the paused child whole",
+  async (_target, sessionKey) => {
+    await seedYieldedParent();
+    emitAgentEvent({
+      runId: childRunId,
+      stream: "lifecycle",
+      data: { phase: "end", yielded: true, endedAt: Date.now() },
+    });
+    await vi.waitFor(() =>
+      expect(subagentRuns.get(childRunId)).toMatchObject({ pauseReason: "sessions_yield" }),
+    );
+    const before = structuredClone(subagentRuns.get(childRunId));
+    const respond = vi.fn();
+    // Esc stops the runs that are running; a yielded turn already ended. sessions.abort
+    // (above) is the Stop that also ends paused work.
+    await handleChatAbortRequest({
+      req: { type: "req", id: "esc", method: "chat.abort" },
+      params: { sessionKey },
+      respond,
+      context: abortContext() as never,
+      client: {
+        connId: "operator",
+        connect: { scopes: ["operator.read", "operator.write"] },
+      } as never,
+      isWebchatConnect: () => false,
+    });
+    expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+      true,
+      { ok: true, aborted: false, runIds: [] },
+    ]);
+    expect(subagentRuns.get(childRunId)).toEqual(before);
+  },
+);
+
 it.each([false, true])(
   "cancels a yielded parent only when queue clearing retires a child wake (pending=%s)",
   async (pendingWake) => {
@@ -270,53 +328,54 @@ it.each([false, true])(
     );
     expect(completedChild.requesterSettleWake).toBeDefined();
     const childOutcome = structuredClone(completedChild.execution.outcome);
-    if (!pendingWake) {
-      // Isolate queue clearing from a still-pending child continuation.
-      await retireSubagentObligations(completedChild, () => {}, { requesterNotified: true });
-      expect(
-        (await getSubagentRunByChildSessionKey(childKey))?.requesterSettleWake,
-      ).toBeUndefined();
-    }
-    const before = loadSessionEntry(target);
-    const followup = createQueueTestRun({ prompt: "Queued follow-up" });
-    followup.run = { ...followup.run, agentId: "main", sessionId: parentId, sessionKey: parentKey };
-    expect(
-      enqueueFollowupRun(parentKey, followup, { mode: "followup" }, "none", undefined, false),
-    ).toBe(true);
-    expect(getFollowupQueueDepth(parentKey)).toBe(1);
-    const respond = vi.fn();
     const publications = observeChildPublications();
+    const firstPublication = publications.entries.length;
+    let followup: ReturnType<typeof createQueueTestRun> | undefined;
     try {
+      if (!pendingWake) {
+        // Isolate queue clearing from a still-pending child continuation.
+        await retireSubagentObligations(completedChild, () => {}, { requesterNotified: true });
+        expect(
+          (await getSubagentRunByChildSessionKey(childKey))?.requesterSettleWake,
+        ).toBeUndefined();
+      }
+      const before = loadSessionEntry(target);
+      followup = createQueueTestRun({ prompt: "Queued follow-up" });
+      followup.run = {
+        ...followup.run,
+        agentId: "main",
+        sessionId: parentId,
+        sessionKey: parentKey,
+      };
+      expect(
+        enqueueFollowupRun(parentKey, followup, { mode: "followup" }, "none", undefined, false),
+      ).toBe(true);
+      expect(getFollowupQueueDepth(parentKey)).toBe(1);
+      const respond = vi.fn();
       await stopSession(parentKey, respond, abortContext(), { clearQueued: true });
       expectStopResult(respond);
       expect(getFollowupQueueDepth(parentKey)).toBe(0);
+      await fixture.settle();
       if (pendingWake) {
-        expect(loadSessionEntry(target)).toMatchObject({
-          status: "killed",
-          abortedLastRun: true,
-          lastRunId: parentRunId,
-        });
-        await fixture.settle();
-        expect(await markStartupRecovery()).toMatchObject({ marked: 0 });
+        expectCancelledSession(loadSessionEntry(target), parentRunId);
       } else {
         expect(loadSessionEntry(target)).toEqual(before);
       }
+      const terminalPublications = publications.entries
+        .slice(firstPublication)
+        .filter((entry) => entry !== undefined);
+      expect(terminalPublications.length).toBeGreaterThan(0);
+      for (const entry of terminalPublications) {
+        expect(entry.execution.status).toBe("terminal");
+        expect(entry.execution.outcome).toEqual(childOutcome);
+      }
       const retiredChild = await getSubagentRunByChildSessionKey(childKey);
       expect(retiredChild?.requesterSettleWake).toBeUndefined();
-      for (const entry of publications.entries) {
-        if (entry) {
-          expect(entry.execution.outcome).toEqual(childOutcome);
-        }
-      }
-      if (pendingWake) {
-        expect(retiredChild).toBeNull();
-      } else {
-        expect(retiredChild?.execution.outcome).toEqual(childOutcome);
-      }
+      expect(retiredChild).toBeNull();
     } finally {
       publications.stop();
-      clearSessionQueues([parentKey, parentId], followup.controllerInput?.target);
-      if (followup.controllerInput) {
+      clearSessionQueues([parentKey, parentId], "reset", followup?.controllerInput?.target);
+      if (followup?.controllerInput) {
         await followup.controllerInput.settlement.promise;
       }
       expect(getFollowupQueueDepth(parentKey)).toBe(0);

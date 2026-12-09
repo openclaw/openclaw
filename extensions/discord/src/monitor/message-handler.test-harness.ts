@@ -2,7 +2,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { DiscordMessagePreflightContext } from "./message-handler.preflight.js";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { createNoopThreadBindingManager } from "./thread-bindings.js";
 
 export async function createBaseDiscordMessageContext(
@@ -17,6 +18,7 @@ export async function createBaseDiscordMessageContext(
     discordConfig: {},
     accountId: "default",
     token: "token",
+    buildContext: buildChannelInboundEventContext,
     runtime: { log: () => {}, error: () => {} },
     guildHistories: new Map(),
     historyLimit: 0,

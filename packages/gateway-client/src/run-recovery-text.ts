@@ -12,6 +12,7 @@ export async function recoverTerminalReply(params: {
   result: unknown;
   request: RecoveryRequest;
   signal: AbortSignal;
+  onMessage?: (message: Record<string, unknown>) => void;
 }): Promise<{ outputText?: string; unavailable?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
@@ -35,7 +36,7 @@ export async function recoverTerminalReply(params: {
   const matches = (message: Record<string, unknown>) => {
     const metadata = asRecord(message["__openclaw"]);
     return (
-      message.role === "assistant" &&
+      (message.role === "assistant" || (params.onMessage && message.role === "toolResult")) &&
       asRecord(message.openclawStreamFallback).source !== "segment" &&
       (metadata.runId === runId ||
         (idempotencyKey !== undefined && metadata.idempotencyKey === idempotencyKey))
@@ -45,6 +46,7 @@ export async function recoverTerminalReply(params: {
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}),
   };
+  const userTurnKey = `${runId}:user`;
   let offset: number | undefined;
   let sessionId = expectedSessionId;
   const pages: Record<string, unknown>[][] = [];
@@ -67,8 +69,13 @@ export async function recoverTerminalReply(params: {
         sessionId = page.sessionId;
       }
       const messages = Array.isArray(page.messages) ? page.messages.map(asRecord) : [];
-      pages.unshift(messages.filter(matches));
-      if (page.hasMore !== true) {
+      // The submitted user turn precedes every assistant item for this run.
+      const inputIndex = messages.findIndex(
+        (message) =>
+          message.role === "user" && asRecord(message["__openclaw"]).idempotencyKey === userTurnKey,
+      );
+      pages.unshift(messages.filter((message, index) => index > inputIndex && matches(message)));
+      if (inputIndex !== -1 || page.hasMore !== true) {
         complete = true;
         break;
       }
@@ -86,7 +93,7 @@ export async function recoverTerminalReply(params: {
     }
     const messages = pages.flat();
     if (
-      messages.length === 0 ||
+      !messages.some((message) => message.role === "assistant") ||
       (idempotencyKey !== undefined &&
         !messages.some(
           (message) => asRecord(message["__openclaw"]).idempotencyKey === idempotencyKey,
@@ -121,6 +128,10 @@ export async function recoverTerminalReply(params: {
         ) {
           return { unavailable: "full-message-unavailable" };
         }
+      }
+      params.onMessage?.(message);
+      if (message.role !== "assistant") {
+        continue;
       }
       const content = typeof message.text === "string" ? message.text : message.content;
       if (typeof content !== "string" && !Array.isArray(content)) {

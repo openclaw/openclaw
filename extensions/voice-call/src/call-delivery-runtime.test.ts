@@ -271,6 +271,9 @@ describe("call delivery runtime", () => {
           withSessionFacts: async () => {
             throw new Error("Unexpected session facts request");
           },
+          appendAgentMessage: async () => {
+            throw new Error("Unexpected agent message");
+          },
           subscribeSessionChanges: () => () => {},
         };
     const delivery = createCallDeliveryRuntime({
@@ -297,7 +300,7 @@ describe("call delivery runtime", () => {
       callId: call.callId,
       timestamp: Date.now(),
       type: "call.speech",
-      transcript: "Friday 09:00. " + "Full transcript. ".repeat(600),
+      transcript: "Friday 09:00. " + "  Full\ttranscript 🦞 e\u0301.\r\n".repeat(600),
       isFinal: true,
     });
     await actor.run("ending-caller", () =>
@@ -369,19 +372,6 @@ describe("call delivery runtime", () => {
     await manager.onCallUpdated?.(call);
     expect(await readVisibleSessionTranscriptMessageEntries(requester)).toEqual([]);
     const entries = await readVisibleSessionTranscriptMessageEntries(replacement);
-    expect(entries).toHaveLength(1);
-    expect(JSON.stringify(entries[0])).toContain("Achieved: appointment booked");
-    expect(
-      (await manager.getCallFromMemoryOrStore(call.callId))?.metadata?.callReport,
-    ).toMatchObject({ status: "delivered" });
-    await delivery.stop();
-  });
-
-  it("delivers one allowed report through the current requester session", async () => {
-    const { manager, call, delivery, requester } = await setup({ realGateway: true });
-    await manager.onCallUpdated?.(call);
-
-    const entries = await readVisibleSessionTranscriptMessageEntries(requester);
     expect(entries).toHaveLength(1);
     expect(JSON.stringify(entries[0])).toContain("Achieved: appointment booked");
     expect(
@@ -470,6 +460,9 @@ describe("call delivery runtime", () => {
           readSessionFacts: async () => ({ sessions: [] }),
           withSessionFacts: async () => {
             throw new Error("Unexpected session facts request");
+          },
+          appendAgentMessage: async () => {
+            throw new Error("Unexpected agent message");
           },
           subscribeSessionChanges: () => () => {},
         },

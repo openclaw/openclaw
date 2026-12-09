@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { maybeRepairGatewayDaemon } from "../commands/doctor-gateway-daemon-flow.js";
 import { createDoctorPrompter } from "../commands/doctor-prompter.js";
 import * as serviceRepairPolicy from "../commands/doctor-service-repair-policy.js";
@@ -14,8 +15,8 @@ import * as ports from "../infra/ports-inspect.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import * as utils from "../utils.js";
+import { startScheduledTask } from "./schtasks-control.js";
 import { readScheduledTaskCommand } from "./schtasks-layout.js";
-import { startScheduledTask } from "./schtasks.js";
 import * as gatewayService from "./service.js";
 import { createMockGatewayService } from "./service.test-helpers.js";
 
@@ -70,12 +71,14 @@ vi.mock("node:child_process", async (original) => ({
 }));
 // mock-isolation: Native enable and Run mutations update only the selected task fixture.
 vi.mock("./schtasks-exec.js", () => ({
+  execScheduledTaskEnabledChange: async (taskName: string, enabled: boolean) => {
+    native.calls.push(["/Change", "/TN", taskName, enabled ? "/ENABLE" : "/DISABLE"]);
+    native.enabled = enabled;
+    await native.afterEnable?.();
+    return { code: 0, stdout: "", stderr: "" };
+  },
   execSchtasks: vi.fn(async (args: string[]) => {
     native.calls.push(args);
-    if (args[0] === "/Change" && args.includes("/ENABLE")) {
-      native.enabled = true;
-      await native.afterEnable?.();
-    }
     if (args[0] === "/Run") {
       if (!native.enabled) {
         return { code: 1, stdout: "", stderr: "The scheduled task is disabled." };
@@ -92,6 +95,7 @@ vi.mock("./schtasks-runtime.js", async (original) => ({
   })),
 }));
 const temporary = useAutoCleanupTempDirTracker(afterEach);
+const ttyMock = createCliTtyMock([process.stdin]);
 beforeEach(() => {
   native.enabled = false;
   native.enabledAvailable = true;
@@ -100,7 +104,10 @@ beforeEach(() => {
   native.files.clear();
   native.afterEnable = undefined;
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  ttyMock.restore();
+});
 
 async function packageEntry(root: string, name = "openclaw") {
   await fs.mkdir(root);
@@ -144,9 +151,16 @@ async function fixture(
   return { env, file, root, entry };
 }
 
-it.each(["owned", "foreign", "missing launcher"] as const)(
-  "recovers a disabled Scheduled Task through Doctor only with a verified launcher (%s)",
-  async (scenario) => {
+it.each([
+  ["owned", true, { repair: true }, true],
+  ["foreign", true, { repair: true }, false],
+  ["missing launcher", true, { repair: true }, false],
+  ["owned", false, { yes: true }, true],
+  ["owned", false, { repair: true }, false],
+  ["owned", true, { repair: true, yes: true, nonInteractive: true }, false],
+] as const)(
+  "respects Doctor approval and launcher ownership (%s, TTY=%s, options=%j)",
+  async (scenario, isTty, options, expectedRunning) => {
     const { env, root, file } = await fixture();
     if (scenario === "foreign") {
       await writeLauncher(file, '"C:\\Windows\\notepad.exe" gateway');
@@ -172,8 +186,8 @@ it.each(["owned", "foreign", "missing launcher"] as const)(
     });
     const note = vi.spyOn(terminalNote, "note").mockImplementation(() => {});
     mockProcessPlatform("win32");
+    ttyMock.set(isTty);
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-    const options = { repair: true, nonInteractive: true };
     await withEnvAsync(
       {
         ...env,
@@ -192,9 +206,11 @@ it.each(["owned", "foreign", "missing launcher"] as const)(
           healthOk: false,
         }),
     );
-    expect(native).toMatchObject({ enabled: scenario === "owned", running: scenario === "owned" });
-    if (scenario !== "owned") {
+    expect(native).toMatchObject({ enabled: expectedRunning, running: expectedRunning });
+    if (!expectedRunning) {
       expect(native.calls.some((args) => args[0] === "/Change" || args[0] === "/Run")).toBe(false);
+    }
+    if (scenario !== "owned") {
       expect(note).toHaveBeenCalledWith(
         expect.stringMatching(
           scenario === "foreign"
@@ -216,6 +232,30 @@ it("explicitly starts a disabled registered node without replacing its launcher"
   expect(await fs.readFile(file)).toEqual(before);
   expect(onMutation.mock.calls).toEqual([[{ mode: "enable" }], [{ mode: "schtasks-start" }]]);
 });
+
+it.each(["beforeMutation", "prepareEffect"] as const)(
+  "does not dispatch Scheduled Task Run when %s refuses the prepared effect",
+  async (hook) => {
+    const { env } = await fixture();
+    native.enabled = true;
+    let authorityChecked = false;
+    const prepare = vi.fn(async () => {
+      expect(authorityChecked).toBe(true);
+      throw new Error("Caller refused prepared effect");
+    });
+    await expect(
+      startTask(env, {
+        assertCurrent: () => {
+          authorityChecked = true;
+        },
+        [hook]: prepare,
+      }),
+    ).rejects.toThrow("Caller refused prepared effect");
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(native.running).toBe(false);
+    expect(native.calls.some((args) => args[0] === "/Run")).toBe(false);
+  },
+);
 
 it("does not enable a captured service whose auto-start policy must be preserved", async () => {
   const { env } = await fixture();

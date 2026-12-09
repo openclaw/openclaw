@@ -189,16 +189,21 @@ function readArchivedSessionOwnership(
           "Archived session registry no longer matches its migration receipt (file metadata or contents changed).",
         );
       }
-      records.push(
-        ...readLegacySessionRecords(target, ownershipIssues, { sourcePath: move.archivePath }),
-      );
+      for (const record of readLegacySessionRecords(target, ownershipIssues, {
+        sourcePath: move.archivePath,
+      })) {
+        records.push(record);
+      }
       if (
-        ownershipIssues.length ||
+        !ownershipIssues.every(isSessionSqliteMigrationWarning) ||
         !sameMigrationArtifact(readMigrationArtifactIdentity(move.archivePath), identity)
       ) {
         throw new Error(
           "Archived session registry changed during verification or contains invalid entries.",
         );
+      }
+      for (const issue of ownershipIssues) {
+        issues.push(issue);
       }
     } catch (error) {
       verified = false;

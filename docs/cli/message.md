@@ -74,6 +74,9 @@ Every action accepts: `--channel <name>`, `--account <id>`, `--json`,
 `--dry-run`, `--verbose`. Actions that take a destination also accept
 `-t, --target <dest>`.
 
+Human-readable summaries and tables neutralize terminal control sequences from
+channel-provided text before styling. `--json` retains the original channel data.
+
 An explicitly empty or whitespace-only `--account` value is rejected. Omit the
 option to use the existing default or bound account, including when a shell
 variable is empty. Nonblank account values keep their existing selection rules.
@@ -125,6 +128,10 @@ unresolved SecretRef on the selected channel/account fails the action closed.
 | `permissions`   | Discord, Matrix                                                                                                 | `--target`                                                     | Matrix: available only when encryption is enabled and verification actions are allowed.                                                                                                                                                                                                                |
 | `search`        | Discord, Microsoft Teams                                                                                        | `--query`                                                      | `--guild-id` (Discord; resolved from `--channel-id` when omitted), `--channel-id` (required for Microsoft Teams as Graph `<team-id>/<channel-id>`), `--channel-ids` (repeat), `--author-id`, `--author-ids` (repeat), `--limit`.                                                                       |
 | `member info`   | Discord, Matrix, Microsoft Teams, Slack                                                                         | `--user-id`                                                    | `--channel-id` (required for Matrix and Microsoft Teams), `--guild-id` (Discord).                                                                                                                                                                                                                      |
+
+On Discord, Matrix, and Slack, `pins --limit <n>` returns at most `<n>` pinned
+messages in the same order as an unlimited listing, including in `--json` output.
+Omit `--limit` to list all pins on these channels.
 
 Reaction listings show labels, counts, and available users as plain terminal text.
 Use `--json` for the complete channel result.
@@ -269,6 +276,29 @@ openclaw message poll --channel msteams \
   `--channel-id`, `--include-archived`, `--before`, `--limit`.
 - `thread reply`: channels Discord. Required: `--target` (thread id),
   `--message`. Optional: `--media`, `--reply-to`.
+
+Discord `thread list` returns active threads by default. `--include-archived`
+selects public archived threads in the parent specified by `--channel-id`, which
+is required for this mode. It does not combine active threads with public or
+private archives.
+
+With `--json`, `payload.source` and `payload.query` identify the selected listing.
+A true `payload.complete` means there are no more pages in that listing, not
+that all thread history has been searched.
+For the next archived page, pass `payload.nextBefore` to `--before`. It is an
+ISO 8601 archive timestamp, not a thread or message id. If `payload.hasMore`
+is true but `payload.nextBefore` is missing, the response has no usable cursor.
+
+```bash
+openclaw message thread list --channel discord --guild-id 123 \
+  --channel-id 456 --include-archived --json
+```
+
+If you already know a thread id, `message read --channel discord --target
+channel:<thread-id> --limit <n>` can read a bounded page under the existing
+channel policy and provider access checks. An empty public archive listing does
+not establish whether a private thread exists or is readable. A known id does
+not bypass those checks or guarantee access to all private content.
 
 ### Emojis
 

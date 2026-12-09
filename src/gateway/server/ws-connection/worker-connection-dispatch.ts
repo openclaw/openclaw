@@ -1,3 +1,4 @@
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import {
   type RequestFrame,
   type WorkerErrorShape,
@@ -16,6 +17,11 @@ import {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { WORKER_GITHUB_REFRESH_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
+  WORKER_EXEC_APPROVAL_METHOD,
+  WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
+  validateWorkerExecApprovalParams,
+} from "../../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
+import {
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOL_METHODS,
   validateWorkerGatewayToolInvokeParams,
@@ -28,6 +34,25 @@ import {
   validateWorkerInferenceCancelParams,
   validateWorkerInferenceStartParams,
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import {
+  WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+  validateWorkerModelObservation,
+} from "../../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import {
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
+  validateWorkerToolAdmissionCancelParams,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  validateWorkerToolAdmissionParams,
+} from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import {
+  WORKER_TURN_ADMISSION_METHOD,
+  WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
+  validateWorkerTurnAdmissionParams,
+} from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import type { WorkerConnectionIdentity } from "../../worker-environments/connection-identity.js";
 import type { createWorkerTurnRpc } from "../../worker-environments/worker-turn-rpc.js";
 import {
@@ -60,7 +85,11 @@ export type WorkerConnectionService = Pick<
       | "cancelGatewayTool"
       | "startInference"
       | "cancelInference"
+      | "admitTurn"
+      | "observeModel"
       | "refreshGitHubBinding"
+      | "execApproval"
+      | "admitTool"
     >
   >;
 
@@ -80,8 +109,9 @@ export async function dispatchWorkerRequest(params: {
   identity: WorkerConnectionIdentity;
   connectionId: string;
   service: WorkerConnectionService | undefined;
-  send(frame: unknown): void;
+  send: (frame: unknown) => void;
   respond: WorkerRespond;
+  cancelToolAdmission?: (requestId: string) => boolean;
   close(code: number, reason: WorkerProtocolCloseReason): void;
   warn(message: string): void;
   signal?: AbortSignal;
@@ -139,6 +169,91 @@ export async function dispatchWorkerRequest(params: {
     ok: false as const,
     closeReason: "method-not-allowed" as const,
   });
+  if (params.request.method === WORKER_TOOL_ADMISSION_CANCEL_METHOD) {
+    if (
+      !params.identity.protocolFeatures.includes(
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      ) ||
+      !params.cancelToolAdmission
+    ) {
+      reject("method-not-allowed");
+    } else if (!validateWorkerToolAdmissionCancelParams(params.request.params)) {
+      params.respond(false, undefined, workerProtocolError("invalid-frame"));
+    } else {
+      params.respond(true, {
+        cancelled: params.cancelToolAdmission(params.request.params.requestId),
+      });
+    }
+    return;
+  }
+  if (params.request.method === WORKER_TOOL_ADMISSION_METHOD) {
+    const operation = service.admitTool;
+    try {
+      return await execute(
+        WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+        validateWorkerToolAdmissionParams,
+        operation &&
+          ((request) => operation.call(service, params.identity, request, params.signal)),
+        // Return a structured error rather than closing the socket on malformed LLM tool params.
+        workerProtocolError("invalid-frame"),
+        () => workerProtocolError("gateway-unavailable"),
+      );
+    } catch (error) {
+      params.respond(
+        false,
+        undefined,
+        workerProtocolError("gateway-unavailable", {
+          message: truncateCodePoints(
+            `Worker tool admission failed: ${formatErrorMessage(error)}`,
+            256,
+          ),
+        }),
+      );
+      return;
+    }
+  }
+  if (params.request.method === WORKER_EXEC_APPROVAL_METHOD) {
+    const operation = service.execApproval;
+    try {
+      return await execute(
+        WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
+        validateWorkerExecApprovalParams,
+        operation &&
+          ((request) => operation.call(service, params.identity, request, params.signal)),
+        "invalid-frame",
+        () => workerProtocolError("gateway-unavailable"),
+      );
+    } catch (error) {
+      params.respond(
+        false,
+        undefined,
+        workerProtocolError("gateway-unavailable", {
+          message: `Worker exec approval failed: ${formatErrorMessage(error)}`,
+        }),
+      );
+      return;
+    }
+  }
+  if (params.request.method === WORKER_MODEL_OBSERVATION_METHOD) {
+    const operation = service.observeModel;
+    return execute(
+      WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+      validateWorkerModelObservation,
+      operation && ((request) => operation.call(service, params.identity, request)),
+      workerProtocolError("invalid-frame"),
+      () => workerProtocolError("gateway-unavailable"),
+    );
+  }
+  if (params.request.method === WORKER_TURN_ADMISSION_METHOD) {
+    const operation = service.admitTurn;
+    return execute(
+      WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
+      validateWorkerTurnAdmissionParams,
+      operation && ((request) => operation.call(service, params.identity, request)),
+      "invalid-frame",
+      () => workerProtocolError("gateway-unavailable"),
+    );
+  }
   if (params.request.method === WORKER_GATEWAY_TOOL_METHODS.invoke) {
     const operation = service.invokeGatewayTool;
     return execute(
@@ -166,7 +281,11 @@ export async function dispatchWorkerRequest(params: {
       WORKER_INFERENCE_PROTOCOL_FEATURE,
       validateWorkerInferenceStartParams,
       operation
-        ? (request) => operation.call(service, params.identity, request, params)
+        ? (request) =>
+            operation.call(service, params.identity, request, {
+              connectionId: params.connectionId,
+              send: params.send,
+            })
         : unavailableInference,
       workerInferenceError("invalid-context"),
       (failure: WorkerServiceFailure<"startInference">) => workerInferenceError(failure.reason),

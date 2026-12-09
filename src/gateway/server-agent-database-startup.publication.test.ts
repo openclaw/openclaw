@@ -1,6 +1,7 @@
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "../agents/prepared-model-runtime.test-harness.js";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
@@ -19,6 +20,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { activateGatewayAgentDatabaseStartup } from "./server-agent-database-startup.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 
 const external = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -40,6 +42,7 @@ vi.mock("../state/agent-deletion-journal.read.js", () => ({
 }));
 // mock-isolation: Native database opening is covered by the existing admission tests.
 vi.mock("../state/openclaw-agent-execution.js", () => ({
+  captureOpenClawAgentDatabaseExecution: () => ({ release: async () => {} }),
   prepareOpenClawAgentDatabaseExecution: async (_input: unknown, assertCurrent: () => void) =>
     assertCurrent(),
 }));
@@ -57,6 +60,11 @@ vi.mock("../secrets/runtime.js", async (importOriginal) => ({
   getActiveSecretsRuntimeSnapshot: external.snapshot,
   getActiveSecretsRuntimeSnapshotRevision: external.revision,
   refreshActiveSecretsRuntimeSnapshotForConfig: external.refresh,
+}));
+
+// mock-isolation: Restart discovery uses a separate admission fixture.
+vi.mock("./session-restart-resume.js", () => ({
+  prepareAgentRestartRecovery: async () => undefined,
 }));
 
 const fixture = usePreparedModelRuntimeHarness({ label: "deferred-startup-publication" });
@@ -127,8 +135,12 @@ it.for(["complete", "shutdown"] as const)(
         { env, source: "startup" },
       );
       const owner = admission.adopt();
+      const context = createContext([], () => cfg);
+      context.agentDatabaseStartup = admission.observation;
       activateGatewayAgentDatabaseStartup({
         admission,
+        context,
+        defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR!, "workspace"),
         preparationReady: Promise.resolve(),
         waitForPostReadyWork: async () => {},
         getConfig: () => cfg,
@@ -140,7 +152,15 @@ it.for(["complete", "shutdown"] as const)(
       const prepared = admission.waitForAgentPreparation(agentId, { env })!;
       void prepared.catch(() => {});
       try {
-        await withinTest(acquiring.promise, signal);
+        await withinTest(
+          Promise.race([
+            acquiring.promise,
+            prepared.then(() => {
+              throw new Error("Agent preparation settled before model acquisition");
+            }),
+          ]),
+          signal,
+        );
         await vi.advanceTimersByTimeAsync(120_001);
         expect(readAgentDatabaseAdmissionRefusal(agentId, { env })?.code).toBe(
           "agent-database-inspection-pending",

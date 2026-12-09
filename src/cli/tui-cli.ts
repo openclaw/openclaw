@@ -1,4 +1,3 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 // Registers the terminal UI subcommand and normalizes its local-vs-gateway options.
 import type { Command } from "commander";
 import { CHAT_HISTORY_MAX_ENTRIES } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
@@ -6,7 +5,9 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import type { TuiOptions } from "../tui/tui-types.js";
 import { formatDocsHelp } from "./help-format.js";
+import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
 import { parseTimeoutMs } from "./parse-timeout.js";
+import { requireInteractiveTty, TUI_REQUIRES_TTY } from "./run-main-policy.js";
 import { resolveSessionTarget } from "./session-target.js";
 import { addTuiOptions } from "./tui-cli-options.js";
 
@@ -20,6 +21,9 @@ export async function runTuiCliAction(
   opts: TuiCliOptions,
   invokedSubcommand = "tui",
 ): Promise<void> {
+  if (!requireInteractiveTty(TUI_REQUIRES_TTY)) {
+    return;
+  }
   const invokedAsLocalAlias = invokedSubcommand === "terminal" || invokedSubcommand === "chat";
   const isLocal = Boolean(opts.local) || invokedAsLocalAlias;
   if (target && isLocal) {
@@ -39,10 +43,8 @@ export async function runTuiCliAction(
   if (opts.timeoutMs !== undefined && timeoutMs === undefined) {
     defaultRuntime.error(`warning: invalid --timeout-ms "${opts.timeoutMs}"; ignoring`);
   }
-  const historyLimit = parseStrictPositiveInteger(opts.historyLimit ?? "200");
-  if (historyLimit === undefined) {
-    throw new Error("--history-limit must be a positive integer.");
-  }
+  const historyLimit =
+    parseOptionalPositiveInteger(opts.historyLimit ?? undefined, "--history-limit", ".") ?? 200;
   if (!isLocal && historyLimit > CHAT_HISTORY_MAX_ENTRIES) {
     throw new Error(`--history-limit must be at most ${CHAT_HISTORY_MAX_ENTRIES}.`);
   }

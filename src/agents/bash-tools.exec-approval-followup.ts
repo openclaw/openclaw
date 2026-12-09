@@ -16,17 +16,15 @@ import {
   readCapturedSessionActorEntry,
 } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { getGatewayRecoveryRuntime } from "../gateway/server-recovery-runtime-context.js";
+import { getGatewayLifecycleRuntime } from "../gateway/server-lifecycle-runtime-context.js";
 import { emitDiagnosticEvent } from "../infra/diagnostic-events.js";
-import {
-  resolveExternalBestEffortDeliveryTarget,
-  type ExternalBestEffortDeliveryTarget,
-} from "../infra/outbound/best-effort-delivery.js";
+import { resolveExternalBestEffortDeliveryTarget } from "../infra/outbound/best-effort-delivery.js";
 import { sendMessage } from "../infra/outbound/message.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { isGatewayMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
 import {
   buildExecApprovalFollowupIdempotencyKey,
@@ -36,10 +34,13 @@ import {
 import { buildExecApprovalContinuationFallbackPrompt } from "./bash-tools.exec-approval-output.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
 import {
-  formatExecDeniedUserMessage,
-  isExecDeniedResultText,
+  formatExecDeniedReasonMessage,
   parseExecApprovalResultText,
 } from "./exec-approval-result.js";
+import {
+  getGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
+} from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const log = createSubsystemLogger("agents/exec-approval-followup");
@@ -59,17 +60,33 @@ async function callExecApprovalFollowupGateway(
   timeoutMs: number,
   params: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const gatewayRuntime = getGatewayRecoveryRuntime();
+  const gatewayRuntime = getGatewayLifecycleRuntime();
   if (gatewayRuntime) {
-    return method === "agent"
-      ? await gatewayRuntime.dispatchAgent(
-          params as Parameters<typeof gatewayRuntime.dispatchAgent>[0],
-          timeoutMs,
-        )
-      : await gatewayRuntime.waitForAgent(
-          params as Parameters<typeof gatewayRuntime.waitForAgent>[0],
-          timeoutMs,
-        );
+    if (method === "agent.wait") {
+      return await gatewayRuntime.waitForAgent(
+        params as Parameters<typeof gatewayRuntime.waitForAgent>[0],
+        timeoutMs,
+      );
+    }
+    const caller = getGatewayToolCallerIdentity();
+    const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
+    return await gatewayRuntime.dispatchAgent(
+      params as Parameters<typeof gatewayRuntime.dispatchAgent>[0],
+      timeoutMs,
+      {
+        operatorRunAuthority: selection.operatorAuthority,
+        ...(caller && selection.requesterOrigin
+          ? {
+              agentToolCaller: {
+                agentId: caller.agentId,
+                sessionKey: caller.sessionKey,
+                runtimePolicySessionKey: caller.runtimePolicySessionKey,
+                requesterOrigin: selection.requesterOrigin,
+              },
+            }
+          : {}),
+      },
+    );
   }
   return await callGatewayTool(method, { timeoutMs }, params);
 }
@@ -132,7 +149,7 @@ function shouldSuppressExecDeniedFollowup(sessionKey: string | undefined): boole
  * Direct/denied followups bypass the gateway agent dispatch, so the gateway
  * rebind guard never sees them. Resolve the session key's current sessionId and
  * report whether it was rebound away from the approval-time session by `/new`
- * or `/reset` (#59349). Failure to resolve is treated as "not rebound" so a
+ * or `/reset`. Failure to resolve is treated as "not rebound" so a
  * real result is never suppressed by accident.
  */
 async function isExecApprovalFollowupDirectDeliveryStale(params: {
@@ -187,15 +204,14 @@ async function isExecApprovalFollowupDirectDeliveryStale(params: {
 }
 
 function formatDirectExecApprovalFollowupText(
-  resultText: string,
+  parsed: ReturnType<typeof parseExecApprovalResultText>,
   opts: { allowDenied?: boolean } = {},
 ): string | null {
-  const parsed = parseExecApprovalResultText(resultText);
   if (parsed.kind === "other" && !parsed.raw) {
     return null;
   }
   if (parsed.kind === "denied") {
-    return opts.allowDenied ? formatExecDeniedUserMessage(parsed.raw) : null;
+    return opts.allowDenied ? formatExecDeniedReasonMessage(parsed.metadata) : null;
   }
 
   const metadata =
@@ -251,15 +267,15 @@ async function waitForAgentFollowupRun(params: {
   | { status: "completed" }
   | { status: "observation_ended"; reason: "deadline"; transportErrors: number }
 > {
-  const observationDeadline = Date.now() + AGENT_FOLLOWUP_OBSERVATION_TIMEOUT_MS;
+  const observationDeadline = monotonicDeadlineAfter(AGENT_FOLLOWUP_OBSERVATION_TIMEOUT_MS);
   let consecutiveTransportErrors = 0;
   let transportErrors = 0;
   for (;;) {
-    const remainingMs = observationDeadline - Date.now();
+    const remainingMs = remainingMonotonicMs(observationDeadline);
     if (remainingMs <= 0) {
       return { status: "observation_ended", reason: "deadline", transportErrors };
     }
-    const waitTimeoutMs = Math.max(1, Math.min(params.timeoutMs, remainingMs));
+    const waitTimeoutMs = Math.max(1, Math.ceil(Math.min(params.timeoutMs, remainingMs)));
     let wait: Record<string, unknown>;
     try {
       wait = await callExecApprovalFollowupGateway("agent.wait", waitTimeoutMs + 2_000, {
@@ -273,7 +289,7 @@ async function waitForAgentFollowupRun(params: {
       transportErrors += 1;
       const retryDelayMs = Math.min(
         AGENT_FOLLOWUP_WAIT_RETRY_DELAY_MS,
-        observationDeadline - Date.now(),
+        remainingMonotonicMs(observationDeadline),
       );
       if (retryDelayMs <= 0) {
         return { status: "observation_ended", reason: "deadline", transportErrors };
@@ -294,72 +310,6 @@ async function waitForAgentFollowupRun(params: {
   }
 }
 
-function shouldPrefixDirectFollowupWithSessionResumeFailure(params: {
-  resultText: string;
-  sessionError: unknown;
-}): boolean {
-  if (!params.sessionError) {
-    return false;
-  }
-  const parsed = parseExecApprovalResultText(params.resultText);
-  if (parsed.kind !== "finished") {
-    return true;
-  }
-  return !normalizeLowercaseStringOrEmpty(parsed.metadata).includes("code 0");
-}
-
-async function sendDirectFollowupFallback(params: {
-  approvalId: string;
-  agentId?: string;
-  deliveryTarget: ExternalBestEffortDeliveryTarget;
-  resultText: string;
-  sessionError: unknown;
-  allowDenied?: boolean;
-}): Promise<boolean> {
-  const directText = formatDirectExecApprovalFollowupText(params.resultText, {
-    allowDenied: params.allowDenied ?? params.sessionError !== null,
-  });
-  if (!params.deliveryTarget.deliver || !directText) {
-    return false;
-  }
-
-  const prefix =
-    !params.allowDenied && shouldPrefixDirectFollowupWithSessionResumeFailure(params)
-      ? "Automatic session resume failed, so sending the status directly.\n\n"
-      : "";
-  const availableBodyUnits =
-    DIRECT_FOLLOWUP_MAX_UTF16_UNITS - prefix.length - DIRECT_FOLLOWUP_TRUNCATION_MARKER.length - 1;
-  const content =
-    `${prefix}${directText}`.length <= DIRECT_FOLLOWUP_MAX_UTF16_UNITS
-      ? `${prefix}${directText}`
-      : `${prefix}${DIRECT_FOLLOWUP_TRUNCATION_MARKER}\n${sliceUtf16Safe(
-          directText,
-          Math.max(0, directText.length - Math.max(1, availableBodyUnits)),
-        )}`;
-  const deliveryIntentId = `exec-approval-followup:${params.approvalId}`;
-  const sendResult = await sendMessage({
-    channel: params.deliveryTarget.channel,
-    to: params.deliveryTarget.to ?? "",
-    accountId: params.deliveryTarget.accountId,
-    threadId: params.deliveryTarget.threadId,
-    content,
-    agentId: params.agentId,
-    gatewayOwnedDelivery: true,
-    idempotencyKey: deliveryIntentId,
-    deliveryIntentId,
-    reusePendingDeliveryIntent: true,
-    completionRetention: DIRECT_FOLLOWUP_COMPLETION_RETENTION,
-  });
-  if (sendResult.deliveryStatus === "suppressed") {
-    throw new Error(
-      sendResult.suppressionReason === "adapter_returned_no_identity"
-        ? "exec approval followup delivery could not be confirmed: adapter returned no identity"
-        : `exec approval followup delivery was suppressed: ${sendResult.suppressionReason ?? "unknown reason"}`,
-    );
-  }
-  return true;
-}
-
 /** Sends an exec approval follow-up via session resume or safe direct delivery. */
 export async function sendExecApprovalFollowup(
   params: ExecApprovalFollowupParams,
@@ -377,12 +327,12 @@ export async function sendExecApprovalFollowup(
       : undefined;
   // Trimmed text only classifies empty/denied results; the raw text is what reaches the
   // agent so command whitespace survives the follow-up.
-  const trimmedResultText = params.resultText.trim();
-  if (!trimmedResultText) {
+  const parsed = parseExecApprovalResultText(params.resultText);
+  if (!parsed.raw) {
     return false;
   }
   const resultText = params.resultText;
-  const isDenied = isExecDeniedResultText(trimmedResultText);
+  const isDenied = parsed.kind === "denied";
   let internalRuntimeHandoffId = params.internalRuntimeHandoffId;
   let idempotencyKey = params.idempotencyKey;
   if (!isDenied && sessionKey && params.direct !== true && !internalRuntimeHandoffId) {
@@ -424,7 +374,7 @@ export async function sendExecApprovalFollowup(
         sessionKey,
         message: isDenied
           ? buildExecDeniedFollowupPrompt(resultText)
-          : buildExecApprovalContinuationFallbackPrompt(resultText),
+          : buildExecApprovalContinuationFallbackPrompt(resultText, parsed),
         inputProvenance: {
           kind: "inter_session",
           sourceSessionKey: sessionKey,
@@ -513,16 +463,50 @@ export async function sendExecApprovalFollowup(
     return false;
   }
 
-  if (
-    await sendDirectFollowupFallback({
-      approvalId: params.approvalId,
+  const directText = formatDirectExecApprovalFollowupText(parsed, {
+    allowDenied: isDenied || sessionError !== null,
+  });
+  if (deliveryTarget.deliver && directText) {
+    const prefix =
+      !isDenied &&
+      sessionError &&
+      (parsed.kind !== "finished" ||
+        !normalizeLowercaseStringOrEmpty(parsed.metadata).includes("code 0"))
+        ? "Automatic session resume failed, so sending the status directly.\n\n"
+        : "";
+    const availableBodyUnits =
+      DIRECT_FOLLOWUP_MAX_UTF16_UNITS -
+      prefix.length -
+      DIRECT_FOLLOWUP_TRUNCATION_MARKER.length -
+      1;
+    const content =
+      `${prefix}${directText}`.length <= DIRECT_FOLLOWUP_MAX_UTF16_UNITS
+        ? `${prefix}${directText}`
+        : `${prefix}${DIRECT_FOLLOWUP_TRUNCATION_MARKER}\n${sliceUtf16Safe(
+            directText,
+            Math.max(0, directText.length - Math.max(1, availableBodyUnits)),
+          )}`;
+    const deliveryIntentId = `exec-approval-followup:${params.approvalId}`;
+    const sendResult = await sendMessage({
+      channel: deliveryTarget.channel,
+      to: deliveryTarget.to ?? "",
+      accountId: deliveryTarget.accountId,
+      threadId: deliveryTarget.threadId,
+      content,
       agentId: params.agentId,
-      deliveryTarget,
-      resultText,
-      sessionError,
-      ...(isDenied ? { allowDenied: true } : {}),
-    })
-  ) {
+      gatewayOwnedDelivery: true,
+      idempotencyKey: deliveryIntentId,
+      deliveryIntentId,
+      reusePendingDeliveryIntent: true,
+      completionRetention: DIRECT_FOLLOWUP_COMPLETION_RETENTION,
+    });
+    if (sendResult.deliveryStatus === "suppressed") {
+      throw new Error(
+        sendResult.suppressionReason === "adapter_returned_no_identity"
+          ? "exec approval followup delivery could not be confirmed: adapter returned no identity"
+          : `exec approval followup delivery was suppressed: ${sendResult.suppressionReason ?? "unknown reason"}`,
+      );
+    }
     return true;
   }
 
