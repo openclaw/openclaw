@@ -496,6 +496,7 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [
+        "--inspect=127.0.0.1:0",
         "--import",
         import.meta.resolve("tsx"),
         "--input-type=module",

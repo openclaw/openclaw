@@ -3,6 +3,7 @@ import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createGatewayHarness, flushMicrotasks } from "../../app/overlays-access.test-support.ts";
+import * as clipboard from "../../lib/clipboard.ts";
 import { openClawIdAccount, signOutOfOpenClawId } from "../../lib/openclaw-id/account.ts";
 import { OPENCLAW_ID_CALLBACK_KEY_PREFIX } from "../../lib/openclaw-id/callback-contract.ts";
 import {
@@ -10,6 +11,7 @@ import {
   finishOpenClawIdDeviceSignIn,
 } from "../../lib/openclaw-id/device-sign-in.ts";
 import type { OpenClawIdPublication, OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
+import "../../lib/toast-host.tsx";
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -541,6 +543,56 @@ describe("approved OpenClaw ID account menu", () => {
     },
   );
 
+  it("points to the account menu when copying the Claw link fails", async () => {
+    vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(false);
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    try {
+      selectOpenClawIdMenuValue("openclaw-id:copy-link", {
+        status: status({ link: linked }),
+        client: null,
+        basePath: "",
+      });
+      await waitForSolid(() =>
+        expect(toast.querySelector('[role="alert"] .app-toast__body')?.textContent).toBe(
+          "OpenClaw couldn’t copy the Claw link. Try copying it again from the account menu.",
+        ),
+      );
+    } finally {
+      toast.remove();
+    }
+  });
+
+  it("offers another sign-in when OpenClaw ID sign-in does not finish", async () => {
+    vi.stubGlobal("webkit", {
+      messageHandlers: {
+        openclawIdSignIn: {
+          postMessage: vi.fn(async () => ({ state: "fixture", code: null, error: null })),
+        },
+      },
+    });
+    const request = vi.fn(async () => ({
+      authorizationUrl: "https://issuer.example.test/authorize",
+      state: "fixture",
+    }));
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    try {
+      selectOpenClawIdMenuValue("openclaw-id:sign-in", {
+        status: status(),
+        client: createTestGatewayClient(request),
+        basePath: "",
+      });
+      await waitForSolid(() =>
+        expect(toast.querySelector('[role="alert"] .app-toast__body')?.textContent).toBe(
+          "Sign-in with OpenClaw ID didn’t finish. You can start sign-in again.",
+        ),
+      );
+      expect(toast.querySelector('[role="alert"] details')).toBeNull();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      toast.remove();
+    }
+  });
+
   it("only offers Make reachable after sign-in, without trusting browser profile storage", async () => {
     const current = status();
     const request = await signIn(current);
@@ -598,7 +650,7 @@ describe("approved OpenClaw ID account menu", () => {
         status: { state: "keys_refused", key: "endpoint", reason: "key_mismatch" },
       }),
     );
-    expect(endpointRefused.text).toContain("Remote access is off");
+    expect(endpointRefused.text).toContain("Remote access is off: a key file has the wrong key");
     expect(endpointRefused.labels).toContain("Unlink from OpenClaw ID");
     const superseded = menu(status({ link: linked }), {
       state: "failed",

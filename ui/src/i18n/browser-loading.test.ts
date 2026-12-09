@@ -36,7 +36,7 @@ describe("Browser English loading", () => {
       expect(browser.title).toBe(title);
       expect(manager.t("browser.loading")).toBe("Loading page…");
       expect(errors.screenshotPathMissing).toBe(
-        "Couldn’t capture the page. No screenshot path was returned. Try again.",
+        "The browser didn’t say where to find the screenshot.",
       );
       expect(manager.t("common.health")).toBe("Gesundheit");
       expect(manager.t("browser.downloading")).toBe("Downloading…");
@@ -45,7 +45,7 @@ describe("Browser English loading", () => {
         "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
       );
       expect(manager.t("browser.errors.downloadEmpty")).toBe(
-        "Couldn’t download this file. No file was returned. Try again.",
+        "The browser didn’t return the information needed to save the file.",
       );
       expect(
         manager.t("browser.annotatePrompt.introUntitled", { url: "https://example.com" }),

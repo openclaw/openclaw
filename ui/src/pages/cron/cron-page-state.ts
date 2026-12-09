@@ -42,6 +42,7 @@ import { profileDirectory } from "../../lib/profile-directory.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { showToast } from "../../lib/toast.ts";
 import { createCronPresentation, resolveCronModelAgentId } from "./cron-page-presentation.ts";
 import { createDeliveryConversations, requiresDirectoryReload } from "./delivery-conversations.ts";
 import { createCronEventEditor } from "./event-editor.ts";
@@ -272,6 +273,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       connected,
     });
     nextCron.canRefresh = () => canRefreshCron(nextCron);
+    nextCron.onActionError = (message) => {
+      if (active && cron === nextCron) {
+        showToast({ severity: "error", message });
+      }
+    };
     nextCron.canRefreshRuns = () =>
       nextCron.cronEditingJob ? readingHistory() : !nextCron.cronCreateOpen && activityOpen();
     cron = nextCron;
@@ -587,7 +593,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const selectedJobId = selectedJob.id;
     const selectedJobRevision = selectedJob.updatedAtMs;
     const confirmed = await showConfirmDialog({
-      title: t("cron.actions.removeConfirmTitle", { name: selectedJob.name }),
+      title: t("cron.actions.removeConfirmTitle", {
+        name: selectedJob.displayName ?? selectedJob.name,
+      }),
       message: t("cron.actions.removeConfirmMessage"),
       confirmLabel: t("cron.actions.remove"),
       danger: true,
@@ -612,7 +620,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const pending = presentation.runTask(async (current) => {
       const editorOwnedDiscovery = current.cronEditingJob?.id === selectedJobId;
       await removeCronJob(current, currentJob);
-      // Rejected removals resolve with cronError. Only a confirmed editor exit
+      // Rejected removals leave the editor open. Only a confirmed editor exit
       // may retire discovery, preventing late directory errors on the overview.
       if (editorOwnedDiscovery && current.cronEditingJob?.id !== selectedJobId) {
         if (current === cron && routeSelection.target?.jobId === selectedJobId) {

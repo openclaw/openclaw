@@ -1,4 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sql } from "kysely";
+import { jsonPathValue, jsonType } from "../../infra/database-engine/json-values.js";
+import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
@@ -14,20 +19,26 @@ import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-read.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
   isOnActivePathInProjection,
   readActiveTranscriptEntryAnchorFromProjection,
   readActiveTranscriptEntryAnchorInTransaction,
 } from "./session-accessor.sqlite-transcript-anchor.js";
-import { loadTranscriptEventRowsAfterSeqInDatabase } from "./session-accessor.sqlite-transcript-incremental-read.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-identity.js";
 import {
   hasSessionTranscriptMessageInDatabase,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
+import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
+import { readSessionColdForkPrefix } from "./session-cold-storage-payload-read.js";
+import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
+  InheritedTranscriptMessage,
   SessionTranscriptAnchorEntry,
   SessionTranscriptAnchorFacts,
 } from "./session-transcript-anchor-read.types.js";
@@ -38,10 +49,13 @@ import {
 } from "./session-transcript-read-fence.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
+import { transcriptEventFieldsSql } from "./transcript-payload.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export type SessionTranscriptAnchorSelection = {
   entryIds: readonly string[];
+  inheritedMessage?: InheritedTranscriptMessage;
   activePathEntryId?: string | null;
   afterSeq?: number;
   /** Payload selection stays in the history lane and shares the anchor snapshot. */
@@ -270,6 +284,45 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         anchors.set(entryId, value);
         return value;
       };
+      const { inheritedMessage } = selection;
+      let archived: ReturnType<typeof readSessionColdForkPrefix>;
+      const inherited =
+        inheritedMessage &&
+        readInheritedTranscriptEntrySource(
+          readExactSessionEntryRow(database, resolved.sessionKey, "full", "canonical")?.entry,
+          inheritedMessage,
+          () => {
+            const retained = readTranscriptEventAtSeqInTransaction(database, resolved.sessionId, 0);
+            if (retained) {
+              return retained.event;
+            }
+            archived = readSessionColdForkPrefix(database, inheritedMessage);
+            return archived?.header;
+          },
+          (id) => (archived ? undefined : readAnchor(id)),
+          (tips) => {
+            if (archived) {
+              return archived.navigation;
+            }
+            const identities = readTranscriptAppendIdentities(
+              database,
+              resolved.sessionId,
+              tips,
+              [],
+            );
+            const end = identities.reduce((last, row) => Math.max(last, row.seq), -1);
+            return readTranscriptNavigationEvents(database, resolved.sessionId, end);
+          },
+          () =>
+            archived
+              ? archived.idempotencyKey
+              : readTranscriptAppendIdentities(
+                  database,
+                  resolved.sessionId,
+                  [inheritedMessage.messageId],
+                  [],
+                )[0]?.message_idempotency_key,
+        );
       const selected = selection.entryIds.flatMap((entryId) => readAnchor(entryId) ?? []);
       const activePath =
         selection.activePathEntryId !== undefined && currentProjection
@@ -283,6 +336,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       if (selection.afterSeq === undefined) {
         return {
           anchors: selected,
+          ...(inherited && { inheritedMessageSource: inherited }),
           ...activePath,
           ...validated,
           ...watermark,
@@ -290,34 +344,109 @@ export function readSessionTranscriptAnchorFactsInDatabase(
           ...header,
         };
       }
-      const rows = loadTranscriptEventRowsAfterSeqInDatabase(
+      const rows = readHotSessionTranscriptSnapshot(
         database,
         resolved.sessionId,
-        selection.afterSeq,
+        "incremental",
+        () => {
+          const connection = database.db;
+          const db = getSessionKysely(connection);
+          if (isPostgresSqlConnection(connection)) {
+            const eventField = (path: string) => {
+              const identity =
+                /* kysely-allow-raw: fixed literal identity column; PostgreSQL rows are never compressed. */ sql.ref<string>(
+                  "transcript_events.event_json",
+                );
+              const jsonPath = sql.val(path);
+              return /* kysely-allow-raw: string-typed JSON field, matching the SQLite field reader. */ sql`CASE WHEN ${jsonType(connection, identity, jsonPath)} = 'string' THEN ${jsonPathValue<string>(connection, identity, jsonPath)} END`;
+            };
+            return iterateSqliteQuerySync(
+              connection,
+              db
+                .selectFrom("transcript_events")
+                .select([
+                  "seq",
+                  eventField("$.id").as("entry_id"),
+                  eventField("$.message.role").as("role"),
+                  eventField("$.message.__openclaw.runId").as("run_id"),
+                ])
+                .where("session_id", "=", resolved.sessionId)
+                .where("seq", ">", selection.afterSeq!)
+                .orderBy("seq", "asc"),
+            );
+          }
+          const tailFields = db.with(
+            (cte) => cte("tail_fields").materialized(),
+            () =>
+              db
+                .selectFrom("transcript_events")
+                .select([
+                  "seq",
+                  transcriptEventFieldsSql(connection, "transcript_events", [
+                    { name: "entryId", path: "$.id" },
+                    { name: "role", path: "$.message.role" },
+                    { name: "runId", path: "$.message.__openclaw.runId" },
+                  ]).as("payload_fields"),
+                ])
+                .where("session_id", "=", resolved.sessionId)
+                .where("seq", ">", selection.afterSeq!),
+          );
+          return iterateSqliteQuerySync(
+            database.db,
+            tailFields
+              .selectFrom("tail_fields")
+              .select([
+                "seq",
+                jsonPathValue<unknown>(
+                  database.db,
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
+                  sql.val("$.entryId"),
+                ).as("entry_id"),
+                jsonPathValue<unknown>(
+                  database.db,
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
+                  sql.val("$.role"),
+                ).as("role"),
+                jsonPathValue<unknown>(
+                  database.db,
+                  /* kysely-allow-raw: fixed literal CTE column holding only the projected scalars. */ sql.ref(
+                    "tail_fields.payload_fields",
+                  ),
+                  sql.val("$.runId"),
+                ).as("run_id"),
+              ])
+              .orderBy("seq", "asc"),
+          );
+        },
       );
       const entries: NonNullable<SessionTranscriptAnchorFacts["tail"]>["entries"] = [];
-      for (const { event } of rows) {
-        const row = asOptionalRecord(event);
-        const message = asOptionalRecord(row?.message);
-        if (
-          typeof row?.id !== "string" ||
-          (message?.role !== "user" && message?.role !== "assistant")
-        ) {
+      let lastSeq: number | undefined;
+      for (const row of rows) {
+        lastSeq = sqliteNumber(row.seq);
+        if (typeof row.entry_id !== "string" || (row.role !== "user" && row.role !== "assistant")) {
           continue;
         }
-        const runId = readSessionTranscriptRunId(message);
+        const runId = readSessionTranscriptRunId({
+          __openclaw: { runId: row.run_id },
+        });
         const includeMessage =
           currentProjection !== undefined &&
           selection.includeMessagesForRunId !== undefined &&
-          message.role === "assistant" &&
+          row.role === "assistant" &&
           runId === selection.includeMessagesForRunId;
         const anchor =
-          message.role === "user" || includeMessage ? readAnchor(row.id) : anchors.get(row.id);
+          row.role === "user" || includeMessage
+            ? readAnchor(row.entry_id)
+            : anchors.get(row.entry_id);
         const displayed =
-          includeMessage && anchor ? readMessage?.(currentProjection, row.id) : undefined;
+          includeMessage && anchor ? readMessage?.(currentProjection, row.entry_id) : undefined;
         entries.push({
-          entryId: row.id,
-          role: message.role,
+          entryId: row.entry_id,
+          role: row.role,
           ...(runId ? { runId } : {}),
           ...(anchor ? { anchor } : {}),
           ...(displayed ? { message: displayed } : {}),
@@ -331,7 +460,8 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         ...watermark,
         ...sessionFacts,
         ...header,
-        tail: { lastSeq: rows.at(-1)?.seq, entries },
+        ...(inherited && { inheritedMessageSource: inherited }),
+        tail: { lastSeq, entries },
       };
     };
     if (projection) {
@@ -345,6 +475,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       // Complete cold navigation can validate a displayed leaf without restoring bodies.
       const allowCold =
         selection.activePathEntryId !== undefined &&
+        selection.inheritedMessage === undefined &&
         selection.entryIds.length === 0 &&
         selection.afterSeq === undefined &&
         selection.includeMessagesForRunId === undefined &&

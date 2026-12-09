@@ -1433,6 +1433,64 @@ registerHooks({ load(url, context, nextLoad) {
     );
 
     it(
+      "reconciles only independently retained added outputs and resumes interrupted removal",
+      async () =>
+        withFixture(async (f) => {
+          const output = ".openclaw/tmp/failure.bin";
+          const stage = await f.prepare(
+            admit +
+              diagnostics +
+              "cap.staging.settled();" +
+              `fs.mkdirSync(join(cap.directory,'.openclaw','tmp'),{recursive:true});fs.writeFileSync(join(cap.directory,${JSON.stringify(output)}),Buffer.from([0,255,128,10,65]));`,
+          );
+          const manifest = readFileSync(join(stage.root, "manifest.json"));
+          const witness = join(f.root, "retained-output");
+          mkdirSync(witness);
+          f.initialize(witness);
+          writeFileSync(join(witness, "source.txt"), "retained source\n");
+          f.commit(witness);
+          const selected = ["--witness-repo", witness, "--witness-ref", "refs/heads/main"];
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          expect(readFileSync(join(stage.source, output))).toEqual(artifactBytes);
+          mkdirSync(join(witness, ".openclaw/tmp"), { recursive: true });
+          writeFileSync(join(witness, output), "wrong output");
+          f.commit(witness);
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          writeFileSync(join(witness, output), artifactBytes, { mode: 0o755 });
+          chmodSync(join(witness, output), 0o755);
+          f.commit(witness);
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          chmodSync(join(witness, output), 0o644);
+          f.commit(witness);
+          writeFileSync(join(stage.source, "source.txt"), "changed sealed source\n");
+          expect((await f.recover(stage, selected)).report).toMatchObject({
+            recovered: false,
+            reason: expect.stringContaining("changed or gained an entry"),
+          });
+          writeFileSync(join(stage.source, "source.txt"), "retained source\n");
+          const link = join(stage.source, "unrecorded-link");
+          symlinkSync(output, link);
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          rmSync(link);
+          expect(readFileSync(join(stage.root, "manifest.json"))).toEqual(manifest);
+          const interrupted = await f.program(
+            `process.exitCode=await runStagingCommand(['recover',${JSON.stringify(stage.receipt.id)},...${JSON.stringify(selected)}],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+            `const originalRm=fs.rmSync;fs.rmSync=(path,options)=>{if(path===${JSON.stringify(join(stage.root, "payload"))}){originalRm(${JSON.stringify(join(stage.source, output))});throw new Error('fixture interrupted output removal');}return originalRm(path,options);};`,
+          );
+          expect(JSON.parse(interrupted.stdout)).toMatchObject({
+            recovered: false,
+            reason: "fixture interrupted output removal",
+          });
+          expect(f.receipt(stage).state).toBe("removing");
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+          expect(readFileSync(join(witness, output))).toEqual(artifactBytes);
+          expect(readFileSync(join(witness, "source.txt"), "utf8")).toBe("retained source\n");
+        }),
+      90_000,
+    );
+
+    it(
       "holds corrupted preserved artifacts during interrupted removal recovery",
       async () =>
         withFixture(async (f) => {

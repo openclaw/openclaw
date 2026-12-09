@@ -273,11 +273,15 @@ export function admitSources(ctx: PassContext): Generations {
   }
   return eligible;
 }
-export function assertGenerationCurrent(ctx: PassContext, generation: Generation): void {
+export function assertGenerationCurrent(
+  ctx: PassContext,
+  generation: Generation,
+  presenceAdmitted = false,
+): void {
   const { options, presence, presenceDeferred } = ctx;
   options.signal.throwIfAborted();
   generation.assertImagePolicyCurrent?.();
-  if (generation.presenceOwned && !generation.activationEligible) {
+  if (!presenceAdmitted && generation.presenceOwned && !generation.activationEligible) {
     if (presenceDeferred) {
       throw new Error(
         "Prepared capacity admission is pending. Wait for repository admission to finish.",
