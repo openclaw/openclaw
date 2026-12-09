@@ -221,7 +221,7 @@ Current `code` values:
 - `ACT_KIND_REQUIRED` (HTTP 400): `kind` is missing or unrecognized.
 - `ACT_INVALID_REQUEST` (HTTP 400): action payload failed normalization or validation.
 - `ACT_SELECTOR_UNSUPPORTED` (HTTP 400): `selector` was used with an unsupported action kind.
-- `ACT_EVALUATE_DISABLED` (HTTP 403): `evaluate` (or `wait --fn`) is disabled by config.
+- `ACT_EVALUATE_DISABLED` (HTTP 403): `evaluate` (or `wait --fn`) is disabled by config, or the profile hosts a managed extension that fills credentials.
 - `ACT_TARGET_ID_MISMATCH` (HTTP 403): top-level or batched `targetId` conflicts with request target.
 - `ACT_OPERATION_FAILED` (HTTP 500): the selected element could not perform the action, such as a noneditable input, covered control, or ambiguous ref. The message describes the interaction failure without treating it as a browser connection outage.
 - `ACT_EXISTING_SESSION_UNSUPPORTED` (HTTP 501): action is not supported for existing-session profiles.

@@ -20,6 +20,7 @@ import {
 import type { BrowserActRequest } from "../client-actions.types.js";
 import { BROWSER_ACT_ERROR_CODES, type BrowserActErrorCode } from "../errors.js";
 import { normalizeBrowserEvaluateFunctionSource } from "../evaluate-source.js";
+import { extensionDeclarations } from "../extension-launch-state.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { clearSnapshotKeysForTab } from "../snapshot-delta-cache.js";
@@ -59,13 +60,25 @@ function jsonActError(
   res.status(status).json({ error: message, code });
 }
 
-function browserEvaluateDisabledMessage(action: "wait" | "evaluate"): string {
-  return [
-    action === "wait"
-      ? "wait --fn is disabled by config (browser.evaluateEnabled=false)."
-      : "act:evaluate is disabled by config (browser.evaluateEnabled=false).",
-    "Docs: /tools/browser/configuration#configuration",
-  ].join("\n");
+function browserEvaluateDisabledMessage(
+  action: "wait" | "evaluate",
+  reason: "config" | "extensionProfile",
+): string {
+  const subject = action === "wait" ? "wait --fn" : "act:evaluate";
+  return reason === "extensionProfile"
+    ? [
+        `${subject} is disabled on this profile: it hosts a managed browser extension that fills credentials.`,
+        "Docs: /plugins/sdk-runtime#managed-browser-extension-hosts",
+      ].join("\n")
+    : [
+        `${subject} is disabled by config (browser.evaluateEnabled=false).`,
+        "Docs: /tools/browser/configuration#configuration",
+      ].join("\n");
+}
+
+/** Page scripts stay off wherever a managed extension can place credentials in a page. */
+function profileHostsManagedExtension(profileName: string): boolean {
+  return extensionDeclarations.has(profileName);
 }
 
 export function registerBrowserAgentActRoutes(
@@ -99,21 +112,30 @@ export function registerBrowserAgentActRoutes(
       );
     }
     const earlyFn = action.kind === "wait" || action.kind === "evaluate" ? action.fn : "";
-    if (
-      (action.kind === "evaluate" || (action.kind === "wait" && earlyFn)) &&
-      !ctx.state().resolved.evaluateEnabled
-    ) {
+    const runsPageScript = action.kind === "evaluate" || (action.kind === "wait" && earlyFn);
+    if (runsPageScript && !ctx.state().resolved.evaluateEnabled) {
       return jsonActError(
         res,
         403,
         BROWSER_ACT_ERROR_CODES.evaluateDisabled,
-        browserEvaluateDisabledMessage(action.kind === "evaluate" ? "evaluate" : "wait"),
+        browserEvaluateDisabledMessage(action.kind === "evaluate" ? "evaluate" : "wait", "config"),
       );
     }
 
     const profileCtx = resolveProfileContext(req, res, ctx);
     if (!profileCtx) {
       return;
+    }
+    if (runsPageScript && profileHostsManagedExtension(profileCtx.profile.name)) {
+      return jsonActError(
+        res,
+        403,
+        BROWSER_ACT_ERROR_CODES.evaluateDisabled,
+        browserEvaluateDisabledMessage(
+          action.kind === "evaluate" ? "evaluate" : "wait",
+          "extensionProfile",
+        ),
+      );
     }
     const isExistingSession = getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp;
     const existingSessionTimeouts = resolveExistingSessionActTimeouts(action);
@@ -145,7 +167,10 @@ export function registerBrowserAgentActRoutes(
           assertCurrent,
           assertCurrentUrlAllowed,
         }) => {
-          const evaluateEnabled = ctx.state().resolved.evaluateEnabled;
+          // Batched waits and evaluations honor the same profile fence as top-level actions.
+          const evaluateEnabled =
+            ctx.state().resolved.evaluateEnabled &&
+            !profileHostsManagedExtension(profileCtx.profile.name);
           const navigationPolicy = browserNavigationPolicyForProfile(ctx, profileCtx);
           let verificationDeadline: ReturnType<typeof createExistingSessionDeadline> | undefined;
           const existingSessionCallOptions: ChromeMcpOperationOptions = {

@@ -242,11 +242,7 @@ it("keeps worker arguments out of source, maps tabs, fences browser routes and c
       ["get", "/snapshot", undefined],
       ["post", "/screenshot", { targetId: tab.targetId }],
       ["post", "/navigate", { targetId: tab.targetId, url: tab.url }],
-      [
-        "post",
-        "/act",
-        { kind: "evaluate", targetId: tab.targetId, fn: "() => document.body.innerText" },
-      ],
+      ["post", "/act", { kind: "press", targetId: tab.targetId, key: "Enter" }],
     ] as const) {
       const response = createBrowserRouteResponse();
       const handler = (method === "get" ? routes.getHandlers : routes.postHandlers).get(route)!;
@@ -256,6 +252,18 @@ it("keeps worker arguments out of source, maps tabs, fences browser routes and c
         error: expect.stringContaining("exclusive extension"),
       });
     }
+    // Page scripts are refused on a declared profile whether or not it is locked.
+    const evaluation = createBrowserRouteResponse();
+    await routes.postHandlers.get("/act")!(
+      {
+        params: {},
+        query: { targetId: tab.targetId },
+        body: { kind: "evaluate", targetId: tab.targetId, fn: "() => document.body.innerText" },
+      },
+      evaluation.res,
+    );
+    expect(evaluation.statusCode).toBe(403);
+    expect(evaluation.body).toMatchObject({ code: "ACT_EVALUATE_DISABLED" });
     release.resolve();
     expect(await fill).toBe("filled");
     await expect(

@@ -477,6 +477,12 @@ and submit finish. It releases its tab-scoped Agentic Mode before unlocking.
 The worker attachment stays open across polling calls and closes on plugin shutdown. `fill_submitted` means the form was submitted, **not** that
 the website accepted the sign-in; check the page afterward.
 
+The Autofill profile never runs page scripts from the agent or CLI:
+`act:evaluate` and `wait --fn` return `ACT_EVALUATE_DISABLED` there, so a
+password the site leaves in a form cannot be read back after the lock is
+released. Snapshots mask password fields. They do show other field values, so
+the signed-in account name can appear in page content the agent reads.
+
 ### Requirements and limits
 
 The current 1Password partner preview requires:

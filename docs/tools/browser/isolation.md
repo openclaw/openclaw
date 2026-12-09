@@ -59,4 +59,5 @@ power-ups, JSON output, debug workflows). See
 Plugins can request a vetted unpacked extension before managed Chromium launch.
 That runtime request selects full Playwright-cache Chromium instead of branded
 Chrome, reserves one person's profile, and provides exclusive extension
-operations. See [Managed browser extension hosts](/plugins/sdk-runtime#managed-browser-extension-hosts).
+operations. Such a profile refuses `act:evaluate` and `wait --fn`. See
+[Managed browser extension hosts](/plugins/sdk-runtime#managed-browser-extension-hosts).

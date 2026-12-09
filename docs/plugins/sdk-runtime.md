@@ -1452,3 +1452,11 @@ quarantined: browser actions fail clearly until the browser is explicitly
 stopped. Never release reads merely because a CDP request timed out. A consuming
 plugin should check its vendor's response, initialization, and Agentic Mode
 contracts inside this generic host; those policies are not browser concerns.
+
+While a declaration exists, the profile refuses page scripts from browser
+callers: `act:evaluate`, `wait --fn`, and batched steps that use either return
+`ACT_EVALUATE_DISABLED` (HTTP 403), whatever `browser.evaluateEnabled` says. An
+extension can leave filled values in a page after its exclusive operation ends,
+and snapshots mask only credential and payment fields, so no caller may run
+scripts that read form values on this profile. Snapshots, screenshots,
+navigation, and other actions keep working.
