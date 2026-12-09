@@ -431,6 +431,48 @@ depend on it). Invalid keys and dangerous host override keys such as `LD_*`,
 in Gateway approval/audit metadata and forwarded to node-host execution
 requests.
 
+### Approval card rendering
+
+`approval_render` lets a plugin replace the reviewer-facing text and button
+labels of native approval cards, for example to show them in the approver's
+language. It covers exec and plugin approvals in three phases: `pending`,
+`resolved`, and `expired`. `event.surface` is `card` for the native approval
+message and its later edits, and `receipt` for the confirmation shown to the
+reviewer who pressed a button (`event.applied` is `false` when another reviewer
+answered first).
+
+The event carries reviewer-safe facts only: `approvalId`, `approvalKind`,
+`phase`, `channel`, `accountId`, `agentId`, the exec command (`commandText`,
+`commandPreview`, `warningText`, `host`, `nodeId`, `cwd`) or the plugin request
+(`title`, `description`, `severity`, `pluginId`, `toolName`), and per phase
+`expiresAtMs` with the pending `actions`, or the recorded `decision` and
+`resolvedBy`.
+
+Return `{ text?, actionLabels? }`. `actionLabels` maps `allow-once`,
+`allow-always`, and `deny` to button labels; it changes only what people read.
+Decisions, callback data, and who may approve stay owned by core. Omitted fields
+keep the default English output byte-for-byte. Higher-priority handlers win per
+field. Text is capped at 3800 characters and labels at 64; blank values are
+ignored. A failed or slow handler (5 seconds) is skipped and the default card is
+sent, so an approval always reaches its reviewer.
+
+OpenClaw system changes (`system-agent` approvals) are never passed to this
+hook. Labels apply on every channel that renders buttons from the approval view;
+the replacement text is currently honored by Telegram native approvals.
+
+```ts
+api.on("approval_render", (event) => {
+  if (event.approvalKind !== "exec") return;
+  if (event.phase === "pending") {
+    return {
+      text: `Assistant wants to run:\n${event.commandPreview ?? event.commandText}`,
+      actionLabels: { "allow-once": "Yes, once", deny: "No" },
+    };
+  }
+  if (event.phase === "expired") return { text: "Request expired. Nothing was run." };
+});
+```
+
 ### Tool result persistence
 
 `tool_result_persist` and `before_message_write` are synchronous hooks. Do not
