@@ -526,8 +526,20 @@ export function beginDraftQueuedFollowup(turn: Turn): void {
     if (!lane.stream) {
       continue;
     }
-    lane.stream.forceNewMessage();
-    resetLaneState(turn, lane);
+    if (lane === turn.answerLane && turn.activeAnswerDraftIsToolProgressOnly && !lane.finalized) {
+      repositionLaneForNewMessage(turn, lane);
+    } else {
+      lane.stream.forceNewMessage();
+      resetLaneState(turn, lane);
+    }
+  }
+}
+
+export async function clearAbandonedProgress(turn: Turn): Promise<void> {
+  // In progress mode the unfinalized answer stream contains status, never answer text.
+  // clear() also retires any card deferred by an earlier queued-follow-up rotation.
+  if (turn.streamMode === "progress" && !turn.answerLane.finalized && !turn.finalHandoff) {
+    await turn.answerLane.stream?.clear();
   }
 }
 

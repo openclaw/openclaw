@@ -23,7 +23,11 @@ import {
   deliverFallback,
   finalizePendingAnswerBlockDraft,
 } from "./bot-message-dispatch-delivery.js";
-import { cleanupDrafts, createDraftState } from "./bot-message-dispatch-draft.js";
+import {
+  cleanupDrafts,
+  clearAbandonedProgress,
+  createDraftState,
+} from "./bot-message-dispatch-draft.js";
 import { createProgressState, settleTelegramReplyNotice } from "./bot-message-dispatch-progress.js";
 import { createReplyState, shouldReportTelegramError } from "./bot-message-dispatch-reply.js";
 import {
@@ -394,6 +398,7 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
   if (dispatchWasSuperseded) {
+    await clearAbandonedProgress(turn);
     if (statusReactionController) {
       finalizeStatusInBackground("done", "finalize");
     }
@@ -444,6 +449,9 @@ export const dispatchTelegramMessage = async (
         Boolean(terminalFailure || turn.hadErrorReplyFailureOrSkip),
     );
     sentFallback = result.delivered;
+  }
+  if (terminalFailure) {
+    await clearAbandonedProgress(turn);
   }
 
   if (
