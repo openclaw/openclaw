@@ -74,6 +74,8 @@ struct ChatImageProcessorTests {
         }
 
         context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 0.5))
+        context.fill(CGRect(x: 0, y: 0, width: width / 4, height: height))
         context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: width / 4, y: height / 4, width: width / 2, height: height / 2))
 
@@ -91,6 +93,24 @@ struct ChatImageProcessorTests {
             throw NSError(domain: "ChatImageProcessorTests", code: 8)
         }
         return data as Data
+    }
+
+    private func rgb(in image: CGImage, atX x: Int) throws -> (red: UInt8, green: UInt8, blue: UInt8) {
+        let pixel = try #require(image.cropping(to: CGRect(x: x, y: image.height / 2, width: 1, height: 1)))
+        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try #require(CGContext(
+                data: buffer.baseAddress,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return (bytes[0], bytes[1], bytes[2])
     }
 
     private func properties(for data: Data) -> [CFString: Any] {
@@ -176,12 +196,27 @@ struct ChatImageProcessorTests {
         }
     }
 
-    @Test func `flattens transparent sources to opaque JPEG`() throws {
+    @Test func `composites transparent PNG pixels over white in chat JPEGs`() throws {
         let source = try self.syntheticPNGWithAlpha(width: 800, height: 600)
         let output = try ChatImageProcessor.processForUpload(data: source)
         let imageSource = try #require(CGImageSourceCreateWithData(output as CFData, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
 
         #expect([.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo))
+
+        let background = try self.rgb(in: image, atX: image.width * 7 / 8)
+        #expect(background.red > 240 && background.green > 240 && background.blue > 240)
+
+        let translucent = try self.rgb(in: image, atX: image.width / 8)
+        #expect((100...205).contains(translucent.red) && (100...205).contains(translucent.green))
+        #expect(translucent.blue > 240)
+
+        let foreground = try self.rgb(in: image, atX: image.width / 2)
+        let pngSource = try #require(CGImageSourceCreateWithData(source as CFData, nil))
+        let png = try #require(CGImageSourceCreateImageAtIndex(pngSource, 0, nil))
+        let original = try self.rgb(in: png, atX: png.width / 2)
+        #expect(abs(Int(foreground.red) - Int(original.red)) <= 12)
+        #expect(abs(Int(foreground.green) - Int(original.green)) <= 12)
+        #expect(abs(Int(foreground.blue) - Int(original.blue)) <= 12)
     }
 }

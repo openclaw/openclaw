@@ -146,8 +146,6 @@ struct JPEGTranscoder: Sendable {
         throw JPEGTranscodeError.sizeLimitExceeded(maxBytes: maxBytes, actualBytes: actualBytes)
     }
 
-    /// JPEG cannot store alpha. Flatten transparent sources over white before encoding so ImageIO does not composite
-    /// transparent pixels onto black by default.
     private static func flattenAlphaIfNeeded(_ image: CGImage) -> CGImage {
         switch image.alphaInfo {
         case .none, .noneSkipFirst, .noneSkipLast:
