@@ -30,6 +30,67 @@ function endingFitsOnOneLine(label: Element) {
 
 const suite = createControlUiE2eSuite({ name: "Control UI Portals layout" });
 suite.define(() => {
+  it.each([
+    [1280, 900, false],
+    [390, 844, true],
+  ] as const)("fits a long closed portal notice at %d×%d", async (width, height, touch) => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width, height },
+        hasTouch: touch,
+        isMobile: touch,
+      },
+      async ({ page }) => {
+        const title = "W".repeat(120);
+        const gateway = await installMockGateway(page, {
+          operatorScopes: ["operator.read", "operator.write"],
+          featureMethods: [...defaultControlUiFeatureMethods, "portal.list", "portal.open"],
+          methodResponses: {
+            "portal.list": {
+              portals: [],
+              closedPermanent: [{ name: "archived-app", title, port: 3003 }],
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}portals`);
+        const row = page.locator(".portals-rail__item--closed");
+        if (touch) {
+          await row.tap();
+        } else {
+          await row.focus();
+          await page.keyboard.press("Enter");
+        }
+        const preview = page.getByRole("region", { name: title });
+        await preview.getByText(title + " is closed", { exact: true }).waitFor();
+        const notice = preview.getByRole("status");
+        for (const selector of [".portals-preview__notice-title", "p"]) {
+          const fits = await notice.locator(selector).evaluate((text) => {
+            const bounds = text.closest(".portals-preview")!.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(text);
+            const lines = Array.from(range.getClientRects());
+            return (
+              lines.length > 0 &&
+              lines.every((line) => line.left >= bounds.left - 1 && line.right <= bounds.right + 1)
+            );
+          });
+          expect(fits, selector + " clipped by the preview").toBe(true);
+        }
+        const reopen = notice.getByRole("button", { name: "Reopen" });
+        await gateway.deferNext("portal.open");
+        if (touch) {
+          await reopen.tap();
+        } else {
+          await page.keyboard.press("Tab");
+          expect(await reopen.evaluate((button) => button.matches(":focus"))).toBe(true);
+          await page.keyboard.press("Enter");
+        }
+        await gateway.waitForRequest("portal.open", { match: { port: 3003 } });
+      },
+    );
+  });
+
   it("keeps close failures with their selected portal", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
