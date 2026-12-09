@@ -226,7 +226,7 @@ export function prepareChildProcessSpawnRecorder(
 /** Count admitted local and broker launches, excluding failed spawn attempts. */
 export function recordChildProcessSpawn(
   command: string,
-  child: Pick<CommandChild, "once">,
+  child: Pick<CommandChild, "once" | "spawnargs">,
   sqliteOperation?: `sqlite.${"scoped-read" | "session"}.${"broker" | "native"}`,
   args: readonly string[] = [],
   transport?: DiagnosticChildProcessSpawnFields["transport"],
