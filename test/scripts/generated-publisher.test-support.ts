@@ -83,6 +83,11 @@ export type GeneratedPublisherOptions = {
   stalePrHeadOnce?: boolean;
   stalePrViewHeadOnce?: boolean;
   updateSource?: boolean | string;
+  mergeIfGreen?: boolean;
+  commitStatus?: string;
+  commitStatusSha?: "head" | string;
+  ciGateJob?: string;
+  rejectMerge?: boolean;
 };
 export function prepareGeneratedPublisherFixture(
   root: string,
@@ -102,12 +107,14 @@ export function prepareGeneratedPublisherFixture(
   const stalePrHeadOnce = path.join(root, "stale-pr-head-once");
   const stalePrViewHeadOnce = path.join(root, "stale-pr-view-head-once");
   const summary = path.join(root, "summary.md");
+  const githubOutput = path.join(root, "github-output");
 
   const initialMain = copyGeneratedPublisherFixture(root, workspaceName);
   let initialBranch = "";
   mkdirSync(fakeBin);
   mkdirSync(runnerTemp, { recursive: true });
   writeFileSync(summary, "", "utf8");
+  writeFileSync(githubOutput, "", "utf8");
   if (options.stalePrHeadOnce) {
     writeFileSync(stalePrHeadOnce, "", "utf8");
   }
@@ -199,6 +206,24 @@ export function prepareGeneratedPublisherFixture(
     '    printf "%s\\n" "$@" | grep -Fxq "name=${PUBLISH_REPOSITORY#*/}"',
     '    printf "true\\n" ;;',
     "  api:*)",
+    '    if [[ "$*" == *"/commits/"* && "$*" == *"/status"* ]]; then',
+    '      sha=""',
+    '      for arg in "$@"; do',
+    '        if [[ "$arg" == *"/commits/"*"/status"* ]]; then',
+    '          sha="${arg#*/commits/}"',
+    '          sha="${sha%/status}"',
+    "        fi",
+    "      done",
+    '      if [[ -n "${FAKE_CI_GATE_STATUS_SHA}" && "$sha" != "$FAKE_CI_GATE_STATUS_SHA" ]]; then',
+    "        exit 0",
+    "      fi",
+    '      if [[ -n "${FAKE_CI_GATE_STATUS}" ]]; then printf "%s\\n" "$FAKE_CI_GATE_STATUS"; fi',
+    "      exit 0",
+    "    fi",
+    '    if [[ "$*" == *"/actions/"* ]]; then',
+    '      if [[ "${FAKE_CI_GATE_JOB}" == "success" ]]; then printf "%s\\n" "success"; fi',
+    "      exit 0",
+    "    fi",
     '    if [[ -f "$FAKE_PR_STATE" ]]; then',
     '      if [[ -f "$FAKE_RECONCILE_HEAD_RACE.ready" ]]; then',
     '        "${FAKE_REAL_GIT:-git}" --git-dir="$FAKE_ORIGIN" update-ref refs/heads/${FAKE_HEAD_BRANCH} "$FAKE_INITIAL_MAIN"',
@@ -239,12 +264,19 @@ export function prepareGeneratedPublisherFixture(
     '    if [[ " $* " == *" --disable-auto "* ]]; then',
     '      : > "$FAKE_MERGE_CALLS.disabled"',
     '      if [[ "$FAKE_DISARM_RACE" == "true" ]]; then "${FAKE_REAL_GIT:-git}" --git-dir="$FAKE_ORIGIN" update-ref refs/heads/${FAKE_HEAD_BRANCH} "$FAKE_INITIAL_MAIN"; fi',
+    "      exit 0",
+    "    fi",
+    '    if [[ "${FAKE_REJECT_MERGE}" == "true" ]]; then',
+    '      echo "merge rejected" >&2',
+    "      exit 1",
     "    fi",
     "    ;;",
     '  *) printf "unexpected gh call: %s\\n" "$*" >&2; exit 2 ;;',
     "esac",
   ]);
 
+  const statusSha =
+    options.commitStatusSha === "head" ? initialBranch : (options.commitStatusSha ?? "");
   return {
     worktree,
     fakeBin,
@@ -260,6 +292,12 @@ export function prepareGeneratedPublisherFixture(
       BASE_BRANCH: "main",
       COMMIT_MESSAGE: "chore(test): refresh generated output",
       AUTO_MERGE: String(options.autoMerge ?? false),
+      MERGE_IF_GREEN: String(options.mergeIfGreen ?? false),
+      FAKE_CI_GATE_STATUS: options.commitStatus ?? "",
+      FAKE_CI_GATE_STATUS_SHA: statusSha,
+      FAKE_CI_GATE_JOB: options.ciGateJob ?? "",
+      FAKE_REJECT_MERGE: String(options.rejectMerge ?? false),
+      GITHUB_OUTPUT: githubOutput,
       FAKE_AUTO_MERGE_METHOD: options.existingAutoMergeMethod ?? "",
       FAKE_UNKNOWN_MERGEABILITY_ONCE: String(options.unknownMergeabilityOnce ?? false),
       FAKE_MALFORMED_AUTO_MERGE_RECORD: String(options.malformedAutoMergeRecord ?? false),
@@ -331,6 +369,7 @@ export function prepareGeneratedPublisherFixture(
         mergeCalls: existsSync(mergeCalls) ? readFileSync(mergeCalls, "utf8") : "",
         publishOutput,
         summary: readFileSync(summary, "utf8"),
+        githubOutput: existsSync(githubOutput) ? readFileSync(githubOutput, "utf8") : "",
       };
     },
   };

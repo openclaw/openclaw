@@ -207,6 +207,14 @@ The slot does not cover manual/PR iOS jobs or runs admitted by an older workflow
 This removes workflow admission blocking, not runner-capacity waits. No measured
 cost savings or strict completion interval is claimed.
 
+## Control UI locale refresh
+
+`control-ui-locale-refresh` runs at 04:23 UTC. A scheduled run, a published release, or a manual dispatch generates one candidate and pushes it to `automation/control-ui-locale-refresh`. That run does not arm `gh pr merge --auto`. `result=published` means the candidate tip was pushed, not that `main` moved.
+
+The finalizer retries up to four times when publication is deferred. Attempts 2 through 4 stay in the finalizer, replace the automation branch tip, and do not start the locale matrix again. If all four defer, the run warns `Control UI locale snapshot was not published. Next generator is the 04:23 UTC schedule or workflow_dispatch.` and exits 0. A failed check, a provider error, or `PublicationFailure` is a red run and is not retried. The same-day generator is `workflow_dispatch`.
+
+Every push to `main` runs reconcile only, in the `control-ui-locale-refresh-disarm` concurrency group, with no path filter. It squash-merges the open candidate only when the commit status context `openclaw/ci-gate` is `success` on that head and the candidate's single parent still matches `origin/main` on invalidation paths. The pull-request token has contents write. A dirty diff, a missing status, or a rejected merge returns 0. The push does not translate, does not use `--auto`, and does not fail the job. New strings stay on the English fallback until a squash actually lands. That is not once per day.
+
 ## Weekly mobile store releases
 
 **iOS Store Release** and **Android Store Release** run every Monday at

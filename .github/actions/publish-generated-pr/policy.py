@@ -36,6 +36,16 @@ def summary(message):
         output.write(message + "\n")
 
 
+def write_result(result):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(f"result={result}\n")
+    attempt = os.environ.get("CONTROL_UI_LOCALE_ATTEMPT")
+    if attempt and os.environ.get("GITHUB_STEP_SUMMARY"):
+        summary(f"control-ui-locale-refresh: attempt={attempt} result={result}")
+
+
 def git(*arguments, timeout=None, capture=False):
     # These operations own an exclusive physical checkout. The canonical owner
     # preserves preexisting locks and reclaims new locks only after extinction.
@@ -254,6 +264,42 @@ def preserve_stale_pr(expected_pr_url="", expected_pr_head=""):
             "A fresh generator run will update it and restore the configured auto-merge policy.")
 
 
+def disable_inherited_auto_merge(pr_url, pr_head):
+    record = gh("read_auto_merge_record_for_head", pr_head, pr_url, capture=True)
+    if not record.split("\t", 1)[1]:
+        return
+    gh("disable_auto_merge", pr_url)
+    record = gh("read_auto_merge_record_for_head", pr_head, pr_url, capture=True)
+    if record.split("\t", 1)[1]:
+        fail("Stale generated pull request still has auto-merge enabled.")
+
+
+def commit_status_success(sha):
+    try:
+        state = gh("read_commit_status", sha, capture=True).strip()
+    except PublicationFailure:
+        return False
+    return state == "success"
+
+
+def merge_green_candidate(pr_url, pr_head, source_parent):
+    disable_inherited_auto_merge(pr_url, pr_head)
+    if not commit_status_success(pr_head):
+        return
+    fetch_base()
+    if invalidation_paths and not git_test(
+        "diff", "--quiet", source_parent, f"origin/{base_branch}", "--", *invalidation_paths
+    ):
+        return
+    try:
+        gh("merge_exact_head", pr_url, pr_head)
+    except PublicationFailure:
+        print(
+            "::notice::Generated pull request squash was rejected. The next push can try again.",
+            flush=True,
+        )
+
+
 def reconcile_stale_pr():
     stale_pr_url, stale_pr_head = find_open_pr()
     if not stale_pr_url:
@@ -267,6 +313,9 @@ def reconcile_stale_pr():
     if len(commit) != 2:
         fail("Generated pull request head must have exactly one source parent.")
     source_parent = commit[1]
+    if os.environ.get("MERGE_IF_GREEN") == "true":
+        merge_green_candidate(stale_pr_url, stale_pr_head, source_parent)
+        return
     if not invalidation_paths or git_test(
         "diff", "--quiet", source_parent, source_commit, "--", *invalidation_paths
     ):
@@ -278,6 +327,7 @@ def finish_nonpublication(reason):
     current, _ = stale_reason()
     if reason in ("no-change", "merged"):
         if current == "current":
+            write_result("noop" if reason == "no-change" else "published")
             return
         reason = current
     preserve_stale_pr()
@@ -286,6 +336,7 @@ def finish_nonpublication(reason):
     if os.environ["OVERLAP_POLICY"] == "fail":
         fail(f"Refusing stale generated output because {detail}.")
     summary(f"Deferred stale generated output because {detail}.")
+    write_result("deferred")
 
 
 def prepare_branch():
@@ -331,6 +382,7 @@ def verify_publication(published_commit):
 
 def enable_auto_merge(published_commit, published_pr_url):
     if os.environ["AUTO_MERGE"] != "true" or not published_pr_url:
+        write_result("published")
         return
     reason, _ = stale_reason()
     if reason != "current":
@@ -341,16 +393,19 @@ def enable_auto_merge(published_commit, published_pr_url):
     except PublicationFailure:
         if read_remote_head() != published_commit:
             summary("Generated pull request moved before auto-merge reconciliation.")
+            write_result("deferred")
             return
         fail("Generated pull request head did not converge for auto-merge reconciliation.")
     method = record.split("\t", 1)[1]
     if method == "SQUASH":
         summary(f"Squash auto-merge already enabled for generated pull request: {published_pr_url}")
+        write_result("published")
         return
     if method:
         fail(f"Generated pull request already uses incompatible {method} auto-merge.")
     gh("merge_pr", published_pr_url, published_commit)
     summary(f"Requested squash merge for exact generated head: {published_pr_url}")
+    write_result("published")
 
 
 def publish():
@@ -394,6 +449,7 @@ def publish():
         fetch_base()
         if desired_matches_tree(base_ref):
             summary("Generated output was merged before pull request reconciliation.")
+            write_result("published")
             return
         fail("Generated automation branch moved after publication.")
     body_file = Path(os.environ["RUNNER_TEMP"]) / "generated-pr-body.md"

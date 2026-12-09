@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,6 +40,9 @@ export type FinalizerScenario = {
   publish?: boolean;
   advanceDuringCheckout?: boolean;
   advanceAfterCatchup?: boolean;
+  advanceEveryPublish?: boolean;
+  advanceExtension?: boolean;
+  unsetRunnerTemp?: boolean;
 };
 
 function put(root: string, file: string, text: string) {
@@ -47,6 +50,25 @@ function put(root: string, file: string, text: string) {
   fs.writeFileSync(path.join(root, file), text);
 }
 const read = (file: string) => fs.readFileSync(file, "utf8");
+function walkGeneratedCatchup(root: string): string[] {
+  const directory = path.join(root, "locale-catchup");
+  if (!fs.existsSync(directory)) {
+    return [];
+  }
+  const found: string[] = [];
+  const visit = (current: string) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+      } else if (entry.isFile()) {
+        found.push(path.relative(directory, full).replaceAll("\\", "/"));
+      }
+    }
+  };
+  visit(directory);
+  return found;
+}
 const lines = (text: string) => text.trim().split("\n");
 const memoryPath = (locale: string) => path.join(assets, locale + ".tm.jsonl");
 type Memory = { segment_id: string; translated: string; text: string };
@@ -178,11 +200,20 @@ export const readControlUiSourceCatalog = () =>
     },
     async run(scenario: FinalizerScenario = {}) {
       const directory = temporary.make("locale-finalizer-flow-");
-      const publisherStep: WorkflowStep = workflow.jobs.finalize.steps.at(-1);
+      const publisherStep: WorkflowStep | undefined = (
+        workflow.jobs.finalize.steps as WorkflowStep[]
+      ).find(
+        (step) =>
+          step.uses === "./.github/actions/publish-generated-pr" &&
+          (step.with?.mode === "publish" || step.with?.mode === undefined),
+      );
+      if (!publisherStep?.with?.["head-branch"]) {
+        throw new Error("missing control ui locale publisher");
+      }
       const fixture = prepareGeneratedPublisherFixture(directory, null, {
         noGeneratedChange: true,
-        autoMerge: true,
-        headBranch: String(publisherStep.with?.["head-branch"]),
+        autoMerge: false,
+        headBranch: String(publisherStep.with["head-branch"]),
       });
       const root = fixture.worktree;
       const at = (...parts: string[]) => path.join(root, ...parts);
@@ -202,19 +233,45 @@ export const readControlUiSourceCatalog = () =>
       let sourceAtSetup = "";
       let checkouts = 0;
       let updater: string | undefined;
-      const advanceMain = (previous: string, next: string) => {
-        if (!updater) {
-          updater = path.join(directory, "main-updater");
-          runGit(directory, ["clone", "--quiet", fixture.env.FAKE_ORIGIN, updater]);
-          runGit(updater, ["config", "user.name", "Canonical Main Fixture"]);
-          runGit(updater, ["config", "user.email", "main@example.invalid"]);
+      let replacedCandidate = "";
+      let advancedAfterCatchup = false;
+      let advancedExtension = false;
+      let englishMarker = "Latest locale proof";
+      let publishAdvances = 0;
+      const laterMarkers = [
+        "Later locale proof",
+        "Second locale proof",
+        "Third locale proof",
+        "Fourth locale proof",
+      ];
+      const ensureUpdater = () => {
+        if (updater) {
+          return updater;
         }
-        const file = path.join(updater, sourceFile);
+        updater = path.join(directory, "main-updater");
+        runGit(directory, ["clone", "--quiet", fixture.env.FAKE_ORIGIN, updater]);
+        runGit(updater, ["config", "user.name", "Canonical Main Fixture"]);
+        runGit(updater, ["config", "user.email", "main@example.invalid"]);
+        return updater;
+      };
+      const advanceMain = (previous: string, next: string) => {
+        const checkout = ensureUpdater();
+        const file = path.join(checkout, sourceFile);
         const source = read(file);
         expect(source).toContain(previous);
         fs.writeFileSync(file, source.replace(previous, next));
-        const revision = commit(updater, "canonical source advances");
-        runGit(updater, ["push", "--quiet", "origin", "main"]);
+        const revision = commit(checkout, "canonical source advances");
+        runGit(checkout, ["push", "--quiet", "origin", "main"]);
+        return revision;
+      };
+      const advanceExtension = () => {
+        const checkout = ensureUpdater();
+        const relative = "extensions/fixture/src/panel.ts";
+        const file = path.join(checkout, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'export const panel = "moved";\n');
+        const revision = commit(checkout, "extension source advances");
+        runGit(checkout, ["push", "--quiet", "origin", "main"]);
         return revision;
       };
       const context: Context = {
@@ -283,19 +340,27 @@ export const readControlUiSourceCatalog = () =>
         }
         return allowed;
       };
+      const skipStep = (step: WorkflowStep) => {
+        trace.push({ step: step.name ?? "unnamed", status: "skipped" });
+        if (step.id) {
+          context.steps![step.id] = { outputs: {}, outcome: "skipped" };
+        }
+      };
       const execute = (step: WorkflowStep, extra: NodeJS.ProcessEnv = {}) => {
         if (!expression(step.if ?? "success()")) {
-          trace.push({ step: step.name ?? "unnamed", status: "skipped" });
+          skipStep(step);
           return false;
         }
         if (!step.run) {
           throw new Error("Expected executable workflow step: " + step.name);
         }
         const output = path.join(directory, "output-" + trace.length);
+        const envFile = path.join(directory, "env-" + trace.length);
         const env = {
           ...baseEnv,
           ...extra,
           ...mapValues(step.env ?? {}, interpolate),
+          GITHUB_ENV: envFile,
           GITHUB_OUTPUT: output,
         };
         const result = shell(step.run, env);
@@ -304,6 +369,14 @@ export const readControlUiSourceCatalog = () =>
           context.failed = true;
           failure = result.stdout + result.stderr;
           return false;
+        }
+        if (fs.existsSync(envFile)) {
+          for (const line of read(envFile).split("\n")) {
+            const eq = line.indexOf("=");
+            if (eq > 0) {
+              baseEnv[line.slice(0, eq)] = line.slice(eq + 1);
+            }
+          }
         }
         if (step.id) {
           context.steps![step.id] = { outputs: readWorkflowOutputs(output), outcome: "success" };
@@ -339,7 +412,14 @@ export const readControlUiSourceCatalog = () =>
           PUBLISH_ACTION_PATH: at(".github/actions/publish-generated-pr"),
         });
         trace.push({ step: step.name!, status: run.status ?? 1 });
-        return run;
+        const outputs = readWorkflowOutputs(String(baseEnv.GITHUB_OUTPUT ?? ""));
+        if (step.id) {
+          context.steps![step.id] = {
+            outputs: { ...outputs },
+            outcome: run.status === 0 ? "success" : "failure",
+          };
+        }
+        return { ...run, outputs };
       };
       const result = () => ({
         fresh,
@@ -355,6 +435,33 @@ export const readControlUiSourceCatalog = () =>
           ? lines(read(fixture.env.FAKE_GH_CALLS))
           : [],
         publication: fixture.inspect(""),
+        steps: context.steps ?? {},
+        previousCandidate: replacedCandidate,
+        tipParents: fixture.inspect("").branchExists
+          ? runGit(root, [
+              "rev-list",
+              "--parents",
+              "-n",
+              "1",
+              fixture.inspect("").branchHead,
+            ]).split(/\s+/u)
+          : [],
+        previousCandidateIsAncestor:
+          replacedCandidate.length > 0 &&
+          fixture.inspect("").branchExists &&
+          spawnSync(
+            "git",
+            [
+              "-C",
+              root,
+              "merge-base",
+              "--is-ancestor",
+              replacedCandidate,
+              fixture.inspect("").branchHead,
+            ],
+            { encoding: "utf8" },
+          ).status === 0,
+        catchupFiles: walkGeneratedCatchup(String(fixture.env.RUNNER_TEMP)),
         publishedMemory(locale: string) {
           const ref = `refs/heads/${fixture.env.HEAD_BRANCH}:${memoryPath(locale)}`;
           return parseMemory(
@@ -469,10 +576,13 @@ export const readControlUiSourceCatalog = () =>
       context.steps = {};
       for (const step of workflow.jobs.finalize.steps as WorkflowStep[]) {
         if (context.failed) {
-          trace.push({ step: step.name ?? "unnamed", status: "skipped" });
+          skipStep(step);
           continue;
         }
         if (step.run) {
+          if (scenario.unsetRunnerTemp && step.id === "attempt_2") {
+            delete baseEnv.RUNNER_TEMP;
+          }
           execute(step);
         } else if (step.uses?.startsWith("actions/checkout@")) {
           const ref = interpolate(step.with?.ref);
@@ -496,14 +606,31 @@ export const readControlUiSourceCatalog = () =>
         } else if (step.uses === "./.github/actions/setup-node-env") {
           sourceAtSetup = runGit(root, ["rev-parse", "HEAD"]);
         } else if (step.uses === "./.github/actions/publish-generated-pr") {
+          if (!expression(step.if ?? "success()")) {
+            skipStep(step);
+            continue;
+          }
           if (!scenario.publish) {
             break;
           }
-          if (scenario.advanceAfterCatchup) {
+          if (scenario.advanceEveryPublish) {
+            const next = laterMarkers[publishAdvances] ?? `Later locale proof ${publishAdvances}`;
+            later = advanceMain(englishMarker, next);
+            englishMarker = next;
+            publishAdvances += 1;
+          } else if (scenario.advanceAfterCatchup && !advancedAfterCatchup) {
             later = advanceMain("Latest locale proof", "Later locale proof");
+            advancedAfterCatchup = true;
+          }
+          if (scenario.advanceExtension && !advancedExtension) {
+            later = advanceExtension();
+            advancedExtension = true;
           }
           const run = runPublisher(step);
           expect(run.status, run.stdout + run.stderr).toBe(0);
+          if (run.outputs.result === "deferred" && replacedCandidate.length === 0) {
+            replacedCandidate = runGit(root, ["rev-parse", "HEAD"]);
+          }
         } else {
           throw new Error("Unhandled finalizer step: " + step.name);
         }

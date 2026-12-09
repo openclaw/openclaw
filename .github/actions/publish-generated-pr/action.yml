@@ -1,6 +1,11 @@
 name: Publish generated pull request
 description: Commit generated files to an automation branch and open or update its pull request.
 
+outputs:
+  result:
+    description: published, noop, or deferred. Unset when the step fails or GITHUB_OUTPUT is absent.
+    value: ${{ steps.publish.outputs.result }}
+
 inputs:
   repository:
     description: Destination repository name under the workflow repository owner.
@@ -55,6 +60,13 @@ inputs:
     description: Enable squash auto-merge; false rejects an inherited auto-merge request.
     required: false
     default: "false"
+  merge-if-green:
+    description: >-
+      On reconcile, squash-merge when commit status openclaw/ci-gate is success
+      and the candidate parent matches the base on invalidation paths. Does not
+      pass auto-merge. Also requests contents write on the pull-request token.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -72,9 +84,10 @@ runs:
         contents-private-key: ${{ inputs.contents-private-key }}
         pull-request-client-id: ${{ inputs.pull-request-client-id }}
         pull-request-private-key: ${{ inputs.pull-request-private-key }}
-        pull-request-contents-permission: ${{ inputs.auto-merge == 'true' && 'write' || '' }}
+        pull-request-contents-permission: ${{ (inputs.auto-merge == 'true' || inputs.merge-if-green == 'true') && 'write' || '' }}
 
     - name: Publish generated pull request
+      id: publish
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -92,6 +105,7 @@ runs:
         PUBLISH_MODE: ${{ inputs.mode }}
         OVERLAP_POLICY: ${{ inputs.overlap-policy }}
         AUTO_MERGE: ${{ inputs.auto-merge }}
+        MERGE_IF_GREEN: ${{ inputs.merge-if-green }}
       run: |
         set -euo pipefail
         export GH_PROMPT_DISABLED=1
@@ -126,6 +140,13 @@ runs:
           true | false) ;;
           *)
             echo "Generated PR publication auto-merge must be 'true' or 'false'." >&2
+            exit 1
+            ;;
+        esac
+        case "${MERGE_IF_GREEN}" in
+          true | false) ;;
+          *)
+            echo "Generated PR publication merge-if-green must be 'true' or 'false'." >&2
             exit 1
             ;;
         esac
@@ -199,8 +220,13 @@ runs:
           fi
           auto_merge_method="${auto_merge_record#*$'\t'}"
           if [[ "${AUTO_MERGE}" != "true" && -n "${auto_merge_method}" ]]; then
-            echo "::error::Generated pull request still has auto-merge enabled while publication opted out."
-            return 1
+            if [[ "${HEAD_BRANCH}" == "automation/control-ui-locale-refresh" ]]; then
+              disable_auto_merge "${existing_pr_url}"
+              auto_merge_method=""
+            else
+              echo "::error::Generated pull request still has auto-merge enabled while publication opted out."
+              return 1
+            fi
           fi
           if [[ -n "${auto_merge_method}" && "${auto_merge_method}" != "SQUASH" ]]; then
             echo "::error::Generated pull request already uses incompatible ${auto_merge_method} auto-merge."
@@ -231,11 +257,23 @@ runs:
             gh pr merge "${published_pr_url}" --repo "${PUBLISH_REPOSITORY}" \
               --auto --squash --match-head-commit "${published_commit}"
         }
+        merge_exact_head() {
+          local published_pr_url="$1" published_commit="$2"
+          timeout --signal=TERM --kill-after=10s 60s \
+            gh pr merge "${published_pr_url}" --repo "${PUBLISH_REPOSITORY}" \
+              --squash --match-head-commit "${published_commit}"
+        }
+        read_commit_status() {
+          local sha="$1"
+          timeout --signal=TERM --kill-after=10s 60s \
+            gh api --method GET "repos/${PUBLISH_REPOSITORY}/commits/${sha}/status" \
+              --jq '[.statuses[] | select(.context == "openclaw/ci-gate") | .state] | first // ""'
+        }
         disable_auto_merge() {
           timeout --signal=TERM --kill-after=10s 60s \
             gh pr merge "$1" --repo "${PUBLISH_REPOSITORY}" --disable-auto
         }
         export -f disable_auto_merge
         export -f find_open_pr read_repository_auto_merge read_auto_merge_record_for_head
-        export -f ensure_auto_merge_compatible mutate_pr merge_pr
+        export -f ensure_auto_merge_compatible mutate_pr merge_pr merge_exact_head read_commit_status
         exec python3 -I -S "$CI_GIT_OWNER" --policy "$PUBLISH_ACTION_PATH/policy.py"

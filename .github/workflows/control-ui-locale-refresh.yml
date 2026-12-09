@@ -1,47 +1,13 @@
 name: Control UI Locale Refresh
 
 on:
+  # A main push does not queue a translation. It squash-merges the open candidate
+  # only when commit status openclaw/ci-gate is success on that head and the
+  # parent-versus-origin/main invalidation diff is quiet. Otherwise it leaves the
+  # candidate for the next full run. A rejected merge does not fail the job.
   push:
     branches:
       - main
-    paths:
-      - ui/src/i18n/locales/en.ts
-      - ui/src/i18n/locales/*.ts
-      - ui/src/i18n/.i18n/*
-      - ui/src/i18n/lib/types.ts
-      - ui/src/i18n/lib/registry.ts
-      - src/shared/control-ui-locale.ts
-      - src/shared/public-session-copy.ts
-      - ui/config/control-ui-locales.ts
-      - scripts/control-ui-i18n.ts
-      - scripts/control-ui-locale-artifacts.ts
-      - scripts/control-ui-i18n-verify.ts
-      - scripts/lib/control-ui-i18n-catalog.ts
-      - scripts/lib/control-ui-i18n-catalog-values.ts
-      - scripts/lib/control-ui-plugin-i18n-catalog.ts
-      - extensions/active-memory/control-ui.presentation.json
-      - extensions/memory-wiki/control-ui.presentation.json
-      - extensions/*/package.json
-      # Input changes that defer publication must also queue a successor refresh.
-      - extensions/**/*.ts
-      - extensions/**/*.css
-      - extensions/**/i18n/locales/en.ts
-      - extensions/**/i18n/locales/translated.json
-      - ui/src/i18n/lib/config-hint-translation.ts
-      - src/shared/fnv1a.ts
-      - src/config/schema*.ts
-      - src/config/zod-schema*.ts
-      - src/config/media-audio-field-metadata.ts
-      - src/config/talk-defaults.ts
-      - src/config/channel-config-keys.ts
-      - scripts/lib/control-ui-i18n-config.json
-      - scripts/lib/control-ui-i18n-config.ts
-      - scripts/lib/control-ui-i18n-raw-copy.ts
-      - scripts/lib/control-ui-i18n-sync-plan.ts
-      - .github/actions/create-generated-pr-tokens/action.yml
-      - .github/actions/publish-generated-pr/action.yml
-      - .github/actions/publish-generated-pr/policy.py
-      - .github/workflows/control-ui-locale-refresh.yml
   release:
     types:
       - published
@@ -50,7 +16,10 @@ on:
   workflow_dispatch:
     inputs:
       full_refresh:
-        description: Retranslate core source strings and missing plugin copy; preserve authored plugin translations.
+        description: >-
+          Retranslate core source strings and missing plugin copy. A retry may run
+          sync --write --force up to four times, replaces the automation branch tip,
+          and does not squash. A later push may squash that one candidate.
         required: false
         default: false
         type: boolean
@@ -67,9 +36,10 @@ concurrency:
   group: >-
     ${{ github.event_name == 'workflow_dispatch' && inputs.token_preflight_only &&
       format('control-ui-locale-token-preflight-{0}', github.ref) ||
+      github.event_name == 'push' && 'control-ui-locale-refresh-disarm' ||
       'control-ui-locale-refresh' }}
-  # Full refreshes stay serialized; cheap App-permission probes get a ref-scoped group.
-  # Publisher overlap checks defer stale generated paths to the queued full reconciliation run.
+  # Push reconcile uses its own group so it cannot replace a pending cron.
+  # Token probes stay ref-scoped. Schedule, release, and dispatch share one group.
   cancel-in-progress: false
 
 jobs:
@@ -142,7 +112,8 @@ jobs:
           head-branch: automation/control-ui-locale-refresh
           commit-message: "chore(ui): refresh control ui locales"
           pr-title: "chore(ui): refresh control ui locales"
-          auto-merge: "true"
+          auto-merge: "false"
+          merge-if-green: "true"
           generated-paths: &control-ui-generated-paths |
             ui/src/i18n/.i18n/*.tm.jsonl
             ui/src/i18n/.i18n/*.meta.json
@@ -205,6 +176,7 @@ jobs:
     if: >-
       needs.resolve-base.result == 'success' &&
       needs.publisher-preflight.result == 'success' &&
+      github.event_name != 'push' &&
       !(github.event_name == 'workflow_dispatch' && inputs.token_preflight_only)
     strategy:
       fail-fast: false
@@ -270,6 +242,7 @@ jobs:
       needs.resolve-base.result == 'success' &&
       needs.publisher-preflight.result == 'success' &&
       needs.refresh.result == 'success' &&
+      github.event_name != 'push' &&
       !(github.event_name == 'workflow_dispatch' && inputs.token_preflight_only)
     runs-on: ubuntu-latest
     steps:
@@ -341,7 +314,18 @@ jobs:
       - name: Validate control UI locale refresh
         run: node --import tsx scripts/control-ui-i18n.ts check
 
+      - name: Record locale publication attempt
+        id: attempt_1
+        run: |
+          set -euo pipefail
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "attempt=1"
+          } >> "$GITHUB_OUTPUT"
+          echo "CONTROL_UI_LOCALE_ATTEMPT=1" >> "$GITHUB_ENV"
+
       - name: Open or update generated locale PR
+        id: publish
         uses: ./.github/actions/publish-generated-pr
         with:
           mode: publish
@@ -353,7 +337,7 @@ jobs:
           head-branch: automation/control-ui-locale-refresh
           commit-message: "chore(ui): refresh control ui locales"
           pr-title: "chore(ui): refresh control ui locales"
-          auto-merge: "true"
+          auto-merge: "false"
           generated-paths: *control-ui-generated-paths
           invalidation-paths: *control-ui-invalidation-paths
           pr-body: |
@@ -363,13 +347,214 @@ jobs:
 
             ## Why This Change Was Made
 
-            The Control UI Locale Refresh workflow generated worker memory from `${{ needs.resolve-base.outputs.sha }}`, reconciled it once against `${{ steps.locale_memory.outputs.sha }}`, and published the current output through a reviewable automation branch.
+            Worker memory was generated from `${{ needs.resolve-base.outputs.sha }}` and reconciled once against `${{ steps.locale_memory.outputs.sha }}`. Attempt ${{ steps.attempt_1.outputs.attempt }} checked `${{ steps.attempt_1.outputs.sha }}` and replaced the automation branch tip. This step does not request a squash. A later push may squash this candidate when commit status openclaw/ci-gate is success and the parent invalidation diff is quiet.
 
             ## User Impact
 
-            No direct user-facing change beyond refreshed translations.
+            No direct user-facing change beyond refreshed translations. New strings stay on the English fallback until a squash lands.
 
             ## Evidence
 
             - [Locale refresh run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
             - `node --import tsx scripts/control-ui-i18n.ts check`
+
+      - name: Catch up control UI locale attempt 2
+        id: attempt_2
+        if: "success() && steps.publish.outputs.result == 'deferred'"
+        env:
+          ATTEMPT: "2"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          OPENAI_API_KEY: ${{ secrets.OPENCLAW_DOCS_I18N_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
+          OPENCLAW_CONTROL_UI_I18N_PROVIDER: openai
+          OPENCLAW_CONTROL_UI_I18N_MODEL: ${{ secrets.OPENCLAW_I18N_MODEL }}
+          OPENCLAW_I18N_FALLBACK_MODEL: ${{ secrets.OPENCLAW_I18N_FALLBACK_MODEL }}
+          OPENCLAW_CONTROL_UI_I18N_THINKING: low
+          OPENCLAW_CONTROL_UI_I18N_AUTH_OPTIONAL: "0"
+          FULL_REFRESH: ${{ inputs.full_refresh || false }}
+        run: &control-ui-locale-retry-script |
+          set -euo pipefail
+          : "${RUNNER_TEMP:?}"
+          : "${DEFAULT_BRANCH:?}"
+          : "${ATTEMPT:?}"
+          is_generated() {
+            [[ "$1" =~ ^ui/src/i18n/\.i18n/([^/]+\.tm\.jsonl|[^/]+\.meta\.json|catalog-fallbacks\.json)$ \
+              || "$1" =~ ^extensions/.*/i18n/\.i18n/[^/]+$ \
+              || "$1" =~ ^extensions/.*/i18n/locales/translated\.json$ \
+              || "$1" =~ ^extensions/[^/]+/openclaw\.plugin\.json$ ]]
+          }
+          base_sha=""
+          rm -rf "${RUNNER_TEMP}/locale-catchup"
+          if git rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+            while IFS= read -r -d '' path; do
+              is_generated "$path" || continue
+              mkdir -p "${RUNNER_TEMP}/locale-catchup/$(dirname "$path")"
+              git show "HEAD:$path" > "${RUNNER_TEMP}/locale-catchup/$path"
+              base_sha="$(git rev-parse 'HEAD^')"
+            done < <(git diff --name-only -z 'HEAD^' HEAD)
+          fi
+          git fetch --no-tags origin \
+            "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          git checkout --detach --force "refs/remotes/origin/${DEFAULT_BRANCH}"
+          if [[ -n "${base_sha}" ]]; then
+            files=()
+            while IFS= read -r -d '' path; do
+              files+=("$path")
+            done < <(find "${RUNNER_TEMP}/locale-catchup" -type f -printf '%P\0')
+            if [[ ${#files[@]} -gt 0 ]] && git diff --quiet "${base_sha}" HEAD -- "${files[@]}"; then
+              cp -a "${RUNNER_TEMP}/locale-catchup/." .
+            fi
+          fi
+          if [[ -z "${OPENAI_API_KEY}" || -z "${OPENCLAW_CONTROL_UI_I18N_MODEL}" || -z "${OPENCLAW_I18N_FALLBACK_MODEL}" ]]; then
+            echo "Translation API key and private primary/fallback model secrets are required." >&2
+            exit 1
+          fi
+          if [[ "${FULL_REFRESH}" == "true" ]]; then
+            node --import tsx scripts/control-ui-i18n.ts sync --write --force
+          else
+            node --import tsx scripts/control-ui-i18n.ts sync --write
+          fi
+          node --import tsx scripts/control-ui-i18n.ts check
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "attempt=${ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+          echo "CONTROL_UI_LOCALE_ATTEMPT=${ATTEMPT}" >> "$GITHUB_ENV"
+
+      - name: Replace generated locale pull request 2
+        id: publish_2
+        if: "success() && steps.publish.outputs.result == 'deferred'"
+        uses: ./.github/actions/publish-generated-pr
+        with:
+          mode: publish
+          contents-client-id: Iv23liOECG0slfuhz093
+          contents-private-key: ${{ secrets.CLAWSWEEPER_APP_PRIVATE_KEY }}
+          pull-request-client-id: Iv23liPJCozR0uHm6P7G
+          pull-request-private-key: ${{ secrets.MANTIS_GITHUB_APP_PRIVATE_KEY }}
+          base-branch: ${{ github.event.repository.default_branch }}
+          head-branch: automation/control-ui-locale-refresh
+          commit-message: "chore(ui): refresh control ui locales"
+          pr-title: "chore(ui): refresh control ui locales"
+          auto-merge: "false"
+          generated-paths: *control-ui-generated-paths
+          invalidation-paths: *control-ui-invalidation-paths
+          pr-body: |
+            ## What Problem This Solves
+
+            Keeps generated Control UI locales synchronized without bypassing protected-branch checks.
+
+            ## Why This Change Was Made
+
+            Worker memory was generated from `${{ needs.resolve-base.outputs.sha }}` and reconciled once against `${{ steps.locale_memory.outputs.sha }}`. Attempt ${{ steps.attempt_2.outputs.attempt }} checked `${{ steps.attempt_2.outputs.sha }}` and replaced the automation branch tip. This step does not request a squash. A later push may squash this candidate when commit status openclaw/ci-gate is success and the parent invalidation diff is quiet.
+
+            ## User Impact
+
+            No direct user-facing change beyond refreshed translations. New strings stay on the English fallback until a squash lands.
+
+            ## Evidence
+
+            - [Locale refresh run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            - `node --import tsx scripts/control-ui-i18n.ts check`
+
+      - name: Catch up control UI locale attempt 3
+        id: attempt_3
+        if: "success() && steps.publish_2.outputs.result == 'deferred'"
+        env:
+          ATTEMPT: "3"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          OPENAI_API_KEY: ${{ secrets.OPENCLAW_DOCS_I18N_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
+          OPENCLAW_CONTROL_UI_I18N_PROVIDER: openai
+          OPENCLAW_CONTROL_UI_I18N_MODEL: ${{ secrets.OPENCLAW_I18N_MODEL }}
+          OPENCLAW_I18N_FALLBACK_MODEL: ${{ secrets.OPENCLAW_I18N_FALLBACK_MODEL }}
+          OPENCLAW_CONTROL_UI_I18N_THINKING: low
+          OPENCLAW_CONTROL_UI_I18N_AUTH_OPTIONAL: "0"
+          FULL_REFRESH: ${{ inputs.full_refresh || false }}
+        run: *control-ui-locale-retry-script
+
+      - name: Replace generated locale pull request 3
+        id: publish_3
+        if: "success() && steps.publish_2.outputs.result == 'deferred'"
+        uses: ./.github/actions/publish-generated-pr
+        with:
+          mode: publish
+          contents-client-id: Iv23liOECG0slfuhz093
+          contents-private-key: ${{ secrets.CLAWSWEEPER_APP_PRIVATE_KEY }}
+          pull-request-client-id: Iv23liPJCozR0uHm6P7G
+          pull-request-private-key: ${{ secrets.MANTIS_GITHUB_APP_PRIVATE_KEY }}
+          base-branch: ${{ github.event.repository.default_branch }}
+          head-branch: automation/control-ui-locale-refresh
+          commit-message: "chore(ui): refresh control ui locales"
+          pr-title: "chore(ui): refresh control ui locales"
+          auto-merge: "false"
+          generated-paths: *control-ui-generated-paths
+          invalidation-paths: *control-ui-invalidation-paths
+          pr-body: |
+            ## What Problem This Solves
+
+            Keeps generated Control UI locales synchronized without bypassing protected-branch checks.
+
+            ## Why This Change Was Made
+
+            Worker memory was generated from `${{ needs.resolve-base.outputs.sha }}` and reconciled once against `${{ steps.locale_memory.outputs.sha }}`. Attempt ${{ steps.attempt_3.outputs.attempt }} checked `${{ steps.attempt_3.outputs.sha }}` and replaced the automation branch tip. This step does not request a squash. A later push may squash this candidate when commit status openclaw/ci-gate is success and the parent invalidation diff is quiet.
+
+            ## User Impact
+
+            No direct user-facing change beyond refreshed translations. New strings stay on the English fallback until a squash lands.
+
+            ## Evidence
+
+            - [Locale refresh run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            - `node --import tsx scripts/control-ui-i18n.ts check`
+
+      - name: Catch up control UI locale attempt 4
+        id: attempt_4
+        if: "success() && steps.publish_3.outputs.result == 'deferred'"
+        env:
+          ATTEMPT: "4"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          OPENAI_API_KEY: ${{ secrets.OPENCLAW_DOCS_I18N_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
+          OPENCLAW_CONTROL_UI_I18N_PROVIDER: openai
+          OPENCLAW_CONTROL_UI_I18N_MODEL: ${{ secrets.OPENCLAW_I18N_MODEL }}
+          OPENCLAW_I18N_FALLBACK_MODEL: ${{ secrets.OPENCLAW_I18N_FALLBACK_MODEL }}
+          OPENCLAW_CONTROL_UI_I18N_THINKING: low
+          OPENCLAW_CONTROL_UI_I18N_AUTH_OPTIONAL: "0"
+          FULL_REFRESH: ${{ inputs.full_refresh || false }}
+        run: *control-ui-locale-retry-script
+
+      - name: Replace generated locale pull request 4
+        id: publish_4
+        if: "success() && steps.publish_3.outputs.result == 'deferred'"
+        uses: ./.github/actions/publish-generated-pr
+        with:
+          mode: publish
+          contents-client-id: Iv23liOECG0slfuhz093
+          contents-private-key: ${{ secrets.CLAWSWEEPER_APP_PRIVATE_KEY }}
+          pull-request-client-id: Iv23liPJCozR0uHm6P7G
+          pull-request-private-key: ${{ secrets.MANTIS_GITHUB_APP_PRIVATE_KEY }}
+          base-branch: ${{ github.event.repository.default_branch }}
+          head-branch: automation/control-ui-locale-refresh
+          commit-message: "chore(ui): refresh control ui locales"
+          pr-title: "chore(ui): refresh control ui locales"
+          auto-merge: "false"
+          generated-paths: *control-ui-generated-paths
+          invalidation-paths: *control-ui-invalidation-paths
+          pr-body: |
+            ## What Problem This Solves
+
+            Keeps generated Control UI locales synchronized without bypassing protected-branch checks.
+
+            ## Why This Change Was Made
+
+            Worker memory was generated from `${{ needs.resolve-base.outputs.sha }}` and reconciled once against `${{ steps.locale_memory.outputs.sha }}`. Attempt ${{ steps.attempt_4.outputs.attempt }} checked `${{ steps.attempt_4.outputs.sha }}` and replaced the automation branch tip. This step does not request a squash. A later push may squash this candidate when commit status openclaw/ci-gate is success and the parent invalidation diff is quiet.
+
+            ## User Impact
+
+            No direct user-facing change beyond refreshed translations. New strings stay on the English fallback until a squash lands.
+
+            ## Evidence
+
+            - [Locale refresh run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            - `node --import tsx scripts/control-ui-i18n.ts check`
+
+      - name: Warn when the control UI locale snapshot was not published
+        if: "steps.publish_4.outputs.result == 'deferred'"
+        run: echo "::warning::Control UI locale snapshot was not published. Next generator is the 04:23 UTC schedule or workflow_dispatch."

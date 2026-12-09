@@ -240,7 +240,7 @@ The Control UI localizes itself on first load based on your browser locale. To o
 - Supported locales: `en`, `ar`, `ca`, `de`, `es`, `fa`, `fr`, `hi`, `id`, `it`, `ja-JP`, `ko`, `nl`, `pl`, `pt-BR`, `ru`, `sv`, `th`, `tr`, `uk`, `vi`, `zh-CN`, `zh-TW`
 - Non-English translations are lazy-loaded in the browser.
 - The selected locale is saved in browser storage and reused on future visits. When you create an agent, its saved greeting and first role question use the language selected at creation. Changing the language does not translate existing messages.
-- Missing translation keys fall back to English. Catalan (`ca`) uses English until its first post-merge locale refresh completes.
+- Missing translation keys stay English until a generated snapshot is merged, which is not every day. Catalan (`ca`) stays English until that snapshot includes it; maintainers can dispatch the Control UI locale workflow when one is needed sooner.
 
 Docs translations are generated for the same non-English locale set except Catalan, including Swedish (`sv`) once its first translation refresh completes. The custom docs website supports these locales, including Thai (`th`) and Persian (`fa`).
 
