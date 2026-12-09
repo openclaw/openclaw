@@ -33,8 +33,9 @@ function mountSearchSidebar(
 ) {
   const runtime = bootstrapApplication();
   Object.assign(runtime.context, { gateway, runtimeConfig });
+  let owner: ShellOwner;
   const view = mountSolid(() => {
-    const owner = new ShellOwner(document.createElement("openclaw-app-shell"), runtime);
+    owner = new ShellOwner(document.createElement("openclaw-app-shell"), runtime);
     onSettled(() => runtimeConfig.subscribe(() => owner.invalidate()));
     return (
       <ShellSettingsSidebar
@@ -51,6 +52,7 @@ function mountSearchSidebar(
   return {
     runtime,
     view,
+    shellRevision: () => owner.shellRevision(),
     async search(this: void, query: string) {
       await waitForSolid(() => expect(view.queryByRole("searchbox")).not.toBeNull());
       const input = view.getByRole<HTMLInputElement>("searchbox");
@@ -139,7 +141,7 @@ it("keeps known search results with pending schema and retains its failure after
   }
 });
 
-it("completes static search when schema read access is intentionally unavailable", async () => {
+it("updates static search without invalidating the shell when schema read access is unavailable", async () => {
   const request = vi.fn<GatewayRequestHandler>(async () => configSnapshot({}, "initial", "{}"));
   const client = createTestGatewayClient(request);
   const hello = gatewayHelloForMethods(["config.schema"], ["operator.pairing"]);
@@ -147,14 +149,17 @@ it("completes static search when schema read access is intentionally unavailable
   const { gateway, publish } = createGatewayHarness(client);
   publish(true, client, hello);
   const runtimeConfig = createRuntimeConfigCapability(gateway);
-  const { runtime, view, search } = mountSearchSidebar(gateway, runtimeConfig);
+  const { runtime, view, search, shellRevision } = mountSearchSidebar(gateway, runtimeConfig);
   try {
+    await waitForSolid(() => expect(view.queryByRole("searchbox")).not.toBeNull());
+    const beforeSearch = shellRevision();
     await search("Unmatched schema field");
     await waitForSolid(() =>
       expect(view.queryByText(t("nav.settingsSearchNoResults"))).not.toBeNull(),
     );
     expect(view.queryByText(t("common.loading"))).toBeNull();
     expect(request).not.toHaveBeenCalled();
+    expect(shellRevision()).toBe(beforeSearch);
   } finally {
     view.unmount();
     runtimeConfig.dispose();
