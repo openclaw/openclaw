@@ -90,7 +90,11 @@ it.each<[Partial<ProviderWrapStreamFnContext>, RequestModel]>([
   [{ modelParams: { priorityScheduling: true }, provider: "other" }, {}],
   [{ modelParams: { priorityScheduling: true } }, { provider: "other" }],
   [{ modelParams: { priorityScheduling: true } }, { id: "fallback" }],
+  [{ modelParams: { priorityScheduling: true }, sourceApi: "openai-responses" }, {}],
   [{ extraParams: { priorityScheduling: true } }, {}],
-])("leaves priority absent for context %j and request %j", async (context, request) => {
-  expect(await captureRequest(context, request)).not.toHaveProperty("priority");
+])("preserves caller priority for context %j and request %j", async (context, request) => {
+  for (const simple of [false, true]) {
+    expect(await captureRequest(context, request, simple)).not.toHaveProperty("priority");
+    expect(await captureRequest(context, request, simple, 75)).toHaveProperty("priority", 75);
+  }
 });

@@ -26,8 +26,6 @@ export function wrapVllmPriorityStream(ctx: ProviderWrapStreamFnContext): Stream
     return underlying(model, context, {
       ...options,
       onPayload: wrapProviderPayloadHook(options?.onPayload, (payload, replacement) => {
-        // Explicit dynamic scheduling owns priority after ordinary payload overrides.
-        // Mutate only this request; fallback models keep their own configured fields.
         const result = replacement ?? payload;
         const body = asOptionalObjectRecord(result);
         if (body) {
