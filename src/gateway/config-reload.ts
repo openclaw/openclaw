@@ -384,6 +384,7 @@ export function startGatewayConfigReloader(
     };
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent,
+      hasNewerSourceObservation: () => source.observation.revision > initialEpoch,
       checkpoint,
       withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
       assertInvokerOwned,
@@ -693,6 +694,7 @@ export function startGatewayConfigReloader(
     };
     const ownership: GatewayConfigReloadTransactionOwnership = {
       isCurrent: () => !stopped && source.observation.revision === transactionEpoch,
+      hasNewerSourceObservation: () => source.observation.revision > transactionEpoch,
       checkpoint: () => checkpointOwned(assertLeaseOwned),
       withRestartPreparation: (run) => withRestartPreparation(ownership, checkpointOwned, run),
       reapplyRuntimeOverlays: sourceOnly?.reapplyRuntimeOverlays ?? currentReapplyRuntimeOverlays,
