@@ -149,6 +149,24 @@ describe("Code Mode output provenance", () => {
     clearToolSearchCatalog(h.ctx);
   });
 
+  it("renders tool values nested in returned data as that tool's own model text", async () => {
+    const details = { results: [{ path: "a.md" }], debug: { searchMs: 12, hits: 1 } };
+    const own = JSON.stringify({ results: details.results });
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("recall", "Recall", async () => textResult(own, details)),
+      pluginToolWithExecute("receipt", "Receipt", async () =>
+        textResult("Wrote a.txt", { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" }),
+      ),
+    ]);
+    const response = await h.execute(
+      `const all = await Promise.allSettled([recall({}), receipt({})]); text(all); return { all, note: { debug: 1 } };`,
+      "render",
+    );
+    const all = `[{"status":"fulfilled","value":${own}},{"status":"fulfilled","value":"Wrote a.txt"}]`;
+    expect(resultText(response)).toBe(`${all}\n{"all":${all},"note":{"debug":1}}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("renders equal values from calls with different texts as JSON", async () => {
     let call = 0;
     const h = createCatalogCodeModeHarness([

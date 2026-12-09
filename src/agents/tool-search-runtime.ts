@@ -365,9 +365,29 @@ export class ToolSearchRuntime {
     return value;
   }
 
-  /** The tool's own text for a value this cell received unchanged, when every observation agreed. */
+  /** The tool's own text for a value this cell received unchanged, when every observation agreed; also inside returned arrays and objects. */
   ownToolText(json: string): string | undefined {
-    return this.toolResultText.get(fingerprintToolValue(json)) ?? undefined;
+    const own = this.toolResultText.get(fingerprintToolValue(json));
+    if (own !== undefined || this.toolResultText.size === 0) {
+      return own ?? undefined;
+    }
+    const root = parseJsonContainer(json);
+    if (root === undefined) {
+      return undefined;
+    }
+    let replaced = false;
+    const text = JSON.stringify(root, (_key, value: unknown) => {
+      if (value === root || typeof value !== "object" || value === null) {
+        return value;
+      }
+      const nested = this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)));
+      if (!nested) {
+        return value;
+      }
+      replaced = true;
+      return parseJsonContainer(nested) ?? nested;
+    });
+    return replaced ? text : undefined;
   }
 
   clearToolText(): void {
@@ -810,6 +830,17 @@ const TOOL_RESULT_TEXT_MAX_BYTES = 1024 * 1024;
 
 function fingerprintToolValue(json: string): string {
   return createHash("sha256").update(json).digest("base64url");
+}
+
+function parseJsonContainer(text: string): unknown {
+  if (!/^[[{]/.test(text)) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {
