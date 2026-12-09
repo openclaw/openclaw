@@ -719,7 +719,7 @@ it("names refused transport keys and publishes past local push settings", async 
   await fs.writeFile(signer, `#!/bin/sh\nprintf signed > "${marker}"\nexit 1\n`, { mode: 0o755 });
   await git(remote, ["init", "--bare"]);
   await f.git("config", "--local", "http.proxy", "http://127.0.0.1:9");
-  const secretUrl = "https://alice:synthetic-secret@example.test/";
+  const secretUrl = "https://example.test/subsection-marker/";
   await f.git("config", "--local", `url.${secretUrl}.insteadOf`, "https://github.com/");
   const refusal = await assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand).catch(
     (error: unknown) => error,
