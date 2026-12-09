@@ -80,12 +80,14 @@ describe("OpenClaw ID display errors", () => {
       retryable: false,
     };
 
+    it("keeps stale Unlink recovery tied to the Unlink action", () => {
+      const error = refusal("claw_changed", "this claw changed since the warning: check it again");
+      expect(openClawIdUiError(error, "unlink").message).toContain(
+        "Select Cancel, then reopen Unlink from OpenClaw ID",
+      );
+    });
+
     it.each([
-      [
-        "stale unlink",
-        refusal("claw_changed", "this claw changed since the warning: check it again"),
-        "setup",
-      ],
       ["setup publication", publication, "setup"],
       ["manual publication", publication, "linkCode"],
     ] as const)("explains the refusal during %s", (_surface, error, context) => {

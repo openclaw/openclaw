@@ -26,11 +26,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function client(answer: (action: string) => unknown) {
+function client(answer: (action: string, clawId: string | undefined) => unknown) {
   const actions: string[] = [];
   const request = vi.fn(async (_method: string, params: { action: string; clawId?: string }) => {
     actions.push(params.clawId ? `${params.action}:${params.clawId}` : params.action);
-    return answer(params.action);
+    return answer(params.action, params.clawId);
   });
   // SAFETY: the dialog only calls request("openclawId.authority", ...).
   return { client: { request } as unknown as GatewayBrowserClient, actions };
@@ -97,6 +97,44 @@ it("shows host recovery guidance when the Gateway key cannot sign the unlink", a
   await click("Cancel");
   await expect(result).resolves.toBe(false);
   expect(actions).toEqual(["unlink_preview", `unlink:${preview.claw_id}`]);
+});
+
+it("explains how to get a fresh preview when the link changes before unlinking", async () => {
+  let currentPreview = preview;
+  const { client: gateway, actions } = client((action, clawId) => {
+    if (action === "unlink_preview") {
+      return currentPreview;
+    }
+    if (clawId !== currentPreview.claw_id) {
+      throw Object.assign(new Error("Fixture: the preview is stale"), {
+        details: { code: "claw_changed" },
+      });
+    }
+    return { ok: true, unlinked: true, hostname: currentPreview.hostname, discovery: "confirmed" };
+  });
+  const stale = showUnlinkDialog({ client: gateway, hostname: preview.hostname });
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-testid=openclaw-id-unlink-warning]")).not.toBeNull(),
+  );
+  currentPreview = { ...preview, claw_id: "d".repeat(32) };
+  await click("Unlink");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alert"]')?.firstElementChild?.textContent).toBe(
+      "OpenClaw stopped the unlink because the Claw’s remote-access link changed. Select Cancel, then reopen Unlink from OpenClaw ID to review the current link.",
+    ),
+  );
+  await click("Cancel");
+  await expect(stale).resolves.toBe(false);
+
+  const fresh = showUnlinkDialog({ client: gateway, hostname: currentPreview.hostname });
+  await click("Unlink");
+  await expect(fresh).resolves.toBe(true);
+  expect(actions).toEqual([
+    "unlink_preview",
+    `unlink:${preview.claw_id}`,
+    "unlink_preview",
+    `unlink:${currentPreview.claw_id}`,
+  ]);
 });
 
 it("unlinks nothing when cancelled, and says when Discovery still needs the unlink", async () => {

@@ -22,6 +22,8 @@ const enOpenClawId = {
     errorBindingUnpublished:
       "OpenClaw ID doesn't have this claw's new keys yet. Publish them from the account menu, then unlink.",
     errorClawChanged: "OpenClaw stopped this action because the Claw’s remote-access link changed.",
+    errorUnlinkClawChanged:
+      "OpenClaw stopped the unlink because the Claw’s remote-access link changed. Select Cancel, then reopen Unlink from OpenClaw ID to review the current link.",
     errorNotLinked: "OpenClaw couldn’t find a remote-access link for this Claw.",
     errorIssuerUnavailable: "Could not reach OpenClaw ID. Try again shortly.",
     errorIssuerInvalid:
