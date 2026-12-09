@@ -250,6 +250,16 @@ extension SettingsProTab {
                 ForEach(self.approvalItems, id: \.id) { item in
                     SettingsApprovalRow(item: item)
                 }
+                if let scope = pendingApproval.scope {
+                    Text(verbatim: scope.summary)
+                        .font(SettingsType.description)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let command = scope.command {
+                        Text(verbatim: command)
+                            .font(OpenClawType.mono)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if let warningText = pendingApproval.warningText {
                     Text(warningText)
                         .font(SettingsType.description)

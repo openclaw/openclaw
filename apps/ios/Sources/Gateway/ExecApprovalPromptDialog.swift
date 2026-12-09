@@ -127,6 +127,17 @@ private struct SessionApprovalCard: View {
             .background(OpenClawBrand.surfaceMuted, in: RoundedRectangle(cornerRadius: OpenClawRadius.md))
             .tint(.secondary)
             .accessibilityIdentifier("chat-approval-details")
+            if let scope = self.prompt.scope {
+                Text(verbatim: scope.summary)
+                    .font(OpenClawType.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-approval-scope")
+                if let command = scope.command, command != self.prompt.commandText {
+                    Text(verbatim: command)
+                        .font(OpenClawType.mono)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if let warning = self.prompt.warningText, !warning.isEmpty {
                 Text(verbatim: warning)
                     .font(OpenClawType.caption)
