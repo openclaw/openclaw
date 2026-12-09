@@ -47,6 +47,8 @@ import { CommandsSchema, MessagesSchema, SessionSchema } from "./zod-schema.sess
 import { StorageConfigSchema } from "./zod-schema.storage.js";
 import { TelemetryConfigSchema } from "./zod-schema.telemetry.js";
 
+const MAX_TIMEOUT_SECONDS = 2_147_483;
+
 const browserProfilesSchema = z.util.cached(() =>
   z
     .record(
@@ -257,6 +259,8 @@ export const OpenClawSchemaShape = {
       defaultProfile: z.string().optional(),
       /** Default snapshot options (applied by the browser tool/CLI when unset). */
       snapshotDefaults: BrowserSnapshotDefaultsSchema,
+      idleTimeoutSeconds: z.number().int().min(0).max(MAX_TIMEOUT_SECONDS).optional(),
+      hardTimeoutSeconds: z.number().int().min(0).max(MAX_TIMEOUT_SECONDS).optional(),
       /** SSRF policy for browser navigation/open-tab operations. */
       ssrfPolicy: SsrFPolicyConfigSchema.optional(),
       // An absent browser skips profile validation setup. Shape inspection shares the same schema.

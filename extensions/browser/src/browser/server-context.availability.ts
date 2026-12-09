@@ -54,6 +54,7 @@ import {
   registerProfileHandle,
   releaseProfileHandle,
   scheduleAddressWarmupExpiry,
+  scheduleManagedBrowserExpiry,
   withProfileOperationLease,
   waitForProfileOperation,
 } from "./server-context.lifecycle.js";
@@ -216,6 +217,7 @@ export function createProfileAvailability({
           return headless;
         }),
       };
+      actor.lifetime?.cancel();
       runtime.externalBrowserMode = observation;
     }
     await waitForProfileOperation(runtime.externalBrowserMode.headless, signal);
@@ -454,18 +456,23 @@ export function createProfileAvailability({
     try {
       return await launchOpenClawChrome(current.resolved, profile, {
         ...(typeof options?.headless === "boolean" ? { headlessOverride: options.headless } : {}),
+        ...(current.resolved.hardTimeoutSeconds || current.resolved.idleTimeoutSeconds
+          ? {
+              onSpawn: (child: RunningChrome) =>
+                scheduleManagedBrowserExpiry(current, runtime, child),
+            }
+          : {}),
         signal,
       });
     } catch (err) {
+      actor.lifetime?.cancel();
       if (err instanceof ManagedChromeCleanupError) {
         if (registerProfileHandle(runtime, err.running)) {
           actor.blockedReason = "managed Chrome cleanup failed";
         }
         throw err;
       }
-      if (signal.aborted) {
-        throw err;
-      }
+      signal.throwIfAborted();
       // Missing-display rejection happens before a process launch. Do not let
       // repeated headed requests block the explicit headless recovery path.
       if (
@@ -578,6 +585,7 @@ export function createProfileAvailability({
         );
       }
       try {
+        signal.throwIfAborted();
         const ownsEndpoint = await isChromeCdpOwnedByPid(
           profile.cdpUrl,
           launched.pid,
@@ -592,6 +600,9 @@ export function createProfileAvailability({
           );
         }
         adoptRunning(launched, signal);
+        if (!actor.foreground?.size) {
+          actor.lifetime?.idle();
+        }
         if (actor.addressWarmupOnly) {
           scheduleAddressWarmupExpiry(current, runtime, launched, () =>
             readCdpPages(MANAGED_CDP_READY_HTTP_TIMEOUT_MS, signal),

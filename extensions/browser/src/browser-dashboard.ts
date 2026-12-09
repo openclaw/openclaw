@@ -429,10 +429,17 @@ export async function requestBrowserDashboard(
   request: BrowserDashboardRequest & { resume?: boolean },
   authority: BrowserDashboardAuthority = {},
 ): Promise<BrowserDashboardResponse> {
+  const resume = request.resume === true;
   return await serializeDashboardOperation(request, authority, (definition, current) =>
     withBrowserRequestScope(
-      { assertCurrent: () => assertDefinitionCurrent(definition, current) },
-      async () => await materialize(definition, request.resume === true, current),
+      {
+        foregroundWork: resume,
+        caller: resume
+          ? { sessionKey: definition.sessionKey, agentId: definition.agentId }
+          : undefined,
+        assertCurrent: () => assertDefinitionCurrent(definition, current),
+      },
+      async () => await materialize(definition, resume, current),
     ),
   );
 }

@@ -66,7 +66,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
     const p = params;
     const nodeId = normalizeOptionalString(p.nodeId) ?? "";
     const command = normalizeOptionalString(p.command) ?? "";
-    const sessionKey = normalizeOptionalString(p.sessionKey);
+    const sessionKey =
+      command === "browser.proxy" || command === "browser.proxy.upload.v1"
+        ? client?.internal?.agentRuntimeIdentity?.sessionKey
+        : normalizeOptionalString(p.sessionKey);
     // Only the authenticated agent bridge can bind completion delivery. Payload
     // route hints are approval replay metadata, not source-conversation authority.
     const turnSource = client?.internal?.agentRuntimeIdentity

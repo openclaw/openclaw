@@ -213,11 +213,12 @@ it("lazy-loads node host and audit runtime handlers", async () => {
     browserPluginNodeHostCommands[1]?.handle("{}", undefined, {
       sendNodeEvent: vi.fn(),
       signal: abortController.signal,
+      sessionKey: "agent:b:main",
     }),
   ).resolves.toBe("ok");
   expect(runtimeApiMocks.runBrowserProxyCommand.mock.calls).toEqual([
-    ["{}", "browser.proxy", undefined],
-    ["{}", "browser.proxy.upload.v1", abortController.signal],
+    ["{}", "browser.proxy", undefined, undefined],
+    ["{}", "browser.proxy.upload.v1", abortController.signal, "agent:b:main"],
   ]);
 
   await expect(browserSecurityAuditCollectors[0]?.({} as never)).resolves.toStrictEqual([]);

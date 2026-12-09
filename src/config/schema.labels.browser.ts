@@ -4,6 +4,8 @@ export const BROWSER_FIELD_LABELS: Record<string, string> = {
   "browser.allowSystemProfileImport": "Allow System Profile Import",
   "browser.cdpUrl": "Browser CDP URL",
   "browser.executablePath": "Browser Executable Path",
+  "browser.idleTimeoutSeconds": "Managed Browser Idle Timeout (seconds)",
+  "browser.hardTimeoutSeconds": "Managed Browser Hard Timeout (seconds)",
   "browser.headless": "Browser Headless Mode",
   "browser.noSandbox": "Browser No-Sandbox Mode",
   "browser.attachOnly": "Browser Attach-only Mode",

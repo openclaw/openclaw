@@ -24,7 +24,10 @@ import type { ExtensionRelayResource } from "./extension-relay/relay-access.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getLoadedPwAiModule } from "./pw-ai-module.js";
 import type { PlaywrightConnectionRetirement } from "./pw-session.js";
+import type { BrowserCaller } from "./request-scope.js";
 import type { BrowserServerState, ProfileRuntimeState } from "./server-context.types.js";
+
+const log = createSubsystemLogger("browser");
 
 type ProfileLifecycleTerminal = "deleted" | "config-removed";
 
@@ -34,6 +37,13 @@ type ProfileLifecycleActor = {
   tail: Promise<void>;
   starts: Map<string, Promise<void>>;
   addressWarmupOnly?: boolean;
+  foreground?: Set<BrowserCaller>;
+  lifetime?: {
+    running: RunningChrome;
+    use: (caller: BrowserCaller) => void;
+    idle: () => void;
+    cancel: () => void;
+  };
   leases: Set<Promise<void>>;
   handles: Set<RunningChrome>;
   cleanupChromeMcp: string | undefined;
@@ -53,6 +63,7 @@ type ProfileTransitionOptions = {
   /** Bridge runtimes must not retire process-global adapters shared by another runtime. */
   closeSharedAdapters?: boolean;
   managedChrome?: "stop" | "release-profile-data";
+  expiredProcess?: RunningChrome;
   exposeReason?: boolean;
   afterCleanup?: () => Promise<void>;
   rollbackTerminalOnFailure?: boolean;
@@ -287,16 +298,127 @@ export function scheduleAddressWarmupExpiry(
       if (unclaimed()) {
         actor.addressWarmupOnly = false;
       }
-      createSubsystemLogger("browser").warn(
-        `Could not retire unused Chrome warmup: ${String(error)}`,
-      );
+      log.warn(`Could not retire unused Chrome warmup: ${String(error)}`);
     });
   }, 30_000).unref();
 }
 
+export async function withManagedBrowserUse<T>(
+  state: BrowserServerState,
+  runtime: ProfileRuntimeState | undefined,
+  caller: BrowserCaller | undefined,
+  run: () => Promise<T> | T,
+): Promise<T> {
+  if (
+    !runtime ||
+    (!getProfileLifecycle(runtime).lifetime &&
+      !state.resolved.idleTimeoutSeconds &&
+      !state.resolved.hardTimeoutSeconds)
+  ) {
+    return await run();
+  }
+  const actor = getProfileLifecycle(runtime);
+  const active = (actor.foreground ??= new Set());
+  const use = { ...caller };
+  active.add(use);
+  actor.lifetime?.use(use);
+  try {
+    return await run();
+  } finally {
+    active.delete(use);
+    if (!active.size) {
+      actor.lifetime?.idle();
+    }
+  }
+}
+
+export function scheduleManagedBrowserExpiry(
+  state: BrowserServerState,
+  runtime: ProfileRuntimeState,
+  running: RunningChrome,
+): void {
+  const { idleTimeoutSeconds, hardTimeoutSeconds } = state.resolved;
+  if (
+    (!idleTimeoutSeconds && !hardTimeoutSeconds) ||
+    runtime.externalBrowserMode ||
+    running.proc.exitCode != null ||
+    running.proc.signalCode != null
+  ) {
+    return;
+  }
+  const actor = getProfileLifecycle(runtime);
+  const agentIds = new Set<string>();
+  const sessionKeys = new Set<string>();
+  let idleTimer: NodeJS.Timeout | undefined;
+  let hardTimer: NodeJS.Timeout | undefined;
+  const expire = (reason: "idle-timeout" | "hard-timeout") => {
+    if (actor.lifetime?.running !== running || runtime.externalBrowserMode) {
+      return;
+    }
+    log.warn(`Managed Chrome stopping: ${reason}`, {
+      profile: runtime.profile.name,
+      pid: running.pid,
+      reason,
+      agentIds: [...agentIds],
+      sessionKeys: [...sessionKeys],
+    });
+    void beginProfileTransition({
+      state,
+      runtime,
+      reason,
+      managedChrome: "stop",
+      exposeReason: true,
+      expiredProcess: running,
+    }).catch((error: unknown) => log.warn(`Could not stop managed Chrome: ${String(error)}`));
+  };
+  actor.lifetime?.cancel();
+  const exited = () => {
+    if (actor.lifetime?.running === running) {
+      actor.lifetime.cancel();
+    }
+  };
+  running.proc.once("exit", exited);
+  const lifetime = (actor.lifetime = {
+    running,
+    use(caller: BrowserCaller) {
+      clearTimeout(idleTimer);
+      if (caller.agentId) {
+        agentIds.add(caller.agentId);
+      }
+      if (caller.sessionKey) {
+        sessionKeys.add(caller.sessionKey);
+      }
+    },
+    idle() {
+      clearTimeout(idleTimer);
+      if (idleTimeoutSeconds && runtime.running === running) {
+        idleTimer = setTimeout(() => expire("idle-timeout"), idleTimeoutSeconds * 1000).unref();
+      }
+    },
+    cancel() {
+      clearTimeout(idleTimer);
+      clearTimeout(hardTimer);
+      running.proc.off("exit", exited);
+      actor.lifetime = undefined;
+    },
+  });
+  if (hardTimeoutSeconds) {
+    hardTimer = setTimeout(() => expire("hard-timeout"), hardTimeoutSeconds * 1000).unref();
+  }
+  if (actor.foreground?.size) {
+    for (const caller of actor.foreground) {
+      lifetime.use(caller);
+    }
+  }
+}
+
 /** Release only the exact managed-process handle that completed cleanup. */
 export function releaseProfileHandle(runtime: ProfileRuntimeState, running: RunningChrome): void {
-  getProfileLifecycle(runtime).handles.delete(running);
+  const actor = getProfileLifecycle(runtime);
+  if (actor.lifetime?.running === running) {
+    actor.lifetime.cancel();
+  }
+  actor.handles.delete(running);
   if (runtime.running === running) {
     runtime.running = null;
   }
@@ -450,6 +572,7 @@ export function beginProfileTransition(
   const reason = lifecycleError(params.runtime.profile.name, params.reason);
 
   params.runtime.externalBrowserMode = undefined;
+  actor.lifetime?.cancel();
   actor.controller.abort(reason);
   actor.controller = new AbortController();
   actor.starts.clear();
@@ -485,10 +608,21 @@ export function beginProfileTransition(
           ?.then(({ closeChromeMcpSession }) => closeChromeMcpSession(ownerProfile.name))
           .catch(() => false) ?? null)
       : null;
+  const expired = params.expiredProcess;
+  const isAlive = (child: RunningChrome) =>
+    child.proc.exitCode == null && child.proc.signalCode == null;
+  const interrupted =
+    params.reason === "hard-timeout" && expired && isAlive(expired)
+      ? stopOpenClawChrome(expired).then(
+          () => releaseProfileHandle(params.runtime, expired),
+          () => undefined,
+        )
+      : undefined;
   let cleanupCompleted = false;
   const transition = actor.tail
     .then(async () => {
       await Promise.allSettled(actor.leases);
+      await interrupted;
       if (shouldClosePlaywright && hadPendingWork) {
         capturePlaywrightRetirement(actor, ownerProfile.cdpUrl);
       }
@@ -504,10 +638,15 @@ export function beginProfileTransition(
         // `running` remains part of the public runtime shape. Include handles
         // installed by older callers that predate lifecycle registration.
         const managedHandles = new Set(cleanupActor.handles);
-        if (runtime.running) {
+        if (expired && isAlive(expired)) {
+          managedHandles.add(expired);
+        } else if (runtime.running) {
           managedHandles.add(runtime.running);
         }
         for (const running of managedHandles) {
+          if (expired && expired.proc !== running.proc) {
+            continue;
+          }
           try {
             await stopOpenClawChrome(running);
             releaseProfileHandle(runtime, running);
@@ -554,7 +693,7 @@ export function beginProfileTransition(
         if (firstError) {
           throw firstError;
         }
-        if (managedChrome) {
+        if (managedChrome && !params.expiredProcess) {
           const { mode, profile, resolved } = managedChrome;
           const result = await stopOwnedOpenClawChrome(resolved, profile);
           if (result.status === "unverified") {

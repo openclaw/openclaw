@@ -171,7 +171,12 @@ function createBrowserProxyNodeHostCommand(command: string): OpenClawPluginNodeH
       config.browser?.enabled !== false && config.nodeHost?.browserProxy?.enabled !== false,
     handle: async (paramsJSON, _io, context) => {
       const { runBrowserProxyCommand } = await loadBrowserRegistrationRuntimeModule();
-      return await runBrowserProxyCommand(paramsJSON, command, context?.signal);
+      return await runBrowserProxyCommand(
+        paramsJSON,
+        command,
+        context?.signal,
+        context?.sessionKey,
+      );
     },
     ...(command === BROWSER_PROXY_UPLOAD_COMMAND
       ? {

@@ -1,3 +1,4 @@
+import { isLocalManagedProfile } from "../config.js";
 import { resolveBrowserEngine } from "../engines/registry.js";
 import {
   admitBrowserInput,
@@ -5,7 +6,9 @@ import {
   isBrowserInputRoute,
   recordBrowserOperatorInput,
 } from "../operator-control.js";
+import { getBrowserRequestScope } from "../request-scope.js";
 import type { BrowserRouteContext } from "../server-context.js";
+import { withManagedBrowserUse } from "../server-context.lifecycle.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 import { getProfileContext, jsonError, toBoolean, toStringOrEmpty } from "./utils.js";
 
@@ -69,14 +72,36 @@ export function withBrowserProfileCapabilities(
           });
           return;
         }
-        if (path !== "/control" && isBrowserInputRoute(method, path)) {
+        const input = isBrowserInputRoute(method, path);
+        const operatorInput = toBoolean(req.query.operatorInput);
+        if (path !== "/control" && input) {
           const connId = req.requester?.connId;
           if (!admitBrowserInput(ctx.state(), profileCtx.profile, connId)) {
             return jsonError(res, 409, BROWSER_OPERATOR_CONTROL_MESSAGE);
           }
-          if (toBoolean(req.query.operatorInput) === true) {
+          if (operatorInput === true) {
             recordBrowserOperatorInput(ctx.state(), profileCtx.profile, connId);
           }
+        }
+        const scope = getBrowserRequestScope();
+        const previewAction =
+          path === "/act" && (body.kind === "resize" || body.kind === "evaluate");
+        const isBackgroundPoll =
+          scope?.foregroundWork === false ||
+          (method === "GET" && ["/", "/doctor", "/tabs", "/control"].includes(path)) ||
+          (operatorInput === false && (!scope?.foregroundWork || !input || previewAction));
+        if (
+          isLocalManagedProfile(profileCtx.profile) &&
+          !["/prewarm", "/screencast", "/stop", "/reset-profile"].includes(path) &&
+          !isBackgroundPoll
+        ) {
+          const state = ctx.state();
+          return await withManagedBrowserUse(
+            state,
+            state.profiles.get(profileCtx.profile.name),
+            scope?.caller,
+            () => handler(...args),
+          );
         }
       }
       return await handler(...args);

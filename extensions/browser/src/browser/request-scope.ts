@@ -4,7 +4,11 @@ import type { BrowserRequest } from "./routes/types.js";
 /** Result identity stays inside the browser runtime; serialized results cannot attest a read. */
 export const completedPageReads = new WeakSet<object>();
 
+export type BrowserCaller = { agentId?: string; sessionKey?: string };
+
 type BrowserRequestScope = {
+  caller?: BrowserCaller;
+  foregroundWork?: boolean;
   managedOnly?: true;
   /** Host-prepared local execution parity, never read from tool arguments. */
   allowLocalLoopback?: boolean;

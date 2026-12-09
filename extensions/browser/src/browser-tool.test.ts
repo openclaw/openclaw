@@ -17,6 +17,7 @@ import { createBrowserTool } from "./browser-tool.js";
 import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "./browser/constants.js";
+import { getBrowserRequestScope } from "./browser/request-scope.js";
 import type { BrowserSessionTabRoute } from "./browser/session-tab-route.js";
 
 const {
@@ -58,6 +59,22 @@ function execute(
 ) {
   return createBrowserTool(options).execute("call-1", input, signal);
 }
+
+it.each([{ caller: undefined }, { caller: { agentId: "a", sessionKey: "agent:a:main" } }])(
+  "marks an explicit browser start as foreground with optional caller %j",
+  async ({ caller }) => {
+    client.browserStart.mockImplementationOnce(async () => {
+      expect(getBrowserRequestScope()?.foregroundWork).toBe(true);
+      expect(getBrowserRequestScope()?.caller).toEqual(caller);
+      return {};
+    });
+    await execute(
+      { action: "start", target: "host" },
+      { agentSessionKey: caller?.sessionKey, agentId: caller?.agentId },
+    );
+    expect(client.browserStart).toHaveBeenCalledOnce();
+  },
+);
 
 function durableOwnership(nativeTargetId: string) {
   return {
