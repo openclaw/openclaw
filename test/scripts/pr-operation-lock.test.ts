@@ -4,7 +4,6 @@ import {
   spawnSync,
   type ChildProcess,
   type SpawnOptions,
-  type SpawnSyncOptionsWithStringEncoding,
 } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -846,11 +845,11 @@ describePosix("scripts/pr per-PR operation lock", () => {
     { lookup: "git-common", status: 1 },
   ])(
     "releases the real owner after $lookup lookup in an EXIT trap with status $status",
-    ({ lookup, status }) => {
+    async ({ lookup, status }, { signal }) => {
       const repoDir = createRepo();
       // Bash 5.1/5.2 bare return inside EXIT uses the pre-trap status, even
       // in a nested root lookup. Use the real helpers rather than bashSource's override.
-      const result = spawnSync(
+      const child = spawnDetached(
         fixtureBash,
         [
           "-c",
@@ -877,15 +876,25 @@ describePosix("scripts/pr per-PR operation lock", () => {
         {
           cwd: repoDir,
           env: withNodeRuntimePath(createIndependentPrFixtureEnv(), resolveTestNodeExecPath()),
-          detached: true,
-          encoding: "utf8",
-        } satisfies SpawnOptions & SpawnSyncOptionsWithStringEncoding,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
-      expect(result.status, result.stdout + result.stderr).toBe(status);
-      expect(result.signal).toBeNull();
-      expect(result.stderr).toBe("");
-      expect(result.stdout).toBe(`${repoDir}\n${repoDir}\n`);
-      expect(refExists(repoDir)).toBe(false);
+      let stdout = "";
+      let stderr = "";
+      child.stdout!.setEncoding("utf8");
+      child.stderr!.setEncoding("utf8");
+      child.stdout!.on("data", (chunk) => (stdout += chunk));
+      child.stderr!.on("data", (chunk) => (stderr += chunk));
+      try {
+        await withinTest(childCompletion(child, "close"), signal);
+        expect(child.exitCode, stdout + stderr).toBe(status);
+        expect(child.signalCode).toBeNull();
+        expect(stderr).toBe("");
+        expect(stdout).toBe(`${repoDir}\n${repoDir}\n`);
+        expect(refExists(repoDir)).toBe(false);
+      } finally {
+        await cleanupChildren(child);
+      }
     },
   );
 
