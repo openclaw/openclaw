@@ -936,6 +936,29 @@ describe("diagnostics-otel service", () => {
     }
   });
 
+  test("stops within the host service stop budget when the final export never settles", async () => {
+    const hostServiceStopBudgetMs = 5_000;
+    meterProviderShutdown.mockImplementationOnce(() => new Promise<void>(() => {}));
+    const { service, ctx } = await startServiceFixture(["metrics"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let stopped = false;
+      const stopping = Promise.resolve(service.stop?.(ctx)).then(() => {
+        stopped = true;
+      });
+      await vi.advanceTimersByTimeAsync(hostServiceStopBudgetMs - 1);
+      expect(stopped).toBe(true);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(meterProviderShutdown).toHaveBeenCalledOnce();
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("abandoning the final export"),
+    );
+    expect(unhandledRejectionHandlerState.getHandlers()).toEqual([]);
+  });
+
   test("retires an exporter failure retained after shutdown rejects", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     const { service, ctx } = await startServiceFixture(["traces"]);
