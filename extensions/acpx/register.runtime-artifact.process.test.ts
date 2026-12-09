@@ -15,14 +15,16 @@ const moduleLocation = vi.hoisted(() => ({ captured: "" }));
 // Model a bridge loaded from a disposable artifact, but resolve both fixture
 // package trees using real Node package resolution.
 vi.mock("node:module", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:module")>();
-  return {
-    ...original,
-    createRequire: (source: string | URL) =>
-      original.createRequire(
-        String(source).endsWith("/src/codex-auth-bridge.ts") ? moduleLocation.captured : source,
-      ),
-  };
+  const actual = await importOriginal<typeof import("node:module")>();
+  const createRequire = (source: string | URL) =>
+    actual.createRequire(
+      String(source).endsWith("/src/codex-auth-bridge.ts") ? moduleLocation.captured : source,
+    );
+  return new Proxy(actual, {
+    get(target, property, receiver) {
+      return property === "createRequire" ? createRequire : Reflect.get(target, property, receiver);
+    },
+  });
 });
 
 it("launches default Claude and Codex sessions after retiring the plugin artifact", async () => {

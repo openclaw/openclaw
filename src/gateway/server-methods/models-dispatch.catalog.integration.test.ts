@@ -4,7 +4,7 @@ import { text as readText } from "node:stream/consumers";
 import { describeImageWithModel } from "openclaw/plugin-sdk/media-understanding";
 import { expect, it } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   catalogTransportModels,
@@ -22,7 +22,9 @@ import {
 } from "./models-catalog-fixture.test-support.js";
 import { serveModelsEndpoint, startModelsGateway } from "./models-integration.test-support.js";
 
-it("uses refreshed live offer limits on the next turn without interrupting the current turn", async () => {
+it("uses refreshed live offer limits on the next turn without interrupting the current turn", async ({
+  signal,
+}) => {
   await using state = await createCatalogState("live-offer-refresh");
   const provider = "opencode";
   const model = "fixture-chat";
@@ -31,7 +33,7 @@ it("uses refreshed live offer limits on the next turn without interrupting the c
   const releaseFirst = createDeferred();
   const requests: Array<{ model: string; limit: number }> = [];
   let offeredLimit = 1536;
-  const endpoint = createServer(async (request, response) => {
+  const endpoint = createServer((request, response) => {
     if (request.headers.authorization !== "Bearer synthetic-offer-key") {
       response.writeHead(401).end();
       return;
@@ -48,7 +50,7 @@ it("uses refreshed live offer limits on the next turn without interrupting the c
       response.writeHead(404).end();
       return;
     }
-    try {
+    void (async () => {
       const body = JSON.parse(await readText(request));
       requests.push({ model: body.model, limit: body.max_tokens ?? body.max_completion_tokens });
       if (requests.length === 1) {
@@ -58,10 +60,10 @@ it("uses refreshed live offer limits on the next turn without interrupting the c
       response
         .writeHead(200, { "content-type": "text/event-stream" })
         .end(catalogReply("chatcmpl-" + requests.length, model, "SYNTHETIC_OFFER_REPLY"));
-    } catch (error) {
+    })().catch((error: unknown) => {
       firstRequest.reject(error);
       response.destroy();
-    }
+    });
   });
   await using endpointFixture = await serveModelsEndpoint(endpoint, true);
   const baseUrl = endpointFixture.baseUrl + "/v1";
@@ -140,11 +142,7 @@ module.exports = { id, register(plugin) {
   );
   const session = await rpc.create(modelRef, "agent:main:live-offer-refresh");
   const first = await rpc.send(session.key, "Reply to the first turn.", "offer-before-refresh");
-  await withTestTimeout(
-    firstRequest.promise,
-    30_000,
-    "First turn did not reach synthetic provider",
-  );
+  await withinTest(firstRequest.promise, signal);
   expect(requests).toEqual([{ model, limit: 1536 }]);
 
   offeredLimit = 3072;
