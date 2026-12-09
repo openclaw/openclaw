@@ -1,4 +1,6 @@
 import { beforeEach, expect, it } from "vitest";
+import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-projection.core.js";
+import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 async function createHarness() {
@@ -171,16 +173,18 @@ it.each([false, true])(
   },
 );
 
-it.each(["complete", "error", "partial", "omitted"])(
+it.each(["complete", "error", "partial", "omitted", "nested", "nested-offline"])(
   "finishes a tool from committed history after its turn ended offline (%s)",
   async (outcome) => {
     const isError = outcome === "error";
     const partial = outcome === "partial";
     const omitted = outcome === "omitted";
-    await h.tool("read", "start");
+    if (outcome !== "nested-offline") {
+      await h.tool("read", "start");
+    }
     const content = [{ type: "text", text: isError ? "File not found" : "File contents" }];
     const metadata = { runId: h.runId };
-    const savedResult = isError
+    let savedResult: unknown = isError
       ? { role: "toolResult", toolCallId: "read", isError, content, __openclaw: metadata }
       : {
           role: partial || omitted ? "user" : "assistant",
@@ -195,6 +199,24 @@ it.each(["complete", "error", "partial", "omitted"])(
           ],
           __openclaw: partial ? { ...metadata, id: "result", truncated: true } : metadata,
         };
+    if (outcome.startsWith("nested")) {
+      [savedResult] = prepareChatHistoryRecoveryMessages([
+        createNestedToolActivity({
+          runId: h.runId,
+          scopeId: "cell",
+          afterEntryId: null,
+          startOrder: 0,
+          parentToolCallId: "exec",
+          toolCallId: "read",
+          toolName: "read",
+          input: { path: "colors.txt" },
+          result: { content },
+          isError,
+          startedAt: 1,
+          timestamp: 2,
+        }),
+      ]);
+    }
     h.request.mockImplementation(async (method) => {
       if (method === "agent.wait") {
         return { status: "ok", terminalReply: { disposition: isError ? "silent" : "visible" } };

@@ -160,6 +160,12 @@ it.each([false, true])(
     await manager.setLocale("de");
     expect(manager.t("chat.sessionDetails.title")).toBe("Details");
     expect(manager.t("chat.sessionDetails.environment")).toBe("chat.sessionDetails.environment");
+    expect(manager.t("chat.sessionDetails.automationUpdateError")).toBe(
+      "chat.sessionDetails.automationUpdateError",
+    );
+    expect(manager.t("chat.sessionDetails.automationOffline")).toBe(
+      "chat.sessionDetails.automationOffline",
+    );
     const registrars = [registerChatDetailsEnglish, registerChatSessionOptionalEnglish];
     const ordered = optionalFirst ? registrars.toReversed() : registrars;
     registerEnglishCatalog(ordered[0]!);
@@ -168,6 +174,12 @@ it.each([false, true])(
     registerChatDetailsEnglish();
     registerChatSessionEnglish();
 
+    expect(manager.t("chat.sessionDetails.automationUpdateError")).toBe(
+      "Couldn’t load the latest automation list.",
+    );
+    expect(manager.t("chat.sessionDetails.automationOffline")).toBe(
+      "You’re disconnected from the Gateway. Any automations shown are from an earlier connection.",
+    );
     expect(manager.t("chat.sessionDetails.contextProject")).toBe("Project");
     expect(manager.t("chat.sessionDetails.contextFreeShort", { tokens: "1k" })).toBe("1k free");
     expect(manager.t("chat.sessionDetails.contextSearch", { category: "Skills" })).toBe(
