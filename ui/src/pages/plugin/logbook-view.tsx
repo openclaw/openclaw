@@ -312,6 +312,8 @@ function Standup(props: { model: LogbookModel; actions: LogbookActions }) {
 
 function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
   const [question, setQuestion] = createSignal("");
+  const [submitFocused, setSubmitFocused] = createSignal(false);
+  const pending = () => props.actions.askPending() || props.model.state.askLoading;
   return (
     <section class="card logbook-side__card">
       <div class="card-title">{t("logbook.ask.title")}</div>
@@ -333,13 +335,13 @@ function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
         />
         <ActionButton
           type="submit"
-          disabled={
-            !question().trim() || props.actions.askPending() || props.model.state.askLoading
-          }
+          disabled={!question().trim() || (pending() && !submitFocused())}
+          aria-disabled={pending() ? "true" : undefined}
+          aria-busy={pending() ? "true" : undefined}
+          onFocus={() => setSubmitFocused(true)}
+          onBlur={() => setSubmitFocused(false)}
         >
-          {props.actions.askPending() || props.model.state.askLoading
-            ? t("common.loading")
-            : t("logbook.ask.submit")}
+          {pending() ? t("common.loading") : t("logbook.ask.submit")}
         </ActionButton>
       </form>
       <Show when={props.actions.answer()}>
