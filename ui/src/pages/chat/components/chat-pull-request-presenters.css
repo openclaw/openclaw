@@ -672,6 +672,12 @@
   font: inherit;
 }
 
+.chat-pr-menu--drill .chat-ci__jobs,
+.chat-pr-mobile .chat-ci__jobs {
+  max-height: none;
+  overflow: visible;
+}
+
 .chat-pr-menu--drill .chat-ci__notice {
   margin: 8px;
   padding-block: 8px;
