@@ -7415,7 +7415,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(defaults.object(forKey: queueKey) == nil)
     }
 
-    @Test(arguments: ["before-stage", "before-commit", "registration-unavailable"])
+    @Test(arguments: ["before-stage", "before-commit"])
     @MainActor func `gateway Forget accounts for legacy writes before irreversible cleanup`(
         writeAt: String) async throws
     {
@@ -7441,15 +7441,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         try defaults.set(makeLegacyWatchQueue(firstID, gateway: gatewayID, text: "Already imported"), forKey: queueKey)
         let journal = try await model.watchMessageJournal()
         let later = try makeLegacyWatchQueue(laterID, gateway: gatewayID, text: "Written before Forget")
-        if writeAt == "registration-unavailable" {
-            let registry = await GatewayRegistryTestIsolation()
-            defer { registry.restore() }
-            try databases.removeGatewayData(gatewayID: gatewayID)
-            defaults.set(later, forKey: queueKey)
-            #expect(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID) == false)
-            #expect(defaults.data(forKey: queueKey) == later)
-            return
-        }
         if writeAt == "before-stage" { defaults.set(later, forKey: queueKey) }
         try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID))
         if writeAt == "before-stage" {

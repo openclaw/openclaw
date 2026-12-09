@@ -445,16 +445,12 @@ enum GatewaySettingsStore {
     }
 
     static func loadGatewayRegistry() -> GatewayRegistry {
-        self.loadSavedGatewayRegistry() ?? .empty
-    }
-
-    static func loadSavedGatewayRegistry() -> GatewayRegistry? {
         guard let json = GenericPasswordKeychainStore.loadString(
             service: self.gatewayService,
             account: self.gatewayRegistryAccount),
             let registry = try? JSONDecoder().decode(GatewayRegistry.self, from: Data(json.utf8)),
             (1...2).contains(registry.version)
-        else { return nil }
+        else { return .empty }
         return self.normalizedGatewayRegistry(registry)
     }
 

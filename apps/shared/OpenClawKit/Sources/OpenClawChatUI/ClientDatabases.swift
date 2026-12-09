@@ -14,7 +14,7 @@ private enum GatewayRemovalPhase: Int {
     case scrubbing = 3
 }
 
-struct RegisteredGatewayIDs {
+private struct RegisteredGatewayIDs {
     private let exactIDs: Set<Data>
 
     init(_ gatewayIDs: [String]) {
@@ -896,14 +896,12 @@ extension OpenClawClientDatabases {
         }
     }
 
-    static let committedGatewayErasurePredicate = "cleanup_phase IN (0, 2, 3) OR restore_finalized = 1"
-
     private static func forgottenGatewayHashesForLegacyImport(_ db: Database) throws -> Set<String> {
         try Set(String.fetchAll(
             db,
             sql: """
             SELECT gateway_hash FROM forgotten_gateways
-            WHERE \(self.committedGatewayErasurePredicate)
+            WHERE cleanup_phase IN (0, 2, 3) OR restore_finalized = 1
             """))
     }
 

@@ -1052,9 +1052,8 @@ final class NodeAppModel {
         do {
             // Account for any old-app source before Forget makes its deletion irreversible.
             self.preparedWatchJournal = nil
-            let journal = try await self.watchMessageJournal()
+            _ = try await self.watchMessageJournal()
             guard self.clientDatabases === clientDatabases else { throw CancellationError() }
-            guard self.preparedWatchJournal === journal else { return false }
             try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID)
             self.watchReplyCoordinator?.retire(gatewayStableID: gatewayID)
             await self.chatTranscriptCachesByGatewayID[gatewayKey]?.retire()
@@ -6738,15 +6737,10 @@ extension NodeAppModel {
             let journal = databases.watchMessages
             if self.preparedWatchJournal !== journal {
                 let snapshot = try WatchMessageLegacyDefaults.prepare(.standard)
-                let registeredIDs = snapshot.legacyImport.messages.isEmpty
-                    ? [] : GatewaySettingsStore.loadSavedGatewayRegistry()?.entries.map(\.stableID)
-                let canRemoveSource = try await journal.importLegacy(
-                    snapshot.legacyImport,
-                    nowMs: WatchMessagingPayloadCodec.nowMs(),
-                    registeredGatewayIDs: registeredIDs)
+                try await journal.importLegacy(snapshot.legacyImport, nowMs: WatchMessagingPayloadCodec.nowMs())
                 guard self.clientDatabases === databases else { throw CancellationError() }
                 // Another caller may have completed this same preparation while import awaited.
-                guard canRemoveSource, self.preparedWatchJournal !== journal else { return journal }
+                guard self.preparedWatchJournal !== journal else { return journal }
                 guard try WatchMessageLegacyDefaults.finish(snapshot, defaults: .standard) else {
                     throw WatchMessagingError.admissionUnavailable
                 }
@@ -6770,8 +6764,8 @@ extension NodeAppModel {
 
     private func updateWatchChatStorageWarning(_ message: String?, for journal: OpenClawWatchMessageJournal) {
         // A live SQLite handle does not resolve failed re-import or a replacement owner's warning.
-        guard !Task.isCancelled, self.clientDatabases?.watchMessages === journal,
-              message != nil || self.preparedWatchJournal === journal
+        guard !Task.isCancelled, self.preparedWatchJournal === journal,
+              self.clientDatabases?.watchMessages === journal
         else { return }
         self.watchChatStorageWarning = message
     }

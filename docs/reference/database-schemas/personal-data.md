@@ -70,22 +70,16 @@ Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
 whenever the phone prepares its journal. Imported rows and their hash receipts
 commit together before cleanup checks that both source blobs are unchanged.
 This also recovers messages written by an older app after downgrade. Unprovable
-queued text appears as **Saved on iPhone · Delivery unknown**. When an old copy
-conflicts with a saved message, the journal keeps the saved content and delivery
-state. Its `skipped_conflicting_copy` column records the conflict for display.
-A later legacy snapshot can retire that text when it includes the matching
-original body and lists its ID as recent. For an unseen ID from a previously
-forgotten Gateway, a saved registration can establish that the connection
-was re-paired, but cannot establish the old message’s owner. The journal
-retains the text and its old Gateway ID so a later Forget can remove it.
-It has no route generation, command, or delivery receipt. If the registry
-cannot be read, the old queue stays in place for the next import. The note
-remains outside Message Delivery until the phone can establish registration.
-A registry that confirms the Gateway is still absent leaves only an import
-receipt. Other messages in the batch import normally.
+queued text becomes **Needs review**, never an automatic send. On an ID
+collision, the journal keeps the saved message, marks its
+`skipped_conflicting_copy` flag for display, and continues the import.
+An unseen ID belonging to a previously forgotten Gateway rolls back the
+transaction. The original queue stays available for explicit recovery,
+including after re-pairing. No import receipt is written for that attempt.
 
-Discard removes an individual note. Forget removes notes bearing the selected
-Gateway ID, including those with no known pairing. Each imported message’s hash-only
+Discard, Gateway Forget, or the old app’s recent-ID record retires imported
+text, including text marked with a conflict. A recent ID alone cannot retire
+a modern command or receipt. The legacy message’s hash-only
 receipt has no timed expiry and survives both actions, so an identical old
 snapshot cannot resurrect deleted text. This storage grows per legacy ID and is
 removed only by a full onboarding reset, which clears the old UserDefaults

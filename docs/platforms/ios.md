@@ -535,9 +535,10 @@ also retries saved result delivery without submitting another chat.
 If delivery stalls, open **Settings → Accessories → Apple Watch → Message Delivery** on
 iPhone. **Delivery uncertain** means the phone cannot prove whether a send
 reached the Gateway; check the original conversation before resending. It does
-not automatically repeat that send. For a note recovered from an older app,
-open its actions menu to copy or discard the text. Completed
-messages offer **Dismiss**, which hides the message while preserving its original
+not automatically repeat that send. Saved messages that lack delivery context
+appear as **Needs review**. Copy their text to Chat if you still want to send
+it, or use **Discard** to delete that text. Completed
+cards offer **Dismiss**, which hides the card while preserving its original
 receipt for the Watch. Active deliveries offer neither action. Dismiss does
 not cancel a Gateway run or extend the reply's expiry.
 
@@ -550,20 +551,19 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-An old unsent note stays on iPhone until you discard it or forget its connection.
+Messages marked **Needs review** disappear when you discard them, forget their
+Gateway, or an older app records their ID as retired.
 
-The phone remembers which old messages you discarded or removed with a
-connection. An older app’s queue cannot restore those messages. If an
-older copy conflicts with a saved message, **Message Delivery** keeps the
-saved copy and explains why the other one was skipped.
-
-After you forget and re-pair a connection, an old unsent note may have no
-record of which pairing it came from. If iPhone has never seen its ID, it
-keeps the note with **Saved on iPhone · Delivery unknown**. Recovery does
-not send it. Check Chat before sending it yourself. This can also make a previously
-unseen note written before Forget readable on the phone. Forgetting that same
-connection again removes the recovered note. **Reset Onboarding**
-erases all local client state, including saved Watch messages.
+The phone retains hash-only import markers after Discard or Forget so an older
+app's saved queue cannot restore identical deleted text on a later upgrade.
+If an older copy conflicts with a saved message, iPhone keeps the saved text
+and delivery status. A line on that message explains why the older copy was
+skipped. Other messages can send. If an unknown message ID belongs to a
+previously forgotten Gateway, iPhone keeps the original queue for recovery
+and shows a recovery error, even after re-pairing. Contact support to recover
+that queue. **Reset Onboarding** deliberately erases all local
+client state, including the old queue and its import markers; it is not a
+targeted message deletion.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the
 Gateway or chat on iPhone retires the pending spoken reply and clears the old
