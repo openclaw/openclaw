@@ -117,8 +117,12 @@ function fixture() {
       stateDir: "/tmp/onepassword-autofill-test",
       logger: { info() {}, warn() {}, error() {}, debug() {} },
     };
-    await services[0]!.start(context);
-    return { jobs, scheduler, stop: () => services[0]!.stop?.(context) };
+    const service = services[0];
+    if (service?.apiVersion !== 2) {
+      throw new Error("expected the Agentic Autofill V2 service");
+    }
+    await service.start(context);
+    return { jobs, scheduler, stop: () => service.stop?.(context) };
   };
   return {
     api,

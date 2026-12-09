@@ -3,7 +3,8 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -55,7 +56,7 @@ suite.define(() => {
               },
             },
           ];
-          const gateway = await installMockGateway(page, {
+          const gateway = await installNativePluginMockGateway(page, {
             sessionKey,
             historyMessages,
             agentModel: "openai/gpt-4.1",
