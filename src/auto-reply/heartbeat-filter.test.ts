@@ -235,6 +235,65 @@ describe("filterHeartbeatTranscriptArtifacts", () => {
     );
   });
 
+  it.each([
+    ["confirmed", [toolResult("call_message", '{"messageId":"receipt-1"}')]],
+    ["failed", [toolResult("call_message", "Message rejected", true)]],
+    ["uncertain", [toolResult("call_message", "Delivery timed out", true)]],
+    ["missing receipt", []],
+  ])("preserves %s message attempts before NO_REPLY", (_outcome, results) => {
+    const messages = [
+      wake,
+      assistant([
+        toolCall(
+          "message",
+          { action: "send", target: "test-recipient", message: "Done" },
+          "call_message",
+        ),
+      ]),
+      ...results,
+      assistant("NO_REPLY"),
+      followup,
+    ];
+
+    expect(filter(messages)).toEqual(messages);
+  });
+
+  it("preserves top-level message calls alongside a silent heartbeat response", () => {
+    const messages = [
+      wake,
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "call_message",
+            function: { name: "message", arguments: '{"action":"send","message":"Done"}' },
+          },
+          {
+            id: "call_heartbeat",
+            function: { name: "heartbeat_respond", arguments: '{"notify":false}' },
+          },
+        ],
+      },
+      toolResult("call_message", '{"messageId":"receipt-1"}'),
+      toolResult("call_heartbeat", '{"notify":false}'),
+      assistant("NO_REPLY"),
+      followup,
+    ];
+
+    expect(filter(messages)).toEqual(messages);
+  });
+
+  it("still removes a quiet heartbeat with only read-only helper activity", () => {
+    expectFiltered([
+      wake,
+      assistant([toolCall("read", { path: "HEARTBEAT.md" }, "call_read")]),
+      toolResult("call_read", "No pending checks"),
+      assistant("NO_REPLY"),
+      followup,
+    ]);
+  });
+
   it("preserves top-level notify=true heartbeat response-tool calls followed by a final ack", () => {
     const messages = [
       wake,
