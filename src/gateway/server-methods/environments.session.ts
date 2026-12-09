@@ -9,6 +9,7 @@ import {
   getGatewayToolCallerIdentity,
   resolveGatewayPersonalToolParticipant,
 } from "../../agents/tools/gateway-caller-context.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
@@ -30,6 +31,8 @@ export async function resolveSessionEnvironmentCaller(
   requested: { sessionKey?: string; agentId?: string } = {},
 ): Promise<{
   identity: WorkerEnvironmentSessionIdentity;
+  entry: InternalSessionEntry;
+  assertIdentity: () => void;
   assertCurrent: () => void;
   signal?: AbortSignal;
   release: () => void;
@@ -102,6 +105,17 @@ export async function resolveSessionEnvironmentCaller(
       ...(ambient?.approvalSignals ?? []),
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     const signal = signals.length ? AbortSignal.any(signals) : undefined;
+    const readCurrentIdentity = () => {
+      signal?.throwIfAborted();
+      const facts = read.readCurrent(context.getRuntimeConfig());
+      if (
+        facts.target?.entry.sessionId !== identity.sessionId ||
+        facts.target.entry.lifecycleRevision !== identity.sessionLifecycleRevision
+      ) {
+        throw new Error("Conversation identity changed before the environment operation");
+      }
+      return facts;
+    };
     const assertCurrent = () => {
       signal?.throwIfAborted();
       options.sessionMutationCommitGuard?.();
@@ -118,13 +132,7 @@ export async function resolveSessionEnvironmentCaller(
         throw new Error("Conversation environment tool belongs to a different or retired Gateway");
       }
       const cfg = context.getRuntimeConfig();
-      const facts = read.readCurrent(cfg);
-      if (
-        facts.target?.entry.sessionId !== identity.sessionId ||
-        facts.target.entry.lifecycleRevision !== identity.sessionLifecycleRevision
-      ) {
-        throw new Error("Conversation identity changed before the environment operation");
-      }
+      const facts = readCurrentIdentity();
       if (!owner) {
         const sharing = prepareProjectedSessionSharing({
           cfg,
@@ -139,7 +147,14 @@ export async function resolveSessionEnvironmentCaller(
       }
     };
     assertCurrent();
-    return { identity, assertCurrent, signal, release: read.release };
+    return {
+      identity,
+      entry: target.entry,
+      assertIdentity: readCurrentIdentity,
+      assertCurrent,
+      signal,
+      release: read.release,
+    };
   } catch (error) {
     read.release();
     throw error;
@@ -230,17 +245,39 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
         if (params.environmentId && result?.attachment.environmentId !== params.environmentId) {
           throw new Error("Conversation environment target changed");
         }
-        caller.assertCurrent();
-        respond(
-          true,
-          result
+        let sandboxBrowser;
+        if (params.includeSandboxBrowser && (!result || result.attachment.closedAtMs !== null)) {
+          const { resolveSandboxDesktopTarget, sandboxDesktopEnvironment } =
+            await import("../desktop/sandbox-source.js");
+          const target = await resolveSandboxDesktopTarget({
+            config: context.getRuntimeConfig(),
+            ...caller.identity,
+            entry: caller.entry,
+            placementService: context.workerSessionPlacementService,
+            assertCurrent: caller.assertIdentity,
+          });
+          if (target) {
+            sandboxBrowser = {
+              sessionId: caller.identity.sessionId,
+              environment: sandboxDesktopEnvironment(caller.identity.sessionKey),
+            };
+          }
+        }
+        if (params.includeSandboxBrowser) {
+          caller.assertIdentity();
+        } else {
+          caller.assertCurrent();
+        }
+        respond(true, {
+          ...(result
             ? {
                 attachment: result.attachment,
                 closed: result.attachment.closedAtMs !== null,
                 environment: summarizeWorkerEnvironment(result.environment),
               }
-            : { attachment: null },
-        );
+            : { attachment: null }),
+          ...(sandboxBrowser ? { sandboxBrowser } : {}),
+        });
       } finally {
         caller.release();
       }

@@ -60,6 +60,15 @@ async function requestDesktopEnvironments(
     return [];
   }
   if (sessionTarget !== undefined) {
+    if (sessionTarget.startsWith("sandbox:")) {
+      const status = await client.request<{
+        sandboxBrowser?: { environment: EnvironmentSummary };
+      }>("environments.session.status", {
+        sessionKey: sessionTarget.slice("sandbox:".length),
+        includeSandboxBrowser: true,
+      });
+      return status.sandboxBrowser ? [status.sandboxBrowser.environment] : [];
+    }
     try {
       return [
         await client.request<EnvironmentSummary>("environments.status", {
@@ -168,6 +177,9 @@ export function desktopSourceForEnvironment(
 ): DesktopSource {
   if (environment.id === "gateway") {
     return { kind: "host" };
+  }
+  if (environment.id.startsWith("sandbox:")) {
+    return { kind: "sandbox", sessionKey: environment.id.slice("sandbox:".length) };
   }
   if (environment.id.startsWith("node:") && environment.id.length > "node:".length) {
     return { kind: "node", nodeId: environment.id.slice("node:".length) };

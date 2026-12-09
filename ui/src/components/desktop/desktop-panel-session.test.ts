@@ -91,6 +91,43 @@ describe("session desktop connection", () => {
     return { panel, gateway, connect, disconnect };
   }
 
+  it.each(["session", "pop-out"] as const)(
+    "opens the sandbox browser %s view-only and requests explicit takeover",
+    async (surface) => {
+      const sessionKey = "agent:main:preview";
+      const environment = {
+        id: `sandbox:${sessionKey}`,
+        type: "local",
+        label: "Sandbox browser",
+        status: "available",
+        desktop: true,
+      } satisfies EnvironmentSummary;
+      const request = requests({
+        "environments.session.status": () => ({
+          attachment: null,
+          sandboxBrowser: { sessionId: "sandbox-session", environment },
+        }),
+      });
+      const { panel, connect } = await mount(request, {
+        requestedSource:
+          surface === "session" ? { sessionKey, sessionId: "sandbox-session" } : environment.id,
+      });
+      await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+      expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+        source: { kind: "sandbox", sessionKey },
+        control: false,
+      });
+      clickPanelButton(panel, 'button[aria-label="Take control"]');
+      await waitForSolid(() =>
+        expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+          source: { kind: "sandbox", sessionKey },
+          control: true,
+        }),
+      );
+      expect(rpcCalls(request, "environments.session.create")).toHaveLength(0);
+    },
+  );
+
   it("keeps a live source when a property burst restores the same connection inputs", async () => {
     const request = requests({ "environments.status": () => desktopEnvironment });
     const onFocusTargetChange = vi.fn();

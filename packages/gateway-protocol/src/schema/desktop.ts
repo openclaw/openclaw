@@ -9,6 +9,7 @@ export const DesktopSourceSchema = Type.Union([
   closedObject({ kind: Type.Literal("host") }),
   closedObject({ kind: Type.Literal("environment"), environmentId: NonEmptyString }),
   closedObject({ kind: Type.Literal("node"), nodeId: NonEmptyString }),
+  closedObject({ kind: Type.Literal("sandbox"), sessionKey: NonEmptyString }),
 ]);
 
 const DesktopObserveCredentialsSchema = closedObject({
@@ -31,6 +32,10 @@ export const DesktopObserveParamsSchema = Type.Union([
     source: closedObject({ kind: Type.Literal("node"), nodeId: NonEmptyString }),
     control: Type.Optional(Type.Boolean()),
     credentials: Type.Optional(DesktopObserveCredentialsSchema),
+  }),
+  closedObject({
+    source: closedObject({ kind: Type.Literal("sandbox"), sessionKey: NonEmptyString }),
+    control: Type.Optional(Type.Boolean()),
   }),
 ]);
 

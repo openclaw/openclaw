@@ -110,6 +110,19 @@ it.each([
   expect(requester?.isCurrent()).toBe(false);
 });
 
+it("does not issue sandbox browser observations to unauthenticated or model callers", async () => {
+  const request = { source: { kind: "sandbox", sessionKey: "agent:main:sandbox" } };
+  const client = createRequesterClient(new AbortController().signal);
+  for (const caller of [null, { ...client, internal: { syntheticClient: true as const } }]) {
+    const [ok, , error] = await invoke("desktop.observe", request, {}, caller);
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({
+      code: ErrorCodes.INVALID_REQUEST,
+      message: "Sandbox browser observation requires an authenticated operator connection",
+    });
+  }
+});
+
 it("reports ARD credentials as required and forwards an in-memory retry", async () => {
   const observe = vi.fn(
     async (params: { credentials?: { username?: string; password?: string } }) => {

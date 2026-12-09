@@ -328,19 +328,30 @@ export class DesktopSessionOwner {
           return null;
         }
         const status = await client.request<
-          | { attachment: null }
-          | { attachment: { sessionId: string }; closed: boolean; environment: EnvironmentSummary }
+          { sandboxBrowser?: { sessionId: string; environment: EnvironmentSummary } } & (
+            | { attachment: null }
+            | {
+                attachment: { sessionId: string };
+                closed: boolean;
+                environment: EnvironmentSummary;
+              }
+          )
         >("environments.session.status", {
           sessionKey: selected.sessionKey,
           agentId: selected.agentId,
+          includeSandboxBrowser: true,
         });
-        if (status.attachment === null) {
-          return "gateway";
+        if (status.attachment === null || status.closed) {
+          return status.sandboxBrowser
+            ? status.sandboxBrowser.sessionId === selected.sessionId
+              ? status.sandboxBrowser.environment
+              : null
+            : "gateway";
         }
         if (status.attachment.sessionId !== selected.sessionId) {
           return null;
         }
-        return status.closed ? "gateway" : status.environment;
+        return status.environment;
       },
       // Carry this owner across both target resolution and the selected status request.
       isCurrent,

@@ -1,4 +1,8 @@
 import net from "node:net";
+import {
+  createWebSocketStream,
+  WebSocket,
+} from "../../../packages/gateway-client/src/websocket.js";
 
 export type RfbAttachment =
   | { kind: "unix-socket"; socketPath: string }
@@ -7,9 +11,22 @@ export type RfbAttachment =
 /** One already-connected RFB transport published by a remote desktop source. */
 type RfbStreamAttachment = { kind: "stream"; streamId: string };
 
-export type DesktopRfbAttachment = RfbAttachment | RfbStreamAttachment;
+export type DesktopRfbAttachment =
+  | RfbAttachment
+  | RfbStreamAttachment
+  | { kind: "websocket"; host: "127.0.0.1"; port: number };
 
-export function connectRfbAttachment(attachment: RfbAttachment): net.Socket {
+export function connectRfbAttachment(
+  attachment: Exclude<DesktopRfbAttachment, RfbStreamAttachment>,
+) {
+  if (attachment.kind === "websocket") {
+    return createWebSocketStream(
+      new WebSocket(`ws://${attachment.host}:${attachment.port}/websockify`, {
+        handshakeTimeout: 10_000,
+        maxPayload: 16 * 1024 * 1024,
+      }),
+    );
+  }
   return attachment.kind === "unix-socket"
     ? net.connect(attachment.socketPath)
     : net.connect(attachment.port, attachment.host);
