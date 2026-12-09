@@ -9,21 +9,11 @@ from pathlib import Path
 ANALYZER = Path(__file__).resolve().parents[2] / "scripts/perf/run-tool-retention-counts.py"
 
 
-def tool_snapshot():
-    marker = [("property", "openclaw.beforeToolCallWrapped", 7)]
+def tool_snapshot(edge_kind, edge_label):
     graph = [
         ("root", [("property", "frame", 1)]),
-        (
-            "AsyncContextFrame",
-            [
-                ("property", "tool", 2),
-                ("internal", "value", 3),
-                ("weak", "weak tool", 4),
-                ("shortcut", "debugger", 5),
-                ("internal", "1 / part of key (Object) -> value (Object)", 6),
-            ],
-        ),
-        *(("Tool", marker) for _ in range(5)),
+        ("AsyncContextFrame", [(edge_kind, edge_label, 2)]),
+        ("Tool", [("property", "openclaw.beforeToolCallWrapped", 3)]),
         ("Marker", []),
     ]
     kinds = ["property", "internal", "weak", "shortcut"]
@@ -53,16 +43,23 @@ def tool_snapshot():
 
 class RetainingPathsTest(unittest.TestCase):
     def test_only_strong_edges_attribute_wrapped_tools_to_the_frame(self):
+        cases = [
+            ("property", "tool", 1),
+            ("internal", "value", 1),
+            ("weak", "weak tool", 0),
+            ("shortcut", "debugger", 0),
+            ("internal", "1 / part of key (Object) -> value (Object)", 0),
+        ]
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "tools.heapsnapshot"
-            path.write_text(json.dumps(tool_snapshot()), encoding="utf-8")
-            report = json.loads(subprocess.check_output([sys.executable, ANALYZER, path]))
-
-        self.assertEqual(report["wrappedToolObjects"], 5)
-        self.assertEqual(report["strongReachableToolsExcludingEphemerons"], 2)
-        self.assertEqual(
-            report["toolRootPathKnownOwners"], [{"owners": ["AsyncContextFrame"], "tools": 2}]
-        )
+            path = Path(directory) / "tool.heapsnapshot"
+            for kind, label, expected in cases:
+                with self.subTest(kind=kind, label=label):
+                    path.write_text(json.dumps(tool_snapshot(kind, label)), encoding="utf-8")
+                    report = json.loads(subprocess.check_output([sys.executable, ANALYZER, path]))
+                    owners = [{"owners": ["AsyncContextFrame"], "tools": 1}] if expected else []
+                    self.assertEqual(report["wrappedToolObjects"], 1)
+                    self.assertEqual(report["strongReachableToolsExcludingEphemerons"], expected)
+                    self.assertEqual(report["toolRootPathKnownOwners"], owners)
 
 
 if __name__ == "__main__":
