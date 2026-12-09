@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Audits docs links against the shared publishing parser and route contract.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -80,13 +79,7 @@ function collectMarkdownCodeLines(tokens: MarkdownToken[]): Set<number> {
   return lines;
 }
 
-/**
- * Projects parsed Markdown links onto their source lines. MDX parsing owns the
- * normal path; markdown-it is a tolerant fallback for legacy malformed pages.
- */
 function projectExternalLinkMarkdown(raw: string) {
-  // Lychee also receives every original source file for HTML attributes and bare URLs.
-  // This line-stable companion contains only parsed Markdown links hidden by MDX blocks.
   const projected: string[] = raw.split("\n").map((line) => (line.endsWith("\r") ? "\r" : ""));
   let projectedLinks = 0;
   const appendLink = (line: number | undefined, url: string | null | undefined) => {
@@ -239,10 +232,6 @@ function projectExternalLinkMarkdown(raw: string) {
   return { text: projected.join("\n"), projectedLinks };
 }
 
-/**
- * Writes a parallel docs tree that exposes Markdown nested in HTML/MDX blocks.
- * Original inputs still cover tag attributes; projected inputs cover children.
- */
 export function prepareExternalLinkAuditTree(repoRoot: string, outputDir: string) {
   const root = path.resolve(repoRoot);
   const docsRoot = path.join(root, "docs");
@@ -430,10 +419,6 @@ function parseAuditUrl(
   }
 }
 
-/**
- * Explains that a fragment into a ClawHub-mirrored route could not be checked
- * because the upstream source is absent from this checkout.
- */
 function mirroredFragmentReason(terminal: string, hash: string) {
   return `fragment unverified without the ClawHub source checkout (terminal: ${terminal}${hash}); set ${CLAWHUB_REPO_ENV}`;
 }
@@ -449,8 +434,6 @@ export function auditDocsLinks(
   let checked = 0;
   let unverifiedMirroredFragments = 0;
 
-  // The publisher writes physical/index routes; frontmatter permalinks do not
-  // create pages. Only emitted pages and configured redirects can prove fragments.
   const pages = new Map<string, ReturnType<typeof parseDocsDocument>>();
   const pageRoute = (rel: string) =>
     normalizeRoute(rel.replace(/\.mdx?$/i, "").replace(/(?:^|\/)index$/, ""));
