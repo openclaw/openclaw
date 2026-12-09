@@ -72,7 +72,7 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
     sessionId: "session:terminal-resolution",
     sessionKey: "agent:main:terminal-resolution",
     runId: "run:terminal-resolution",
-    messageChannel: "telegram",
+    ...(overrides.runParams?.messageProvider === undefined ? { messageChannel: "telegram" } : {}),
     agentDir: "/tmp/openclaw-terminal-resolution",
     workspaceDir: "/tmp/openclaw-terminal-resolution",
     prompt: "Finish the current turn.",
@@ -175,20 +175,4 @@ export async function resolveTerminalText(overrides: TerminalInputOverrides) {
   const resolved = await resolveTerminal(overrides);
   expectComplete(resolved);
   return resolved.result.payloads?.[0]?.text;
-}
-
-export function compactionAssistantFixture(id: string) {
-  return buildEmbeddedRunnerAssistant({
-    stopReason: "length",
-    providerReplay: {
-      v: 1,
-      type: "openai-responses-compaction",
-      id,
-      data: "opaque-compaction",
-      provider: "openai",
-      api: "openai-responses",
-      model: "gpt-5.6-luna",
-      baseUrlHash: "base-url-hash",
-    },
-  });
 }

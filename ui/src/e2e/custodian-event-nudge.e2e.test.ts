@@ -192,42 +192,30 @@ suite.define(() => {
     );
   });
 
-  it("keeps a blocking startup error next to the composer", async () => {
-    await suite.withPage(
-      {
-        ...createControlUiE2eContextOptions(),
-        colorScheme: "dark",
-        viewport: { height: 1200, width: 1600 },
-      },
-      async ({ page }) => {
-        const gateway = await install(page, {
-          deferredMethods: ["openclaw.chat"],
-        });
-
-        const response = await page.goto(`${suite.server.baseUrl}custodian`);
-        expect(response?.status()).toBe(200);
-        await gateway.waitForRequest("openclaw.chat");
-        await gateway.rejectDeferred("openclaw.chat", {
-          code: "UNAVAILABLE",
-          message:
-            "OpenClaw requires working inference: No agent model is configured. Run `openclaw onboard` first.",
-          retryable: true,
-        });
-
-        const alert = page.getByRole("alert");
-        await alert.waitFor();
-        const composer = page.locator(".agent-chat__composer-shell");
-        const [alertBox, composerBox] = await Promise.all([
-          alert.boundingBox(),
-          composer.boundingBox(),
-        ]);
-        expect(alertBox).not.toBeNull();
-        expect(composerBox).not.toBeNull();
-
-        const verticalGap = composerBox!.y - (alertBox!.y + alertBox!.height);
-        expect(verticalGap).toBeLessThanOrEqual(32);
-      },
-    );
+  it("keeps the composer docked and shows Retry when startup fails", async () => {
+    const viewport = { height: 844, width: 390 };
+    await suite.withPage({ ...createControlUiE2eContextOptions(), viewport }, async ({ page }) => {
+      const gateway = await install(page, { deferredMethods: ["openclaw.chat"] });
+      await page.goto(`${suite.server.baseUrl}custodian`);
+      await gateway.waitForRequest("openclaw.chat");
+      const composer = page.locator(".agent-chat__composer-shell");
+      await page.locator(".custodian__thinking-row").waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await settleUi(page);
+      const pendingTop = await composer.evaluate((el) => el.getBoundingClientRect().top);
+      await gateway.rejectDeferred("openclaw.chat", {
+        code: "UNAVAILABLE",
+        message: "The AI service is unavailable.",
+        retryable: true,
+      });
+      const alert = page.getByRole("alert");
+      await alert.getByRole("button", { name: "Retry", exact: true }).waitFor();
+      await settleUi(page);
+      const top = await composer.evaluate((el) => el.getBoundingClientRect().top);
+      const alertBottom = await alert.evaluate((el) => el.getBoundingClientRect().bottom);
+      expect(Math.abs(top - pendingTop)).toBeLessThanOrEqual(1);
+      expect(top - alertBottom).toBeLessThanOrEqual(32);
+    });
   });
 
   it("keeps event nudges out of sensitive wizard input", async () => {

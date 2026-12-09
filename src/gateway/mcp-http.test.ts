@@ -30,7 +30,7 @@ import {
 } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
-import { filterToolsByPolicy } from "../agents/tool-policy-match.js";
+import { filterToolsByPolicy } from "../agents/tool-operation-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
@@ -648,6 +648,28 @@ describe("mcp loopback server", () => {
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.action", keeping the first variant',
       'mcp-loopback: conflicting schema definitions for "lark_doc_read.callId", keeping the first variant',
     ]);
+  });
+
+  it("advertises Claude inline result size metadata only for sessions_history over tools/list", async () => {
+    mockScopedTools([
+      makeMockTool({ name: "sessions_history", description: "Fetch session history" }),
+      makeMockTool({ name: "sessions_list", description: "List sessions" }),
+    ]);
+    const { runtime } = await startLoopbackServerForTest();
+    const payload = await readOkMcpPayload(
+      await sendLoopbackToolsList({
+        token: runtime.ownerToken,
+        headers: MAIN_SESSION_HEADER,
+      }),
+    );
+    const historyTool = payload.result?.tools?.find((tool) => tool.name === "sessions_history");
+    const siblingTool = payload.result?.tools?.find((tool) => tool.name === "sessions_list");
+
+    expect(historyTool?._meta).toEqual({
+      "anthropic/maxResultSizeChars": 81_920,
+    });
+    expect(siblingTool).toBeDefined();
+    expect(Object.hasOwn(siblingTool ?? {}, "_meta")).toBe(false);
   });
 
   it("suppresses reserved-harness errors for notifications", async () => {

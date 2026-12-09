@@ -50,6 +50,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")("CDP network m
         .poll(async () => {
           const { requests } = await getNetworkRequestsViaPlaywright({
             cdpPolicy: {},
+            ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
             cdpUrl,
             targetId,
           });

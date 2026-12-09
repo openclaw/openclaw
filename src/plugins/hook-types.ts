@@ -199,6 +199,8 @@ export const isPluginHookReplyDispatchKind = (kind: unknown): kind is PluginHook
 
 export type PluginToolMatcher = readonly [string, ...string[]];
 
+type PromptHookToolAuthority = true | "after-prefilter";
+
 export type PluginHookRegistrationOptions<K extends PluginHookName> = {
   priority?: number;
   registrationId?: string;
@@ -223,8 +225,8 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
     : { matcher?: never }) &
   (K extends "before_prompt_build"
     ? {
-        /** Run only after the host has finalized the turn's policy-filtered tool surface. */
-        requiresToolAuthority?: true;
+        /** Run after tool policy. Use "after-prefilter" for enrichment that accepts a pruned tool list. */
+        requiresToolAuthority?: PromptHookToolAuthority;
       }
     : { requiresToolAuthority?: never });
 
@@ -846,7 +848,7 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   timeoutMs?: number;
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
   eligibleDispatchKinds?: readonly PluginHookReplyDispatchKind[];
-  requiresToolAuthority?: true;
+  requiresToolAuthority?: PromptHookToolAuthority;
   /** Host-resolved transcript authority. Never infer this again from plugin identity. */
   conversationAccessAllowed?: true;
   source: string;

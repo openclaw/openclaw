@@ -18,7 +18,9 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
+import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
   closePluginTestAdmissions,
@@ -39,6 +41,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   });
   const { context } = await createExecution({
     config: {},
+    timeoutMs: 60_000,
     resumeArgs: ["--resume", "{sessionId}"],
   });
   onTestFinished(closePluginTestAdmissions);
@@ -218,14 +221,16 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   if (requesterId) {
     // Same copied transcript, but message policy invalidated its native checkpoint.
     const fresh = (
-      reason: "message-policy" | "auth-unknown" = "message-policy",
+      reason: "message-policy" | "auth-unknown" | "cwd" | "session-expired" = "message-policy",
       child = target,
       opener = requesterId,
+      nativeSessionId?: string,
     ) =>
       loadCliSessionPromptContext({
         ...context.params,
         ...child,
         sessionTarget: child,
+        nativeSessionId,
         rawTranscriptReseedReason: reason,
         allowRawTranscriptReseed: true,
         forkRequesterUserEntryId: opener,
@@ -244,10 +249,52 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       { type: "image", mimeType: "image/png", data: png.toString("base64") },
     ]);
     assert(opening.resumeContext && opening.forkImages);
+    // The copied spawning input survives the loss of a native checkpoint or conversation.
+    const rejected = await fresh("session-expired", target, requesterId, binding.sessionId);
+    Object.assign(context, rejected);
+    context.openClawHistoryPrompt = context.params.prompt;
+    const retry = (code?: string) =>
+      runCliRecovery({
+        context,
+        executeAttempt: async (sessionId, options) => {
+          if (sessionId) {
+            throw new FailoverError("cannot resume fork", { reason: "session_expired", code });
+          }
+          return executePreparedCliRun(
+            {
+              ...context,
+              params: {
+                ...context.params,
+                forkCliSessionOnResume: options?.forkCliSessionOnResume,
+                cliSessionResumeAt: options?.resumeAt,
+              },
+            },
+            sessionId,
+            { ...options, forkImages: rejected.forkImages },
+          );
+        },
+        finishAttempt: async () => ({ meta: { durationMs: 0 } }),
+        finishDeliveredFailure: async () => undefined,
+        onTerminalFailure: async () => {},
+      });
+    for (const code of ["cli_resume_at_unsupported", undefined]) {
+      await retry(code);
+      const replacement = execute.mock.calls.at(-1)?.[0];
+      expect(replacement?.promptContext?.forkInputImages).toEqual(opening.forkImages);
+      expect(replacement?.promptContext?.prependContext).not.toMatch(
+        /STOPPED-123|BEGIN-FABLE|unrelated queued input/,
+      );
+    }
+    assert(rejected.freshForkImageContext);
+    context.openClawHistoryPrompt = rejected.freshForkImageContext;
+    context.beforeModelRequest = async ({ prompt }) => ({ prompt });
+    await retry();
+    expect(execute.mock.calls.at(-1)?.[0].promptContext?.forkInputImages).toBeUndefined();
+    context.openClawHistoryPrompt = undefined;
     context.reusableCliSession = { mode: "none" };
     context.params.cliSessionResumeAt = undefined;
     context.resumeContext = opening.resumeContext;
-    context.freshImageSources = opening.freshImageSources;
+    context.forkImageSources = opening.forkImageSources;
     // The task can quote the complete handoff. Only the screened, private copy counts.
     context.params.prompt = opening.resumeContext;
     context.beforeModelRequest = async ({ prompt, prependContext }) => {
@@ -262,9 +309,12 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     );
     expect((await fresh()).forkImages).toBeUndefined();
     const steerPng = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
-    const saved = await saveMediaBuffer(steerPng, "image/png");
     const run = context.params.admittedRunContext.operationalRunInstance;
     for (const steerTargetRunId of [run.runId, "another-run"]) {
+      const saved = await saveMediaBuffer(
+        steerTargetRunId === run.runId ? steerPng : png,
+        "image/png",
+      );
       const message = {
         ...makeUserMessage("Look at this screenshot", Date.now()),
         __openclaw: {
@@ -285,19 +335,21 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     assert(nested.status === "created");
     const leaf = { ...target, sessionKey: leafKey, sessionId: nested.transcript.sessionId };
     await upsertSessionEntryCore(leaf, { sessionId: leaf.sessionId, updatedAt: 1 });
-    execute.mockImplementation(async function* () {
-      rememberCliForkRequester(
-        {
-          ...leaf,
-          canonicalKey: leafKey,
-          readSource: { agentId: leaf.agentId, path: leaf.storePath },
-        },
-        leaf,
-        { userEntryId: taskId, run },
-      );
+    const requesterTarget = {
+      canonicalKey: leafKey,
+      agentId: leaf.agentId,
+      readSource: { agentId: leaf.agentId, path: leaf.storePath },
+    };
+    const requester = { userEntryId: taskId, run };
+    const checkpointLeaf = { ...leaf, cliSessionBindings: { "claude-cli": binding } };
+    execute.mockImplementation(async function* (cliRequest) {
+      const child = cliRequest.args.includes("--fork-session") ? checkpointLeaf : leaf;
+      rememberCliForkRequester(requesterTarget, child, requester);
       yield SUCCESS_RESULT;
     });
     const steered = { type: "image", mimeType: "image/png", data: steerPng.toString("base64") };
+    rememberCliForkRequester(requesterTarget, leaf, requester);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([steered]);
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
     expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual([steered]);
     context.beforeModelRequest = undefined;
@@ -306,6 +358,22 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       ...opening.forkImages,
       steered,
     ]);
+    const checkpointOpening = await loadCliSessionPromptContext({
+      ...context.params,
+      nativeSessionId: binding.sessionId,
+      forkRequesterUserEntryId: requesterId,
+      forkImageInput: { workspaceDir: dir },
+    });
+    Object.assign(context, checkpointOpening);
+    context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
+    context.params.cliSessionResumeAt = binding.resumeCheckpointId;
+    await executePreparedCliRun(context, binding.sessionId, {
+      forkImages: checkpointOpening.forkImages,
+    });
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...opening.forkImages, steered]);
+    // Outside the opening turn, only the matching steer is inherited.
+    rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([steered]);
   }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
     checkpoint === "compaction summary" ? 1 : 0,

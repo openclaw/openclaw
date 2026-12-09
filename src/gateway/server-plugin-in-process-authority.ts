@@ -11,7 +11,9 @@ import {
   composePreparedOnlySessionSource,
   composeSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { readScheduledRequesterCeiling } from "../cron/execution-context-registry.js";
 import { isHostPluginApprovalMethod } from "../infra/approval-gateway-runtime-methods.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import {
   getCanonicalGatewayContextResolver,
@@ -108,6 +110,7 @@ export async function withOperatorToolGatewayAuthority<T>(
     );
   } finally {
     lifetime.abort(new Error("operator tool invocation authority expired"));
+    materializeErrorStack(lifetime.signal.reason);
     captured?.release();
   }
 }
@@ -126,6 +129,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
           runtimePolicySessionKey: caller.runtimePolicySessionKey,
+          cwd: caller.sessionEventCwd,
           origin: resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true })
             .requesterOrigin,
         }
@@ -193,6 +197,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
           return;
         }
         lifetime.abort(new Error("Gateway continuation ended. Start a new request."));
+        materializeErrorStack(lifetime.signal.reason);
         for (const signal of signals) {
           signal.removeEventListener("abort", release);
         }
@@ -225,6 +230,7 @@ export function captureOperatorToolGatewayContinuationContextInternal(
         operatorAuthority: captured?.authority,
         scopes: resolved.client.connect.scopes,
         requesterOrigin: requester?.origin,
+        ...(requester?.cwd ? { requesterCwd: requester.cwd } : {}),
         ...(caller?.runtimePolicySessionKey !== undefined
           ? { runtimePolicySessionKey: caller.runtimePolicySessionKey }
           : {}),
@@ -574,9 +580,17 @@ export function resolveInProcessGatewayDispatch(
         ? (trustedPluginApprovalOwnerId ?? signedAgentApprovalOwnerId)
         : signedAgentApprovalOwnerId
       : undefined;
+  // A source-less scheduled run's requester role caps its system calls; the actor stays system.
+  const requesterCeiling =
+    operatorRoleActor?.kind === "system" && !operatorRunAuthority
+      ? readScheduledRequesterCeiling(caller)
+      : undefined;
   // The host grants only request admission and the wait for that request's own verdict;
   // it never gives the plugin reviewer scopes.
-  const requestScopes = hostApprovalRequestOwnerId ? [WRITE_SCOPE] : syntheticScopes;
+  const hostScopes = hostApprovalRequestOwnerId ? [WRITE_SCOPE] : syntheticScopes;
+  const requestScopes = requesterCeiling
+    ? intersectOperatorScopes(hostScopes ?? [WRITE_SCOPE], requesterCeiling.scopes)
+    : hostScopes;
   const baseSyntheticClient = createSyntheticPluginRuntimeClient({
     ...(operatorAuthority
       ? { authenticatedUserProfile: operatorAuthority.authenticatedUserProfile }
@@ -586,6 +600,7 @@ export function resolveInProcessGatewayDispatch(
     agentRunTracking: options?.agentRunTracking,
     ...(operatorRoleActor ? { operatorRoleActor } : {}),
     ...(operatorRunAuthority ? { operatorRunAuthority } : {}),
+    ...(requesterCeiling ? { scheduledRequesterCeiling: requesterCeiling } : {}),
     ...(pluginRuntimeOwnerId ? { pluginRuntimeOwnerId } : {}),
     ...(hostApprovalRequestOwnerId
       ? { pluginApprovalRequestOwnerId: hostApprovalRequestOwnerId }

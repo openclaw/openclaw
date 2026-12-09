@@ -509,19 +509,24 @@ export async function runDreamDiaryAction(
   }
 }
 
-export async function copyDreamingArchivePath(state: DreamingState): Promise<boolean> {
+export async function copyDreamingArchivePath(
+  state: DreamingState,
+  isCurrent: () => boolean = () => true,
+  onFailure?: () => void,
+): Promise<boolean> {
   const path = state.dreamDiaryActionArchivePath;
   if (!path) {
     return false;
   }
-  const copied = await copyToClipboard(path);
+  const isCurrentArchive = () => isCurrent() && state.dreamDiaryActionArchivePath === path;
+  if (!(await copyToClipboard(path, isCurrentArchive, onFailure)) || !isCurrentArchive()) {
+    return false;
+  }
   state.dreamDiaryActionMessage = {
-    kind: copied ? "success" : "error",
-    text: t(
-      copied ? "dreaming.actions.archivePathCopied" : "dreaming.actions.archivePathCopyFailed",
-    ),
+    kind: "success",
+    text: t("dreaming.actions.archivePathCopied"),
   };
-  return copied;
+  return true;
 }
 
 export type DreamingConfigPathSupport = "supported" | "unsupported" | "unknown";
@@ -558,13 +563,13 @@ export async function updateDreamingEnabled(
   config: DreamingConfigCapability,
   enabled: boolean,
   canDispatch: () => boolean = () => true,
-): Promise<boolean> {
+): Promise<"updated" | "validation-rejected" | "not-updated"> {
   if (state.dreamingModeSaving || !canDispatch()) {
-    return false;
+    return "not-updated";
   }
   if (!config.state.configSnapshot?.hash) {
     state.dreamingStatusError = t("dreaming.actions.configHashMissing");
-    return false;
+    return "not-updated";
   }
   const { pluginId } = resolveConfiguredDreaming(
     asRecord(config.state.configSnapshot?.config) ?? null,
@@ -574,19 +579,20 @@ export async function updateDreamingEnabled(
     const message = t("dreaming.actions.unsupportedPlugin", { pluginId });
     state.dreamingStatusError = message;
     state.lastError = message;
-    return false;
+    return "not-updated";
   }
   if (
     state.dreamingModeSaving ||
     !canDispatch() ||
     !canCallDreamingMethod(state, "config.patch", "operator.admin")
   ) {
-    return false;
+    return "not-updated";
   }
   state.dreamingModeSaving = true;
   state.dreamingStatusError = null;
   clearSettledDreamingRead(state, "dreamingStatus");
   let updated: boolean;
+  let validationRejected = false;
   try {
     updated = await config.patch({
       raw: {
@@ -604,9 +610,15 @@ export async function updateDreamingEnabled(
       },
       note: "Dreaming settings updated from the Dreaming tab.",
       canDispatch,
+      onValidationRejected: () => {
+        validationRejected = true;
+      },
     });
     if (!canDispatch()) {
-      return false;
+      return "not-updated";
+    }
+    if (validationRejected) {
+      return "validation-rejected";
     }
     if (!updated) {
       state.dreamingStatusError =
@@ -623,5 +635,5 @@ export async function updateDreamingEnabled(
       enabled,
     };
   }
-  return updated;
+  return updated ? "updated" : "not-updated";
 }

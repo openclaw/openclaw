@@ -13,8 +13,10 @@ import { focusComposerInput } from "../../lib/composer-input.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { buildAgentMainSessionKey } from "../../lib/sessions/session-key.ts";
 import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
+import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import type { SidebarContent } from "../chat/components/chat-sidebar-content-types.ts";
 import { DirectDictationControl } from "../chat/composer-direct-dictation.ts";
+import { prepareTalkChimes } from "../chat/talk/chimes-gesture.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { showBackgroundSessionCreated } from "./background-session-notice.ts";
 import * as catalog from "./catalog-target.ts";
@@ -63,12 +65,12 @@ export class NewSessionPageOwner {
     this.submissionLifetimeValue = Promise.withResolvers<void>();
     this.listeners.publish();
   };
-  submit(background = false) {
+  submit(background = false, talkPlayback?: GatewaySpeechPlayback) {
     const lifetime = this.submissionLifetime;
     const textarea = this.submission.composerTextarea.getTextarea();
     const restoreFocus = background && this.host.ownerDocument.activeElement === textarea;
     const operation = async () => {
-      await this.submission.submit(undefined, background);
+      await this.submission.submit(undefined, background, talkPlayback);
       if (
         restoreFocus &&
         this.submissionLifetime === lifetime &&
@@ -82,6 +84,19 @@ export class NewSessionPageOwner {
     // keeps the existing composer and uses the draft owner's submitting state.
     return !background && this.presentSubmit ? this.presentSubmit(operation) : operation();
   }
+
+  private readonly startTalk = () => {
+    if (!this.dictation.talkReady || this.dictation.active || !this.submission.canStartTalk()) {
+      return;
+    }
+    const playback = new GatewaySpeechPlayback();
+    playback.prepare();
+    const settings = this.context?.theme.settings;
+    if (settings?.talkChimeStart || settings?.talkChimeEnd || settings?.talkChimeReply) {
+      prepareTalkChimes();
+    }
+    void this.submit(false, playback);
+  };
   private readonly listeners = createChangeListeners();
   private contextSubscriptions: Array<() => void> = [];
   isConnected = false;
@@ -223,6 +238,7 @@ export class NewSessionPageOwner {
         this.changed();
       },
       onSubmit: () => void this.submit(),
+      onOpenDictationSettings: () => this.context?.navigate("talk"),
     });
     // Clear stale errors only on entry to a new capture. Older stopped recordings
     // can still report a failure while the newer microphone is opening.
@@ -474,6 +490,10 @@ export class NewSessionPageOwner {
       onOpenImage: this.setImageLightbox,
       onOpenSidebar: this.openAttachmentPanel,
       onSubmit: () => void this.submit(),
+      onStartTalk:
+        dictation.talkReady && !dictationLocked && submission.canStartTalk()
+          ? this.startTalk
+          : undefined,
       onBackgroundSubmit:
         submission.visibility === "draft" || isCatalogTarget
           ? undefined

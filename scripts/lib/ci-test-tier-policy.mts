@@ -193,6 +193,7 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/codex/src/app-server/native-subagent-submission-store.test.ts",
   "extensions/codex/src/app-server/run-attempt-connection.environment.test.ts",
   "extensions/codex/src/app-server/run-attempt.bounded-continuity.test.ts",
+  "extensions/codex/src/app-server/run-attempt.computer-deny.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.continuity-media.test.ts",
   "extensions/codex/src/app-server/run-attempt.final-media.test.ts",
   "extensions/codex/src/app-server/run-attempt.fork-provenance.test.ts",

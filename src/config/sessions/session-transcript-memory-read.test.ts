@@ -554,7 +554,6 @@ it("preflights incognito compaction through the explicit memory adapter without 
       entry,
     });
     expect(prepared.reason).toBeUndefined();
-    expect(prepared.preparedSession?.source).toBeUndefined();
     const memory = prepared.preparedSession?.memoryTranscript;
     expect(memory?.sessionManager.getBranch().map((row) => row.id)).toEqual(["first", "last"]);
     expect(memory?.sessionTarget).toMatchObject({

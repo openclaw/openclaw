@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
@@ -173,7 +174,7 @@ export function renderChatPaneComposerControls(params: {
   canSelectFull: boolean;
   onModelSetup: (provider?: string) => void;
   onProviderSettings?: (provider: string) => void;
-  onModelAccounts?: () => void;
+  navigate?: ApplicationContext["navigate"];
 }): {
   composerControls: Parameters<typeof ChatPaneModelControl>[0] & {
     component: typeof ChatPaneModelControl;
@@ -192,7 +193,7 @@ export function renderChatPaneComposerControls(params: {
     canSelectFull,
     onModelSetup,
     onProviderSettings,
-    onModelAccounts,
+    navigate,
   } = params;
   state.accessPreferences?.synchronize();
   const sessionKey = state.sessionKey;
@@ -316,7 +317,7 @@ export function renderChatPaneComposerControls(params: {
               modelAccess.allowed && canPatch({ model: `${accountModel}@${account.authProfileId}` })
                 ? switchChatModel(state, `${accountModel}@${account.authProfileId}`, sessionKey)
                 : Promise.resolve(false),
-            onManage: onModelAccounts,
+            navigate,
           }),
         activeRunId: state.chatRunId,
         agentDefaultModel,

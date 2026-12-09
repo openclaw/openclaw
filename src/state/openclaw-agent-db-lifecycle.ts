@@ -34,6 +34,8 @@ import {
 import { assertAgentDatabaseMaintenanceAuthority } from "./openclaw-agent-db-maintenance-authority.js";
 import {
   drainAgentDatabaseResources,
+  discardAgentShutdownCheckpoint,
+  finishAgentShutdownCheckpoints,
   hasOpenClawAgentDatabaseAsyncResources,
   matchesAgentDatabaseClose,
   registerAgentDatabaseResourceReleaseHandler,
@@ -110,7 +112,12 @@ registerAgentDatabaseResourceReleaseHandler((resource) => {
   }
 });
 
-export const closeCachedOpenClawAgentDatabase = createAgentDatabaseHandleCloser(cache);
+const closeHandle = createAgentDatabaseHandleCloser(cache);
+export function closeCachedOpenClawAgentDatabase(database: OpenClawAgentDatabase) {
+  // A later cached writer owns this path's final outcome, even if its close fails.
+  discardAgentShutdownCheckpoint({ path: database.path });
+  return closeHandle(database);
+}
 
 export function registerAgentDatabaseHandle(
   database: OpenClawAgentDatabase,
@@ -331,6 +338,10 @@ export function closeOpenClawAgentDatabaseByPath(
   pathname: string,
   expectedAgentId?: string,
 ): boolean {
+  return closeAgentDatabaseByPathWithReceipt(pathname, expectedAgentId) !== undefined;
+}
+
+export function closeAgentDatabaseByPathWithReceipt(pathname: string, expectedAgentId?: string) {
   // Cache keys are lexical resolved paths. Do not realpath aliases here: a
   // symlink swap must never redirect cleanup onto a different cached database.
   const resolvedPath = path.resolve(pathname);
@@ -350,13 +361,13 @@ export function closeOpenClawAgentDatabaseByPath(
   }
   const database = cache.databases.get(resolvedPath);
   if (!database || (expectedAgentId !== undefined && database.agentId !== expectedAgentId)) {
-    return false;
+    return undefined;
   }
-  closeCachedOpenClawAgentDatabase(database);
+  const receipt = closeCachedOpenClawAgentDatabase(database);
   cache.databases.delete(resolvedPath);
   cache.failures.delete(resolvedPath);
   unregisterUnusedAgentDatabaseExitClose();
-  return true;
+  return receipt;
 }
 
 type OpenClawAgentDatabaseWorkerCloseResult = {
@@ -494,6 +505,7 @@ export async function closeOpenClawAgentDatabasesAsync(rootPath?: string): Promi
     if (errors.length > 0) {
       throw new AggregateError(errors, "Agent database close failed");
     }
+    await finishAgentShutdownCheckpoints(selection);
   });
 }
 
@@ -503,6 +515,7 @@ export async function closeOpenClawAgentDatabaseByPathAsync(
   expectedAgentId?: string,
 ): Promise<boolean> {
   const selection = { path: path.resolve(pathname), agentId: expectedAgentId };
+  discardAgentShutdownCheckpoint(selection);
   revokePendingAgentDatabaseOpen(selection.path, expectedAgentId);
   return drainAgentDatabaseResources(selection, async () => {
     // The close selection already refuses new matching opens at their producer.

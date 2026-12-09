@@ -149,7 +149,7 @@ struct BackgroundWakeChatOutboxTests {
         let appModel = NodeAppModel()
         let gatewayID = "bg-outbox-unreachable-\(UUID().uuidString)"
         appModel.connectedGatewayID = gatewayID
-        let store = try #require(appModel.makeChatOfflineStore())
+        let store = try #require(await appModel.prepareChatOfflineStore())
         appModel.chatPresentation.sync(appModel: appModel)
         let viewModel = try #require(appModel.chatPresentation.viewModel)
         defer { viewModel.detachTransport() }

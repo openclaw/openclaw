@@ -3,8 +3,10 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
@@ -125,15 +127,12 @@ function start(
   args = ["gateway", "run"],
   clock?: string,
   env?: NodeJS.ProcessEnv,
+  executable = process.execPath,
 ) {
-  const child = spawn(
-    process.execPath,
-    [...(clock ? ["--import", clock] : []), launcher, ...args],
-    {
-      stdio: "pipe",
-      env: { ...process.env, ...env, NODE_OPTIONS: "" },
-    },
-  );
+  const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
+    stdio: "pipe",
+    env: { ...process.env, ...env, NODE_OPTIONS: "" },
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => {
@@ -199,6 +198,30 @@ async function writeManifest(
 }
 
 describe("resident update launcher", () => {
+  it("runs a selected CLI entry that is already awaiting the launcher", async () => {
+    const { prefix, launcher } = await fixture("ready();");
+    const entry = path.join(prefix, "releases", "old", "openclaw", "dist", "entry.js");
+    await fs.writeFile(
+      entry,
+      `
+        if (process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED !== '1') {
+          await import(${JSON.stringify(pathToFileURL(launcher).href)});
+        } else {
+          console.log(JSON.stringify(process.argv.slice(2)));
+        }
+      `,
+    );
+    const run = start(
+      entry,
+      ["update", "status"],
+      undefined,
+      { OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "" },
+      resolveTestNodeExecPath(),
+    );
+    expect(await once(run.child, "close"), run.stderr()).toEqual([0, null]);
+    expect(run.stdout()).toBe('["update","status"]\n');
+  });
+
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);
@@ -245,7 +268,12 @@ describe("resident update launcher", () => {
 
   it("keeps no-manifest legacy image, addition, and orphan-companion recovery", async () => {
     const { state, prefix, launcher } = await fixture(
-      "console.error('candidate exploded'); process.exit(1);",
+      `
+        import fs from 'node:fs';
+        const trial = JSON.parse(fs.readFileSync(new URL('../../../.trial', import.meta.url), 'utf8'));
+        if (trial.attempts === 1) console.error('[gateway] startup phase: cli.bootstrap.admission.plugin-config starting total=20ms');
+        console.error('candidate exploded'); process.exit(1);
+      `,
     );
     const database = path.join(state, "state.sqlite");
     const added = path.join(state, "added.sqlite");
@@ -271,7 +299,9 @@ describe("resident update launcher", () => {
       attempts: 2,
       outcome: {
         status: "rolled-back",
-        reason: "new build failed to start",
+        reason: expect.stringMatching(
+          /^new build failed to start; attempt 1, last startup phase: cli\.bootstrap\.admission\.plugin-config .*exit 1\); attempt 2, last startup phase: unknown .*exit 1\)$/,
+        ),
         stderrTail: expect.stringContaining("candidate exploded"),
       },
     });
@@ -425,13 +455,21 @@ describe("resident update launcher", () => {
   });
 
   it("rolls back a trial whose new build refuses the configuration with exit 78", async () => {
-    const { prefix, launcher } = await fixture("process.exit(78);");
+    const { prefix, launcher } = await fixture(
+      "console.error('[gateway] startup phase: cli.bootstrap.admission.live-owner starting total=10ms'); console.error('x'.repeat(9000)); process.exitCode = 78; process.disconnect();",
+    );
     await pending(prefix);
     const run = start(launcher);
     await output(run.child, "OLD", run.stdout);
     expect(await readTrial(prefix)).toMatchObject({
       phase: "rolled-back",
-      outcome: { status: "rolled-back", reason: "new build refused the configuration (exit 78)" },
+      outcome: {
+        status: "rolled-back",
+        reason: expect.stringMatching(
+          /^new build refused the configuration \(exit 78\); attempt 1, last startup phase: cli\.bootstrap\.admission\.live-owner \(PID \d+, \d+ ms, exit 78\)$/,
+        ),
+        stderrTail: expect.not.stringContaining("admission.live-owner"),
+      },
     });
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(
       path.join(prefix, "releases/old/openclaw"),
@@ -480,8 +518,38 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toContain("STOP");
     expect(await readTrial(prefix)).toMatchObject({
       phase: "rolled-back",
-      outcome: { reason: `new build did not become ready in ${TRIAL_BUDGET_MS / 60000} min` },
+      outcome: {
+        reason: expect.stringContaining(
+          `new build did not become ready in ${TRIAL_BUDGET_MS / 60000} min; attempt 1, last startup phase: unknown`,
+        ),
+      },
     });
+  });
+
+  it("names the stopped candidate's open phase and readiness in the deadline rollback", async () => {
+    const { prefix, launcher, clock } = await fixture(
+      `
+      process.send({ type: 'openclaw.trial', phase: 'trial' });
+      console.log('MIGRATED');
+    `,
+      undefined,
+      "console.error('[gateway] startup phase: sessions.materialize starting total=73747.7ms; stopped before ready; failing: startup-sidecars; open phases: gateway.request-runtime > sessions.materialize'); process.exit(0)",
+    );
+    await pending(prefix);
+    const run = start(launcher, undefined, clock);
+    await output(run.child, "MIGRATION SETTLED", run.stdout);
+    run.child.stdin.write(JSON.stringify({ advance: 600_001, label: "deadline" }) + "\n");
+    await output(run.child, "OLD", run.stdout);
+    const trial = await readTrial(prefix);
+    expect(trial?.outcome?.reason).toMatch(
+      /^The new version did not finish starting within 10 minutes; attempt 1, last startup phase: sessions\.materialize \(failing: startup-sidecars\) \(PID \d+, \d+ ms, exit 0\)$/,
+    );
+    expect(trial?.outcome?.stderrTail).toContain(
+      "open phases: gateway.request-runtime > sessions.materialize",
+    );
+    expect(run.stderr()).toContain(
+      "last startup phase: sessions.materialize (failing: startup-sidecars)",
+    );
   });
 
   it("restores the old release ten minutes after migration settles, not twenty", async () => {
@@ -498,7 +566,9 @@ describe("resident update launcher", () => {
     expect(await readTrial(prefix)).toMatchObject({
       phase: "rolled-back",
       outcome: {
-        reason: "The new version did not finish starting within 10 minutes",
+        reason: expect.stringContaining(
+          "The new version did not finish starting within 10 minutes; attempt 1, last startup phase: unknown",
+        ),
       },
     });
   });
