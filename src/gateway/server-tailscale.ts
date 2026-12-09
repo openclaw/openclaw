@@ -21,6 +21,32 @@ const RECLAIM_BACKOFF: BackoffPolicy = {
   jitter: 0.2,
 };
 
+function canRetryRouteClaim(error: unknown, signal?: AbortSignal): boolean {
+  return (
+    !signal?.aborted &&
+    !(error instanceof AggregateError) &&
+    !isTailscaleRouteOwnershipConflictError(error)
+  );
+}
+
+async function retryRouteClaim<T>(
+  claim: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal,
+  onRetry: (error: unknown) => void,
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    await sleepWithAbort(computeBackoff(RECLAIM_BACKOFF, attempt), signal, { ref: false });
+    try {
+      return await claim(signal);
+    } catch (error) {
+      if (!canRetryRouteClaim(error, signal)) {
+        throw error;
+      }
+      onRetry(error);
+    }
+  }
+}
+
 export async function startGatewayTailscaleExposure(params: {
   tailscaleMode: "off" | "serve" | "funnel";
   port: number;
@@ -131,14 +157,17 @@ export async function startGatewayTailscaleExposure(params: {
               claimSignal,
             );
           };
-          await reclaimSandbox(signal);
           getSandboxOrigin = () =>
             claim?.isActive() && sandboxClaim?.isActive() ? origin.origin : undefined;
+          await reclaimSandbox(signal);
         } catch (error) {
           if (error instanceof AggregateError) {
             throw error;
           }
           signal?.throwIfAborted();
+          if (!canRetryRouteClaim(error, signal)) {
+            reclaimSandbox = undefined;
+          }
           params.logTailscale.warn(
             `Tailscale sandbox route unavailable; the Gateway route is unchanged: ${formatErrorMessage(error)}`,
           );
@@ -166,36 +195,20 @@ export async function startGatewayTailscaleExposure(params: {
           return;
         }
         while (!sandboxSignal.aborted) {
-          if (!sandboxClaim) {
-            return;
+          if (sandboxClaim) {
+            const reason = await racePromiseWithAbortSignal(sandboxClaim.exited, sandboxSignal);
+            sandboxSignal.throwIfAborted();
+            await stopSandbox();
+            sandboxSignal.throwIfAborted();
+            params.logTailscale.warn(
+              `Tailscale sandbox route claim exited (${reason}); recovering the sandbox separately`,
+            );
           }
-          const reason = await racePromiseWithAbortSignal(sandboxClaim.exited, sandboxSignal);
-          sandboxSignal.throwIfAborted();
-          await stopSandbox();
-          sandboxSignal.throwIfAborted();
-          params.logTailscale.warn(
-            `Tailscale sandbox route claim exited (${reason}); recovering the sandbox separately`,
+          await retryRouteClaim(reclaimSandbox, sandboxSignal, (error) =>
+            params.logTailscale.warn(
+              `Tailscale sandbox recovery failed; retrying: ${formatErrorMessage(error)}`,
+            ),
           );
-          for (let attempt = 1; ; attempt += 1) {
-            await sleepWithAbort(computeBackoff(RECLAIM_BACKOFF, attempt), sandboxSignal, {
-              ref: false,
-            });
-            try {
-              await reclaimSandbox(sandboxSignal);
-              break;
-            } catch (error) {
-              if (
-                sandboxSignal.aborted ||
-                error instanceof AggregateError ||
-                isTailscaleRouteOwnershipConflictError(error)
-              ) {
-                throw error;
-              }
-              params.logTailscale.warn(
-                `Tailscale sandbox recovery failed; retrying: ${formatErrorMessage(error)}`,
-              );
-            }
-          }
         }
       };
       return { claim, clearPublishedOrigin, recoverSandbox, stopSandbox, stop };
@@ -272,26 +285,11 @@ export async function startGatewayTailscaleExposure(params: {
       params.logTailscale.warn(
         `${effectiveMode} route claim exited (${reason}); recovering managed Tailscale ingress`,
       );
-      for (let attempt = 1; ; attempt += 1) {
-        await sleepWithAbort(computeBackoff(RECLAIM_BACKOFF, attempt), recoverySignal, {
-          ref: false,
-        });
-        try {
-          route = await claimRoute(recoverySignal);
-          break;
-        } catch (error) {
-          if (
-            recoverySignal.aborted ||
-            error instanceof AggregateError ||
-            isTailscaleRouteOwnershipConflictError(error)
-          ) {
-            throw error;
-          }
-          params.logTailscale.warn(
-            `${effectiveMode} recovery failed; retrying: ${formatErrorMessage(error)}`,
-          );
-        }
-      }
+      route = await retryRouteClaim(claimRoute, recoverySignal, (error) =>
+        params.logTailscale.warn(
+          `${effectiveMode} recovery failed; retrying: ${formatErrorMessage(error)}`,
+        ),
+      );
     }
   })().catch((error: unknown) => {
     if (error instanceof AggregateError) {
