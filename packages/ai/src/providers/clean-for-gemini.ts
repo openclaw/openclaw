@@ -63,30 +63,26 @@ function projectGeminiRecord(
   obj: Record<string, unknown>,
   visit: (value: unknown) => unknown,
 ): unknown {
-  if (Object.hasOwn(obj, "additionalProperties")) {
-    const rule = obj.additionalProperties;
-    return typeof rule === "boolean" || isRecord(rule) ? visit(rule) : undefined;
-  }
+  const patterns = obj.patternProperties;
   if (
-    obj.type !== "object" ||
-    !isRecord(obj.patternProperties) ||
-    (obj.properties !== undefined &&
-      (!isRecord(obj.properties) || Object.keys(obj.properties).length > 0))
+    obj.type === "object" &&
+    isRecord(patterns) &&
+    (obj.properties === undefined ||
+      (isRecord(obj.properties) && Object.keys(obj.properties).length === 0))
   ) {
-    return undefined;
+    const keys = Object.keys(patterns);
+    if (keys.length === 1 && (keys[0] === "^.*$" || keys[0] === ".*")) {
+      const value = patterns[keys[0]];
+      if (isRecord(value)) {
+        return Object.keys(value).length === 0 ? true : visit(value);
+      }
+      if (typeof value === "boolean") {
+        return value;
+      }
+    }
   }
-  const patterns = Object.keys(obj.patternProperties);
-  if (patterns.length !== 1 || (patterns[0] !== "^.*$" && patterns[0] !== ".*")) {
-    return undefined;
-  }
-  const rule = obj.patternProperties[patterns[0]];
-  if (typeof rule === "boolean") {
-    return rule;
-  }
-  if (isRecord(rule)) {
-    return Object.keys(rule).length === 0 ? true : visit(rule);
-  }
-  return undefined;
+  const rule = Object.hasOwn(obj, "additionalProperties") ? obj.additionalProperties : undefined;
+  return typeof rule === "boolean" || isRecord(rule) ? visit(rule) : undefined;
 }
 
 const SCHEMA_META_KEYS = ["description", "title", "default"] as const;

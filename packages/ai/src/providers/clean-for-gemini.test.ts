@@ -1,3 +1,4 @@
+import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import { cleanSchemaForGemini } from "./clean-for-gemini.js";
 
@@ -9,6 +10,18 @@ const object = (properties: Record<string, unknown>, extra: Record<string, unkno
 const string = { type: "string" };
 
 describe("cleanSchemaForGemini", () => {
+  it.each([false, true])(
+    "keeps catch-all values typed with additionalProperties=%s",
+    (additionalProperties) => {
+      const schema = { type: "object", patternProperties: { ".*": string }, additionalProperties };
+      const projected = Compile(cleanSchemaForGemini(schema, undefined, "native"));
+      expect([projected.Check({ PATH: "/bin" }), projected.Check({ PATH: 42 })]).toEqual([
+        true,
+        false,
+      ]);
+    },
+  );
+
   it("preserves the value contract of open and typed records for native Gemini", () => {
     const schema = object({
       args: { type: "object", patternProperties: { "^.*$": {} } },
