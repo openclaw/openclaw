@@ -182,3 +182,26 @@ it("clears an incompatible global pin only in the selected agent store", async (
     expect(persisted?.authProfileOverrideSource).toBeUndefined();
   });
 });
+
+it("retains implicit credentials instead of rotating or adopting a new configured account", () =>
+  withProfiles(async (state) => {
+    const sessionEntry: SessionEntry = {
+      sessionId: "implicit",
+      updatedAt: 1,
+      authProfileOverrideSource: "implicit",
+    };
+    for (const profile of [SECONDARY, OAUTH_PROFILE_ID]) {
+      await expect(
+        select(state, {
+          cfg: { agents: { entries: { main: { model: `openai/gpt-4.1@${profile}` } } } },
+          modelId: "gpt-4.1",
+          sessionEntry,
+        }),
+      ).resolves.toBeUndefined();
+      expect(sessionEntry.authProfileOverride).toBeUndefined();
+      expect(sessionEntry.authProfileOverrideSource).toBe("implicit");
+    }
+    await expect(
+      select(state, { sessionEntry, configuredProfileId: SECONDARY }),
+    ).resolves.toMatchObject({ profileId: SECONDARY, source: "user" });
+  }));

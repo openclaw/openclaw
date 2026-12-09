@@ -7,12 +7,16 @@ import {
   resolveEffectiveModelFallbacks,
 } from "../agents/model-selection-config.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
+import { resolveSessionConfiguredAuthProfileId } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionRetainedDefaultModel } from "../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { resolveResetPreservedSelection } from "../config/sessions/reset-preserved-selection.js";
 import * as sessions from "../config/sessions/session-accessor.js";
 import * as reads from "../config/sessions/session-entry-read-runtime.js";
+import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { applyModelOverrideToSessionEntry } from "../sessions/model-overrides.js";
 import { resolveStoredModelOverrideCore } from "../sessions/stored-model-overrides.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -443,7 +447,7 @@ it.each(["user", undefined, "auto"] as const)(
       updatedAt: 100,
     });
     expect(retained?.authProfileOverride).toBe(source ? "anthropic:api" : undefined);
-    expect(retained?.authProfileOverrideSource).toBe(source ? "user" : undefined);
+    expect(retained?.authProfileOverrideSource).toBe(source ? "user" : "implicit");
     expect(resolveSessionRetainedDefaultModel(retained)).toBeUndefined();
     if (source === "auto") {
       expect(retained).toMatchObject({
@@ -471,16 +475,12 @@ it.each(["user", undefined, "auto"] as const)(
     const nextDefault = resolveDefaultModelForAgent({ cfg: candidate, agentId: "main" });
     const authSelection = {
       sessionEntry: retained,
-      configuredRuntime: resolveEffectiveAgentRuntime({
-        cfg: candidate,
-        agentId: "main",
-        provider: "anthropic",
-        modelId: "chosen",
-      }),
-      configuredAuthProfileId:
+      configuredAuthProfileId: resolveSessionConfiguredAuthProfileId(
+        retained,
         nextDefault?.provider === "anthropic" && nextDefault.model === "chosen"
           ? "claude-cli:new"
           : undefined,
+      ),
     };
     expect(resolveCommandAuthProfileSelection(authSelection)).toEqual(
       source ? { id: "anthropic:api", source: "user" } : undefined,
@@ -527,3 +527,60 @@ it("preserves a channel account without importing the old default's different pr
     authProfileOverrideSource: "user",
   });
 });
+it.each(["openclaw", "claude-cli"] as const)(
+  "keeps implicit %s credentials across repeated same-model account switches",
+  async (runtime) => {
+    const scope = await seed("implicit-account", {
+      providerOverride: "anthropic",
+      modelOverride: "chosen",
+      modelOverrideSource: "user",
+    });
+    let current: OpenClawConfig = {
+      agents: {
+        entries: {
+          main: {
+            model: "anthropic/chosen",
+            models: { "anthropic/chosen": { agentRuntime: { id: runtime } } },
+          },
+        },
+      },
+    };
+    for (const profile of ["claude-cli:first", "claude-cli:second"]) {
+      const candidate: OpenClawConfig = {
+        agents: {
+          entries: {
+            main: {
+              model: `anthropic/chosen@${profile}`,
+              models: { "anthropic/chosen": { agentRuntime: { id: "claude-cli" } } },
+            },
+          },
+        },
+      };
+      await preserveSetupInferenceSessions({
+        config: current,
+        candidateConfig: candidate,
+        agentId: "main",
+        assertCurrent: () => {},
+        captureUndo: () => {},
+      });
+      const retained = await read(scope);
+      expect(retained?.authProfileOverride).toBeUndefined();
+      expect(retained?.authProfileOverrideSource).toBe("implicit");
+      expect(retained?.agentRuntimeOverride).toBe(runtime);
+      expect(resolveSessionConfiguredAuthProfileId(retained, profile)).toBeUndefined();
+      expect(inheritSessionSelection(retained).authProfileOverrideSource).toBe("implicit");
+      expect(resolveResetPreservedSelection({ entry: retained }).authProfileOverrideSource).toBe(
+        "implicit",
+      );
+      assert(retained);
+      const selectedDefault = structuredClone(retained);
+      applyModelOverrideToSessionEntry({
+        entry: selectedDefault,
+        selection: { provider: "anthropic", model: "chosen", isDefault: true },
+        explicitDefaultSelection: true,
+      });
+      expect(resolveSessionConfiguredAuthProfileId(selectedDefault, profile)).toBe(profile);
+      current = candidate;
+    }
+  },
+);

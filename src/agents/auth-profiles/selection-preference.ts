@@ -1,3 +1,4 @@
+import { resolveSessionConfiguredAuthProfileId } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveNativeModelPrimary } from "../agent-scope-config.js";
@@ -21,9 +22,10 @@ export function resolveSessionAuthProfilePreference(params: {
     params.sessionProfileSource === "user" || params.sessionProfileSource === "user-link";
   // Person-linked pins outrank the model's authored profile, including its matching default.
   const pinnedProfileId = pinnedSession ? params.sessionProfileId : undefined;
-  const configuredProfile = splitTrailingAuthProfile(
-    resolveNativeModelPrimary(params.cfg, params.agentId) ?? "",
-  ).profile;
+  const configuredProfile = resolveSessionConfiguredAuthProfileId(
+    { authProfileOverrideSource: params.sessionProfileSource },
+    splitTrailingAuthProfile(resolveNativeModelPrimary(params.cfg, params.agentId) ?? "").profile,
+  );
   const defaultModel = configuredProfile
     ? resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId })
     : undefined;

@@ -529,7 +529,7 @@ type SessionEntryCore = SessionEntryProvenance &
     /** One-run rollback guard for a model selected by the agent sessions tool. */
     modelFallback?: AgentPatchedSessionModelFallback;
     authProfileOverride?: string;
-    authProfileOverrideSource?: "auto" | "user" | "user-link";
+    authProfileOverrideSource?: "auto" | "user" | "user-link" | "implicit";
     authProfileOverrideCompactionCount?: number;
     /**
      * Set on explicit user-driven session model changes (for example `/model`

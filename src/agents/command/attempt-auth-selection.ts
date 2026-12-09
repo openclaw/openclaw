@@ -37,7 +37,6 @@ export function createCommandSuccessfulAuthProfileCallback(
 export function resolveCommandAuthProfileSelection(params: {
   sessionEntry?: SessionEntry;
   configuredAuthProfileId?: string;
-  configuredRuntime?: string;
 }): { id: string; source: "auto" | "user" | undefined } | undefined {
   const sessionAuthProfileId = params.sessionEntry?.authProfileOverride?.trim();
   const sessionAuthProfileSource = resolveCollapsedSessionAuthPinSource(params.sessionEntry);
@@ -45,10 +44,7 @@ export function resolveCommandAuthProfileSelection(params: {
   // bound to the configured model replaces a stale automatic session choice.
   return sessionAuthProfileId && sessionAuthProfileSource !== "auto"
     ? { id: sessionAuthProfileId, source: sessionAuthProfileSource }
-    : params.configuredAuthProfileId?.trim() &&
-        (!params.configuredRuntime ||
-          !params.sessionEntry?.agentRuntimeOverride ||
-          params.sessionEntry.agentRuntimeOverride === params.configuredRuntime)
+    : params.configuredAuthProfileId?.trim()
       ? { id: params.configuredAuthProfileId.trim(), source: "user" }
       : sessionAuthProfileId
         ? { id: sessionAuthProfileId, source: sessionAuthProfileSource }

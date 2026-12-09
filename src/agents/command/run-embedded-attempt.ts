@@ -1,7 +1,10 @@
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
-import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import {
+  resolveSessionAuthProfileOverrideSource,
+  resolveSessionConfiguredAuthProfileId,
+} from "../../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionRetainedDefaultModel } from "../../config/sessions/model-override-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -56,7 +59,6 @@ import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
 } from "../thinking-runtime.js";
-import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
   createAgentAttemptLifecycleCallbacks,
   resetAgentAttemptLifecycle,
@@ -114,22 +116,13 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     immutableThinkLevel,
     sessionFile,
   } = params.modelSelection;
-  const resolveConfiguredAuthProfileId = (provider: string, model: string) => {
-    if (provider !== defaultProvider || model !== defaultModel) {
-      return undefined;
-    }
-    const selected = resolveCommandAuthProfileSelection({
-      sessionEntry: sessionEntryForAttempt,
-      configuredAuthProfileId: configuredDefaultAuthProfileId,
-      configuredRuntime: resolveEffectiveAgentRuntime({
-        cfg,
-        provider,
-        modelId: model,
-        agentId: sessionAgentId,
-      }),
-    });
-    return selected?.id === configuredDefaultAuthProfileId ? selected?.id : undefined;
-  };
+  const resolveConfiguredAuthProfileId = (provider: string, model: string) =>
+    provider === defaultProvider && model === defaultModel
+      ? resolveSessionConfiguredAuthProfileId(
+          sessionEntryForAttempt,
+          configuredDefaultAuthProfileId,
+        )
+      : undefined;
   let {
     provider,
     model,

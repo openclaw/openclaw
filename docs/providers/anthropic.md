@@ -61,7 +61,9 @@ account and model, then selects it for new chats on the chosen Claw. The switch
 binds a stop-on-failure policy to that account: a subscription failure stops rather
 than selecting an API fallback. Existing configured fallback lists and API credentials
 remain saved. Existing chats keep their original account reference and native
-configuration directory. Connecting a different account uses a separate directory.
+configuration directory. Chats using the Gateway’s existing native login or
+environment/config API credentials do not inherit the newly connected account,
+including on later switches. Connecting a different account uses a separate directory.
 
 To restore an expired login used by an older chat, choose its saved account, then
 sign in again. OpenClaw asks before Claude Code updates that native login because

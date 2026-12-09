@@ -8,7 +8,7 @@ export type AgentPatchedSessionModelFallback = {
   prevModelOverrideFallbackOriginProvider?: string;
   prevModelOverrideFallbackOriginModel?: string;
   prevAuthProfileOverride?: string;
-  prevAuthProfileOverrideSource?: "auto" | "user" | "user-link";
+  prevAuthProfileOverrideSource?: "auto" | "user" | "user-link" | "implicit";
   prevAuthProfileOverrideCompactionCount?: number;
   prevContextWindow?: string;
   prevThinkingLevel?: string;
@@ -28,7 +28,7 @@ export function createAgentPatchedSessionModelFallback(params: {
     modelOverrideFallbackOriginProvider?: string;
     modelOverrideFallbackOriginModel?: string;
     authProfileOverride?: string;
-    authProfileOverrideSource?: "auto" | "user" | "user-link";
+    authProfileOverrideSource?: "auto" | "user" | "user-link" | "implicit";
     authProfileOverrideCompactionCount?: number;
     contextWindow?: string;
     thinkingLevel?: string;

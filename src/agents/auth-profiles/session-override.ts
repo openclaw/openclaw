@@ -613,11 +613,10 @@ export async function resolveSessionAuthSelection(params: {
     provider: params.provider,
     modelId,
   });
-  const { profileId: rotatedProfileId, store } = await resolveSessionAuthProfileOverride({
-    ...params,
-    cfg,
-    modelId,
-  });
+  const implicit = params.sessionEntry?.authProfileOverrideSource === "implicit";
+  const { profileId: rotatedProfileId, store } = implicit
+    ? { profileId: undefined, store: undefined }
+    : await resolveSessionAuthProfileOverride({ ...params, cfg, modelId });
   const rotatedSource = rotatedProfileId
     ? params.sessionEntry?.authProfileOverride?.trim() === rotatedProfileId
       ? (resolveSessionAuthProfileOverrideSource(params.sessionEntry) ?? "auto")
@@ -630,7 +629,7 @@ export async function resolveSessionAuthSelection(params: {
     modelId,
     configuredProfileId: params.configuredProfileId,
     sessionProfileId: rotatedProfileId,
-    sessionProfileSource: rotatedSource,
+    sessionProfileSource: implicit ? "implicit" : rotatedSource,
   });
   if (!preference) {
     return undefined;

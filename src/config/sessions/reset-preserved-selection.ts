@@ -67,6 +67,9 @@ export function resolveResetPreservedSelection(params: {
     }
   }
 
+  if (preserved.modelOverride && entry.authProfileOverrideSource === "implicit") {
+    preserved.authProfileOverrideSource = "implicit";
+  }
   const authProfileOverrideSource = resolveSessionAuthProfileOverrideSource(entry);
   if (authProfileOverrideSource === "user" || authProfileOverrideSource === "user-link") {
     preserved.authProfileOverride = entry.authProfileOverride;

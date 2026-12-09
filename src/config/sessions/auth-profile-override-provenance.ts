@@ -30,10 +30,17 @@ type AuthProfileOverrideProvenance = Pick<
 type SessionAuthProfileOverrideSnapshot = AuthProfileOverrideProvenance &
   Pick<SessionEntry, "sessionId">;
 
+export function resolveSessionConfiguredAuthProfileId(
+  entry: Pick<SessionEntry, "authProfileOverrideSource"> | undefined,
+  configuredProfileId: string | undefined,
+): string | undefined {
+  return entry?.authProfileOverrideSource === "implicit" ? undefined : configuredProfileId;
+}
+
 export function resolveSessionAuthProfileOverrideSource(
   entry: AuthProfileOverrideProvenance | undefined,
 ): "auto" | "user" | "user-link" | undefined {
-  if (!entry?.authProfileOverride?.trim()) {
+  if (!entry?.authProfileOverride?.trim() || entry.authProfileOverrideSource === "implicit") {
     return undefined;
   }
   const isAutomatic = typeof entry.authProfileOverrideCompactionCount === "number";

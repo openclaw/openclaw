@@ -7,6 +7,7 @@ import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveSessionConfiguredAuthProfileId } from "../config/sessions/auth-profile-override-provenance.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import {
   hasSessionAutoModelFallbackProvenance,
@@ -76,10 +77,12 @@ export async function preserveSetupInferenceSessions(params: {
     const beforeAuth = resolveCommandAuthProfileSelection({ sessionEntry: entry });
     const afterAuth = resolveCommandAuthProfileSelection({
       sessionEntry: entry,
-      configuredAuthProfileId:
+      configuredAuthProfileId: resolveSessionConfiguredAuthProfileId(
+        entry,
         selected.provider === candidateModel?.provider && selected.model === candidateModel?.model
           ? candidateAuthProfileId
           : undefined,
+      ),
     });
     const runtime = (cfg: OpenClawConfig) =>
       resolveEffectiveAgentRuntime({
@@ -166,7 +169,10 @@ export async function preserveSetupInferenceSessions(params: {
     const before = selectionSnapshot(entry);
     const auth = resolveCommandAuthProfileSelection({
       sessionEntry: entry,
-      configuredAuthProfileId: selectedIsDefault ? configuredAuthProfileId : undefined,
+      configuredAuthProfileId: resolveSessionConfiguredAuthProfileId(
+        entry,
+        selectedIsDefault ? configuredAuthProfileId : undefined,
+      ),
     });
     const after: ReturnType<typeof selectionSnapshot> = {
       ...before,
@@ -203,7 +209,11 @@ export async function preserveSetupInferenceSessions(params: {
                 : "user",
             authProfileOverrideCompactionCount: undefined,
           }
-        : {}),
+        : {
+            authProfileOverride: undefined,
+            authProfileOverrideSource: "implicit",
+            authProfileOverrideCompactionCount: undefined,
+          }),
     };
     params.assertCurrent();
     changes.push({ sessionKey, before, after });

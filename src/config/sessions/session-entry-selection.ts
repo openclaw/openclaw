@@ -123,6 +123,9 @@ export function inheritSessionSelection(
       ? { authProfileOverride: parentEntry.authProfileOverride }
       : {}),
     ...(inheritAuthProfile && authProfileOverrideSource ? { authProfileOverrideSource } : {}),
+    ...(inheritModelSelection && parentEntry.authProfileOverrideSource === "implicit"
+      ? { authProfileOverrideSource: "implicit" as const }
+      : {}),
   };
 }
 
