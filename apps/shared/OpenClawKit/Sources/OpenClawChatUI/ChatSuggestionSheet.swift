@@ -25,14 +25,9 @@ struct ChatSuggestionSheet: View {
                 if let suggestion {
                     ScrollView {
                         Text(verbatim: suggestion.text)
-                            .font(OpenClawChatTypography.body)
-                            .foregroundStyle(OpenClawChatTheme.assistantText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
-                            .background(
-                                OpenClawChatTheme.subtleCard,
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .textSelection(.enabled)
+                            .chatReadingText()
+                            .chatSectionSurface()
                             .padding(.horizontal, 16)
                             .padding(.top, 4)
                     }

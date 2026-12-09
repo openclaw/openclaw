@@ -153,7 +153,7 @@ private struct ChatPRGroupedCard<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) { self.content() }
             .padding(.horizontal, 20)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26))
+            .chatSectionSurface()
     }
 }
 

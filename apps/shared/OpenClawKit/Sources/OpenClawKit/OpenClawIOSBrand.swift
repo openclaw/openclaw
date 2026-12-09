@@ -6,6 +6,7 @@ public enum OpenClawIOSBrand {
     public static let canvas = adaptive((247, 246, 245), (27, 27, 26))
     public static let raisedSurface = adaptive((251, 250, 250), (43, 43, 41))
     public static let border = adaptive((233, 232, 231), (50, 50, 49))
+    public static let strongText = adaptive((32, 32, 30), (243, 243, 238))
     public static let text = adaptive((53, 53, 49), (221, 221, 215))
     public static let secondaryText = adaptive((94, 94, 88), (160, 159, 152))
     public static let tertiaryText = adaptive((139, 138, 132), (133, 132, 126))
