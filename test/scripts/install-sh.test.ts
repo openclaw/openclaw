@@ -4115,9 +4115,9 @@ describe("install.sh duplicate OpenClaw install detection", () => {
 });
 
 describe("install.sh final Gateway readiness", () => {
-  it.runIf(process.platform === "linux").each([true, false])(
-    "waits without activating a systemd Gateway (becomes ready: %s)",
-    (becomesReady) => {
+  it.runIf(process.platform === "linux").each(["delayed", "timeout", "channel-error"])(
+    "verifies a systemd Gateway without activating it (%s)",
+    (outcome) => {
       const result = runInstallShell(`
         source "${SCRIPT_PATH}"
         VERIFY_INSTALL=1 OPENCLAW_BIN=fixture_claw GUM=""
@@ -4125,34 +4125,36 @@ describe("install.sh final Gateway readiness", () => {
           case "$*" in
             --version) return 0 ;;
             'daemon status --no-probe --json')
-              echo '{"service":{"loaded":true,"runtime":{"state":"activating","subState":"auto-restart","systemd":{"scope":"user","unit":"openclaw-gateway-work.service"}}},"gateway":{"port":28789,"tlsEnabled":false}}' ;;
+              echo '{"service":{"loaded":true,"runtime":{"state":"activating","subState":"auto-restart","systemd":{"scope":"user","unit":"openclaw-gateway-work.service"}}},"gateway":{"port":28789}}' ;;
+            'health --json --timeout 45000')
+              [[ "\${OPENCLAW_GATEWAY_PORT:-}" == 28789 ]] || return 2
+              ${outcome === "delayed" ? 'touch "$HOME/ready"' : "return 1"} ;;
             'gateway status --deep --require-rpc')
               echo 'RPC verification' >&2
-              test -f "$HOME/ready" ;;
-            *) echo "unexpected Gateway command: $*" >&2; exit 77 ;;
+              ${outcome === "channel-error" ? "return 0" : 'test -f "$HOME/ready"'} ;;
+            *) touch "$HOME/gateway-mutated"; return 77 ;;
           esac
         }
-        curl() {
-          [[ "\${!#}" == http://127.0.0.1:28789/readyz ]] || return 2
-          [[ -f "$HOME/ready" ]] && printf '200' || return 7
-        }
+        curl() { touch "$HOME/downloader-used"; return 127; }
+        wget() { touch "$HOME/downloader-used"; return 127; }
         sleep() {
-          if [[ "$1" != 0.5 ]]; then command sleep "$@"; return; fi
-          ${becomesReady ? 'touch "$HOME/ready"' : "SECONDS=$((SECONDS + 60))"}
+          if [[ "$1" == 0.5 ]]; then SECONDS=$((SECONDS + 60)); else exec sleep "$@"; fi
         }
         systemctl() { echo "unit status: $*"; return 3; }
         journalctl() { echo "journal tail: $*"; }
-        verify_installation true
+        rc=0
+        verify_installation true || rc=$?
+        [[ ! -e "$HOME/gateway-mutated" && ! -e "$HOME/downloader-used" ]] || exit 77
+        exit "$rc"
       `);
-      expect(result.status, result.stderr + result.stdout).toBe(becomesReady ? 0 : 1);
-      expect(result.stderr).not.toContain("unexpected Gateway command");
-      if (becomesReady) {
-        expect(result.stdout).toContain("Install verify complete");
-        expect(result.stderr).not.toContain("journal tail");
-      } else {
+      expect(result.status, result.stderr + result.stdout).toBe(outcome === "timeout" ? 1 : 0);
+      if (outcome === "timeout") {
+        expect(result.stderr).toContain("RPC verification");
         expect(result.stderr).toContain("unit status: --user status");
         expect(result.stderr).toContain("journal tail: --user -u openclaw-gateway-work.service");
-        expect(result.stderr).not.toContain("RPC verification");
+      } else {
+        expect(result.stdout).toContain("Install verify complete");
+        expect(result.stderr).not.toContain("journal tail");
       }
     },
   );
