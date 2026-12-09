@@ -64,7 +64,7 @@ export async function takeChromeMcpLabeledScreenshot(
       ? undefined
       : buildChromeMcpRouteSnapshot({ root: await takeChromeMcpSnapshotOnTarget(params, target) });
     if (built) {
-      await target.assertDocumentAllowed?.(target.capturedDocumentUid);
+      await target.assertDocumentAllowed?.(target.capturedDocument?.uid);
     }
     const refs = params.refs ?? Object.keys(built?.refs ?? {});
     const documents = new Map<string, { refs: string[]; uids: string[] }>();
@@ -158,15 +158,19 @@ export async function takeChromeMcpLabeledScreenshot(
       params.signal?.throwIfAborted();
     } finally {
       cleanup = await Promise.allSettled(
-        touchedDocuments.map((documentUid) =>
-          evaluate(
+        touchedDocuments.map(async (documentUid) => {
+          const url = await evaluate(
             documentUid,
             `(documentRoot) => {
           const doc = documentRoot.nodeType === 9 ? documentRoot : documentRoot.ownerDocument;
           doc.querySelectorAll('[${CHROME_MCP_OVERLAY_ATTR}="${token}"]').forEach((node) => node.remove());
+          return doc === document ? location.href : null;
         }`,
-          ),
-        ),
+          );
+          if (target.capturedDocument?.uid === documentUid) {
+            target.capturedDocument.url = url;
+          }
+        }),
       );
     }
     for (const result of cleanup) {

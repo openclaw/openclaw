@@ -185,7 +185,7 @@ export async function takeChromeMcpSnapshotOnTarget(
   routing.snapshotsByTarget.delete(params.targetId);
   const result = await target.callTool("take_snapshot", { pageId: target.pageId });
   const { root, documentUid } = registerChromeMcpSnapshot(target.session, params.targetId, result);
-  target.capturedDocumentUid = documentUid;
+  target.capturedDocument = { uid: documentUid };
   await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
   return root;
 }
@@ -259,7 +259,7 @@ export async function takeChromeMcpScreenshotOnTarget(
         );
       }
       if (documentUid) {
-        target.capturedDocumentUid = documentUid;
+        target.capturedDocument = { uid: documentUid };
       }
       await target.callTool(
         "take_screenshot",

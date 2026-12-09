@@ -1465,8 +1465,25 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
       let documentId = "root";
       let moveDuringCapture = false;
       let moveDuringScreenshot = false;
+      let moveDuringFinalPolicy = false;
+      let captured = false;
       let screenshots = 0;
-      const document = { nodeType: 9 };
+      class Element {
+        style = {};
+        setAttribute = vi.fn();
+        appendChild = vi.fn();
+        remove = vi.fn();
+        getBoundingClientRect() {
+          return { left: 0, top: 10, width: 20, height: 20 };
+        }
+      }
+      const element = new Element();
+      const document = {
+        nodeType: 9,
+        createElement: () => new Element(),
+        documentElement: new Element(),
+        querySelectorAll: () => [element],
+      };
       const move = () => {
         url = "http://127.0.0.1/admin";
         documentId = "denied";
@@ -1476,10 +1493,11 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
           if (moveDuringCapture) {
             move();
           }
-          return snapshotResult({ id: documentId, role: "RootWebArea" });
+          return snapshotResult({ ...buttonDocument(), id: documentId });
         },
         take_screenshot: async (call) => {
           screenshots += 1;
+          captured = true;
           await fs.writeFile(`${String(call.arguments?.filePath)}.png`, "allowed screenshot");
           if (moveDuringScreenshot) {
             documentId = "replacement-at-the-same-url";
@@ -1493,8 +1511,11 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
           }
           const value: unknown = runInNewContext(`(${String(call.arguments?.function)})(...args)`, {
             document,
+            Element,
             location: { href: url },
-            args: args ? [document] : [],
+            args: Array.isArray(args)
+              ? args.map((uid) => (uid === documentId ? document : element))
+              : [],
           });
           return textResult(JSON.stringify(value));
         },
@@ -1505,12 +1526,18 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
           if (checked.startsWith("http://127.")) {
             throw new Error("blocked by policy");
           }
+          if (captured && moveDuringFinalPolicy) {
+            await Promise.resolve();
+            documentId = "replacement-during-policy";
+          }
         },
       };
-      const capture = async () =>
-        mode === "labeled"
+      const capture = async () => {
+        captured = false;
+        return mode === "labeled"
           ? (await takeChromeMcpLabeledScreenshot(target)).buffer
           : await takeChromeMcpScreenshot(target);
+      };
       await expect(capture()).resolves.toEqual(Buffer.from("allowed screenshot"));
       moveDuringCapture = true;
       await expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
@@ -1522,6 +1549,11 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
       moveDuringScreenshot = true;
       await expect(capture()).rejects.toThrow("Snapshot document changed");
       expect(screenshots).toBe(2);
+      documentId = "root";
+      moveDuringScreenshot = false;
+      moveDuringFinalPolicy = true;
+      await expect(capture()).rejects.toThrow("Snapshot document changed");
+      expect(screenshots).toBe(3);
     },
   );
 
