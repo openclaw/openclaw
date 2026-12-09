@@ -329,12 +329,10 @@ function ChatErrorNotice(props: {
   });
   const detail = createMemo(() => {
     const diagnostic = displayError().trim();
-    // Offer details only when they add something beyond the visible message.
     return diagnostic && diagnostic !== toast().message.trim()
       ? (props.detail ?? displayError())
       : undefined;
   });
-  // Own the disclosure here and keep it mounted across unrelated session refreshes.
   const details = (
     <ErrorDetails
       error={detail()}
