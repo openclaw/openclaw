@@ -488,11 +488,6 @@ async function acquireSharedCodexAppServerClient(
       startedCallback(entry.client);
     }
   }
-  const stopStartedClientNotifications = () => {
-    if (startedCallback) {
-      entry.onStartedClientCallbacks.delete(startedCallback);
-    }
-  };
   const startup =
     entry.startup ??
     (entry.startup = createSharedCodexAppServerClientStartup({
@@ -548,7 +543,9 @@ async function acquireSharedCodexAppServerClient(
     }
     throw error;
   } finally {
-    stopStartedClientNotifications();
+    if (startedCallback) {
+      entry.onStartedClientCallbacks.delete(startedCallback);
+    }
     releasePendingAcquire();
   }
 }
