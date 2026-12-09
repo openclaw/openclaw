@@ -93,7 +93,7 @@ case "$1" in
             if [[ "$*" == *' --stage-only --json' ]]; then
               echo "{\\"ok\\":true,\\"result\\":\\"\${STAGE_RESULT:-installed}\\"}"
             fi ;;
-          'gateway status --deep --require-rpc --json') printf '{"rpc":{"ok":true,"server":{"buildId":"%s"}}}' "\${SERVING_BUILD:-candidate}" ;;
+          'gateway status --deep --require-rpc --json') printf '{"rpc":{"ok":true,"server":{"version":"%s","buildId":"%s"}}}' "\${SERVING_VERSION:-${version}}" "\${SERVING_BUILD:-candidate}" ;;
           'gateway status --deep --require-rpc') [[ "\${UNHEALTHY_GATEWAY:-0}" == 0 ]] || exit 1 ;;
         esac
         printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
@@ -420,6 +420,7 @@ describe("install.sh Bun runtime", () => {
   it.each([
     ["running", "running", "yes", "installed", "restart --preserve-definition"],
     ["running", "running", "yes", "installed", "restart --preserve-definition", "previous"],
+    ["running", "running", "yes", "installed", "restart --preserve-definition", "rebuilt"],
     ["running", "unloaded", "yes", "installed", "start"],
     ["running", "disabled", "yes", "installed", ""],
     ["running", "unreadable", "no", "", ""],
@@ -453,12 +454,17 @@ describe("install.sh Bun runtime", () => {
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
         SERVING_BUILD: servingBuild,
+        SERVING_VERSION: servingBuild === "previous" ? "2026.9.9" : version,
       });
-      if (servingBuild === "previous") {
+      if (servingBuild !== "candidate") {
         expect(run.status, output(run)).toBe(1);
-        expect(output(run)).toContain("Installed build: candidate\nServing build: previous");
+        expect(output(run)).toContain(`Installed build: candidate\nServing build: ${servingBuild}`);
+        const command =
+          servingBuild === "rebuilt"
+            ? `${join(f.home, ".bun/bin/openclaw")} update`
+            : `openclaw update --tag ${version}`;
         expect(output(run)).toContain(
-          "The Gateway is running a different release. Run openclaw update --tag 2026.10.1 to switch.",
+          `The Gateway is running a different release. Run ${command} to switch.`,
         );
         return;
       }

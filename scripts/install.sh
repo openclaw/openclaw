@@ -3558,13 +3558,16 @@ if (!matches) {
     const serving = rpc.server?.buildId;
     console.error("Installed build: %s\nServing build: %s", expected.buildId, serving ?? "unknown");
     if (serving && serving !== expected.buildId) {
-      const next = expected.version ? "Run openclaw update --tag " + expected.version + " to switch." :
-        "Run openclaw update status to check for a pending update.";
+      let next = "Run openclaw update status to check for a pending update.";
+      if (expected.version && rpc.server.version) {
+        const command = expected.version === rpc.server.version ? process.argv[2] + " update" : "openclaw update --tag " + expected.version;
+        next = "Run " + command + " to switch.";
+      }
       console.error("The Gateway is running a different release. " + next);
     }
   }
   process.exitCode = 1;
-}' "$2"
+}' "$2" "$(openclaw_command_for_user "$1")"
 }
 
 verify_installation() {
