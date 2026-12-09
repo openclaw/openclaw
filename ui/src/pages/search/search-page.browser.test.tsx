@@ -859,6 +859,7 @@ describe("Search configuration lifecycle", () => {
 
   it("explains failed reference Save and Cancel without duplicating Search Settings feedback", async () => {
     const page = await mount();
+    const feedback = page.mountSettingsFeedback();
     page.click("Use a secret reference: Example API key");
     const modal = await waitForSolid(() => {
       const dialog = page.element.querySelector("dialog[open]");
@@ -874,6 +875,7 @@ describe("Search configuration lifecycle", () => {
     const alert = () => modal.querySelector('.callout[role="alert"]')?.textContent;
     await waitForSolid(() => {
       expect(alert()).toContain("The Gateway rejected the save");
+      expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
       page.expectNoText("Synthetic save rejected");
     });
     page.setConfigReadError(
@@ -883,6 +885,8 @@ describe("Search configuration lifecycle", () => {
     await waitForSolid(() => {
       expect(alert()).toContain("OpenClaw couldn’t reload the configuration");
       page.expectNoText("Synthetic read failed");
+      page.expectText("Search settings unavailable");
+      expect(page.button("Retry").disabled).toBe(false);
     });
     expect(identifier.value).toBe("SYNTHETIC_SEARCH_REFERENCE");
     expect(page.calls("config.set")).toHaveLength(1);
@@ -944,6 +948,7 @@ describe("Search configuration lifecycle", () => {
     document.body.append(toastHost);
     onTestFinished(() => toastHost.remove());
     const page = await mount();
+    const feedback = phase === "rejected" ? page.mountSettingsFeedback() : null;
     const field = page.edit(label, "synthetic-replacement");
     const committed = page.runtime.flushFormChanges();
     await page.writeStarted.promise;
@@ -958,19 +963,26 @@ describe("Search configuration lifecycle", () => {
       page.rejectSave();
       await committed;
     }
-    flush();
     try {
-      expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
-      expect(page.testButton().disabled).toBe(true);
+      await waitForSolid(() => {
+        expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
+        expect(page.testButton().disabled).toBe(true);
+      });
       page.testButton().click();
       expect(page.calls("webSearch.test")).toHaveLength(0);
-      if (phase === "rejected") {
+      if (feedback) {
         await waitForSolid(() => {
           expect(field).toMatchObject({ isConnected: true, disabled: false });
           expect(page.input(label)).toBe(field);
+          expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
         });
         expect(page.element.querySelector('.callout[role="alert"]')).toBeNull();
-        expect(page.runtime.state.lastError).toContain("Synthetic save rejected");
+        page.expectNoText("Synthetic save rejected");
+        const retry = feedback.getByRole("button", { name: "Retry" });
+        expect(retry).toMatchObject({ disabled: false });
+        retry.click();
+        await waitForSolid(() => expect(page.calls("config.set")).toHaveLength(2));
+        expect(page.calls("config.set")[1]?.[1]).toEqual(page.calls("config.set")[0]?.[1]);
         expect(toastHost.toasts).toHaveLength(0);
       }
     } finally {
