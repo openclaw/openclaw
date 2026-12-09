@@ -116,7 +116,8 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
-  const abort = (reason?: "user_abort" | "restart" | "superseded") =>
+  type ActiveRun = Parameters<typeof setActiveEmbeddedRun>[1];
+  const abort: NonNullable<ActiveRun["cancel"]> = (reason) =>
     controller.abort(reason === "restart" ? createAgentRunRestartAbortError() : undefined);
   const activeRun = {
     kind: "embedded" as const,
@@ -513,59 +514,63 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
-    const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
-    assertActive();
-    let finalText = text;
-    if (!cancelled && !text.trim()) {
-      if (denied) {
-        finalText = `${params.label} could not complete this turn because permission was not granted.`;
-      } else if (toolMetas.some((tool) => tool.isError)) {
-        finalText = `${params.label} reported a failed tool operation and did not return an answer.`;
+    if (!cancelled || text || reasoning) {
+      // The final partial-reply callback can abort after the stream has settled.
+      assertActive();
+      const usage = (await runtime.getStatus({ handle, signal })).usage?.perRequest?.[requestId];
+      assertActive();
+      let finalText = text;
+      if (!cancelled && !text.trim()) {
+        if (denied) {
+          finalText = `${params.label} could not complete this turn because permission was not granted.`;
+        } else if (toolMetas.some((tool) => tool.isError)) {
+          finalText = `${params.label} reported a failed tool operation and did not return an answer.`;
+        }
       }
+      const message: Extract<AgentMessage, { role: "assistant" }> = {
+        role: "assistant",
+        provider: input.provider,
+        model: input.modelId,
+        api: input.model.api,
+        content: [
+          ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
+          ...(finalText ? [{ type: "text" as const, text: finalText }] : []),
+        ],
+        stopReason: cancelled ? "aborted" : "stop",
+        timestamp: Date.now(),
+        usage: {
+          input: usage?.inputTokens ?? 0,
+          output: usage?.outputTokens ?? 0,
+          cacheRead: usage?.cachedReadTokens ?? 0,
+          cacheWrite: usage?.cachedWriteTokens ?? 0,
+          totalTokens: usage?.totalTokens ?? 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      const written = await appendSessionTranscriptMessageByIdentityStrict({
+        ...transcript,
+        config: input.config,
+        runId: input.runId,
+        updateMode: "inline",
+        message: { ...message, idempotencyKey: assistantItemId },
+        preparation: {
+          source: createNativeSessionBindingScope(assertActive).assertLegacyCurrent,
+        },
+      });
+      if (written.kind !== "result") {
+        throw new Error("ACP assistant transcript was not committed");
+      }
+      text = finalText;
+      assistant = written.result.message;
+      assistantIdempotencyKey = assistantItemId;
+      terminalAnchor = written.result.anchor;
+      messages = (
+        await SessionManager.openModelContextAsync(transcript, {
+          cwd: input.workspaceDir,
+          through: written.result.anchor,
+        })
+      ).buildSessionContext().messages;
     }
-    const message: Extract<AgentMessage, { role: "assistant" }> = {
-      role: "assistant",
-      provider: input.provider,
-      model: input.modelId,
-      api: input.model.api,
-      content: [
-        ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
-        ...(finalText ? [{ type: "text" as const, text: finalText }] : []),
-      ],
-      stopReason: cancelled ? "aborted" : "stop",
-      timestamp: Date.now(),
-      usage: {
-        input: usage?.inputTokens ?? 0,
-        output: usage?.outputTokens ?? 0,
-        cacheRead: usage?.cachedReadTokens ?? 0,
-        cacheWrite: usage?.cachedWriteTokens ?? 0,
-        totalTokens: usage?.totalTokens ?? 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    };
-    const written = await appendSessionTranscriptMessageByIdentityStrict({
-      ...transcript,
-      config: input.config,
-      runId: input.runId,
-      updateMode: "inline",
-      message: { ...message, idempotencyKey: assistantItemId },
-      preparation: {
-        source: createNativeSessionBindingScope(assertActive).assertLegacyCurrent,
-      },
-    });
-    if (written.kind !== "result") {
-      throw new Error("ACP assistant transcript was not committed");
-    }
-    text = finalText;
-    assistant = written.result.message;
-    assistantIdempotencyKey = assistantItemId;
-    terminalAnchor = written.result.anchor;
-    messages = (
-      await SessionManager.openModelContextAsync(transcript, {
-        cwd: input.workspaceDir,
-        through: written.result.anchor,
-      })
-    ).buildSessionContext().messages;
   } catch (error) {
     failure = error;
   } finally {

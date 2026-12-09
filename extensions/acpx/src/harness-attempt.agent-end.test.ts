@@ -3,6 +3,7 @@ import type { AcpRuntimeEvent } from "acpx/runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
   abortAgentHarnessRun,
+  createAgentRunRestartAbortError,
   type AgentHarnessAttemptParamsV2,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -409,6 +410,70 @@ describe("ACP tool-only turn settlement", () => {
     });
   });
 
+  it("preserves the input restart reason when ACP resolves as cancelled", async () => {
+    const { consumeAcpTurnStream } = await vi.importActual<
+      typeof import("openclaw/plugin-sdk/acp-runtime")
+    >("openclaw/plugin-sdk/acp-runtime");
+    streamMock.consume.mockImplementation(consumeAcpTurnStream);
+    const controller = new AbortController();
+    const reason = createAgentRunRestartAbortError();
+    const runtime = makeRuntime();
+    runtime.runTurn = async function* () {
+      yield { type: "tool_call", status: "in_progress", text: "Reading" };
+      yield { type: "done", status: "cancelled" };
+      // Backend cleanup finishes after reporting cancellation; it need not throw.
+      controller.abort(reason);
+    };
+    const result = await runAttempt(makeInput({ abortSignal: controller.signal }), runtime);
+    await expect(streamMock.consume.mock.results[0].value).resolves.toMatchObject({
+      terminalStatus: "cancelled",
+    });
+    expect(result.terminal.kind === "aborted" && result.terminal.failure?.error).toBe(reason);
+    expect(runtime.getStatus).toHaveBeenCalledTimes(1); // Initial model status only.
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it("does not read final usage after a restart during the last partial reply", async () => {
+    const runtime = makeRuntime();
+    const controller = new AbortController();
+    const reason = createAgentRunRestartAbortError();
+    streamMock.consume.mockImplementation(async ({ onOutputEvent }) => {
+      // A possible NO_REPLY prefix is only flushed once the stream settles.
+      await onOutputEvent({ type: "text_delta", stream: "output", text: "NO_" });
+      return { terminalStatus: "cancelled" };
+    });
+    const result = await runAttempt(
+      makeInput({
+        abortSignal: controller.signal,
+        onPartialReply: () => controller.abort(reason),
+      }),
+      runtime,
+    );
+    expect(result.terminal.kind === "aborted" && result.terminal.failure?.error).toBe(reason);
+    expect(runtime.getStatus).toHaveBeenCalledTimes(1);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it.each(["output", "thought"] as const)(
+    "persists partial %s on backend cancellation",
+    async (stream) => {
+      streamMock.consume.mockImplementation(async ({ onOutputEvent }) => {
+        await onOutputEvent({ type: "text_delta", stream, text: "Partial" });
+        return { terminalStatus: "cancelled" };
+      });
+      const result = await runAttempt(makeInput());
+      expect(result.lastAssistant).toMatchObject({
+        stopReason: "aborted",
+        content: [
+          stream === "output"
+            ? { type: "text", text: "Partial" }
+            : { type: "thinking", thinking: "Partial" },
+        ],
+      });
+      expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("does not commit a tool failure if restart arrives while reading final usage", async () => {
     const input = makeInput({ trigger: "cron" });
     const runtime = makeRuntime();
@@ -447,10 +512,16 @@ describe("ACP tool-only turn settlement", () => {
       const result = await runAttempt(makeInput());
       const text = "Fixture ACP reported a failed tool operation and did not return an answer.";
       expect(result.assistantTexts).toEqual(terminalStatus === "cancelled" ? [] : [text]);
-      expect(transcriptMock.appendStrict.mock.calls[0]?.[0].message).toMatchObject({
-        content: terminalStatus === "cancelled" ? [] : [{ type: "text", text }],
-        stopReason: terminalStatus === "cancelled" ? "aborted" : "stop",
-      });
+      if (terminalStatus === "cancelled") {
+        expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+        expect(result.lastAssistant).toBeUndefined();
+        expect(result.contextEngineTerminalAnchor).toBeUndefined();
+      } else {
+        expect(transcriptMock.appendStrict.mock.calls[0]?.[0].message).toMatchObject({
+          content: [{ type: "text", text }],
+          stopReason: "stop",
+        });
+      }
     },
   );
 });
