@@ -182,12 +182,24 @@ it.each([
     }),
 );
 
-it("finishes a request's probe when no Gateway service is retired", () =>
+it.each([
+  { name: "finishes a request's probe when no Gateway service is retired", nativeMode: undefined },
+  { name: "writes no line over a load mode in the server's own config.ini", nativeMode: "mmap" },
+])("$name", ({ nativeMode }) =>
   withMockedPlatform("linux", async () => {
     const root = tempDirs.make("llama-server-probe-retire-");
     const command = path.join(root, "custom-server");
     await fs.writeFile(command, "custom build");
     const preset = path.join(root, "models.ini");
+    const env = { XDG_CONFIG_HOME: path.join(root, "config") };
+    const reads = vi.spyOn(syncFs.promises, "readFile");
+    if (nativeMode) {
+      await fs.mkdir(path.join(env.XDG_CONFIG_HOME, "llama.cpp"), { recursive: true });
+      await fs.writeFile(
+        path.join(env.XDG_CONFIG_HOME, "llama.cpp", "config.ini"),
+        `load-mode = ${nativeMode}\n`,
+      );
+    }
     execFile.mockImplementation(
       (
         _file: string,
@@ -205,7 +217,7 @@ it("finishes a request's probe when no Gateway service is retired", () =>
     );
     const prepare = () =>
       prepareManagedLlamaServer({
-        localService: { command, args: ["--models-preset", preset] },
+        localService: { command, args: ["--models-preset", preset], env },
         port: nextPort++,
         chatModel: { mode: "configure", id: "chat", path: "/models/chat.gguf" },
         embeddingModelPath: "/models/embedding.gguf",
@@ -213,7 +225,21 @@ it("finishes a request's probe when no Gateway service is retired", () =>
     await prepare();
     expect(await fs.readFile(preset, "utf8")).not.toContain("load-mode");
     await setImmediate();
+    if (nativeMode) {
+      // The probe has read the file and answered.
+      await vi.waitFor(() =>
+        expect(reads.mock.calls.map(([file]) => file)).toContain(
+          path.join(env.XDG_CONFIG_HOME, "llama.cpp", "config.ini"),
+        ),
+      );
+      await Promise.allSettled(reads.mock.results.map(({ value }) => value));
+      await setImmediate();
+    }
     await fs.rm(preset);
     await prepare();
-    expect(await fs.readFile(preset, "utf8")).toContain("load-mode = dio\n");
-  }));
+    const written = await fs.readFile(preset, "utf8");
+    expect(written.includes("load-mode = dio # OpenClaw default\n")).toBe(!nativeMode);
+    expect(written.includes("load-mode")).toBe(!nativeMode);
+    expect(execFile.mock.calls.map(([, args]) => args[0])).toEqual(["--list-devices", "--help"]);
+  }),
+);

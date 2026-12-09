@@ -34,7 +34,7 @@ import { ensureManagedLlamaServerForChat, prepareManagedLlamaServer } from "./ma
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const CHAT = { mode: "configure" as const, id: "chat", path: "/models/chat.gguf" };
-const OWNED = "load-mode = dio";
+const OWNED = "load-mode = dio # OpenClaw default";
 
 afterEach(() => {
   vi.resetAllMocks();

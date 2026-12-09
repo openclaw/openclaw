@@ -261,7 +261,7 @@ it("writes the same direct I/O default for a media model in setup and at request
     });
     const candidatePreset = resolveLlamaCppPresetPath(candidate)!;
     const verified = await fs.readFile(candidatePreset, "utf8");
-    expect(verified).toContain("load-on-startup = false\nload-mode = dio\n");
+    expect(verified).toContain("load-on-startup = false\nload-mode = dio # OpenClaw default\n");
     // An accepted setup serves the verified candidate preset.
     localService.args = ["--models-preset", candidatePreset];
     await ensureManagedLlamaServerForChat(mediaRequest());

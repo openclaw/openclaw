@@ -118,7 +118,9 @@ const LOAD_MODE_KEYS = new Set([
   "LLAMA_ARG_NO_DIO",
 ]);
 
-const MANAGED_DIRECT_IO_LINE = "load-mode = dio";
+// The comment marks the line as written by the plugin: llama.cpp's preset parser ends a value
+// at the first `#`. A load-mode line without it, `load-mode = dio` included, is the operator's.
+const MANAGED_DIRECT_IO_LINE = "load-mode = dio # OpenClaw default";
 
 const loadModeKeyNames = [
   ...LOAD_MODE_KEYS,
@@ -258,6 +260,15 @@ function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettin
 
 function hasLoadModeChoice(keys: Iterable<string>): boolean {
   return [...keys].some((key) => LOAD_MODE_KEYS.has(key));
+}
+
+// llama.cpp applies its own config.ini to every llama-server before the environment and the
+// command line: the keys above the first section, then [default] and [*].
+export function hasNativeLoadModeChoice(configIni: string): boolean {
+  const { header, sections } = readModelSections(configIni);
+  return [header, sections.get("default"), sections.get("*")].some((settings) =>
+    hasLoadModeChoice(readSettingKeys(settings)),
+  );
 }
 
 function appendSettings(contents: string, lines: readonly string[], newline: string): string {

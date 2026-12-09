@@ -29,7 +29,7 @@ import { prepareManagedLlamaServer, reconcileManagedLlamaServer } from "./manage
 // the preparation asks nothing and no owned line exists, which leaves the preset update as it
 // was before the default existed.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const OWNED = "load-mode = dio\n";
+const OWNED = "load-mode = dio # OpenClaw default\n";
 const PROBES = {
   "answers no after every preparation returned": { early: false, output: "none" },
   "answers yes after every preparation returned": { early: false, output: "cuda" },
@@ -449,7 +449,7 @@ it("writes the line in a process's first update when the Gateway-start probe has
   };
   const observed = await observe(scenario, "answers yes between the preparations");
   expect(first?.contents).toMatch(
-    /\[chat\]\nmodel = \/models\/chat\.gguf\n[^[]*\nload-mode = dio\n/u,
+    /\[chat\]\nmodel = \/models\/chat\.gguf\n[^[]*\nload-mode = dio # OpenClaw default\n/u,
   );
   // Only the reload after the router's start, which happens without the default too.
   expect(observed.reloads).toEqual([1, 0]);

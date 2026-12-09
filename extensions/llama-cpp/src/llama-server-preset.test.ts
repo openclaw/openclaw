@@ -85,7 +85,7 @@ describe("managed embedding capacity defaults", () => {
 
 describe("managed direct I/O load mode default", () => {
   const CHAT = "[chat]";
-  const DIO = "load-mode = dio";
+  const DIO = "load-mode = dio # OpenClaw default";
   const CHAT_MODEL = { mode: "configure", id: "chat", path: "/models/chat.gguf" } as const;
   // A preset this plugin already wrote with the default, followed by the embedding section.
   const WRITTEN =
@@ -368,7 +368,7 @@ describe("managed direct I/O load mode default", () => {
         defaultDirectIo,
       });
     expect(refresh(false)).toBe(catalog);
-    expect(refresh(true).match(/^load-mode = dio$/gmu)).toHaveLength(512);
+    expect(refresh(true).match(/^load-mode = dio # OpenClaw default$/gmu)).toHaveLength(512);
     // The fastest of nine samples: a busy machine only ever adds time.
     const fastest = (defaultDirectIo: boolean) =>
       Math.min(
@@ -387,14 +387,30 @@ describe("managed direct I/O load mode default", () => {
     expect(fastest(false) * 3).toBeLessThan(fastest(true));
   });
 
-  it.each(["load-mode = dio ; mine", "load-mode=dio", "load-mode = dio  ", "load-mode\t= dio"])(
-    "keeps the user's line %j as their choice",
-    (setting) => {
-      const existing = WRITTEN.replace(DIO, setting);
-      expect(configureChat(existing, { defaultDirectIo: false })).toBe(existing);
-      expect(configureChat(existing)).toBe(existing);
-    },
-  );
+  // The first is what an operator wrote before this default existed: only the marked line is
+  // the plugin's.
+  it.each([
+    "load-mode = dio",
+    "load-mode = dio # mine",
+    "load-mode = dio ; mine",
+    "load-mode=dio",
+    "load-mode = dio  ",
+    "load-mode\t= dio",
+  ])("keeps the user's line %j as their choice", (setting) => {
+    const existing = WRITTEN.replace(DIO, setting);
+    expect(configureChat(existing, { defaultDirectIo: false })).toBe(existing);
+    expect(configureChat(existing, { defaultDirectIo: undefined })).toBe(existing);
+    expect(configureChat(existing)).toBe(existing);
+  });
+
+  it("removes only its own marked line beside the user's unmarked one", () => {
+    const existing = WRITTEN.replace(DIO, `load-mode = dio\n${DIO}`);
+    for (const defaultDirectIo of [true, false, undefined]) {
+      expect(configureChat(existing, { defaultDirectIo })).toBe(
+        WRITTEN.replace(DIO, "load-mode = dio"),
+      );
+    }
+  });
 
   // b10809 common/arg.cpp:2691-2735 (options), 125-136 and 233-245 (LLAMA_ARG_NO_* names).
   const PRESET_KEYS = [

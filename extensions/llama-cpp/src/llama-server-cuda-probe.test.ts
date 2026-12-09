@@ -1,4 +1,4 @@
-import { unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import syncFs, { unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -666,4 +666,86 @@ it("reuses one probe for environments that differ only in key order", async () =
     false,
   );
   expect(probes(command)).toHaveLength(2);
+});
+
+// llama.cpp b12774 applies /etc/llama.cpp/config.ini and then
+// ${XDG_CONFIG_HOME:-$HOME/.config}/llama.cpp/config.ini before the environment and the command
+// line (common/arg.cpp:738-788, common/common.cpp:1001-1015): the keys above the first section,
+// [default] and [*] (common/preset.cpp:231, 339). A preset line would override them.
+async function writeNativeConfig(configHome: string, contents: string) {
+  await fs.mkdir(path.join(configHome, "llama.cpp"), { recursive: true });
+  await fs.writeFile(path.join(configHome, "llama.cpp", "config.ini"), contents);
+}
+
+// A probe that reads a config.ini takes longer than one turn of the event loop.
+async function nativeAnswer(command: string, env: NodeJS.ProcessEnv) {
+  const reads = vi.spyOn(syncFs.promises, "readFile");
+  const before = reads.mock.calls.length;
+  lookupLlamaServerCuda(command, { env });
+  await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(before));
+  await Promise.allSettled(reads.mock.results.map(({ value }) => value));
+  await setImmediate();
+  return lookupLlamaServerCuda(command, { env });
+}
+
+it.each([
+  ["load-mode = mmap\n", false],
+  ["[*]\nlm = mlock\n", false],
+  ["; mine\n[default]\nLLAMA_ARG_LOAD_MODE = mmap+mlock # keep\n", false],
+  ["no-mmap = true\n", false],
+  ["ctx-size = 4096\n\n[other]\nload-mode = mmap\n", true],
+])(
+  "reads a load mode from the service's config.ini %j (answer: %s)",
+  async (contents, expected) => {
+    const command = await createCommand();
+    mockCommand(() => CUDA_LISTING);
+    const env = { XDG_CONFIG_HOME: path.join(path.dirname(command), "config") };
+    await writeNativeConfig(env.XDG_CONFIG_HOME, contents);
+    expect(await nativeAnswer(command, env)).toBe(expected);
+  },
+);
+
+it("finds the user's config.ini under the service's HOME without XDG_CONFIG_HOME", async () => {
+  const command = await createCommand();
+  mockCommand(() => CUDA_LISTING);
+  const env = { XDG_CONFIG_HOME: "", HOME: path.dirname(command) };
+  await writeNativeConfig(path.join(env.HOME, ".config"), "load-mode = mmap\n");
+  expect(await nativeAnswer(command, env)).toBe(false);
+});
+
+it("reads the system config.ini", async () => {
+  const command = await createCommand();
+  mockCommand(() => CUDA_LISTING);
+  const system = "/etc/llama.cpp/config.ini";
+  const exists = syncFs.existsSync;
+  vi.spyOn(syncFs, "existsSync").mockImplementation((file) => file === system || exists(file));
+  vi.spyOn(syncFs.promises, "readFile").mockImplementation(async (file) => {
+    expect(file).toBe(system);
+    return "load-mode = mmap\n";
+  });
+  const env = { XDG_CONFIG_HOME: path.join(path.dirname(command), "config") };
+  expect(await nativeAnswer(command, env)).toBe(false);
+});
+
+it("has no answer for a config.ini that cannot be read", async () => {
+  const command = await createCommand();
+  mockCommand(() => CUDA_LISTING);
+  const env = { XDG_CONFIG_HOME: path.join(path.dirname(command), "config") };
+  // A directory in the file's place: it exists, and reading it fails.
+  await fs.mkdir(path.join(env.XDG_CONFIG_HOME, "llama.cpp", "config.ini"), { recursive: true });
+  expect(await nativeAnswer(command, env)).toBeUndefined();
+  // A failed probe, retried a minute later: not a yes that would add the line.
+  expect(probes(command)).toHaveLength(1);
+});
+
+it("reads a config.ini that was added or edited since the answer", async () => {
+  const command = await createCommand();
+  mockCommand(() => CUDA_LISTING);
+  const env = { XDG_CONFIG_HOME: path.join(path.dirname(command), "config") };
+  expect(await answer(command, { env })).toBe(true);
+  await writeNativeConfig(env.XDG_CONFIG_HOME, "load-mode = mmap\n");
+  expect(await nativeAnswer(command, env)).toBe(false);
+  await writeNativeConfig(env.XDG_CONFIG_HOME, "ctx-size = 4096\n");
+  expect(await nativeAnswer(command, env)).toBe(true);
+  expect(probes(command)).toHaveLength(3);
 });

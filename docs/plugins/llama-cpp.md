@@ -295,9 +295,11 @@ first preset update a minute or more later starts the commands again. A command
 file that is missing, for example while it is being replaced, or that changes
 between the two commands, also gives no answer.
 
-OpenClaw owns the exact line `load-mode = dio` in a model section and adds it,
-as described above, or removes it on a preset update once it has the answer. Other spellings such as
-`load-mode=dio` or the line with a comment are yours: OpenClaw keeps them and
+OpenClaw writes the line as `load-mode = dio # OpenClaw default` (llama.cpp
+ignores the comment) and owns only that exact line in a model section: it adds
+it, as described above, or removes it on a preset update once it has the
+answer. Every other `load-mode` line is yours, including a plain
+`load-mode = dio` that you wrote before this default existed: OpenClaw keeps it and
 adds no line of its own. It removes its line when the answer above is no or,
 with or without an answer, when you choose a load mode anywhere else: another
 load
@@ -309,11 +311,17 @@ setting in the model's section or in `[*]` (`load-mode` or `lm`, `mlock`,
 `load-mode`, `lm` and `LLAMA_ARG_LOAD_MODE` exist in llama.cpp b10875 and later,
 including the pinned release; the other names belong to older builds. To keep
 mmap, set `load-mode = mmap` in `[*]` for every model or in the model's section
-for one model. Deleting the `load-mode = dio` line is not enough: the next
+for one model. Deleting the OpenClaw line is not enough: the next
 preset update that has a yes while no router can be using the file adds it
-again. A load mode set in llama.cpp's own `config.ini`
-(`/etc/llama.cpp/config.ini` or `~/.config/llama.cpp/config.ini`) is not
-detected, and the preset line overrides it.
+again.
+
+A load mode in llama.cpp's own `config.ini` also counts as your choice, because
+a preset line would override it. OpenClaw reads `/etc/llama.cpp/config.ini` and
+`llama.cpp/config.ini` under the service's `XDG_CONFIG_HOME` (or `~/.config`)
+together with the two commands. One of the load settings above, before the
+first section or in `[default]` or `[*]`, makes the answer a no. A file that
+exists but cannot be read gives no answer. After a file is added, changed or
+removed, the next preset update starts the commands again.
 
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
 context, and a 2,048-token physical batch (`ubatch-size`). Memory indexing reserves

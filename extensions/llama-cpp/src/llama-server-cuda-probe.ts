@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { CUDA_DEVICE_PATTERN, runServerCommand } from "./llama-server-install.js";
+import { hasNativeLoadModeChoice } from "./llama-server-preset.js";
 
 const LOAD_MODE_OPTION_PATTERN = /^[ \t]*(?:-[\w-]+,[ \t]*)*--load-mode[ \t]/mu;
 const CUDA_PROBE_RETRY_MS = 60_000;
@@ -15,6 +17,23 @@ const cudaProbes = new Map<string, { version: string; contexts: Map<string, Cuda
 type LaunchContext = { cwd?: string; env?: NodeJS.ProcessEnv };
 const liveServices = new Map<AbortSignal, { command: string; context: LaunchContext }>();
 
+// The files llama-server applies before its environment and command line, so a preset line
+// would override a load mode set there (llama.cpp common_params_apply_system_config).
+function nativeConfigFiles(env: NodeJS.ProcessEnv): string[] {
+  const config = env.XDG_CONFIG_HOME || path.join(env.HOME || os.userInfo().homedir, ".config");
+  return ["/etc/llama.cpp/config.ini", path.join(config, "llama.cpp", "config.ini")];
+}
+
+// A missing file is no choice. One that cannot be read fails the probe: no answer.
+async function readsNativeLoadMode(env: NodeJS.ProcessEnv): Promise<boolean> {
+  for (const file of nativeConfigFiles(env)) {
+    if (fs.existsSync(file) && hasNativeLoadModeChoice(await fs.promises.readFile(file, "utf8"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function contextKey(cwd: string, env: NodeJS.ProcessEnv): string {
   const environment = createHash("sha256")
     .update(
@@ -25,7 +44,12 @@ function contextKey(cwd: string, env: NodeJS.ProcessEnv): string {
       ),
     )
     .digest("hex");
-  return JSON.stringify([cwd, environment]);
+  // An added, edited or removed config.ini is read by a new probe.
+  const config = nativeConfigFiles(env).map((file) => {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return stat && [stat.mtimeMs, stat.size];
+  });
+  return JSON.stringify([cwd, environment, config]);
 }
 
 export function lookupLlamaServerCuda(
@@ -124,7 +148,9 @@ export function lookupLlamaServerCuda(
     void run("--list-devices")
       .then(
         async (devices) =>
-          CUDA_DEVICE_PATTERN.test(devices) && LOAD_MODE_OPTION_PATTERN.test(await run("--help")),
+          CUDA_DEVICE_PATTERN.test(devices) &&
+          LOAD_MODE_OPTION_PATTERN.test(await run("--help")) &&
+          !(await readsNativeLoadMode(launch.env)),
       )
       .then(
         (answer) => {
