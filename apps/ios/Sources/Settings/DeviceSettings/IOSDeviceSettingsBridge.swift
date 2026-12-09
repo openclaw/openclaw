@@ -30,7 +30,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var observers: [NSObjectProtocol] = []
     private var observationID = UUID()
     private var refreshTask: Task<Void, Never>?
-    private var updateUserScripts: (() -> Void)?
+    private var updateUserScripts: ((String?) -> Void)?
 
     init(
         appModel: NodeAppModel,
@@ -47,7 +47,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.producer = IOSDeviceSettingsSnapshotProducer(appModel: appModel, appearanceModel: appearanceModel)
     }
 
-    func attach(to webView: WKWebView, updateUserScripts: @escaping () -> Void) {
+    func attach(to webView: WKWebView, updateUserScripts: @escaping (String?) -> Void) {
         self.detach()
         self.webView = webView
         self.connection = self.appModel.activeGatewayConnectConfig
@@ -128,17 +128,17 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.refresh()
     }
 
-    func seedScript(for url: URL) -> String? {
+    func seedScript(for url: URL, preparedBody: String? = nil) -> String? {
         guard self.appModel.isOperatorGatewayConnected, self.appModel.hasOperatorAdminScope,
               !self.appModel.isAppleReviewDemoModeEnabled, !self.appModel.isScreenshotFixtureModeEnabled,
-              self.webView == nil || self.hasCurrentOperator(),
-              let script = try? self.producer.snapshot(
-                  notificationStatus: self.notificationStatus,
-                  locationServicesEnabled: self.locationServicesEnabled).javaScript()
-        else {
-            return nil
-        }
-        return Self.originGatedScript(script, url: url)
+              self.webView == nil || self.hasCurrentOperator()
+        else { return nil }
+
+        guard let body = preparedBody ?? (try? self.producer.snapshot(
+            notificationStatus: self.notificationStatus,
+            locationServicesEnabled: self.locationServicesEnabled).javaScript())
+        else { return nil }
+        return Self.originGatedScript(body, url: url)
     }
 
     static func originGatedScript(_ script: String, url: URL) -> String? {
@@ -310,7 +310,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     private func publish(_ snapshot: DeviceSettingsSnapshot, sourceID: RequestIdentity) async {
         guard self.isCurrent(sourceID), let script = try? snapshot.javaScript(), let webView else { return }
-        self.updateUserScripts?()
+        self.updateUserScripts?(script)
         _ = try? await webView.evaluateJavaScript(script)
     }
 
@@ -338,7 +338,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     private func refresh() {
         self.synchronizeRequestAuthority()
         guard self.hasCurrentOperator() else {
-            self.updateUserScripts?()
+            self.updateUserScripts?(nil)
             return
         }
         self.refreshTask?.cancel()

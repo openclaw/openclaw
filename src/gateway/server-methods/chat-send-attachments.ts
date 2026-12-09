@@ -126,7 +126,7 @@ export async function prepareChatSendAttachments(params: {
           // The accepted input keeps durable originals. The turn's media preparation
           // owns the final workspace, cancellation, and visible staging failures.
           mediaPathOffloads = offloadedRefs
-            .filter((ref) => !parsedSupportsImages || !ref.mimeType.startsWith("image/"))
+            .filter((ref) => !ref.mimeType.startsWith("image/"))
             .map((ref) => ({
               path: ref.path,
               url: ref.mediaRef,

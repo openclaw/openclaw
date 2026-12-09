@@ -1,7 +1,13 @@
 /** Read-only transcript detection; positive repairs retain exact snapshots. */
+import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SqliteTranscriptStorageRow } from "../config/sessions/session-accessor.sqlite-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptStorageRow,
+} from "../config/sessions/session-accessor.sqlite-read.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   readTranscriptPayload,
@@ -10,10 +16,14 @@ import {
 import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 
+type TranscriptSnapshotDigest = SqliteTranscriptSnapshotDigest;
+
 type ReadOnlyTranscriptSnapshot =
   | {
       ok: true;
-      rows: Array<{ eventJson: string; seq: number }>;
+      snapshot: TranscriptSnapshotDigest;
+      updates: Array<{ eventJson: string; seq: number }>;
+      hasMalformedRow: boolean;
     }
   | { ok: false; error: unknown };
 
@@ -138,8 +148,7 @@ export class ReadOnlySqliteTranscriptReader {
   ): ReadOnlyTranscriptSnapshot {
     let iterator: ReturnType<StatementSync["iterate"]> | undefined;
     try {
-      // Unchanged histories retain one payload. Re-read positive candidates in full so
-      // malformed siblings and exact-snapshot guards still govern the surgical repair.
+      // Keep only changed rows and an exact digest; malformed siblings still refuse the repair.
       this.labelDetection ??= this.database.prepare(this.labelDetectionSql);
       iterator = this.labelDetection.iterate(sessionId);
       for (const row of iterator) {
@@ -177,18 +186,44 @@ export class ReadOnlySqliteTranscriptReader {
         if (!needsRepair(event)) {
           continue;
         }
-        const rows: Array<{ eventJson: string; seq: number }> = [];
-        // Detection is still iterating: its nested exact snapshot needs a distinct statement.
+
+        let snapshot = createEmptySqliteTranscriptSnapshotDigest();
+        const updates: Array<{ eventJson: string; seq: number }> = [];
+        let hasMalformedRow = false;
         this.labelSnapshot ??= this.database.prepare(this.labelRowsSql);
         iterator = this.labelSnapshot.iterate(sessionId);
         for (const candidate of iterator) {
-          if (typeof candidate.event_json === "string" && typeof candidate.seq === "number") {
-            rows.push({ eventJson: candidate.event_json, seq: candidate.seq });
+          if (typeof candidate.event_json !== "string" || typeof candidate.seq !== "number") {
+            continue;
+          }
+          snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, {
+            seq: candidate.seq,
+            eventJson: candidate.event_json,
+          });
+          let candidateEvent: unknown;
+          try {
+            candidateEvent = JSON.parse(candidate.event_json);
+          } catch {
+            hasMalformedRow = true;
+            continue;
+          }
+          if (mayNeedRepair(candidate.event_json) && needsRepair(candidateEvent)) {
+            updates.push({ eventJson: JSON.stringify(candidateEvent), seq: candidate.seq });
           }
         }
-        return { ok: true, rows };
+        return {
+          ok: true,
+          snapshot,
+          updates,
+          hasMalformedRow,
+        };
       }
-      return { ok: true, rows: [] };
+      return {
+        ok: true,
+        snapshot: createEmptySqliteTranscriptSnapshotDigest(),
+        updates: [],
+        hasMalformedRow: false,
+      };
     } catch (error) {
       resetReadIterator(iterator);
       return { ok: false, error };
@@ -200,7 +235,7 @@ export class ReadOnlySqliteTranscriptReader {
     sessionId: string,
     acceptRow: (row: SqliteTranscriptStorageRow) => boolean,
   ):
-    | { ok: true; rows: SqliteTranscriptStorageRow[]; sessionKey?: string }
+    | { ok: true; snapshot: TranscriptSnapshotDigest; createdAt: number[]; sessionKey?: string }
     | { ok: false; error: unknown } {
     let iterator: ReturnType<StatementSync["iterate"]> | undefined;
     try {
@@ -208,7 +243,10 @@ export class ReadOnlySqliteTranscriptReader {
         "SELECT session_key FROM session_windows WHERE session_id = ? LIMIT 1",
       );
       const sessionKeyRow = this.sessionKey.get(sessionId);
-      const storageRows: SqliteTranscriptStorageRow[] = [];
+      const hash = createHash("sha256");
+      const createdAt: number[] = [];
+      let count = 0;
+      let lastSeq: number | null = null;
       this.headerSnapshot ??= this.database.prepare(
         `SELECT created_at, ${this.eventJsonSql} AS event_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`,
       );
@@ -229,16 +267,23 @@ export class ReadOnlySqliteTranscriptReader {
           eventJson: row.event_json,
           seq: row.seq,
         };
-        // Reject an ineligible prefix before retaining the rest of a large history.
-        // Positive repairs still carry every exact row into writer revalidation.
+        // Reject an ineligible prefix before retaining per-row replacement timestamps.
         if (!acceptRow(storageRow)) {
-          return { ok: true, rows: [] };
+          return {
+            ok: true,
+            snapshot: { count: 0, lastSeq: null, sha256: createHash("sha256").digest("hex") },
+            createdAt: [],
+          };
         }
-        storageRows.push(storageRow);
+        hash.update(JSON.stringify([storageRow.createdAt, storageRow.eventJson, storageRow.seq]));
+        count++;
+        lastSeq = storageRow.seq;
+        createdAt.push(storageRow.createdAt);
       }
       return {
         ok: true,
-        rows: storageRows,
+        snapshot: { count, lastSeq, sha256: hash.digest("hex") },
+        createdAt,
         ...(typeof sessionKeyRow?.session_key === "string"
           ? { sessionKey: sessionKeyRow.session_key }
           : {}),

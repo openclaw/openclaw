@@ -49,13 +49,14 @@ export async function persistUpdatedJob(params: {
   resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
 
   const triggerStateChanged =
-    !isDeepStrictEqual(previousJob.trigger, nextJob.trigger) ||
+    previousJob.trigger?.script !== nextJob.trigger?.script ||
     !isDeepStrictEqual(previousJob.state.triggerState, nextJob.state.triggerState) ||
     ((previousJob.payload.kind === "script" || nextJob.payload.kind === "script") &&
       !isDeepStrictEqual(previousJob.payload, nextJob.payload));
   const ownerChanged = previousJob.ownerProfileId !== nextJob.ownerProfileId;
   // A condition edit can replace the first check without changing the polling interval.
   const scheduleChanged =
+    (previousJob.trigger?.once === true) !== (nextJob.trigger?.once === true) ||
     !cronSchedulingInputsEqual(previousJob, nextJob) ||
     previousJob.state.scheduleActivatedAtMs !== nextJob.state.scheduleActivatedAtMs;
   const messageSourceAuthorityChanged =
