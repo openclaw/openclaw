@@ -125,6 +125,9 @@ function fixture(
     response,
     replaceWith,
     event,
+    keydown: (key: string, altKey = false) => {
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, altKey }));
+    },
     pageShow: (persisted = false) => {
       dom.window.dispatchEvent(new dom.window.PageTransitionEvent("pageshow", { persisted }));
       vi.advanceTimersByTime(0);
@@ -171,12 +174,15 @@ function bookmarkedReader(type = "back_forward") {
   const top = selected.getBoundingClientRect().top;
   selected.focus();
   selected.click();
-  const f = fixture(params, 400, { type, state: before.window.history.state });
-  return { f, ...links(f), top };
+  const reopen = (from: ReturnType<typeof fixture>, navigationType = "back_forward") => {
+    const next = fixture(params, 400, { type: navigationType, state: from.window.history.state });
+    return { f: next, ...links(next) };
+  };
+  return { ...reopen(before, type), top, reopen };
 }
 
 it("restores the exact transcript link and keeps its position until later focus", () => {
-  const { f, other, selected, top } = bookmarkedReader();
+  const { f, other, selected, top, reopen } = bookmarkedReader();
   f.scroll(200);
   f.pageShow();
   expect(f.document.activeElement).toBe(selected);
@@ -189,6 +195,28 @@ it("restores the exact transcript link and keeps its position until later focus"
   f.resize(640);
   expect(f.window.scrollY).toBe(y);
   expect(f.document.activeElement).toBe(other);
+  f.event("pagehide");
+  const next = reopen(f);
+  next.f.scroll(200);
+  next.f.pageShow();
+  expect(next.f.window.scrollY).toBe(200);
+  expect(next.f.document.activeElement).toBe(next.f.document.body);
+});
+
+it("restores the originating link again after a history-only departure", () => {
+  const first = bookmarkedReader();
+  first.f.scroll(200);
+  first.f.pageShow();
+  expect(first.f.document.activeElement).toBe(first.selected);
+  first.f.keydown("Alt", true);
+  first.f.keydown("ArrowRight", true);
+  first.f.event("pagehide");
+
+  const second = first.reopen(first.f);
+  second.f.scroll(300);
+  second.f.pageShow();
+  expect(second.f.document.activeElement).toBe(second.selected);
+  expect(second.selected.getBoundingClientRect().top).toBe(first.top);
 });
 
 it.each([
@@ -200,6 +228,18 @@ it.each([
   f.pageShow(persisted);
   expect(f.document.activeElement).toBe(f.document.body);
   expect(f.window.scrollY).toBe(200);
+});
+
+it("does not undo an independent scroll when media settles after Back", () => {
+  const { f, selected } = bookmarkedReader();
+  f.scroll(200);
+  f.pageShow();
+  expect(f.document.activeElement).toBe(selected);
+  const newScroll = f.window.scrollY - 150;
+  f.scroll(newScroll);
+  f.resize(500);
+  expect(f.window.scrollY).toBe(newScroll);
+  expect(f.document.activeElement).toBe(selected);
 });
 
 it("leaves a return alone when the reader scrolls before the document finishes loading", () => {

@@ -149,35 +149,54 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   function alignReturnLink(){
     if(!returning)return false;
     if(document.activeElement!==returning.link){returning.stop();return false}
-    const delta=returning.link.getBoundingClientRect().top-returning.top;
+    const top=returning.link.getBoundingClientRect().top;
+    returning.documentTop=top+window.scrollY;
+    const delta=top-returning.top;
     if(Math.abs(delta)>1)window.scrollTo({top:window.scrollY+delta,behavior:"instant"});
+    returning.scrollY=window.scrollY;
     return true;
   }
-  const savedReturn=window.history?.state?.publicReaderReturn;
-  if(savedReturn&&window.performance.getEntriesByType("navigation")[0]?.type==="back_forward"){
-    const row=Array.from(transcript()?.children??[]).find(row=>row.dataset.publicItem===savedReturn.item);
-    const target=row?.querySelectorAll("a[href]")[savedReturn.index];
-    if(target&&target.href===savedReturn.href){
-      const cancel=new AbortController();
-      const stop=()=>{returning=undefined;cancel.abort()};
-      const opts={capture:true,once:true,signal:cancel.signal};
-      for(const type of ["pointerdown","wheel","keydown","pagehide"])window.addEventListener(type,stop,opts);
-      window.addEventListener("pageshow",event=>{
-        if(event.persisted){stop();return}
-        window.requestAnimationFrame(()=>{
-          if(cancel.signal.aborted)return;
-          if(!target.isConnected||document.activeElement!==document.body){stop();return}
-          target.focus({preventScroll:true});
-          window.addEventListener("focusin",stop,opts);
-          returning={link:target,top:savedReturn.top,stop};
-          alignReturnLink();
-        });
-      },opts);
-    }
-  }
-  window.addEventListener("pageshow",()=>{
+  function forgetReturn(){
     const state=window.history?.state;
     if(state?.publicReaderReturn)window.history.replaceState({...state,publicReaderReturn:null},"");
+  }
+  function watchReturn(saved,native){
+    if(!saved)return;
+    const row=Array.from(transcript()?.children??[]).find(row=>row.dataset.publicItem===saved.item);
+    const target=row?.querySelectorAll("a[href]")[saved.index];
+    if(!target||target.href!==saved.href){forgetReturn();return}
+    const cancel=new AbortController();
+    const stop=()=>{returning=undefined;cancel.abort()};
+    const readerInput=event=>{
+      if(["Alt","AltGraph","Control","Meta","Shift"].includes(event.key))return;
+      if(!(event.altKey&&(event.key==="ArrowLeft"||event.key==="ArrowRight")))forgetReturn();
+      stop();
+    };
+    const opts={capture:true,signal:cancel.signal};
+    for(const type of ["pointerdown","wheel","keydown"])window.addEventListener(type,readerInput,opts);
+    window.addEventListener("focusin",event=>{if(event.target!==target)readerInput(event)},opts);
+    window.addEventListener("pagehide",stop,opts);
+    if(native)return;
+    window.addEventListener("pageshow",event=>{
+      if(event.persisted){stop();return}
+      window.requestAnimationFrame(()=>{
+        if(cancel.signal.aborted)return;
+        const active=document.activeElement;
+        if(!target.isConnected||(active!==document.body&&active!==target)){forgetReturn();stop();return}
+        if(active!==target)target.focus({preventScroll:true});
+        returning={link:target,top:saved.top,stop};
+        alignReturnLink();
+      });
+    },{...opts,once:true});
+  }
+  const savedReturn=window.history?.state?.publicReaderReturn;
+  if(savedReturn){
+    const navigation=window.performance.getEntriesByType("navigation")[0]?.type;
+    if(navigation==="back_forward")watchReturn(savedReturn,false);
+    else if(navigation==="reload")forgetReturn();
+  }
+  window.addEventListener("pageshow",event=>{
+    if(event.persisted)watchReturn(window.history?.state?.publicReaderReturn,true);
   });
   const status=key=>{
     const delayed=key==="updatesDelayed"||key==="refreshFailed";
@@ -197,7 +216,12 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     const sc=document.scrollingElement||document.documentElement;
     if(controls)controls.hidden=!transcript()||sc.scrollHeight-window.scrollY-window.innerHeight<window.innerHeight*1.2;
   }
-  window.addEventListener("scroll",()=>{following=enabled()&&atLatest();updateControls()},{passive:true});
+  window.addEventListener("scroll",()=>{
+    if(returning&&window.scrollY!==returning.scrollY&&Math.abs(
+      returning.link.getBoundingClientRect().top+window.scrollY-returning.documentTop
+    )<=1){forgetReturn();returning.stop()}
+    following=enabled()&&atLatest();updateControls();
+  },{passive:true});
   window.addEventListener("resize",updateControls);
   // Lazy images and font/layout changes must not leave a live follower behind.
   const observer=typeof ResizeObserver==="undefined"?null:new ResizeObserver(()=>{
