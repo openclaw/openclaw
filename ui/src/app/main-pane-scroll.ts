@@ -1,15 +1,39 @@
 import { listen } from "../lib/reactive/listener.ts";
-import type { BrowserHistory } from "./browser.ts";
+import type { HistoryEntryLifecycle } from "./browser.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 
+const offsetsByHistory = new WeakMap<HistoryEntryLifecycle, Map<string | null, number>>();
+
+function trackEntryScroll(
+  history: HistoryEntryLifecycle,
+  capture: () => number | undefined,
+  restore: (top?: number) => void,
+): () => void {
+  let offsets = offsetsByHistory.get(history);
+  if (!offsets) {
+    offsets = new Map();
+    offsetsByHistory.set(history, offsets);
+  }
+  const positions = offsets;
+  return history.subscribeBeforeNavigation(({ kind, departingKey, arrivingKey }) => {
+    if (departingKey !== null) {
+      const top = capture();
+      if (top !== undefined) {
+        positions.set(departingKey, top);
+      }
+    }
+    restore(kind === "push" ? 0 : positions.get(arrivingKey));
+  });
+}
+
 export function trackMainPaneScroll(
-  history: BrowserHistory,
+  history: HistoryEntryLifecycle,
   pane: HTMLElement,
-  readOutlet: () => ControlUiReadinessOutlet | undefined,
+  readOutlet: () => Pick<ControlUiReadinessOutlet, "presentationSettled"> | undefined,
 ) {
   let pending: number | undefined;
   let frame: number | undefined;
-  let observer: MutationObserver | undefined;
+  const observer = new MutationObserver(present);
   const isOrdinaryPane = () => getComputedStyle(pane).overflowY === "auto";
   function cancel() {
     pending = undefined;
@@ -17,18 +41,16 @@ export function trackMainPaneScroll(
       cancelAnimationFrame(frame);
       frame = undefined;
     }
-    observer?.disconnect();
-    observer = undefined;
+    observer.disconnect();
   }
   function present() {
-    if (pending === undefined || frame !== undefined || !readOutlet()?.presentationSettled) {
+    const top = pending;
+    if (top === undefined || frame !== undefined) {
       return;
     }
     frame = requestAnimationFrame(() => {
       frame = undefined;
-      const destination = readOutlet();
-      const top = pending;
-      if (top === undefined || !destination?.presentationSettled) {
+      if (!readOutlet()?.presentationSettled) {
         return;
       }
       if (window.location.hash || !isOrdinaryPane()) {
@@ -36,27 +58,25 @@ export function trackMainPaneScroll(
         return;
       }
       if (top > 0 && pane.classList.contains("content--layout-pending")) {
-        if (!observer) {
-          observer = new MutationObserver(present);
-          observer.observe(pane, { attributes: true, attributeFilter: ["class"] });
-        }
+        observer.observe(pane, { attributeFilter: ["class"] });
         return;
       }
       cancel();
-      pane.scrollTop = Math.min(top, Math.max(0, pane.scrollHeight - pane.clientHeight));
+      pane.scrollTop = top;
     });
   }
-  const stop = history.trackEntryScroll({
-    capture: () =>
+  const stop = trackEntryScroll(
+    history,
+    () =>
       pending === undefined && readOutlet()?.presentationSettled && isOrdinaryPane()
         ? Math.max(0, pane.scrollTop)
         : undefined,
-    restore: (top) => {
+    (top) => {
       cancel();
       pending = top;
       present();
     },
-  });
+  );
   const stopInput = [
     listen(pane, "wheel", cancel, { passive: true, capture: true }),
     listen(pane, "pointerdown", cancel, { passive: true, capture: true }),

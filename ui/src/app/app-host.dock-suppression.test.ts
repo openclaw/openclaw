@@ -10,6 +10,7 @@ import {
   DESKTOP_PANEL_TOGGLE_EVENT,
   TERMINAL_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
+import { installBrowserHistoryIsolation } from "../test-helpers/browser-history.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -25,9 +26,11 @@ import "../components/app-sidebar.tsx";
 import { resetAppHostTestGlobals } from "./app-host.test-support.ts";
 import { readShellView } from "./app-shell-view-state.ts";
 import { makeBootRoster } from "./bootstrap.test-support.ts";
-import type { ApplicationRuntime } from "./bootstrap.ts";
+import { createBrowserHistory } from "./browser.ts";
 import type { ApplicationContext } from "./context.ts";
 import { loadSettings } from "./settings.ts";
+
+installBrowserHistoryIsolation();
 
 afterEach(async () => {
   await vi.dynamicImportSettled();
@@ -143,7 +146,21 @@ it("applies route ownership to shell panels without session-gating desktop", asy
     preload: vi.fn(),
   } as unknown as ApplicationContext;
   const shell = createShellOwner();
-  shell.runtime = { context, router } as ApplicationRuntime;
+  shell.runtime = {
+    context,
+    router,
+    history: createBrowserHistory(),
+    documentMode: null,
+    warmBoot: false,
+    focusLocation: null,
+    pendingGatewayConnection: null,
+    confirmPendingGatewayConnection: vi.fn(),
+    cancelPendingGatewayConnection: vi.fn(),
+    navigateAppLink: vi.fn(() => false),
+    setShell: vi.fn(),
+    start: vi.fn(async () => {}),
+    stop: vi.fn(),
+  };
   shell.activeSessionKey = "agent:main:main";
   const container = shell.element;
   const panel = (kind: "assistant" | "terminal" | "desktop") =>

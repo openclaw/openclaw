@@ -2,6 +2,7 @@ import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vit
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-contract.js";
 import { installBrowserHistoryIsolation } from "../test-helpers/browser-history.ts";
 import { canGoBackInNativeEmbed, createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
+import { trackMainPaneScroll } from "./main-pane-scroll.ts";
 
 afterEach(() => {
   document.documentElement.removeAttribute(CONTROL_UI_BASE_PATH_ATTRIBUTE);
@@ -39,13 +40,19 @@ describe("Control UI browser entry lifecycle", () => {
 
   const location = (pathname: string) => ({ pathname, search: "", hash: "" });
 
-  it("publishes distinct entries before routing without replacing the shell scroll owner", () => {
+  it("publishes distinct entries before routing and restores scroll after remount", async () => {
     window.history.replaceState({ client: { selected: "roles" } }, "", "/settings/roles");
     const history = createBrowserHistory();
     const entries = history.entries;
     assert(entries);
-    const restore = vi.fn();
-    onTestFinished(history.trackEntryScroll({ capture: () => 200, restore }));
+    const pane = document.createElement("main");
+    pane.style.overflowY = "auto";
+    document.body.append(pane);
+    onTestFinished(() => pane.remove());
+    pane.scrollTop = 200;
+    const readOutlet = () => ({ presentationSettled: true });
+    const scroll = trackMainPaneScroll(entries, pane, readOutlet);
+    onTestFinished(scroll.stop);
     const firstKey = entries.currentKey();
     assert(firstKey);
     const firstState: unknown = window.history.state;
@@ -70,6 +77,10 @@ describe("Control UI browser entry lifecycle", () => {
     expect(entries.currentKey()).toBe(secondKey);
     expect(window.history.state).toEqual(extraState);
 
+    await vi.waitFor(() => expect(pane.scrollTop).toBe(0));
+    scroll.stop();
+    pane.scrollTop = 300;
+    onTestFinished(trackMainPaneScroll(entries, pane, readOutlet).stop);
     window.history.replaceState(firstState, "", "/settings/roles");
     window.dispatchEvent(new PopStateEvent("popstate"));
 
@@ -78,7 +89,7 @@ describe("Control UI browser entry lifecycle", () => {
       [{ kind: "push", departingKey: firstKey, arrivingKey: secondKey }],
       [{ kind: "pop", departingKey: secondKey, arrivingKey: firstKey }],
     ]);
-    expect(restore.mock.calls).toEqual([[0], [200]]);
+    await vi.waitFor(() => expect(pane.scrollTop).toBe(200));
   });
 
   it("reports unowned entries as null and detaches a standalone subscription", () => {

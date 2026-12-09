@@ -94,7 +94,12 @@ export function ApplicationShell(props: {
       props.host.shellElement && registerToastContainer(props.host.shellElement, "shell"),
       props.host.navDrawerElement && registerToastContainer(props.host.navDrawerElement, "drawer"),
     ];
+    const entries = props.host.runtime?.history.entries;
+    if (entries) {
+      mainScroll = trackMainPaneScroll(entries, content, () => props.host.routeOutlet);
+    }
     return () => {
+      mainScroll?.stop();
       stops.forEach((stop) => stop?.());
       releaseNavDrawer?.();
     };
@@ -110,17 +115,6 @@ export function ApplicationShell(props: {
     props.host.viewportRevision();
     pluginRevision();
     return readShellView(props.host);
-  });
-  onSettled(() => {
-    if (!view().nativeEmbed) {
-      mainScroll = trackMainPaneScroll(
-        view().runtime.history,
-        content,
-        () => props.host.routeOutlet,
-      );
-      return mainScroll.stop;
-    }
-    return undefined;
   });
   // A page with a sidebar opens it at once after a page without one. Its next collapse
   // change clears this, so the explicit toggle keeps its motion.
