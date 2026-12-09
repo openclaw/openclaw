@@ -18,7 +18,7 @@ const COLLECTOR_WITHHELD_TOOL_NAMES = new Set(["ask_user", "sessions_send", "ses
 const COLLECTOR_FIELDS = ["collect", "outputSchema", "groupId"] as const;
 const WAIT_GUIDANCE = SESSIONS_SPAWN_COLLECTOR_GUIDANCE.replace(
   /\.$/u,
-  "; await with agents_wait.",
+  "; await with agents_wait, passing their runId values in ids.",
 );
 const readerBinding: AgentToolAvailabilityBinding = { prepare() {} };
 type SpawnCapability = {

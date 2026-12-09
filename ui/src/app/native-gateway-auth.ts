@@ -52,6 +52,9 @@ export function createNativeGatewayConnectAuth(
   const host = window as NativeAuthHost;
   const bridge = host.OpenClawNativeGatewayAuth;
   const webkit = host.webkit?.messageHandlers?.OpenClawNativeGatewayAuth;
+  if (webkit) {
+    host.dispatchEvent(new Event("openclaw:native-gateway-auth-ready"));
+  }
   const pending = new Map<string, (reply: Record<string, unknown>) => void>();
   const waitingForPort = new Map<string, string>();
   let port: MessagePort | undefined;

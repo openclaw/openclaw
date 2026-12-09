@@ -493,6 +493,9 @@ export function normalizeChatSendRequest(params: {
         operationId: p.idempotencyKey,
         issuedAtMs: p.intent.issuedAtMs,
         objective: p.message,
+        ...(p.intent.expectedCompletedGoal
+          ? { expectedCompletedGoal: p.intent.expectedCompletedGoal }
+          : {}),
       };
       return fingerprintSessionGoalRequest([p, hasGatewayAdminScope(client)]).then(
         (requestFingerprint) => ({

@@ -21,9 +21,35 @@ it("replays user and assistant text without unsupported roles, empty text, or no
   ]);
 });
 
-it.each([false, true])(
-  "replays every offset page unless an older message changes: %s",
-  async (changed) => {
+it("replays an oversized legacy preview and the surrounding ID-less messages", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        { role: "user", content: "Question" },
+        {
+          role: "user",
+          content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+          __openclaw: { truncated: true },
+        },
+        { role: "assistant", content: "Answer" },
+      ],
+    }),
+  );
+  expect(await readSessionReplayChunks(gateway, "session")).toEqual([
+    { sessionUpdate: "user_message_chunk", text: "Question" },
+    { sessionUpdate: "user_message_chunk", text: "[chat.history omitted: message too large]" },
+    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+  ]);
+});
+
+it.each([
+  [undefined, false],
+  [undefined, true],
+  ["earlier", false],
+  ["earlier", true],
+] as const)(
+  "replays every offset page (initial cursor %s, older message changed %s)",
+  async (initialCursor, changed) => {
     const page = (content: string, nextOffset?: number, olderCursor?: string) => ({
       messages: [{ role: "user", content }],
       hasMore: nextOffset !== undefined,
@@ -37,7 +63,7 @@ it.each([false, true])(
         return { ok: true, message: { role: "user", content: "Newest" } };
       }
       if (cursor) {
-        return { messages: [] };
+        return { ...page("Middle"), hasMore: true };
       }
       if (offset === 0) {
         const timestamp = ++readTime;
@@ -47,7 +73,12 @@ it.each([false, true])(
           __openclaw: { id: "newest", truncated: true },
           timestamp,
         };
-        return { messages: [reference, marker], hasMore: true, nextOffset: 1 };
+        return {
+          messages: [reference, marker],
+          hasMore: true,
+          nextOffset: 1,
+          olderCursor: initialCursor,
+        };
       }
       if (offset === 1) {
         return page("Middle", 2, "older");

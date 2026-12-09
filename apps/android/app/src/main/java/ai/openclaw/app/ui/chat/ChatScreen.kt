@@ -22,6 +22,7 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
+import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatPlanStepStatus
@@ -37,11 +38,14 @@ import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
+import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
+import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveGatewayDefaultAgentId
 import ai.openclaw.app.currentAppLanguage
@@ -494,6 +498,20 @@ internal fun ChatScreen(
       ownerAgentId = composerOwner.agentId,
       messages = messages,
     )
+  val renameWarnings =
+    buildMap {
+      for (item in currentSessionOutboxItems) {
+        if (item.status != ChatOutboxStatus.Failed) continue
+        val title = queuedRenameTitle(item.text) ?: continue
+        val warning =
+          when (item.lastError) {
+            OUTBOX_RENAME_CHANGED_ERROR -> nativeText("This chat’s name changed while you were offline. Rename to “\$title”?", title)
+            OUTBOX_RENAME_UNVERIFIED_ERROR -> nativeText("Couldn’t check the previous chat name. Rename to “\$title”?", title)
+            else -> continue
+          }
+        put(item.id, warning)
+      }
+    }
   var providerSignIn by remember { mutableStateOf<ProviderAuthController?>(null) }
 
   fun openProviderSignIn() {
@@ -1014,7 +1032,7 @@ internal fun ChatScreen(
     streamingAssistant = streamingAssistant,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
-    outboxItems = currentSessionOutboxItems,
+    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
     recoveryOutboxItems =
       outboxItemsForRecovery(
         items = outboxItems,
@@ -1075,8 +1093,14 @@ internal fun ChatScreen(
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
-      conversationStatus = {
+      composerNotices = {
         if (!tabletop) conversationStatus()
+        renameWarnings.forEach { (id, warning) ->
+          ComposerWarning(warning) {
+            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
+            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
+          }
+        }
       },
       progressCard = progressCard,
       value = input,
@@ -1098,7 +1122,7 @@ internal fun ChatScreen(
       healthOk = healthOk,
       gatewayOffline = gatewayOffline,
       offlineStatus = offlineStatus,
-      pendingRunCount = pendingRunCount,
+      activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       shareImportNotice = shareImportNotice,
@@ -3271,7 +3295,7 @@ private fun ChatComposer(
   detailsExpanded: Boolean,
   onDetailsExpandedChange: (Boolean) -> Unit,
   conversationHeader: @Composable (() -> Unit) -> Unit,
-  conversationStatus: @Composable () -> Unit,
+  composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   value: String,
   onValueChange: (String) -> Unit,
@@ -3287,7 +3311,7 @@ private fun ChatComposer(
   healthOk: Boolean,
   gatewayOffline: Boolean,
   offlineStatus: String,
-  pendingRunCount: Int,
+  activeRunCount: Int,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -3338,7 +3362,7 @@ private fun ChatComposer(
 
   val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
   val auxiliaryContent: @Composable (Dp) -> Unit = { availableHeight ->
-    conversationStatus()
+    composerNotices()
     if (shareImportNotice != null) {
       ComposerWarning(shareImportNotice) {
         IconButton(onClick = onDismissShareImportNotice, modifier = Modifier.size(32.dp)) {
@@ -3381,7 +3405,7 @@ private fun ChatComposer(
       )
     }
     progressCard?.let { card ->
-      ProgressCardPill(card, pendingRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
+      ProgressCardPill(card, activeRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
   }
 
@@ -3499,7 +3523,7 @@ private fun ChatComposer(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
           val toolbarInset = if (maxWidth >= 360.dp) 4.dp else 0.dp
           val showEffort = thinkingSupported || fastModeEnabled || fastMode
-          val primaryAction = resolveChatComposerPrimaryAction(talkActive, pendingRunCount > 0, hasContent)
+          val primaryAction = resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)
           Row(Modifier.fillMaxWidth().padding(horizontal = toolbarInset), verticalAlignment = Alignment.CenterVertically) {
             if (onOpenDetails != null) {
               IconButton(onClick = onOpenDetails, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {

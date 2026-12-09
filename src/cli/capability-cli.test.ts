@@ -1018,6 +1018,7 @@ describe("capability cli", () => {
 
   it.each<[string, string[], string?, string?, number?]>([
     ["describe", ["https://cdn.example.com/clip%2Emp4?download=1#preview"]],
+    ["describe", ["https://example.com/photo.png"], "ollama/qwen2.5vl:7b"],
     [
       "describe",
       ["https://example.com/photo.png"],
@@ -1116,6 +1117,12 @@ describe("capability cli", () => {
       }),
     );
     expect(mocks.prepareImageDescriptionInput).toHaveBeenCalledTimes(1);
+    expect(firstImagePrepareCall()).toMatchObject({
+      modelCandidates: [
+        { provider: "openrouter", model: "google/gemma-4-31b-it:free" },
+        { provider: "openrouter", model: "google/gemma-4-31b-it" },
+      ],
+    });
     const calls = mocks.describePreparedImageWithModel.mock.calls;
     expect(calls.map(([call]) => `${call.provider}/${call.model}`)).toEqual([
       "openrouter/google/gemma-4-31b-it:free",

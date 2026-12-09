@@ -465,6 +465,24 @@ describe("checkpoint compaction", () => {
     expect(result.summary).toContain("## Goal\nRename the flag.");
   });
 
+  it("gives up after the warm attempt when there is no cold variant", async () => {
+    const warm = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(reply("## Goal\nShip the flag rename."))
+      .mockResolvedValueOnce(reply("still no sections"));
+    const failure = runCheckpointCompaction({
+      preparation,
+      source: { messages: region },
+      toolNames: new Set(),
+      warm,
+      signal: new AbortController().signal,
+    });
+
+    // One regenerate on the structural failure, then nothing: no cold request exists to try.
+    await expect(failure).rejects.toThrow(CheckpointSummaryError);
+    expect(warm).toHaveBeenCalledTimes(2);
+  });
+
   it("commits nothing when both cold attempts fail", async () => {
     const cold = vi.fn<CheckpointRequest>(async () => reply(""));
 

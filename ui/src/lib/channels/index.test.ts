@@ -695,7 +695,7 @@ describe("channel refresh sequencing", () => {
     expect(request.mock.calls.some(([method]) => method === "channels.status")).toBe(false);
     expect(channels.state.channelsSnapshot).toBeNull();
     expect(channels.state.channelsError).toBe(
-      "Couldn’t view channel status. Ask an admin to grant read access.",
+      "This connection doesn’t have read access to channel status. Ask the person who manages your access to grant it.",
     );
   });
 

@@ -185,9 +185,17 @@ Selecting an owner only narrows those readable sessions; it never grants access
 to that person's other conversations or private profile. People with no readable
 owned sessions do not appear as owner choices. If a selected owner no longer has
 matching sessions, the list stays empty instead of switching to **All owners**.
-Before a profile is identified,
-or when the connection has no durable profile, the list shows **All owners**.
-Identifying the profile restores its saved choice or the default for that role.
+On a multi-user Gateway, Sessions never switches to **All owners** just because
+your profile is still loading. While it loads, Sessions uses the profile saved with
+this browser's startup cache for the Gateway, if that cache belongs to the same
+account, and applies that profile's saved choice or role default. Otherwise, for
+example when another account signed in since or the Control UI is embedded or
+relayed, Sessions shows **My sessions** with no rows until your profile loads,
+including while the connection reconnects.
+A temporary profile lookup failure is retried. A choice you make while waiting
+applies to this connection without changing your saved filter. If the profile
+identifies a different person, that person's saved choice replaces the remembered
+one. A confirmed profileless connection shows **All owners**.
 During reconnection, a known profile's title and filter stay in place until identity
 resolves or the connection changes.
 The filtered session list loads before custom group metadata, so a slow group

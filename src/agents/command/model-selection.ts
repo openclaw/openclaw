@@ -362,14 +362,10 @@ export async function resolveEmbeddedModelSelection(params: {
   }
   // A subagent completion continues on its spawning run's model where only the agent default
   // applied. The registry answers only for a child this session spawned.
-  const requesterSessionKey = params.sessionKey;
-  const producingRunModel = requesterSessionKey
-    ? params.opts.internalEvents
-        ?.map((event) =>
-          subagentRuns.getCompletionProducingRunModel(requesterSessionKey, event.childSessionKey),
-        )
-        .find(Boolean)
-    : undefined;
+  const producingRunModel = subagentRuns.getCompletionProducingRunModel(
+    params.sessionKey,
+    params.opts,
+  );
   if (
     producingRunModel &&
     !normalizedChannelOverride &&

@@ -211,7 +211,7 @@ async function readGuardedGatewayRunConfig(
       );
       const guard = (snapshot: ConfigFileSnapshot) =>
         enforceGatewayRunFutureConfigGuard({ ...params, snapshot });
-      if (!guard(current)) {
+      if (!(await guard(current))) {
         return null;
       }
       const recovery = await measureGatewayBootstrapStep("cli.environment.config-recovery", () =>
@@ -223,7 +223,7 @@ async function readGuardedGatewayRunConfig(
           measure: (name, run) => measureGatewayBootstrapStep(`cli.environment.${name}`, run),
         }).prepareConfigRecovery(current),
       );
-      return recovery ? (guard(recovery.snapshot) ? recovery.snapshot : null) : current;
+      return recovery ? ((await guard(recovery.snapshot)) ? recovery.snapshot : null) : current;
     }),
   );
 }
@@ -712,11 +712,11 @@ export async function recheckGatewayRunBootstrap(
     throw new ExitError(1);
   }
   const current = params.snapshot
-    ? enforceGatewayRunFutureConfigGuard({
+    ? (await enforceGatewayRunFutureConfigGuard({
         opts: params.opts,
         runtime: deferredExitRuntime,
         snapshot: params.snapshot,
-      })
+      }))
       ? params.snapshot
       : null
     : await readGuardedGatewayRunConfig({ ...params, runtime: deferredExitRuntime });

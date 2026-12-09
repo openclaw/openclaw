@@ -17,6 +17,7 @@ import {
   createInitialCronState,
   invalidateCronMutation,
   invalidateCronRefresh,
+  isCronMutationBlocked,
   loadCronJobsPage,
   removeCronJob,
   runCronJob,
@@ -41,6 +42,7 @@ import { profileDirectory } from "../../lib/profile-directory.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { showToast } from "../../lib/toast.ts";
 import { createCronPresentation, resolveCronModelAgentId } from "./cron-page-presentation.ts";
 import { createDeliveryConversations, requiresDirectoryReload } from "./delivery-conversations.ts";
 import { createCronEventEditor } from "./event-editor.ts";
@@ -271,6 +273,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       connected,
     });
     nextCron.canRefresh = () => canRefreshCron(nextCron);
+    nextCron.onActionError = (message) => {
+      if (active && cron === nextCron) {
+        showToast({ severity: "error", message });
+      }
+    };
     nextCron.canRefreshRuns = () =>
       nextCron.cronEditingJob ? readingHistory() : !nextCron.cronCreateOpen && activityOpen();
     cron = nextCron;
@@ -381,6 +388,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       }
       return;
     }
+    cron.cronActionFeedback.clear();
     cron.cronError = null;
     cron.cronNotice = null;
     if (routeData.jobId) {
@@ -462,7 +470,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       !canManageJob(job) ||
       !cron.connected ||
       !cron.client ||
-      cron.cronBusy
+      isCronMutationBlocked(cron, job.id)
     ) {
       return;
     }
@@ -479,7 +487,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       await toggleCronJob(state, selected, enabled);
       deliveryDirectory.reconcileRoute(state, scope, editorGeneration);
     });
-    void presentation.mutate(view, pending, { id: selected.id, enabled });
+    void presentation.mutate(view, pending);
   }
 
   function runCronAdminTask<T>(job: CronJob, task: (cronState: CronState) => Promise<T>): void {
@@ -585,7 +593,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const selectedJobId = selectedJob.id;
     const selectedJobRevision = selectedJob.updatedAtMs;
     const confirmed = await showConfirmDialog({
-      title: t("cron.actions.removeConfirmTitle", { name: selectedJob.name }),
+      title: t("cron.actions.removeConfirmTitle", {
+        name: selectedJob.displayName ?? selectedJob.name,
+      }),
       message: t("cron.actions.removeConfirmMessage"),
       confirmLabel: t("cron.actions.remove"),
       danger: true,
@@ -610,7 +620,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const pending = presentation.runTask(async (current) => {
       const editorOwnedDiscovery = current.cronEditingJob?.id === selectedJobId;
       await removeCronJob(current, currentJob);
-      // Rejected removals resolve with cronError. Only a confirmed editor exit
+      // Rejected removals leave the editor open. Only a confirmed editor exit
       // may retire discovery, preventing late directory errors on the overview.
       if (editorOwnedDiscovery && current.cronEditingJob?.id !== selectedJobId) {
         if (current === cron && routeSelection.target?.jobId === selectedJobId) {
@@ -624,7 +634,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         await loadCronRuns(current);
       }
     });
-    return presentation.mutate(view, pending);
+    await presentation.mutate(view, pending);
   }
 
   function closePanel() {
@@ -766,8 +776,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     context,
     inventories: { agents, channels, runtimeConfig },
     cron: projection.read,
-    saving: presentation.saving,
-    toggleSavingJobId: presentation.toggleSavingJobId,
     getActionRetired: () => presentation.retired,
     reads: presentation.reads,
     canManageCron,

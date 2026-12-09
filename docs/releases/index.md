@@ -14,6 +14,15 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.5" href="/releases/2026.12.5">
+    Reliability, context management, and safeguards across OpenClaw.
+  </Card>
+  <Card title="v2026.12.4" href="/releases/2026.12.4">
+    Patch release with fixes for chats, updates, model connections and scheduled work.
+  </Card>
+  <Card title="v2026.12.3" href="/releases/2026.12.3">
+    Patch release with fixes for chats, messaging, updates and model connections.
+  </Card>
   <Card title="v2026.12.2" href="/releases/2026.12.2">
     Reliability fixes across updates, long chats, memory, and model sign-ins, plus expanded Gemini, MiniMax, Z.AI, and Antigravity model and media support.
   </Card>
