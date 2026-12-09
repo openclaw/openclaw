@@ -1,7 +1,7 @@
 {
   "head": {
-    "head": "a63126eba2d2427195b1c1f0d16e7cb4817ef15c",
-    "tree": "e795189de5137de92d576fa3b492581ed26f0449",
+    "head": "fa2c6019da5c4a6be375b24d64e33158678bbb2b",
+    "tree": "527849506cd132af94011c8e263da158d0baa05d",
     "files": {
       "scripts/install.ps1": {
         "blob": "bb36a34389ce314a238067ec61f5e69640f04ff2",
@@ -38,6 +38,10 @@
       "src/daemon/service-audit.ts": {
         "blob": "c90cc5261b3691aff2c8b48ba4d09959feae6fbd",
         "sha256": "05d58795308730ec61369ee2f4f387b28bb558d43a44e0df84b9e5561c821024"
+      },
+      "src/state/openclaw-state-db-schema-version.ts": {
+        "blob": "ea95a7106d93599b16db1c63014a37c694f9f1b7",
+        "sha256": "d9bbc5ff2e18e1be8c22c34e8a444558d8c694694e25b2fa15ea8d6ef54d0364"
       }
     }
   }
