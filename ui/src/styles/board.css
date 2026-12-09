@@ -308,6 +308,18 @@ openclaw-board-widget-cell {
   width: 27px;
 }
 
+.board-widget__menu-title {
+  display: none;
+}
+
+.board-session-surface .board-widget__menu-title {
+  display: block;
+  font-weight: var(--control-ui-font-weight-semibold);
+  max-inline-size: min(280px, calc(100dvw - 32px));
+  overflow-wrap: anywhere;
+  padding: 6px var(--oc-menu-item-padding-inline, 8px);
+}
+
 .board-widget__menu-empty {
   color: var(--muted);
   font-size: 11px;

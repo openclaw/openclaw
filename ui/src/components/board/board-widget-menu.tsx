@@ -87,7 +87,19 @@ export function BoardWidgetMenu(props: {
   ref: (handle: MenuHandle) => void;
 }) {
   const id = createUniqueId();
-  const items = createMemo(() => boardWidgetMenuEntries(props), { lazy: true });
+  const items = createMemo<MenuEntry[]>(
+    () => [
+      {
+        kind: "content",
+        id: "widget-title",
+        content: (
+          <div class="board-widget__menu-title">{props.widget.title || props.widget.name}</div>
+        ),
+      },
+      ...boardWidgetMenuEntries(props),
+    ],
+    { lazy: true },
+  );
   return (
     <Menu
       id={id}
