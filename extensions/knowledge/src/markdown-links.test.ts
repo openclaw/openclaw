@@ -101,6 +101,14 @@ it("Markdown tokenization excludes code, escapes, HTML, images and generated bac
     resolveLinks(record("source", "Source", "source.md", body), []).map(({ href }) => href),
   ).toStrictEqual(["../people/alex.md", "#wiki=Alex", "people/alex.md"]);
 });
+it("keeps a nonbreaking-space line inside an underlined heading", () => {
+  expect(markdown.parse("first\n\u00a0\nlast\n---")).toBe("<h2>first\n\u00a0\nlast</h2>\n");
+});
+
+it("keeps text after a nested list in its enclosing tight item", () => {
+  expect(markdown.parse("- -\n  foo")).toBe("<ul>\n<li><ul>\n<li></li>\n</ul>\nfoo</li>\n</ul>\n");
+});
+
 it("ignores image-alt links while retaining visible links in containers", () => {
   const body = [
     "> ![alt [[Hidden wiki]]](image.png) [[Quoted]]",
