@@ -56,7 +56,7 @@ import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
-import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { prepareSessionCandidateModelProfile } from "../model-profile-selection.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "../model-selection-shared.js";
@@ -655,7 +655,8 @@ export async function resolveEmbeddedModelSelection(params: {
   }
   const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
   const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
-  const preparedModelProfile = prepareCandidateModelProfile({
+  const preparedModelProfile = prepareSessionCandidateModelProfile({
+    sessionEntry: sessionEntryForAttempt ?? sessionEntry,
     config: params.cfg,
     agentId: params.sessionAgentId,
     provider,

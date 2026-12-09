@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
-import { prepareCandidateModelProfile } from "./model-profile-selection.js";
+import {
+  prepareCandidateModelProfile,
+  prepareSessionCandidateModelProfile,
+} from "./model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
 
 const selected = {
@@ -209,5 +212,46 @@ describe("candidate model profile preparation", () => {
       }),
     ).toBe(materialized);
     expect(selections).toBe(2);
+  });
+});
+
+describe("session candidate model profile preparation", () => {
+  const config: OpenClawConfig = {
+    agents: { defaults: { modelProfile: "openclaw/openai-gpt-5" } },
+  };
+  const outer = { provider: "anthropic", modelId: "claude-opus-4-1", runtime: "codex" };
+
+  it("defers a pinned native identity without validating its outer route", () => {
+    expect(
+      prepareSessionCandidateModelProfile({
+        ...outer,
+        config,
+        sessionEntry: { agentHarnessId: "codex", modelSelectionLocked: true },
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    undefined,
+    { agentHarnessId: "codex" },
+    {
+      agentHarnessId: "codex",
+      modelSelectionLocked: true,
+      pluginOwnerId: "other-owner",
+    },
+  ])("keeps validation for an unpinned route: %o", (sessionEntry) => {
+    expect(() => prepareSessionCandidateModelProfile({ ...outer, config, sessionEntry })).toThrow(
+      "Explicit profile does not apply",
+    );
+  });
+
+  it("validates the actual native model at its prompt boundary", () => {
+    expect(
+      prepareCandidateModelProfile({ ...selected, runtime: "codex", config }).modelProfile.resolved
+        .profileId,
+    ).toBe("openclaw/openai-gpt-5");
+    expect(() => prepareCandidateModelProfile({ ...outer, config })).toThrow(
+      "Explicit profile does not apply",
+    );
   });
 });

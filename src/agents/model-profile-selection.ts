@@ -1,5 +1,6 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import type {
   ModelProfileSelection,
@@ -74,4 +75,14 @@ export function prepareCandidateModelProfile(params: {
         })
       : undefined,
   });
+}
+
+export function prepareSessionCandidateModelProfile(
+  params: Parameters<typeof prepareCandidateModelProfile>[0] & {
+    sessionEntry?: Parameters<typeof resolveSessionPinnedHarnessId>[0];
+  },
+): PreparedCandidateModelProfile | undefined {
+  return resolveSessionPinnedHarnessId(params.sessionEntry)
+    ? undefined
+    : prepareCandidateModelProfile(params);
 }
