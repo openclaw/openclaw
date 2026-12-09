@@ -93,7 +93,7 @@ final class ChatComposerPanelController {
         self.panel = nil
     }
 
-    /// Bumped when VoiceOver closes the effort bar, so its chip takes the VoiceOver cursor back.
+    /// Bumped when VoiceOver closes the effort bar, so the model control takes the VoiceOver cursor back.
     private(set) var effortChipFocusRequest = 0
 
     func escapeEffortBar() {
@@ -218,37 +218,6 @@ struct ChatComposerPanelHost: ViewModifier {
             [(top, bottom)]
         }
         return bands.filter { $0.1 > $0.0 }.map { $0.0...$0.1 }
-    }
-}
-
-/// A composer chip that opens one of the panels. The picker sheet opens with the keyboard down; the effort
-/// bar leaves the draft as it is.
-struct ChatComposerPanelButton<Label: View>: View {
-    let panel: ChatComposerPanel
-    let isFocused: Bool
-    @ViewBuilder let label: () -> Label
-    @Environment(\.openClawChatComposerPanels) private var panels
-    @AccessibilityFocusState private var hasVoiceOverFocus: Bool
-
-    var body: some View {
-        Button {
-            self.panels?.toggle(self.panel, composerFocused: self.isFocused)
-            if self.panel == .model, self.panels?.panel == .model {
-                // The draft's text view treats a false focus request as no request; end editing instead.
-                UIApplication.shared.sendAction(
-                    #selector(UIResponder.resignFirstResponder),
-                    to: nil,
-                    from: nil,
-                    for: nil)
-            }
-        } label: {
-            self.label()
-        }
-        .buttonStyle(.plain)
-        .accessibilityFocused(self.$hasVoiceOverFocus)
-        .onChange(of: self.panels?.effortChipFocusRequest) { _, _ in
-            if self.panel == .effort { self.hasVoiceOverFocus = true }
-        }
     }
 }
 

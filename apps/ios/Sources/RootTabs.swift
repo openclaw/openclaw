@@ -225,6 +225,15 @@ struct RootTabs: View {
                 .accessibilityLabel(Text(verbatim: "OpenClaw test readiness"))
                 .accessibilityValue(
                     "\(self.scenePhase == .active ? "ready" : "inactive"):\(destination.rawValue)")
+            // Which new chat the chat shows, so a test can wait for New Chat to land before using the composer.
+            let chat = self.appModel.chatPresentation.viewModel
+            Color.clear
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("RootTabs.NewChatPending")
+                .accessibilityLabel(Text(verbatim: "OpenClaw test new chat"))
+                .accessibilityValue(chat.map { $0.isNewChatDraft ? "applied:\($0.sessionKey)" : "none" } ?? "none")
         }
         #endif
     }

@@ -3,8 +3,9 @@ import SwiftUI
 import UIKit
 
 /// The phone model picker: a system sheet with a list of Favorites, Recent and the providers. A provider
-/// pushes its models; with one provider its models sit at the root. Search covers every provider. Provider
-/// accounts, the last row, pushes the sign-in pages; the composer can open the sheet with them already pushed.
+/// pushes its models; with one provider its models sit at the root. The floating bar at the bottom holds search,
+/// which covers every provider, and the effort slider. Accounts, top right, pushes the sign-in pages; the composer
+/// can open the sheet with them already pushed.
 struct ChatModelPickerSheet: View {
     let viewModel: OpenClawChatViewModel
     let onPick: () -> Void
@@ -35,8 +36,8 @@ struct ChatModelPickerSheet: View {
     /// The first card sits this far below the title bar, as in the system's own sheets with a headerless first
     /// section (Reminders' New List: 8.7 pt); the list's default top inset left 33.6 pt.
     static let listTopMargin: CGFloat = 9
-    /// The floating search field at the bottom does not inset the list; this lets the last row scroll clear.
-    @ScaledMetric(relativeTo: .body) private var searchClearance: CGFloat = 64
+    /// One line per row, as in the system's compact lists.
+    static let rowHeight: CGFloat = 44
     @State private var query = ""
     @State private var isSearching = false
     /// Recent's order when the sheet opened, so it does not reshuffle while it is open.
@@ -51,18 +52,18 @@ struct ChatModelPickerSheet: View {
             self.modelsRoot(catalog)
                 .toolbar {
                     OpenClawSheetCloseItem(identifier: "chat-model-picker-close", action: self.onClose)
-                    if self.viewModel.composerOffersEffortChoices {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            NavigationLink(value: ChatModelPickerRoute.effort) {
-                                HStack(spacing: 3) {
-                                    Text("Effort")
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote.weight(.semibold))
-                                        .accessibilityHidden(true)
-                                }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink(value: ChatModelPickerRoute.accounts) {
+                            HStack(spacing: 3) {
+                                Text("Accounts")
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .accessibilityHidden(true)
                             }
-                            .accessibilityIdentifier("chat-model-picker-effort")
                         }
+                        // VoiceOver reads the page it opens.
+                        .accessibilityLabel(Text(ChatModelAccountsCopy.title))
+                        .accessibilityIdentifier("chat-model-sign-in")
                     }
                 }
                 .navigationDestination(for: ChatModelPickerRoute.self) { route in
@@ -75,30 +76,6 @@ struct ChatModelPickerSheet: View {
                             onPick: self.onPick)
                     case .accounts:
                         ChatModelAccountsPage(owner: self.accounts, viewModel: self.viewModel)
-                    case .effort:
-                        List {
-                            if self.viewModel.showsThinkingPicker ||
-                                self.viewModel.composerPhoneEffortLockReason != nil
-                            {
-                                Section {
-                                    ChatEffortBar(viewModel: self.viewModel, isSheetPage: true)
-                                }
-                            }
-                            if self.viewModel.selectedModelSupportsFastMode {
-                                Section {
-                                    ChatEffortSpeedPicker(viewModel: self.viewModel, showsMenuIcons: true)
-                                        .pickerStyle(.menu)
-                                        .font(OpenClawChatTypography.settingsBody)
-                                        .tint(Color(uiColor: .secondaryLabel))
-                                }
-                            }
-                        }
-                        .listStyle(.insetGrouped)
-                        .listSectionSpacing(.compact)
-                        .contentMargins(.top, Self.listTopMargin, for: .scrollContent)
-                        .contentMargins(.bottom, 0, for: .scrollContent)
-                        .navigationTitle(Text("Effort"))
-                        .navigationBarTitleDisplayMode(.inline)
                     case let .account(accountID):
                         ChatModelAccountPage(
                             owner: self.accounts,
@@ -139,24 +116,24 @@ struct ChatModelPickerSheet: View {
             self.rootContent(catalog)
         }
         .listStyle(.insetGrouped)
-        .contentMargins(.bottom, self.searchClearance, for: .scrollContent)
+        .environment(\.defaultMinListRowHeight, ChatModelPickerSheet.rowHeight)
         .contentMargins(.top, ChatModelPickerSheet.listTopMargin, for: .scrollContent)
         .onScrollGeometryChange(for: CGFloat.self) {
             // Nothing to fit until the list has laid out its rows.
             $0.contentSize.height > 0 ? $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom : 0
         } action: { _, height in
-            // The system's bottom inset already holds the search field; the extra margin is only there so
-            // the last row can scroll clear at large, and the resting height does not need it.
-            self.fitRestingHeight(to: height > 0 ? height - self.searchClearance : 0)
+            // The bottom inset holds the floating bar, so the resting height leaves room for it.
+            self.fitRestingHeight(to: height)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ChatModelPickerDock(viewModel: self.viewModel, query: self.$query, isSearching: self.$isSearching)
+        }
+        // Results and the keyboard need the room.
+        .onChange(of: self.isSearching) { _, searching in
+            if searching { self.detent = .large }
         }
         .navigationTitle(Text("Model"))
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(
-            text: self.$query,
-            isPresented: self.$isSearching,
-            prompt: Text("Search models"))
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
     }
 
     private var restingDetent: PresentationDetent {
@@ -196,7 +173,7 @@ struct ChatModelPickerSheet: View {
                 .accessibilityIdentifier("chat-model-picker-no-results")
             } else {
                 Section {
-                    ForEach(results) { self.modelRow($0, catalog: catalog, showsProvider: true) }
+                    ForEach(results) { self.modelRow($0, catalog: catalog) }
                 }
             }
         } else if self.viewModel.modelChoices.isEmpty {
@@ -217,19 +194,18 @@ struct ChatModelPickerSheet: View {
                     ProgressView().frame(maxWidth: .infinity)
                 }
             }
-            Section { self.signInRow }
         } else {
             // A model can sit in two sections at once; each section keeps its own row identities.
             if !catalog.favorites.isEmpty {
                 Section {
-                    ForEach(catalog.favorites) { self.modelRow($0, catalog: catalog, showsProvider: true) }
+                    ForEach(catalog.favorites) { self.modelRow($0, catalog: catalog) }
                 } header: {
                     Text("Favorites").font(OpenClawChatTypography.settingsSectionHeader)
                 }
             }
             if !catalog.recents.isEmpty {
                 Section {
-                    ForEach(catalog.recents) { self.modelRow($0, catalog: catalog, showsProvider: true) }
+                    ForEach(catalog.recents) { self.modelRow($0, catalog: catalog) }
                 } header: {
                     Text("Recent").font(OpenClawChatTypography.settingsSectionHeader)
                 }
@@ -241,9 +217,9 @@ struct ChatModelPickerSheet: View {
             }
             Section {
                 if catalog.providers.count == 1, let provider = catalog.providers.first {
-                    ForEach(provider.models) { self.modelRow($0, catalog: catalog, showsProvider: false) }
+                    ForEach(provider.models) { self.modelRow($0, catalog: catalog) }
                 } else {
-                    ForEach(catalog.providers) { self.providerRow($0) }
+                    ForEach(catalog.providers) { self.providerRow($0, count: catalog.modelCounts[$0.id] ?? 0) }
                 }
             } header: {
                 if catalog.providers.count == 1, let provider = catalog.providers.first {
@@ -252,56 +228,50 @@ struct ChatModelPickerSheet: View {
                     Text("Providers").font(OpenClawChatTypography.settingsSectionHeader)
                 }
             }
-            Section { self.signInRow }
         }
     }
 
-    private func modelRow(
-        _ model: OpenClawChatModelChoice,
-        catalog: ChatModelPickerCatalog,
-        showsProvider: Bool) -> some View
-    {
-        let provider = catalog.provider(for: model)
-        return ChatModelPickerModelRow(
+    private func modelRow(_ model: OpenClawChatModelChoice, catalog: ChatModelPickerCatalog) -> some View {
+        ChatModelPickerModelRow(
             viewModel: self.viewModel,
             model: model,
-            providerID: provider?.id ?? model.provider,
-            providerName: showsProvider ? provider?.displayName : nil,
+            providerID: catalog.provider(for: model)?.id ?? model.provider,
             onPick: self.onPick)
     }
 
     /// A plain drill-in row. The current model carries the check on the root and on its provider's page. A
     /// second line appears only when none of its models can be used until someone signs in.
-    private func providerRow(_ provider: ChatModelProviderSection) -> some View {
+    private func providerRow(_ provider: ChatModelProviderSection, count: Int) -> some View {
         let need = self.signInNeed(provider)
         return NavigationLink(value: ChatModelPickerRoute.provider(provider.id)) {
-            HStack(spacing: 12) {
-                ChatProviderMark(providerID: provider.id)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: provider.displayName)
-                        .font(OpenClawChatTypography.settingsBody)
-                    if let need {
-                        Text(verbatim: need.pickerDescription)
-                            .font(OpenClawChatTypography.settingsFootnote)
-                            .foregroundStyle(.secondary)
+            // The list's value cell: the count sits before the chevron in the secondary ink.
+            LabeledContent {
+                Text(count, format: .number)
+            } label: {
+                HStack(spacing: 12) {
+                    ChatProviderMark(providerID: provider.id)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: provider.displayName)
+                        if let need {
+                            Text(verbatim: need.pickerDescription)
+                                .font(OpenClawChatTypography.settingsFootnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .font(OpenClawChatTypography.settingsBody)
         }
+        .accessibilityLabel(Text(verbatim: [provider.displayName, need?.pickerDescription].compactMap(\.self)
+                .joined(separator: ", ")))
+        .accessibilityValue(Text(verbatim: count == 1 ? String(localized: "1 model") :
+                String(format: String(localized: "%lld models"), Int64(count))))
         .accessibilityIdentifier("chat-model-picker-provider-\(provider.id)")
     }
 
     /// Model rows only say why they can't be used when the catalog reports it for this chat; so does this.
     private func signInNeed(_ provider: ChatModelProviderSection) -> OpenClawChatModelUnavailableReason? {
         self.viewModel.modelAvailabilityIsSessionScoped ? provider.signInNeed : nil
-    }
-
-    private var signInRow: some View {
-        NavigationLink(value: ChatModelPickerRoute.accounts) {
-            Text(ChatModelAccountsCopy.title).font(OpenClawChatTypography.settingsBody)
-        }
-        .accessibilityIdentifier("chat-model-sign-in")
     }
 }
 
@@ -327,7 +297,6 @@ private struct ChatModelPickerProviderPage: View {
     let catalog: ChatModelPickerCatalog
     let providerID: String
     let onPick: () -> Void
-    @ScaledMetric(relativeTo: .body) private var searchClearance: CGFloat = 64
 
     var body: some View {
         let provider = self.catalog.providers.first { $0.id == self.providerID }
@@ -341,13 +310,12 @@ private struct ChatModelPickerProviderPage: View {
                         viewModel: self.viewModel,
                         model: model,
                         providerID: self.providerID,
-                        providerName: nil,
                         onPick: self.onPick)
                 }
             }
         }
         .listStyle(.insetGrouped)
-        .contentMargins(.bottom, self.searchClearance, for: .scrollContent)
+        .environment(\.defaultMinListRowHeight, ChatModelPickerSheet.rowHeight)
         .contentMargins(.top, ChatModelPickerSheet.listTopMargin, for: .scrollContent)
         .navigationTitle(Text(verbatim: provider?.displayName ?? self.providerID))
         .navigationBarTitleDisplayMode(.inline)
@@ -358,7 +326,6 @@ private struct ChatModelPickerModelRow: View {
     let viewModel: OpenClawChatViewModel
     let model: OpenClawChatModelChoice
     let providerID: String
-    let providerName: String?
     let onPick: () -> Void
 
     var body: some View {
@@ -369,7 +336,8 @@ private struct ChatModelPickerModelRow: View {
             name: self.model.name,
             provider: self.model.provider,
             modelID: self.model.modelID)
-        let detail = [self.providerName, unavailable].compactMap(\.self).joined(separator: " · ")
+        // One line per model; a second only says why it can't be used.
+        let detail = unavailable ?? ""
         Button {
             if !isCurrent {
                 self.viewModel.selectModel(self.model.selectionID)
@@ -377,10 +345,8 @@ private struct ChatModelPickerModelRow: View {
             self.onPick()
         } label: {
             HStack(spacing: 12) {
-                // A routed model shows its maker, like the composer chip; the provider row keeps the router's.
-                ChatProviderMark(providerID: ChatProviderMarks.markProviderID(
-                    provider: self.providerID,
-                    modelID: self.model.modelID) ?? self.providerID)
+                // The mark names the route the model is served through, as on the provider rows.
+                ChatProviderMark(providerID: self.providerID)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: name).font(OpenClawChatTypography.settingsBody).foregroundStyle(Color.primary)
                     if !detail.isEmpty {

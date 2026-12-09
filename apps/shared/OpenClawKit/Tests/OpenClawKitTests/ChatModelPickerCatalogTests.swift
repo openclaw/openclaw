@@ -40,6 +40,20 @@ struct ChatModelPickerCatalogTests {
         #expect(catalog.provider(for: choices[2])?.id == "openai")
     }
 
+    @Test func `provider model counts come from the provider grouping`() {
+        let catalog = ChatModelPickerStore.catalog(
+            choices: [
+                catalogModel("openai/gpt-6.2-sol"), catalogModel("anthropic/opus"), catalogModel("openai/gpt-6-luna"),
+                catalogModel("openai/gpt-6-luna"), catalogModel("anthropic/auto", manualSelectionAllowed: false),
+            ],
+            favorites: [],
+            recents: [])
+
+        // A duplicate and a model that cannot be picked by hand are not counted, as on the provider's page.
+        #expect(catalog.modelCounts == ["openai": 2, "anthropic": 1])
+        #expect(catalog.providers.allSatisfy { catalog.modelCounts[$0.id] == $0.models.count })
+    }
+
     @Test func `catalog and menu keep the first selectable duplicate in their respective sections`() {
         let pinned = catalogModel("a/pinned", name: "Pinned")
         let recent = catalogModel("b/recent", name: "Recent")

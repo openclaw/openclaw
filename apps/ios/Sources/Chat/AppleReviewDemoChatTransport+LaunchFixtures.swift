@@ -138,6 +138,7 @@ enum ScreenshotFixtureMode {
              {"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},{"id":"ultra","label":"ultra"}]},
           {"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai","available":true,
            "reasoning":true,"contextWindow":1050000,"supportsFastMode":true,"thinkingDefault":"high",
+           "serviceTiers":["priority","ultrafast"],
            "thinkingLevels":[
              {"id":"minimal","label":"minimal"},{"id":"low","label":"low"},{"id":"medium","label":"medium"},
              {"id":"high","label":"high"},{"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},

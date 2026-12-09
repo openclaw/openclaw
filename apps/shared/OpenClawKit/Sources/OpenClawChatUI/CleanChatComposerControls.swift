@@ -64,9 +64,10 @@ enum CleanChatComposerMetrics {
     static let footerInk = Color.primary.opacity(0.68)
     /// The gauge needle reads one step stronger than the dial, as in the Control UI.
     static let footerStrongInk = Color.primary.opacity(0.86)
+    /// The effort level after the model's name reads one step back from it.
+    static let footerMutedInk = Color.primary.opacity(0.46)
     static let footerOutlineSize: CGFloat = 15
     static let footerOutlineStroke: CGFloat = 1.5
-    static let effortGaugeWidth: CGFloat = 17.5
     /// Small glyphs hug their neighbors; the full control height keeps the vertical target.
     static let glyphControlWidth: CGFloat = 36
     /// Open, the primary disc sits 10 pt from the trailing and bottom edges.

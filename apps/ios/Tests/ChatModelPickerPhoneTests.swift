@@ -94,7 +94,7 @@ struct ChatModelPickerPhoneTests {
         let labels = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "adaptive", "turbo"]
             .map { OpenClawChatThinkingLevelOption(id: $0, label: $0).displayLabel }
         #expect(labels == [
-            "Off", "Minimal", "Low", "Medium", "High", "Extra high", "Maximum", "Ultra", "Adaptive", "Turbo",
+            "Off", "Minimal", "Low", "Medium", "High", "Extra high", "Max", "Ultra", "Adaptive", "Turbo",
         ])
     }
 }
