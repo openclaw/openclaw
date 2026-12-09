@@ -207,7 +207,8 @@ export const SCRIBES: readonly ScribeDefinition[] = [
 const isBuiltIn = (id: string): id is BuiltInScribeId => SCRIBES.some((scribe) => scribe.id === id);
 
 export const SCRIBE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
-export const SCRIBE_ID = /^[a-z][a-z0-9-]{0,47}(:[a-z][a-z0-9-]{0,47})?$/;
+export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const SCRIBE_ID = /^([a-z0-9][a-z0-9._-]{0,63}:)?[a-z][a-z0-9-]{0,47}$/;
 /** Catalog entry for `id`, or undefined for an unknown id. */
 export const scribeById = (id: string) => SCRIBES.find((scribe) => scribe.id === id);
 /** Display name of a scribe's conversation; the page finds the session by it. */
@@ -770,17 +771,18 @@ export function checkRunMessage(
   const amounts = !(id === "claim-consolidation" && custom);
   const generate = (options: AnyScribeOptions, wording?: RunWording) =>
     runPrompt(ongoingSetup(scribe, options, "UTC"), wording, amounts);
+  const earlier = scribe.supplied ? [] : RUN_WORDINGS.slice(0, -1);
   for (const options of choices) {
     if (message === generate(options)) {
       return { state: "current", options };
     }
-    if (RUN_WORDINGS.slice(0, -1).some((wording) => message === generate(options, wording))) {
+    if (earlier.some((wording) => message === generate(options, wording))) {
       return { state: "outdated", current: generate(options), options };
     }
   }
   // A replaced part counts only where the message lacks its current text (which may contain it).
   const current = wordingParts(scribe, CURRENT_WORDING);
-  const replaced = RUN_WORDINGS.slice(0, -1).some((wording) =>
+  const replaced = earlier.some((wording) =>
     wordingParts(scribe, wording).some(
       (text, part) =>
         text !== "" &&

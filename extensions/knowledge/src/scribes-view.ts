@@ -245,9 +245,6 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
     }
   }
   const snapshot = s.scribe ? snapshots.find((entry) => entry.scribe.id === s.scribe) : undefined;
-  if (!snapshot) {
-    s.scribe = "";
-  }
   let runs: ScribeRun[] = [];
   let runHistoryFailed = false;
   if (snapshot?.job) {
@@ -259,6 +256,9 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   }
   if (!live(n)) {
     return;
+  }
+  if (!snapshot) {
+    s.scribe = "";
   }
   renderScribesTab(ui.scribesTab, snapshots.filter((entry) => isOn(entry.status)).length);
   s.scribesCountAgent = agentId;

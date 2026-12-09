@@ -130,5 +130,44 @@ it("keeps each plugin's automation its own through removal and offers newer inst
   });
   newer.ui.s.scribe = "notes-a:daily";
   expect((await newer.render()).textContent).toContain("New run instructions available");
-  expect([...writes(both.calls), ...writes(onlyB.calls), ...writes(newer.calls)]).toEqual([]);
+
+  const older = fixture({
+    jobs: [
+      {
+        ...job,
+        payload: {
+          kind: "agentTurn",
+          message: job.payload.message.replace(
+            '; a never-written store reports "unprovisioned" and is created by your first Knowledge call.',
+            ", or the store is unprovisioned (a vault that was never written reports writes off until its first write).",
+          ),
+        },
+      },
+    ],
+    sessions,
+    history,
+    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()) },
+  });
+  older.ui.s.scribe = "notes-a:daily";
+  expect((await older.render()).textContent).toContain("New run instructions available");
+
+  const taken = fixture({
+    jobs: [job],
+    sessions,
+    history,
+    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes C", scribe()) },
+    owners: { "notes-a.knowledgeScribes.v1": "notes-c" },
+  });
+  const [heldA, freeC] = rows(await taken.render(), "Daily notes");
+  expect(heldA!.textContent).toContain("Its plugin isn’t available");
+  expect(freeC!.textContent).toContain("Set up…");
+
+  const late = fixture({ jobs: [job], sessions, history, supplied: pluginB });
+  late.ui.s.scribe = "notes-a:missing";
+  late.ui.live = () => false;
+  await late.render();
+  expect(late.ui.s.scribe).toBe("notes-a:missing");
+  expect([both, onlyB, newer, older, taken, late].flatMap((world) => writes(world.calls))).toEqual(
+    [],
+  );
 });

@@ -4,6 +4,7 @@ export function hostHookUiProjection(generation: number) {
     ok: true,
     generation,
     methods: ["plugins.uiDescriptors", "plugins.sessionAction"],
+    methodOwners: {},
     controlUiTabs: [],
     controlUiLinkReaders: [],
     controlUiWidgetKinds: [

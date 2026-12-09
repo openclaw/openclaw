@@ -1,6 +1,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  PLUGIN_ID,
   SCRIBE_NAME,
   type ScribeDefinition,
   type SuppliedChoice,
@@ -124,16 +125,19 @@ export async function discoverScribes(
   host: Pick<ControlUiHost, "request">,
 ): Promise<ScribeDefinition[]> {
   const descriptors = await host
-    .request<{ methods?: unknown }>("plugins.uiDescriptors", {})
+    .request<{ methodOwners?: unknown }>("plugins.uiDescriptors", {})
     .catch(() => undefined);
-  const methods: unknown[] = Array.isArray(descriptors?.methods) ? descriptors.methods : [];
+  const owners = isRecord(descriptors?.methodOwners) ? descriptors.methodOwners : {};
   const answers = await Promise.all(
-    methods.flatMap((method) => {
+    Object.entries(owners).flatMap(([method, owner]) => {
       const contributor =
-        typeof method === "string" && method.endsWith(SCRIBES_METHOD_SUFFIX)
-          ? name(method.slice(0, -SCRIBES_METHOD_SUFFIX.length))
+        method.endsWith(SCRIBES_METHOD_SUFFIX) &&
+        typeof owner === "string" &&
+        PLUGIN_ID.test(owner) &&
+        !(owner in Object.prototype)
+          ? owner
           : undefined;
-      return typeof method === "string" && contributor
+      return contributor
         ? [
             host
               .request(method, { version: 1 })

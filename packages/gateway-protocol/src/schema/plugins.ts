@@ -134,6 +134,7 @@ export const PluginsUiDescriptorsResultSchema = closedObject({
   descriptors: Type.Array(PluginControlUiDescriptorSchema),
   generation: Type.Optional(Type.Integer({ minimum: 0 })),
   methods: Type.Optional(Type.Array(NonEmptyString)),
+  methodOwners: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
   controlUiTabs: Type.Optional(Type.Array(ControlUiPluginTabSchema)),
   controlUiWidgetKinds: Type.Optional(Type.Array(ControlUiPluginWidgetKindSchema)),
   controlUiLinkReaders: Type.Optional(Type.Array(ControlUiLinkReaderDescriptorSchema)),

@@ -58,6 +58,12 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
         generation: getPluginRegistryVersion(getPluginRegistryForContext()),
         descriptors: listControlUiPluginDescriptors(scopes),
         methods: methods.listAdvertisedMethods(),
+        methodOwners: Object.fromEntries(
+          methods.listAdvertisedMethods().flatMap((name) => {
+            const owner = methods.getDescriptor(name)?.owner;
+            return owner?.kind === "plugin" ? [[name, owner.pluginId]] : [];
+          }),
+        ),
         controlUiTabs: listControlUiPluginTabs(scopes, {
           requireGatewayAuthGrant: context.getRuntimeConfig().gateway?.auth?.mode !== "none",
         }),

@@ -43,6 +43,7 @@ export function fixture(world: {
   /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
   supplied?: Record<string, unknown>;
+  owners?: Record<string, string>;
 }) {
   installScribeDialogStub();
   const calls: Call[] = [];
@@ -53,7 +54,11 @@ export function fixture(world: {
     }
     switch (method) {
       case "plugins.uiDescriptors":
-        return { methods: Object.keys(world.supplied ?? {}) };
+        return {
+          methodOwners:
+            world.owners ??
+            Object.fromEntries(Object.keys(world.supplied ?? {}).map((m) => [m, m.split(".")[0]])),
+        };
       case "cron.list":
         return { jobs: world.jobs ?? [], hasMore: false, nextOffset: null };
       case "sessions.list": {

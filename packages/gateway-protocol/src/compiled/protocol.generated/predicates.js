@@ -1012,15 +1012,15 @@ var External = [
     /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^pluginId$|^spec$)/u,
     /(^pluginId$|^enabled$|^allowlistPolicy$|^acknowledgeCapabilities$)/u,
     /(^pluginId$|^keepFiles$)/u,
-    /(^ok$|^descriptors$|^generation$|^methods$|^controlUiTabs$|^controlUiWidgetKinds$|^controlUiLinkReaders$|^pluginSurfaceUrls$)/u,
+    /(^ok$|^descriptors$|^generation$|^methods$|^methodOwners$|^controlUiTabs$|^controlUiWidgetKinds$|^controlUiLinkReaders$|^pluginSurfaceUrls$)/u,
     /(^id$|^pluginId$|^pluginName$|^surface$|^linkReader$|^label$|^description$|^icon$|^path$|^placement$|^group$|^order$|^version$|^schema$|^requiredScopes$)/u,
     /(^hosts$|^pathPattern$|^detailMethod$|^previewMethod$|^imageMethod$|^sessionScoped$|^progressive$)/u,
+    /^.*$/u,
     /(^pluginId$|^id$|^label$|^description$|^icon$|^path$|^placement$|^slug$|^requiresGatewayAuth$|^group$|^order$)/u,
     /^[a-z0-9]+(?:-[a-z0-9]+)*$/u,
     /(^pluginId$|^kind$|^label$)/u,
     /(^pluginId$|^id$|^label$|^icon$|^linkReader$)/u,
     /(^hosts$|^pathPattern$|^detailMethod$|^previewMethod$|^imageMethod$|^sessionScoped$|^progressive$)/u,
-    /^.*$/u,
     /(^pluginId$)/u,
     /(^reports$)/u,
     /(^pluginId$|^revision$|^status$|^error$)/u,
@@ -8624,18 +8624,21 @@ var External = [
     check_1205(value.descriptors) &&
     (value.generation === void 0 || !("generation" in value) || check_431(value.generation)) &&
     (value.methods === void 0 || !("methods" in value) || check_1223(value.methods)) &&
+    (value.methodOwners === void 0 ||
+      !("methodOwners" in value) ||
+      check_1224(value.methodOwners)) &&
     (value.controlUiTabs === void 0 ||
       !("controlUiTabs" in value) ||
-      check_1224(value.controlUiTabs)) &&
+      check_1225(value.controlUiTabs)) &&
     (value.controlUiWidgetKinds === void 0 ||
       !("controlUiWidgetKinds" in value) ||
-      check_1227(value.controlUiWidgetKinds)) &&
+      check_1228(value.controlUiWidgetKinds)) &&
     (value.controlUiLinkReaders === void 0 ||
       !("controlUiLinkReaders" in value) ||
-      check_1229(value.controlUiLinkReaders)) &&
+      check_1230(value.controlUiLinkReaders)) &&
     (value.pluginSurfaceUrls === void 0 ||
       !("pluginSurfaceUrls" in value) ||
-      check_1232(value.pluginSurfaceUrls)),
+      check_1224(value.pluginSurfaceUrls)),
   check_1205 = (value) =>
     Array.isArray(value) && value.every((unique_756, index) => check_1206(unique_756)),
   check_1206 = (value) =>
@@ -8725,8 +8728,15 @@ var External = [
   check_1223 = (value) =>
     Array.isArray(value) && value.every((unique_762, index) => check_6(unique_762)),
   check_1224 = (value) =>
-    Array.isArray(value) && value.every((unique_763, index) => check_1225(unique_763)),
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([unique_763, unique_764], _) => !External[392].test(unique_763) || check_6(unique_764),
+    ),
   check_1225 = (value) =>
+    Array.isArray(value) && value.every((unique_765, index) => check_1226(unique_765)),
+  check_1226 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -8734,7 +8744,7 @@ var External = [
     "id" in value &&
     "label" in value &&
     Object.getOwnPropertyNames(value).every(
-      (unique_764, unique_765) => External[392].test(unique_764) || check_2(value[unique_764]),
+      (unique_766, unique_767) => External[393].test(unique_766) || check_2(value[unique_766]),
     ) &&
     check_6(value.pluginId) &&
     check_6(value.id) &&
@@ -8743,19 +8753,19 @@ var External = [
     (value.icon === void 0 || !("icon" in value) || check_276(value.icon)) &&
     (value.path === void 0 || !("path" in value) || check_276(value.path)) &&
     (value.placement === void 0 || !("placement" in value) || check_276(value.placement)) &&
-    (value.slug === void 0 || !("slug" in value) || check_1226(value.slug)) &&
+    (value.slug === void 0 || !("slug" in value) || check_1227(value.slug)) &&
     (value.requiresGatewayAuth === void 0 ||
       !("requiresGatewayAuth" in value) ||
       check_64(value.requiresGatewayAuth)) &&
     (value.group === void 0 || !("group" in value) || check_1220(value.group)) &&
     (value.order === void 0 || !("order" in value) || check_277(value.order)),
-  check_1226 = (value) =>
+  check_1227 = (value) =>
     typeof value == "string" &&
     (value.length <= 64 || (value.length <= 128 && CodePointCount(value) <= 64)) &&
-    External[393].test(value),
-  check_1227 = (value) =>
-    Array.isArray(value) && value.every((unique_766, index) => check_1228(unique_766)),
+    External[394].test(value),
   check_1228 = (value) =>
+    Array.isArray(value) && value.every((unique_768, index) => check_1229(unique_768)),
+  check_1229 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -8763,14 +8773,14 @@ var External = [
     "kind" in value &&
     "label" in value &&
     Object.getOwnPropertyNames(value).every(
-      (unique_767, unique_768) => External[394].test(unique_767) || check_2(value[unique_767]),
+      (unique_769, unique_770) => External[395].test(unique_769) || check_2(value[unique_769]),
     ) &&
     check_6(value.pluginId) &&
     check_6(value.kind) &&
     check_6(value.label),
-  check_1229 = (value) =>
-    Array.isArray(value) && value.every((unique_769, index) => check_1230(unique_769)),
   check_1230 = (value) =>
+    Array.isArray(value) && value.every((unique_771, index) => check_1231(unique_771)),
+  check_1231 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -8779,14 +8789,14 @@ var External = [
     "label" in value &&
     "linkReader" in value &&
     Object.getOwnPropertyNames(value).every(
-      (unique_770, unique_771) => External[395].test(unique_770) || check_2(value[unique_770]),
+      (unique_772, unique_773) => External[396].test(unique_772) || check_2(value[unique_772]),
     ) &&
     check_6(value.pluginId) &&
     check_6(value.id) &&
     check_6(value.label) &&
     (value.icon === void 0 || !("icon" in value) || check_276(value.icon)) &&
-    check_1231(value.linkReader),
-  check_1231 = (value) =>
+    check_1232(value.linkReader),
+  check_1232 = (value) =>
     typeof value == "object" &&
     value !== null &&
     !Array.isArray(value) &&
@@ -8794,7 +8804,7 @@ var External = [
     "pathPattern" in value &&
     "detailMethod" in value &&
     Object.getOwnPropertyNames(value).every(
-      (unique_772, unique_773) => External[396].test(unique_772) || check_2(value[unique_772]),
+      (unique_774, unique_775) => External[397].test(unique_774) || check_2(value[unique_774]),
     ) &&
     check_1217(value.hosts) &&
     check_1219(value.pathPattern) &&
@@ -8807,13 +8817,6 @@ var External = [
       !("sessionScoped" in value) ||
       check_64(value.sessionScoped)) &&
     (value.progressive === void 0 || !("progressive" in value) || check_64(value.progressive)),
-  check_1232 = (value) =>
-    typeof value == "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.entries(value).every(
-      ([unique_774, unique_775], _) => !External[397].test(unique_774) || check_6(unique_775),
-    ),
   check_1233 = (value) => check_208(value),
   check_1234 = (value) => check_1235(value),
   check_1235 = (value) =>

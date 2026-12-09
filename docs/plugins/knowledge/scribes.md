@@ -371,11 +371,11 @@ schedule, and manages its automation the same way: Run now, Disable, Change
 schedule, Change settings, and Turn off. Its detail names the plugin whose
 skill it follows.
 
-The plugin registers a Gateway method named `<name>.knowledgeScribes.v1`, with
-`operator.read` scope, where `<name>` is lowercase letters, digits and dashes.
-Each time the Scribes tab loads, the page finds such methods in
-`plugins.uiDescriptors`, calls each with `{ "version": 1 }`, and expects this
-answer:
+The plugin registers a Gateway method whose name ends in
+`.knowledgeScribes.v1`, with `operator.read` scope. Each time the Scribes tab
+loads, the page reads `methodOwners` from `plugins.uiDescriptors`, which maps
+each plugin Gateway method to the plugin that registered it. It calls each
+such method with `{ "version": 1 }` and expects this answer:
 
 ```json
 {
@@ -411,11 +411,11 @@ answer:
 }
 ```
 
-- A scribe is known by its method name and its `id` together: a scribe
-  `gbrain` from `gbrain-scribe.knowledgeScribes.v1` has the declaration key
-  `knowledge:scribe:gbrain-scribe:gbrain`. Two plugins can use the same `id` or
-  `title` without sharing an automation or a conversation, and a supplied
-  scribe never takes over a built-in one.
+- A scribe is known by the id of the plugin that registered its method and
+  its own `id`: a scribe `gbrain` from the plugin `gbrain-scribe` has the
+  declaration key `knowledge:scribe:gbrain-scribe:gbrain`. Two plugins can use
+  the same method name, `id` or `title` without sharing an automation or a
+  conversation, and a supplied scribe never takes over a built-in one.
 - `id`, `skill` and setting ids are lowercase letters, digits and dashes, and
   can't be a built-in object name such as `constructor`.
 - Knowledge writes the prompt around the plugin's text: the access check,
@@ -433,10 +433,10 @@ answer:
 The run message an automation saves is what later runs follow, so it keeps
 working when the plugin changes or goes away:
 
-- When the plugin changes its `work`, `counts` or settings, Knowledge keeps the
-  saved run message. The scribe's detail shows **New run instructions
-  available** with **Replace with new…**, and the run message changes only when
-  an administrator chooses it.
+- When the saved run message differs from what the plugin's current text
+  generates, for any reason, Knowledge keeps it. The scribe's detail shows
+  **New run instructions available** with **Replace with new…**, and the run
+  message changes only when an administrator chooses it.
 - When the plugin is turned off, removed, or doesn't answer, its scribe's
   automation stays and keeps its schedule and run message. The scribe is listed
   as unavailable, its detail still names its skill and plugin from the
