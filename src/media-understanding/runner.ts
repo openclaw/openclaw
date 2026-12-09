@@ -659,8 +659,8 @@ export async function runCapability(
     config,
     providerRegistry,
     modelOverride: params.request?.modelOverride,
-    defaultAudioModel:
-      capability === "audio" && params.request?.modelOverride
+    defaultModel:
+      (capability === "audio" || capability === "video") && params.request?.modelOverride
         ? (await import("./defaults.js")).resolveDefaultMediaModel({
             cfg,
             capability,
