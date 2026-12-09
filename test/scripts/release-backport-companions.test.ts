@@ -240,9 +240,7 @@ describe("release-backport-companions", () => {
       expect(result.stdout, result.stderr).not.toBe("");
       expect(JSON.parse(result.stdout)).toMatchObject({
         pickCount: 1,
-        followUps: expect.arrayContaining([
-          expect.objectContaining({ sha: correction }),
-        ]),
+        followUps: expect.arrayContaining([expect.objectContaining({ sha: correction })]),
       });
       expect(git(root, ["rev-parse", "--is-shallow-repository"])).toBe("true");
     },
