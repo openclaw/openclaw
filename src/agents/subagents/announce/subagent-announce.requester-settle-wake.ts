@@ -602,7 +602,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             targetRequesterSessionKey: requesterSessionKey,
             requesterIsSubagent: requesterDepth >= 1,
             expectsCompletionMessage: false,
-            ...(cohortFollowup?.request.sourceReply ? { completionTarget: "parent" as const } : {}),
+            ...(followup?.request.sourceReply ? { completionTarget: "parent" as const } : {}),
             ...requesterBinding,
             ...(!pauseNotice && requireVisibleReply ? { requireVisibleReply } : {}),
             directIdempotencyKey,
