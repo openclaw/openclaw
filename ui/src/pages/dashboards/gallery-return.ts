@@ -1,3 +1,4 @@
+import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { DashboardGalleryFilters } from "./gallery-filters.ts";
@@ -12,7 +13,7 @@ type GalleryReturn = {
   agentScope: string | null;
   gatewayScope: number;
   filters: Pick<DashboardGalleryFilters, "query" | "ownerIds">;
-  entry?: DashboardReturnEntry;
+  entry?: { anchor: DashboardReturnEntry; dashboardHistoryKey: string };
 };
 
 const historyKey = "openclawDashboardReturn";
@@ -34,11 +35,11 @@ export function rememberDashboardReturn(
   filters: DashboardGalleryFilters,
   key: string,
   link: HTMLAnchorElement,
-): void {
+): (() => void) | undefined {
   const viewport = link.closest(".content");
   const window = link.ownerDocument.defaultView;
   if (!viewport || !window) {
-    return;
+    return undefined;
   }
   const state: unknown = window.history.state;
   const previous = returnMarker(state);
@@ -50,7 +51,7 @@ export function rememberDashboardReturn(
         "",
       );
     } catch {
-      return;
+      return undefined;
     }
   }
   let receipts = returns.get(context);
@@ -59,32 +60,58 @@ export function rememberDashboardReturn(
     returns.set(context, receipts);
   }
   receipts.delete(marker);
-  receipts.set(marker, {
+  const anchor: DashboardReturnEntry = {
+    key,
+    top: link.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+    focus: link === link.ownerDocument.activeElement,
+  };
+  const receipt: GalleryReturn = {
     agentScope: context.agentSelection.state.scopeId,
     gatewayScope: gatewayPresentationScope(context.gateway).key,
     filters: { query: filters.query, ownerIds: [...filters.ownerIds] },
-    entry: {
-      key,
-      top: link.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
-      focus: link === link.ownerDocument.activeElement,
-    },
-  });
+  };
+  receipts.set(marker, receipt);
   if (receipts.size > maxSavedReturns) {
     const oldest = receipts.keys().next();
     if (!oldest.done) {
       receipts.delete(oldest.value);
     }
   }
+  const navigation = window.navigation;
+  const gallery = navigation?.currentEntry;
+  return () => {
+    const destination = navigation?.currentEntry;
+    if (gallery && destination?.index === gallery.index + 1) {
+      receipt.entry = { anchor, dashboardHistoryKey: destination.key };
+    }
+  };
 }
 
-export function readDashboardReturn(context: ApplicationContext): GalleryReturn | undefined {
+export function readDashboardReturn(
+  context: ApplicationContext,
+): { filters: GalleryReturn["filters"]; entry?: DashboardReturnEntry } | undefined {
   const marker = returnMarker(globalThis.history?.state);
   const receipt = marker ? returns.get(context)?.get(marker) : undefined;
-  return receipt &&
-    receipt.agentScope === context.agentSelection.state.scopeId &&
-    receipt.gatewayScope === gatewayPresentationScope(context.gateway).key
-    ? receipt
-    : undefined;
+  if (
+    !receipt ||
+    receipt.agentScope !== context.agentSelection.state.scopeId ||
+    receipt.gatewayScope !== gatewayPresentationScope(context.gateway).key
+  ) {
+    return undefined;
+  }
+  const entry = receipt.entry;
+  if (!entry) {
+    return { filters: receipt.filters };
+  }
+  const navigation = globalThis.navigation;
+  const current = navigation?.currentEntry;
+  const forward = current ? navigation.entries()[current.index + 1] : undefined;
+  const returnsFromDashboard =
+    forward?.sameDocument &&
+    forward.key === entry.dashboardHistoryKey &&
+    forward.url &&
+    routeIdFromPath(new URL(forward.url).pathname, context.basePath) === "dashboard";
+  return { filters: receipt.filters, entry: returnsFromDashboard ? entry.anchor : undefined };
 }
 
 export function forgetDashboardReturn(
@@ -101,7 +128,7 @@ export function forgetDashboardReturn(
     return;
   }
   const saved = receipts?.get(marker);
-  if (saved?.entry === entry) {
+  if (saved?.entry?.anchor === entry) {
     delete saved.entry;
   }
 }

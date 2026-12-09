@@ -278,8 +278,9 @@ export function DashboardEntry(props: DashboardEntryProps) {
               const current = target();
               if (current && props.handlers.onNavigate && shouldHandleNavigationClick(event)) {
                 event.preventDefault();
-                props.handlers.onOpenEntry?.(props.row.key, event.currentTarget);
+                const bindReturn = props.handlers.onOpenEntry?.(props.row.key, event.currentTarget);
                 props.handlers.onNavigate("dashboard", current.options);
+                bindReturn?.();
               }
             }}
           >

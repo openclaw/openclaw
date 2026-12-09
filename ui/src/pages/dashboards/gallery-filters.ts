@@ -11,7 +11,7 @@ export type DashboardGalleryFilters = DashboardsDisplay & {
 export type DashboardGalleryHandlers = {
   onFilterChange: (filter: Partial<DashboardGalleryFilters>) => void;
   onNavigate?: ApplicationContext["navigate"];
-  onOpenEntry?: (key: string, link: HTMLAnchorElement) => void;
+  onOpenEntry?: (key: string, link: HTMLAnchorElement) => (() => void) | undefined;
   onReturnComplete?: (
     entry: DashboardReturnEntry | undefined,
     outcome: "restored" | "blocked" | "unavailable",

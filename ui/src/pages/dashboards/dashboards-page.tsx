@@ -20,14 +20,14 @@ import { DashboardsView } from "./view.tsx";
 
 export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
   const context = useApplication();
-  const returning = readDashboardReturn(context);
-  const [returnEntry, setReturnEntry] = createSignal(returning?.entry);
+  const initialReturn = readDashboardReturn(context);
+  const [returnEntry, setReturnEntry] = createSignal(initialReturn?.entry);
   // Display (view, ordering, grouping) is remembered per browser, like other view preferences.
   const [filters, setFilters] = createStore<DashboardGalleryFilters>({
     query: "",
     ownerIds: [],
     ...(loadSettings().dashboardsDisplay ?? DASHBOARDS_DISPLAY_DEFAULTS),
-    ...returning?.filters,
+    ...initialReturn?.filters,
   });
   // Loader data is an initial seed; session publications own subsequent updates.
   const initialData = untrack(() => props.routeData);
