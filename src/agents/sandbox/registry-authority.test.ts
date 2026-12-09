@@ -336,6 +336,10 @@ it("preserves missing-worktree and owner-mismatch checks in readLocalWorkspacePa
 
   const missingId = randomUUID();
   const missingPath = path.join(state.root, "missing-local-read");
+  const backing = await readLocalWorkspacePath({ cwd: missingPath, worktreeId: missingId });
+  expect(backing.root).toBe(missingPath);
+  expect(backing.worktreeId).toBeUndefined();
+  expect(() => backing.assertCurrent()).not.toThrow();
   const readByPath = registryRead.readLiveRegistryWorktreeByPath;
   {
     using readSpy = vi
@@ -351,24 +355,20 @@ it("preserves missing-worktree and owner-mismatch checks in readLocalWorkspacePa
         });
         return selected;
       });
-    const backing = await readLocalWorkspacePath({
-      cwd: missingPath,
-      worktreeId: missingId,
-      assertCurrent: () => {},
-    });
-    expect(backing.root).toBe(missingPath);
-    expect(backing.worktreeId).toBeUndefined();
-    expect(() => backing.assertCurrent()).not.toThrow();
+    await expect(
+      readLocalWorkspacePath({ cwd: missingPath, worktreeId: missingId }),
+    ).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
     expect(readSpy).toHaveBeenCalledTimes(1);
   }
-  {
+  for (const id of [missingId, randomUUID()]) {
+    const missing = await readLocalWorkspacePath({ cwd: missingPath, worktreeId: missingId });
     using readSpy = vi
       .spyOn(registryRead, "readLiveRegistryWorktreeByPath")
       .mockImplementationOnce(async (...args) => {
         const selected = await readByPath(...args);
         await insertRegistryWorktree(process.env, {
           ...worktree,
-          id: missingId,
+          id,
           name: "appeared-read",
           path: missingPath,
           ownerId: "agent:main:appeared-read",
@@ -383,6 +383,8 @@ it("preserves missing-worktree and owner-mismatch checks in readLocalWorkspacePa
       }),
     ).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
     expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(() => missing.assertCurrent()).toThrow(WorktreeRemovalContentionError);
+    await deleteRegistryWorktree(process.env, id);
   }
 });
 
