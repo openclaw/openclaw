@@ -1,0 +1,772 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Authentic Reef v1 compatibility fixture",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "reef-v1-compatibility-1"
+    },
+    "standalone": {
+      "$ref": "#/$defs/source"
+    },
+    "bundled": {
+      "$ref": "#/$defs/source"
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "entrypoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000]+$"
+        },
+        "node": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000]+$"
+        }
+      },
+      "required": [
+        "protocol",
+        "node"
+      ]
+    },
+    "vectors": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "$ref": "#/$defs/vector"
+      }
+    },
+    "baselines": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "$ref": "#/$defs/baseline"
+      }
+    },
+    "recovery": {
+      "$ref": "#/$defs/recovery"
+    }
+  },
+  "required": [
+    "format",
+    "standalone",
+    "bundled",
+    "files",
+    "entrypoints",
+    "vectors",
+    "baselines"
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000]+$"
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "bytes"
+      ]
+    },
+    "keyPair": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "publicKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secretKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "publicKey",
+        "secretKey"
+      ]
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "signing": {
+          "$ref": "#/$defs/keyPair"
+        },
+        "encryption": {
+          "$ref": "#/$defs/keyPair"
+        }
+      },
+      "required": [
+        "signing",
+        "encryption"
+      ]
+    },
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "replyTo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thread": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "epk": {
+          "type": "string",
+          "minLength": 1
+        },
+        "n": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ct": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sig": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "from",
+        "to",
+        "ts",
+        "epk",
+        "n",
+        "ct",
+        "sig"
+      ]
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bodyHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "auditHead": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "rejected"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "bodyHash",
+        "auditHead",
+        "status",
+        "signature"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "enum": [
+            "openclaw/reef",
+            "openclaw/openclaw"
+          ]
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "sourceManifest": {
+          "$ref": "#/$defs/file"
+        },
+        "compilerReceipt": {
+          "$ref": "#/$defs/file"
+        },
+        "buildReceipt": {
+          "$ref": "#/$defs/file"
+        },
+        "installedManifest": {
+          "$ref": "#/$defs/file"
+        },
+        "baselineCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      },
+      "required": [
+        "repository",
+        "commit",
+        "tree",
+        "sourceManifest",
+        "compilerReceipt",
+        "buildReceipt",
+        "installedManifest",
+        "baselineCommit"
+      ]
+    },
+    "vector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "producer": {
+          "enum": [
+            "standalone",
+            "bundled"
+          ]
+        },
+        "sender": {
+          "$ref": "#/$defs/identity"
+        },
+        "recipient": {
+          "$ref": "#/$defs/identity"
+        },
+        "wrongRecipient": {
+          "$ref": "#/$defs/identity"
+        },
+        "body": {
+          "$ref": "#/$defs/body"
+        },
+        "envelope": {
+          "$ref": "#/$defs/envelope"
+        },
+        "canonicalEnvelopeBase64": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bodyHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receipt": {
+          "$ref": "#/$defs/receipt"
+        },
+        "canonicalReceiptBase64": {
+          "type": "string",
+          "minLength": 1
+        },
+        "producerReceipt": {
+          "$ref": "#/$defs/file"
+        }
+      },
+      "required": [
+        "producer",
+        "sender",
+        "recipient",
+        "wrongRecipient",
+        "body",
+        "envelope",
+        "canonicalEnvelopeBase64",
+        "bodyHash",
+        "receipt",
+        "canonicalReceiptBase64",
+        "producerReceipt"
+      ]
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "case": {
+          "enum": [
+            "B01",
+            "B02",
+            "B03",
+            "B04"
+          ]
+        },
+        "sourceCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "commandReceipt": {
+          "$ref": "#/$defs/file"
+        },
+        "stdout": {
+          "$ref": "#/$defs/file"
+        },
+        "stderr": {
+          "$ref": "#/$defs/file"
+        },
+        "independentAcceptance": {
+          "$ref": "#/$defs/file"
+        }
+      },
+      "required": [
+        "case",
+        "sourceCommit",
+        "commandReceipt",
+        "stdout",
+        "stderr",
+        "independentAcceptance"
+      ]
+    },
+    "legacyFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\u0000]+$"
+        },
+        "destination": {
+          "enum": [
+            "keys.json",
+            "identity.json",
+            "setup-session.json",
+            "audit.jsonl",
+            "replay.jsonl",
+            "reviews.json",
+            "delivered.json"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "destination"
+      ]
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "producerReceipt": {
+          "$ref": "#/$defs/file"
+        },
+        "config": {
+          "$ref": "#/$defs/file"
+        },
+        "legacyFiles": {
+          "type": "array",
+          "minItems": 7,
+          "items": {
+            "$ref": "#/$defs/legacyFile"
+          },
+          "maxItems": 7
+        },
+        "expected": {
+          "$ref": "#/$defs/file"
+        },
+        "baselinePackage": {
+          "$ref": "#/$defs/file"
+        },
+        "candidatePackage": {
+          "$ref": "#/$defs/file"
+        },
+        "rollbackPackage": {
+          "$ref": "#/$defs/file"
+        },
+        "installedSetupReceipt": {
+          "$ref": "#/$defs/file"
+        }
+      },
+      "required": [
+        "producerReceipt",
+        "config",
+        "legacyFiles",
+        "expected",
+        "baselinePackage",
+        "candidatePackage",
+        "rollbackPackage",
+        "installedSetupReceipt"
+      ]
+    },
+    "keys": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "signing": {
+          "$ref": "#/$defs/keyPair"
+        },
+        "encryption": {
+          "$ref": "#/$defs/keyPair"
+        },
+        "auditKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "replayKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keyEpoch": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "signing",
+        "encryption",
+        "auditKey",
+        "replayKey",
+        "keyEpoch"
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relayUrl": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "handle",
+        "relayUrl"
+      ]
+    },
+    "auditEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "ts": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "payload": {}
+          },
+          "required": [
+            "seq",
+            "ts",
+            "type",
+            "payload"
+          ]
+        },
+        "prevHash": {
+          "type": "string"
+        },
+        "entryHash": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "required": [
+        "event",
+        "prevHash",
+        "entryHash"
+      ]
+    },
+    "verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "enum": [
+            "allow",
+            "deny",
+            "review"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policyVersion": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "decision",
+        "category",
+        "reason",
+        "model",
+        "policyVersion"
+      ]
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "enum": [
+            "inbound",
+            "outbound"
+          ]
+        },
+        "bodyHash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "approvalDigest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "verdict": {
+          "$ref": "#/$defs/verdict"
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to",
+        "direction",
+        "bodyHash",
+        "approvalDigest",
+        "verdict"
+      ]
+    },
+    "trust": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "autonomy": {
+          "enum": [
+            "notify-only",
+            "bounded",
+            "extended"
+          ]
+        },
+        "ed25519PublicKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "x25519PublicKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keyEpoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "safetyNumberChanged": {
+          "type": "boolean"
+        },
+        "approvedAt": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "autonomy",
+        "ed25519PublicKey",
+        "x25519PublicKey",
+        "keyEpoch",
+        "safetyNumberChanged",
+        "approvedAt"
+      ]
+    },
+    "recoveryExpected": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "$ref": "#/$defs/keys"
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "audit": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/auditEntry"
+          }
+        },
+        "completedReplay": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "peer": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "envelopeHash": {
+              "$ref": "#/$defs/sha256"
+            },
+            "receipt": {
+              "$ref": "#/$defs/receipt"
+            },
+            "body": {
+              "$ref": "#/$defs/body"
+            }
+          },
+          "required": [
+            "peer",
+            "id",
+            "envelopeHash",
+            "receipt",
+            "body"
+          ]
+        },
+        "interruptedReplay": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "peer": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "envelopeHash": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "required": [
+            "peer",
+            "id",
+            "envelopeHash"
+          ]
+        },
+        "reviews": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/review"
+          }
+        },
+        "delivered": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "trust": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/trust"
+          }
+        }
+      },
+      "required": [
+        "keys",
+        "binding",
+        "audit",
+        "completedReplay",
+        "interruptedReplay",
+        "reviews",
+        "delivered",
+        "trust"
+      ]
+    }
+  }
+}
