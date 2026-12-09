@@ -10,7 +10,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveBrewExecutable } from "../../infra/brew.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { resolveDefaultNpmInstallPrefix } from "../../infra/path-env.js";
+import {
+  resolveDefaultNpmInstallPrefix,
+  resolveExistingDefaultUvBinDir,
+} from "../../infra/path-env.js";
 import { canAccess } from "../../infra/path-existence.js";
 import {
   evaluateSkillInstallPolicy,
@@ -612,6 +615,11 @@ export async function installSkillDependencies(
     // Keep the just-installed command discoverable without requiring a gateway restart.
     if (installedGoBin && envOverrides.PATH) {
       process.env.PATH = envOverrides.PATH;
+    } else if (spec.kind === "uv") {
+      const installedUvBin = resolveExistingDefaultUvBinDir();
+      if (installedUvBin) {
+        process.env.PATH = appendPathDirectory(process.env.PATH, installedUvBin);
+      }
     }
     return {
       ok: true,

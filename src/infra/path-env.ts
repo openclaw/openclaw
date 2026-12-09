@@ -68,6 +68,26 @@ function normalizeTrustedPackageManagerRoot(params: {
   return normalized;
 }
 
+export function resolveExistingDefaultUvBinDir(): string | undefined {
+  if (
+    process.platform === "win32" ||
+    process.env.UV_TOOL_BIN_DIR !== undefined ||
+    process.env.XDG_BIN_HOME !== undefined ||
+    process.env.XDG_DATA_HOME !== undefined
+  ) {
+    return undefined;
+  }
+  const homeDir = os.homedir();
+  const binDir = normalizeTrustedPackageManagerRoot({
+    value: path.join(homeDir, ".local", "bin"),
+    cwd: tryProcessCwd(),
+    homeDir,
+  });
+  return binDir && !binDir.includes(path.delimiter) && safeStatSync(binDir)?.isDirectory()
+    ? binDir
+    : undefined;
+}
+
 function resolveMiseDataDir(params: { homeDir: string; platform: NodeJS.Platform }): string {
   const miseDataDir = process.env.MISE_DATA_DIR;
   if (miseDataDir !== undefined) {
