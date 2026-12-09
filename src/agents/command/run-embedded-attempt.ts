@@ -56,6 +56,7 @@ import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
 } from "../thinking-runtime.js";
+import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
   createAgentAttemptLifecycleCallbacks,
   resetAgentAttemptLifecycle,
@@ -113,10 +114,22 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     immutableThinkLevel,
     sessionFile,
   } = params.modelSelection;
-  const resolveConfiguredAuthProfileId = (provider: string, model: string) =>
-    provider === defaultProvider && model === defaultModel
-      ? configuredDefaultAuthProfileId
-      : undefined;
+  const resolveConfiguredAuthProfileId = (provider: string, model: string) => {
+    if (provider !== defaultProvider || model !== defaultModel) {
+      return undefined;
+    }
+    const selected = resolveCommandAuthProfileSelection({
+      sessionEntry: sessionEntryForAttempt,
+      configuredAuthProfileId: configuredDefaultAuthProfileId,
+      configuredRuntime: resolveEffectiveAgentRuntime({
+        cfg,
+        provider,
+        modelId: model,
+        agentId: sessionAgentId,
+      }),
+    });
+    return selected?.id === configuredDefaultAuthProfileId ? selected?.id : undefined;
+  };
   let {
     provider,
     model,

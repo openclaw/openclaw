@@ -421,7 +421,7 @@ it.each(["user", undefined, "auto"] as const)(
         ...cfg.agents,
         entries: {
           main: {
-            model: { primary: "claude-cli/chosen@claude-cli:new", fallbacks: ["backup/model"] },
+            model: { primary: "anthropic/chosen@claude-cli:new", fallbacks: ["backup/model"] },
             models: { "anthropic/chosen": { agentRuntime: { id: "claude-cli" } } },
           },
         },
@@ -469,15 +469,22 @@ it.each(["user", undefined, "auto"] as const)(
       ).toEqual(["backup/model"]);
     }
     const nextDefault = resolveDefaultModelForAgent({ cfg: candidate, agentId: "main" });
-    expect(
-      resolveCommandAuthProfileSelection({
-        sessionEntry: retained,
-        configuredAuthProfileId:
-          nextDefault?.provider === "anthropic" && nextDefault.model === "chosen"
-            ? "claude-cli:new"
-            : undefined,
+    const authSelection = {
+      sessionEntry: retained,
+      configuredRuntime: resolveEffectiveAgentRuntime({
+        cfg: candidate,
+        agentId: "main",
+        provider: "anthropic",
+        modelId: "chosen",
       }),
-    ).toEqual(source ? { id: "anthropic:api", source: "user" } : undefined);
+      configuredAuthProfileId:
+        nextDefault?.provider === "anthropic" && nextDefault.model === "chosen"
+          ? "claude-cli:new"
+          : undefined,
+    };
+    expect(resolveCommandAuthProfileSelection(authSelection)).toEqual(
+      source ? { id: "anthropic:api", source: "user" } : undefined,
+    );
     expect(
       resolveEffectiveAgentRuntime({
         cfg: candidate,

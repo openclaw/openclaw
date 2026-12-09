@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
+import {
+  ProviderAuthFailure,
+  readProviderAuthFailure,
+} from "../../plugins/provider-auth-failure.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { FailoverError, hasModelFallbackStop } from "../failover-error.js";
+import { isProviderAuthError } from "../model-auth-runtime-shared.js";
 import { createCliExitFailoverError, resolveCliRunError } from "./exit-error.js";
 
 const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> = {
@@ -105,3 +110,14 @@ it.each(["auth", "billing", "rate_limit", "unknown"] as const)(
     expect(stopped).toMatchObject({ message });
   },
 );
+
+it("attributes a native sign-in failure for the settled Open Models recovery action", () => {
+  const prepared = buildPreparedCliRunContext({ provider: "claude-cli" });
+  prepared.preparedBackend.stopModelFallback = true;
+  const failure = new ProviderAuthFailure("refresh_rejected");
+  const error = resolveCliRunError(failure, prepared);
+  expect(isProviderAuthError(error)).toBe(true);
+  expect(error).toMatchObject({ provider: "claude-cli", cause: failure });
+  expect(readProviderAuthFailure(error)).toBe(failure);
+  expect(hasModelFallbackStop(error)).toBe(true);
+});
