@@ -1031,7 +1031,7 @@ async function exec(executor, plugins, code) {
     }];
     const visible = applyCodeModeCatalog({ ...ctx, tools });
     const result = await visible.tools.find(tool => tool.name === "exec").execute("cell", { code });
-    return JSON.parse(result.content[0].text);
+    return result.details;
   } finally { clearToolSearchCatalog(ctx); }
 }
 try {

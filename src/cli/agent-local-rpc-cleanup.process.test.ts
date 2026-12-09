@@ -84,7 +84,7 @@ it(
     let parentRequests = 0;
     let listed = false;
     let running: Record<string, unknown> | undefined;
-    let collected: Record<string, unknown> | undefined;
+    let collected: string | undefined;
     let lastToolOutputs: unknown;
     const release = path.join(root, "release");
     const command = nodeCommand(`const fs = require("node:fs");
@@ -163,7 +163,7 @@ it(
                 .filter((entry) => asRecord(entry).type === "function_call_output")
                 .slice(-2)
             : body.input;
-          collected = findToolResult(body.input, "exitCode");
+          collected = JSON.stringify(lastToolOutputs);
           reply("parent complete");
         }
       },
@@ -216,10 +216,8 @@ it(
       });
       expect(running?.followUp).toContain("Automatic completion wake is unavailable");
       expect(running?.followUp).not.toContain("Its exit wakes this conversation");
-      expect(collected, JSON.stringify(lastToolOutputs)).toMatchObject({
-        exitCode: 0,
-        aggregated: expect.stringContaining("LOCAL_EXEC_DONE"),
-      });
+      expect(collected).toContain("LOCAL_EXEC_DONE");
+      expect(collected).not.toMatch(/\bexit -?\d+\b/);
       expect(result.stderr).not.toContain("completion delivery failed");
       expect(result.stderr).not.toContain("CLI cleanup failed");
     } finally {
