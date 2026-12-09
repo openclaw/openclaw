@@ -78,8 +78,6 @@ export function endsTurnOnAudioStreamEnd(model: string): boolean {
   return !isGemini38LiveModel(model) && !isGoogleLiveTranslateModel(model);
 }
 
-// Verified on the live API on 2026-12-09: Gemini 3.1 Live replies in `speechConfig.languageCode`,
-// 3.8 and 4 Live accept and ignore it, and 2.5 native audio closes the session (1007) on any code.
 export function supportsSpeechLanguageCode(model: string): boolean {
   return isGemini31LiveModel(model);
 }

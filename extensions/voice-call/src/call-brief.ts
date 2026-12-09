@@ -13,7 +13,7 @@ const englishLanguageNames = new Intl.DisplayNames(["en"], { type: "language", f
 let languageCodesByName: Map<string, string> | undefined;
 
 export function resolveCallTranscriptionLanguage(call: CallRecord): string | undefined {
-  const hint = readBrief(call)?.language?.trim().toLocaleLowerCase();
+  const hint = readBrief(call)?.language?.trim().toLowerCase();
   if (!hint) {
     return undefined;
   }
@@ -41,8 +41,8 @@ export function resolveCallTranscriptionLanguage(call: CallRecord): string | und
       }
       const native = new Intl.DisplayNames([code], { type: "language", fallback: "none" }).of(code);
       for (const name of [english, native]) {
-        if (name && !languageCodesByName.has(name.toLocaleLowerCase())) {
-          languageCodesByName.set(name.toLocaleLowerCase(), code);
+        if (name && !languageCodesByName.has(name.toLowerCase())) {
+          languageCodesByName.set(name.toLowerCase(), code);
         }
       }
     }

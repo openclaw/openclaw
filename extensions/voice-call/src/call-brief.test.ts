@@ -149,6 +149,7 @@ it("rejects oversized and unknown brief fields while keeping all fields optional
 it.each([
   ["he", "he"],
   ["he-IL", "he"],
+  ["IT", "it"],
   ["he_IL", "he"],
   ["iw", "he"],
   ["Hebrew", "he"],
