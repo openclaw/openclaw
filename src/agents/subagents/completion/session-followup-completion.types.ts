@@ -26,10 +26,7 @@ export type FollowupRequest = {
   requesterAuthority?: FollowupRequesterAuthority | undefined;
   completion?: FollowupCompletionOwner<FollowupRequest>;
 };
-export type FollowupCompletionRequest = Pick<
-  FollowupRequest,
-  "runId" | "targetSessionKey" | "targetAgentId"
-> & {
+export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
   custody: Omit<FollowupCustody, "run" | "runWithRequester"> &
     Partial<Pick<FollowupCustody, "run" | "runWithRequester">>;
   sourceReply?: {
@@ -51,7 +48,6 @@ export interface FollowupCompletionOwner<
   Request extends FollowupCompletionRequest = FollowupCompletionRequest,
 > {
   readonly request: Request;
-  readonly runId: string;
   readonly signal: AbortSignal;
   readonly accepted: boolean;
   assertCurrent(): void;

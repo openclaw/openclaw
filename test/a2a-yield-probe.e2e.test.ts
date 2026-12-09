@@ -64,15 +64,15 @@ test("inbound-only A2A peers retrieve the answer after a child resumes the reque
     },
     { signal },
   );
-  onTestFailed(() =>
+  onTestFailed(() => {
     process.stderr.write(
       JSON.stringify({
         steps,
         providerErrors: provider.errors.map(String),
         gateway: gateway?.logs(),
       }) + "\n",
-    ),
-  );
+    );
+  });
   await runQaGatewayFixture(
     async () => {
       const baseUrl = await provider.listen();

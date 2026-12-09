@@ -28,7 +28,7 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompl
   requests: new AsyncLocalStorage<FollowupRequest>(),
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
   // Logical obligations are indexed by their current physical execution only.
-  executions: new Map<string, SessionFollowupCompletion>(),
+  executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
 }));
 export function withFollowupRequest<T>(request: FollowupRequest, run: () => T): T {
   return state.requests.run(request, run);
@@ -73,7 +73,7 @@ export function withFollowupSuccessor<T>(successor: FollowupSuccessor, run: () =
 }
 
 export class SessionFollowupCompletion<
-  Request extends FollowupCompletionRequest = FollowupCompletionRequest,
+  Request extends FollowupCompletionRequest = FollowupRequest,
 > implements FollowupCompletionOwner<Request> {
   private readonly lifetime = new AbortController();
   readonly signal = this.lifetime.signal;
@@ -101,11 +101,11 @@ export class SessionFollowupCompletion<
   static bind(
     request: FollowupRequest,
     assertAdmissionCurrent?: () => void,
-  ): SessionFollowupCompletion<FollowupRequest>;
+  ): SessionFollowupCompletion;
   static bind(
     request: FollowupCompletionRequest,
     assertAdmissionCurrent?: () => void,
-  ): SessionFollowupCompletion;
+  ): SessionFollowupCompletion<FollowupCompletionRequest>;
   static bind<Source extends FollowupCompletionRequest>(
     request: Source,
     assertAdmissionCurrent?: () => void,
