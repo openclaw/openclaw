@@ -36,6 +36,7 @@ import {
   type RoleProjectAccess,
 } from "./project-access.ts";
 import { ProjectsModel } from "./projects-model.ts";
+import "./projects-page.css";
 
 const PROJECTS_DOCS_URL =
   "https://docs.openclaw.ai/web/control-ui/sessions-and-sidebar#projects-tab";
@@ -294,7 +295,7 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                               }}
                             >
                               <td>
-                                <div>{project().displayName}</div>
+                                <div class="projects-roster__name">{project().displayName}</div>
                                 <Show when={project().repositoryIdentity}>
                                   {(identity) => <div class="muted">{identity()}</div>}
                                 </Show>

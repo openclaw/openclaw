@@ -63,6 +63,36 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("keeps the sharing column in view with a long unbroken project name", () =>
+    suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const displayName = "W".repeat(128);
+      await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "projects.list"],
+        methodResponses: {
+          "projects.list": {
+            projects: projects.map((project) =>
+              project.id === "site" ? { ...project, displayName } : project,
+            ),
+          },
+          "config.get": {
+            raw: JSON.stringify(config),
+            config,
+            hash: "projects-config-0",
+            valid: true,
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}projects`);
+      await page.getByText(displayName, { exact: true }).waitFor();
+      const access = page.getByRole("columnheader", { name: "Shared with", exact: true });
+      expect(
+        await access.evaluate((header) => {
+          const scroller = header.closest(".data-table-container")!;
+          return header.getBoundingClientRect().right - scroller.getBoundingClientRect().right;
+        }),
+      ).toBeLessThanOrEqual(1);
+    }));
+
   it("lists projects, shares one with a role, and explains locked roles", () =>
     suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
