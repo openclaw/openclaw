@@ -86,7 +86,7 @@ export const sessionManagerReleaseTranscript = Symbol.for(
 export class SessionManagerCore extends SessionManagerNavigation {
   protected sessionId = "";
   protected transcriptVersion: SessionTranscriptContextVersion | undefined;
-  private transcriptViewFailure: Error | undefined;
+  protected transcriptViewFailure: Error | undefined;
   protected hydrationRevision = 0;
   protected cwd: string;
   protected pendingWritableTranscriptEntries = new Set<object>();

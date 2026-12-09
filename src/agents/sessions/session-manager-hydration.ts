@@ -119,7 +119,37 @@ export class SessionManagerHydration extends SessionManagerCore {
     if (!this.persistenceTarget) {
       return;
     }
-    await this.hydrateSessionTarget(this.persistenceTarget, true, signal);
+    const failure = this.transcriptViewFailure;
+    if (failure?.name !== "SessionEntryCommittedError") {
+      await this.hydrateSessionTarget(this.persistenceTarget, true, signal);
+      return;
+    }
+    const target = captureSessionTranscriptTargetBinding(this.persistenceTarget);
+    const revision = ++this.hydrationRevision;
+    const hydration = prepareSessionManagerHydration(target, {
+      caller: "model-reload",
+      limits: this.boundedContextLimits,
+      signal,
+      manager: this,
+      lane: sessionStoreLane,
+    });
+    const assertOwned = captureOwnedTranscriptWriteAssertion(target);
+    assertOwned();
+    const prepared = await hydration.read();
+    signal?.throwIfAborted();
+    assertOwned();
+    hydration.assertCurrent();
+    if (
+      revision !== this.hydrationRevision ||
+      failure !== this.transcriptViewFailure ||
+      !sameSessionTranscriptTargetBinding(target, this.persistenceTarget)
+    ) {
+      throw new Error("Session manager changed during transcript hydration");
+    }
+    this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
+    installSessionManagerIncognitoBinding(this, hydration.incognitoBinding);
+    this.transcriptViewFailure = undefined;
+    this.hydrationRevision++;
   }
 
   protected async ensureCompletePersistedHistoryAsync(): Promise<void> {

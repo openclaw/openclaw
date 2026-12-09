@@ -4,6 +4,7 @@ import { parseCompactionDetails } from "../../../packages/agent-core/src/harness
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
@@ -12,7 +13,10 @@ import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
-import { matchesIdleCompactionHistory } from "../prompt-cache-idle-compaction.js";
+import {
+  matchesIdleCompactionHistory,
+  resolveIdleCompactionSource,
+} from "../prompt-cache-idle-compaction.js";
 import type { PromptCacheIdleCompaction } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
@@ -459,6 +463,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       );
     }
 
+    const idleTarget = options.precomputed ? this.sessionManager.getSessionTarget() : undefined;
+    const idleSource = options.precomputed
+      ? await resolveIdleCompactionSource(options.precomputed, this.sessionManager, options.signal)
+      : undefined;
     const committed = await withSessionManagerWrite(this.sessionManager, async () => {
       const currentController = isManual
         ? this.compactionAbortController
@@ -473,12 +481,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       if (
         idle &&
         completedCompaction === idle.result &&
-        !matchesIdleCompactionHistory(
-          idle,
-          this.sessionManager.getSessionTarget(),
-          this.sessionManager,
-          this.sessionManager.getBranch(),
-        )
+        (!sameSessionTranscriptTargetBinding(idleTarget, this.sessionManager.getSessionTarget()) ||
+          !matchesIdleCompactionHistory(
+            idle,
+            idleSource,
+            this.sessionManager,
+            this.sessionManager.getBranch(),
+          ))
       ) {
         return undefined;
       }

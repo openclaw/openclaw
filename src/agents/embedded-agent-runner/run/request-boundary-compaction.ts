@@ -3,13 +3,18 @@ import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
+import { sameSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
+import { SessionTranscriptWriterClaimReboundError } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
-import { matchesIdleCompactionHistory } from "../../prompt-cache-idle-compaction.js";
+import {
+  matchesIdleCompactionHistory,
+  resolveIdleCompactionSource,
+} from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -197,6 +202,9 @@ export function createRequestBoundaryCompaction(params: {
         ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
         : maintenance.estimatedPromptTokens,
     );
+    const { agentId, sessionKey } = params.postCompaction ?? {};
+    const idleKey =
+      agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
     // A commit ends this attempt so its retry starts from the compacted transcript; the loop
     // still holds the uncompacted context. Returns only when nothing was committed.
     const compact = async (
@@ -231,6 +239,9 @@ export function createRequestBoundaryCompaction(params: {
         return;
       }
       if (idle) {
+        if (idleKey && promptCacheKeepWarmState.held.get(idleKey) === idle) {
+          promptCacheKeepWarmState.held.delete(idleKey);
+        }
         log.info("Idle compaction applied", {
           precomputed: true,
           sessionKey: params.postCompaction?.sessionKey,
@@ -261,35 +272,72 @@ export function createRequestBoundaryCompaction(params: {
     };
     // Keep-warm's idle summary applies once, to the first request after the cache went cold,
     // while the branch still ends at the reply it summarized plus input that arrived since.
-    const { agentId, sessionKey } = params.postCompaction ?? {};
-    const idleKey =
-      agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
     const idle = idleKey ? promptCacheKeepWarmState.held.get(idleKey) : undefined;
     if (idleKey && idle) {
-      promptCacheKeepWarmState.held.delete(idleKey);
       const manager = params.session.sessionManager;
-      const stale =
-        !matchesIdleCompactionHistory(
-          idle,
-          manager.getSessionTarget(),
-          manager,
-          manager.getBranch(),
-        ) ||
+      const requestTarget = manager.getSessionTarget();
+      const requestVersion = manager.getTranscriptSnapshotVersion();
+      const requestLeaf = manager.getLeafId();
+      let source: Awaited<ReturnType<typeof resolveIdleCompactionSource>>;
+      const matchesHistory = () =>
+        matchesIdleCompactionHistory(idle, source, manager, manager.getBranch());
+      const discard = () => {
+        if (promptCacheKeepWarmState.held.get(idleKey) === idle) {
+          promptCacheKeepWarmState.held.delete(idleKey);
+        }
+      };
+      const checkRequest = () => {
+        assertActive();
+        if (!sameSessionTranscriptTargetBinding(requestTarget, manager.getSessionTarget())) {
+          throw new SessionTranscriptWriterClaimReboundError();
+        }
+        const currentVersion = manager.getTranscriptSnapshotVersion();
+        if (
+          requestVersion?.generation !== currentVersion?.generation ||
+          requestVersion?.rawSeq !== currentVersion?.rawSeq ||
+          requestVersion?.updatedAt !== currentVersion?.updatedAt ||
+          requestLeaf !== manager.getLeafId()
+        ) {
+          if (!matchesHistory()) {
+            discard();
+          }
+          params.onCompacted();
+          throw new RequestBoundaryCompactedSignal();
+        }
+      };
+      const reconcile = async () => {
+        await manager.reloadPersistedTranscriptAsync(requestOptions.signal);
+        source = await resolveIdleCompactionSource(idle, manager, requestOptions.signal);
+        checkRequest();
+        if (!matchesHistory()) {
+          discard();
+        }
+      };
+      if (idle.applicationAttempted) {
+        await reconcile();
+      }
+      const ineligible =
         model.provider !== idle.route.provider ||
         model.id !== idle.route.model ||
         params.authProfileId !== idle.route.authProfileId ||
         params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
         params.isToolBoundarySafe?.() !== true ||
-        // Turning keep-warm or idle compaction off also drops a summary held before the change.
         params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
         params.postCompaction?.config?.agents?.defaults?.compaction?.idle !== true;
+      if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
+        source = await resolveIdleCompactionSource(idle, manager, requestOptions.signal);
+        checkRequest();
+      }
+      const stale = ineligible || !matchesHistory();
       if (stale || Date.now() <= idle.expiresAt) {
+        discard();
         log.debug(
           `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
         );
       } else {
-        // Nothing committed: the normal threshold check below still runs.
+        idle.applicationAttempted = true;
         await compact(undefined, idle);
+        await reconcile();
       }
     }
     if (conservativeInputTokens < softTriggerTokens) {

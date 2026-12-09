@@ -33,6 +33,7 @@ export type PromptCacheIdleCompaction = {
   expiresAt: number;
   endedAt: number;
   result: CompactionResult;
+  applicationAttempted?: true;
 };
 
 export const promptCacheKeepWarmState = resolveGlobalSingleton(
