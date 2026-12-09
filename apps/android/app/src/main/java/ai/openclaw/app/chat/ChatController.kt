@@ -3995,9 +3995,8 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
         val session = currentSelectedSession()
-        val advertised = advertisedRunIds(session)
-        queuedCollectorRunId = session?.queuedCollectorRunId?.takeIf { it in advertised }
-        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertised
+        queuedCollectorRunId = session?.queuedCollectorRunId
+        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds(session) + listOfNotNull(queuedCollectorRunId)
         snapshot to
           when {
             knownRunIds.isNotEmpty() -> knownRunIds.sortedBy { it == queuedCollectorRunId }
@@ -8742,6 +8741,7 @@ class ChatController internal constructor(
           ?.mapNotNull { it.asStringOrNull()?.trim()?.takeIf(String::isNotEmpty) },
       hasActiveRunMetadata = "hasActiveRun" in obj || "activeRunIds" in obj,
       queuedCollectorRunId = obj.nonBlankString("queuedCollectorRunId"),
+      hasQueuedCollectorRunIdMetadata = "queuedCollectorRunId" in obj,
       hasActiveRunIdsMetadata = "activeRunIds" in obj,
       parentSessionKey = obj["parentSessionKey"].asStringOrNull()?.trim(),
       sidebarRoot = obj["sidebarRoot"].asBooleanOrNull(),
@@ -10201,7 +10201,8 @@ internal fun mergeChatSessionEntry(
       },
     hasActiveRun = hasActiveRun,
     activeRunIds = activeRunIds,
-    queuedCollectorRunId = if (replaceActiveRunIds || next.hasActiveRunIdsMetadata) next.queuedCollectorRunId else existing.queuedCollectorRunId,
+    queuedCollectorRunId = if (replaceActiveRunIds || next.hasQueuedCollectorRunIdMetadata || next.hasActiveRunIdsMetadata) next.queuedCollectorRunId else existing.queuedCollectorRunId,
+    hasQueuedCollectorRunIdMetadata = if (replaceActiveRunIds) next.hasQueuedCollectorRunIdMetadata else existing.hasQueuedCollectorRunIdMetadata || next.hasQueuedCollectorRunIdMetadata,
     hasActiveRunMetadata = existing.hasActiveRunMetadata || next.hasActiveRunMetadata,
     hasActiveRunIdsMetadata =
       if (replaceActiveRunIds) {

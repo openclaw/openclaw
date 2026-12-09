@@ -150,6 +150,25 @@ class ChatControllerAbortTest {
     }
 
   @Test
+  fun stopUsesTheCollectorFromRestoredHistoryWhileAnotherTurnIsSettling() =
+    runTest {
+      val fixture = Fixture(this)
+      val key = "agent:research:subagent:collector"
+      fixture.gateway.respondWith(
+        "chat.history",
+        """{"sessionId":"child","messages":[],"sessionInfo":{"key":"$key","agentId":"research","hasActiveRun":true,"queuedCollectorRunId":"collector"}}""",
+      )
+      fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"collector"}""")
+      fixture.controller.switchSession(key, "research")
+      runCurrent()
+      fixture.controller.abort()
+      runCurrent()
+      assertTrue(fixture.aborts.isEmpty())
+      val stop = fixture.gateway.calls.single { it.method == "sessions.abort" }
+      assertEquals(json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"collector"}"""), stop.paramsJson?.let(json::parseToJsonElement))
+    }
+
+  @Test
   fun navigationDuringStopDoesNotRetargetRemainingRequests() =
     runTest {
       val fixture = Fixture(this)

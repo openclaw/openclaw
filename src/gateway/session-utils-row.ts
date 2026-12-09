@@ -11,7 +11,11 @@ import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/type
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
-import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  getLatestLiveSubagentRunByChildSessionKey,
+  isSubagentRunQueued,
+  readLiveSessionSubagentYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   sessionWorktreeAvailability,
@@ -598,12 +602,14 @@ type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
   rowPatched?: boolean;
 };
 
-export function readSessionRowYieldWait(
+export function readSessionRowWaitState(
   { row, source }: SessionRowMaterialization,
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
 ) {
+  const child = getLatestLiveSubagentRunByChildSessionKey(row.key, undefined, source.agentId);
   return {
     background,
+    queuedCollectorRunId: child && isSubagentRunQueued(child) ? child.runId : undefined,
     subagent: readLiveSessionSubagentYieldWait({
       sessionKey: row.key,
       agentId: source.agentId,
@@ -618,7 +624,7 @@ export function presentSessionRow(
   options: Partial<ReturnType<typeof readSessionRowInputs>["presentation"]> & {
     now: number;
     childActivity?: SessionChildActivity;
-    yieldWait?: ReturnType<typeof readSessionRowYieldWait>;
+    waitState?: ReturnType<typeof readSessionRowWaitState>;
     preparedRunState?: ReturnType<typeof projectGatewaySessionRunState>;
   },
 ): GatewaySessionRow {
@@ -629,8 +635,14 @@ export function presentSessionRow(
   // Stamp the temporal projection, not the reusable materialized inputs.
   // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const { background, subagent: subagentWait } =
-    options.yieldWait ?? readSessionRowYieldWait(materialized);
+  const {
+    background,
+    subagent: subagentWait,
+    queuedCollectorRunId,
+  } = options.waitState ?? readSessionRowWaitState(materialized);
+  if (queuedCollectorRunId !== undefined) {
+    row.queuedCollectorRunId = queuedCollectorRunId;
+  }
   if (background.count > 0) {
     row.backgroundProcessCount = background.count;
   }

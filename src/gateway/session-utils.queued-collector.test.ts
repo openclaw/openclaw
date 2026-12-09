@@ -37,6 +37,7 @@ import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
+import { chatHistoryHandlers } from "./server-methods/chat-history-handler.js";
 import { handleChatSend } from "./server-methods/chat-send-handler.js";
 import { prepareAndAdmitChatSend } from "./server-methods/chat-send-setup.js";
 import { armTestProducer } from "./server-methods/chat.abort.test-helpers.js";
@@ -48,7 +49,7 @@ import { createLifecycleEventBroadcastHandler } from "./server-session-lifecycle
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import * as sessionStoreWorker from "./session-utils-store-worker.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils.js";
-import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
+import { claimRpcSourceForTest, createRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 const {
   parentKey,
@@ -397,7 +398,7 @@ describe("queued collector session projection", () => {
           requestedKey: entry.childSessionKey,
           canonicalKey: entry.childSessionKey,
         }),
-      ).toEqual({ active: true, runIds: [entry.runId], queuedCollectorRunId: entry.runId });
+      ).toEqual({ active: true, runIds: [entry.runId] });
       expect((await listChildren(context)).sessions).toEqual([
         expect.objectContaining({
           status: "running",
@@ -519,8 +520,35 @@ describe("queued collector session projection", () => {
   it("stops the exact queued child after a sibling turn's terminal writer settles", async () => {
     const { entry } = await createQueuedReservation();
     const unrelated = await createQueuedReservation("unrelated");
-    const { storePath } = await loadGatewaySessionEntryReadOnlyAsync(entry.childSessionKey);
+    const { storePath, entry: session } = await loadGatewaySessionEntryReadOnlyAsync(
+      entry.childSessionKey,
+    );
     const context = requestContext();
+    const terminal = createRpcSourceForTest(
+      { projectSessionActive: false, projectSessionTerminalPending: true },
+      {
+        runId: "finished-chat",
+        sessionKey: entry.childSessionKey,
+        agentId: "main",
+        storeScope: storePath,
+        sessionId: expectDefined(session, "child session").sessionId,
+      },
+    );
+    rpcSourceTesting.set("finished-chat", terminal);
+    try {
+      const history = requestOptions(context, "chat.history", {
+        sessionKey: entry.childSessionKey,
+        agentId: "main",
+      });
+      await chatHistoryHandlers["chat.history"]!(history);
+      expect(history.respond.mock.calls[0]?.[1]?.sessionInfo).toMatchObject({
+        hasActiveRun: true,
+        queuedCollectorRunId: entry.runId,
+      });
+      expect(history.respond.mock.calls[0]?.[1]?.sessionInfo.activeRunIds).toBeUndefined();
+    } finally {
+      rpcSourceTesting.deleteExpected("finished-chat", terminal);
+    }
     const joining = createDeferred();
     const writer = await beginSessionEffect({
       scope: storePath,

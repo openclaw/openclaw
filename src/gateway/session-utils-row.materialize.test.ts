@@ -21,7 +21,7 @@ import {
   materializeSessionRow,
   presentSessionRow,
   readSessionRowInputs,
-  readSessionRowYieldWait,
+  readSessionRowWaitState,
 } from "./session-utils-row.js";
 
 const START = Date.UTC(2026, 8, 15);
@@ -74,7 +74,7 @@ test.each([
     expect(
       presentSessionRow(materialized, {
         ...presentation,
-        yieldWait: readSessionRowYieldWait(
+        waitState: readSessionRowWaitState(
           materialized,
           prepareBackgroundProcessActivity()(materialized.source.backgroundProcessScope),
         ),

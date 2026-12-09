@@ -517,6 +517,7 @@ data class ChatSessionEntry(
   val hasActiveRun: Boolean? = null,
   val activeRunIds: List<String>? = null,
   val queuedCollectorRunId: String? = null,
+  val hasQueuedCollectorRunIdMetadata: Boolean = queuedCollectorRunId != null,
   val hasActiveRunMetadata: Boolean = hasActiveRun != null || activeRunIds != null,
   val hasActiveRunIdsMetadata: Boolean = activeRunIds != null,
   val parentSessionKey: String? = null,

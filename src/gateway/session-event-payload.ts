@@ -46,9 +46,6 @@ export function buildGatewaySessionSnapshot(params: {
     patch.lastRunError = undefined;
   }
   const sessionRow = { ...storedRow, ...patch };
-  if (params.activeRunState) {
-    sessionRow.queuedCollectorRunId = params.activeRunState.queuedCollectorRunId;
-  }
   // Session events are shared; a metadata update must not overwrite a recipient’s personal pins.
   if (!params.includeLegacyPins) {
     delete sessionRow.pinned;
@@ -112,7 +109,8 @@ export function buildGatewaySessionSnapshot(params: {
     spawnedBy: sessionRow.spawnedBy,
     controlOwnerSessionKey: sessionRow.controlOwnerSessionKey ?? null,
     swarmGroupId: sessionRow.swarmGroupId,
-    queuedCollectorRunId: sessionRow.queuedCollectorRunId,
+    queuedCollectorRunId:
+      sessionRow.queuedCollectorRunId ?? (sessionRow.swarmGroupId ? null : undefined),
     ...(!Object.hasOwn(sessionRow, "swarm") || omitUnscopedSwarm
       ? {}
       : {
