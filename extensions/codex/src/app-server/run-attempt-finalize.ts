@@ -134,11 +134,12 @@ export async function finalizeCodexAttempt(
       }
     }
     const steeringMessages = turnRuntime.steeringQueueRef.current?.getAcceptedMessages();
+    const resultIncludesSteering = params.pluginRuntimeRefreshPending?.() === true;
     const result = activeProjector.buildResult(toolBridge.telemetry, {
       yieldDetected: toolState.yieldDetected,
       readRetainedNativeCommands,
       // The original transcript fence excludes steering accepted during this turn.
-      steeringMessages: params.pluginRuntimeRefreshPending?.() ? steeringMessages : undefined,
+      steeringMessages: resultIncludesSteering ? steeringMessages : undefined,
     });
     if (steeringMessages?.length) {
       // Keep the result identity that carries host-issued TTS delivery provenance.
@@ -498,38 +499,47 @@ export async function finalizeCodexAttempt(
     const providerRefusal = result.currentAttemptAssistant?.diagnostics?.some(
       (diagnostic) => diagnostic.type === "provider_refusal",
     );
-    await runCodexAgentEndHook(params, {
-      completedTurnSource: providerRefusal ? undefined : terminalAnchor,
-      event: {
-        messages: buildCodexAgentEndMessages(params, result.messagesSnapshot, activeTurnId),
-        success: !finalAborted && !finalPromptError,
-        ...(finalPromptError ? { error: formatErrorMessage(finalPromptError) } : {}),
-        durationMs: Date.now() - attemptStartedAt,
-        modelIterations: result.modelIterations,
-      },
-      ctx: {
-        ...hookContext,
-        modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
-        modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
-        authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
-        // Report the surface the model could call; a listed tool this turn refuses is left out.
-        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
-          .map((tool) => tool.name)
-          .filter(
-            (name) =>
-              !attemptTools.toolBridge.availableTools.some(
-                (tool) => tool.name === name && !isCodexDynamicToolCallable(tool),
-              ),
+    await runCodexAgentEndHook(
+      params,
+      {
+        completedTurnSource: providerRefusal ? undefined : terminalAnchor,
+        event: {
+          messages: buildCodexAgentEndMessages(
+            params,
+            result.messagesSnapshot,
+            activeTurnId,
+            resultIncludesSteering ? undefined : steeringMessages,
           ),
-        compacted: (result.compactionCount ?? 0) > 0,
-        senderId: params.senderId ?? undefined,
-        foregroundPromptContext: buildEmbeddedForegroundPromptContext(
-          { ...params, agentId: sessionAgentId },
-          agentDir,
-        ),
+          success: !finalAborted && !finalPromptError,
+          ...(finalPromptError ? { error: formatErrorMessage(finalPromptError) } : {}),
+          durationMs: Date.now() - attemptStartedAt,
+          modelIterations: result.modelIterations,
+        },
+        ctx: {
+          ...hookContext,
+          modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
+          modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
+          authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
+          // Report the surface the model could call; a listed tool this turn refuses is left out.
+          toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
+            .map((tool) => tool.name)
+            .filter(
+              (name) =>
+                !attemptTools.toolBridge.availableTools.some(
+                  (tool) => tool.name === name && !isCodexDynamicToolCallable(tool),
+                ),
+            ),
+          compacted: (result.compactionCount ?? 0) > 0,
+          senderId: params.senderId ?? undefined,
+          foregroundPromptContext: buildEmbeddedForegroundPromptContext(
+            { ...params, agentId: sessionAgentId },
+            agentDir,
+          ),
+        },
+        hookRunner,
       },
-      hookRunner,
-    });
+      state.acceptedInputRecorders,
+    );
     state.shouldDelayNativeHookRelayUnregister =
       completedTurnStatus === "completed" &&
       !effectiveTimedOut &&

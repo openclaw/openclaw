@@ -3,6 +3,7 @@ import {
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
   formatErrorMessage,
+  projectAgentHarnessEndInputAuthors,
   resolveAgentDir,
   runAgentEndSideEffectsAsync,
   runAgentHarnessLlmOutputHook,
@@ -20,6 +21,9 @@ export function createAgentsApiAttemptHooks(
     contextWindowSource: params.contextWindowInfo?.source,
     contextWindowReferenceTokens: params.contextWindowInfo?.referenceTokens,
   };
+  const acceptedInputRecorders = new Set<
+    NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>
+  >();
   const hookContext = {
     runId: params.runId,
     config: params.config,
@@ -35,7 +39,7 @@ export function createAgentsApiAttemptHooks(
     channelContext: params.channelContext,
     ...contextWindow,
   };
-  return { hookContext, complete };
+  return { hookContext, complete, acceptedInputRecorders };
 
   async function complete(result: EmbeddedRunAttemptResult) {
     const terminal = result.terminal;
@@ -59,6 +63,11 @@ export function createAgentsApiAttemptHooks(
       event: {
         runId: params.runId,
         messages: result.messagesSnapshot,
+        acceptedInputAuthors: projectAgentHarnessEndInputAuthors(
+          result.messagesSnapshot,
+          params.userTurnTranscriptRecorder,
+          acceptedInputRecorders,
+        ),
         success: terminal.kind === "ok",
         error: terminal.kind === "failed" ? formatErrorMessage(terminal.error) : undefined,
         durationMs: Date.now() - startedAtMs,

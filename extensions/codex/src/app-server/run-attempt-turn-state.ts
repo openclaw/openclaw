@@ -2,7 +2,10 @@ import {
   createAgentHarnessAttemptDeadlineController,
   type AgentHarnessAttemptTimeout,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  embeddedAgentLog,
+  type AgentHarnessAttemptParamsV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createAgentHarnessToolExecutionRegistry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -26,6 +29,9 @@ import type { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.
 const CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS = 60_000;
 
 class CodexAttemptState {
+  acceptedInputRecorders = new Set<
+    NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>
+  >();
   workspaceSandboxWarning?: ReturnType<typeof createWorkspaceSandboxWarning>;
   latestStartupErrorNotification?: CodexServerNotification;
   rateLimitsRevisionBeforeLastTurnStart?: number;

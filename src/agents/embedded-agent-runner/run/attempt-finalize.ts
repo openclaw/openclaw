@@ -29,6 +29,7 @@ import { hasCommittedMessagingToolDeliveryEvidence } from "../delivery-evidence.
 import { log } from "../logger.js";
 import { markActiveEmbeddedRunAbandoned, type EmbeddedAgentQueueHandle } from "../runs.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
+import { projectEmbeddedAgentEndInputAuthors } from "./agent-end-input-authors.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
@@ -386,6 +387,10 @@ export async function completeEmbeddedAttemptAfterTurn(
       event: bindAgentHarnessHookMessages(
         {
           messages: messagesSnapshot,
+          acceptedInputAuthors: projectEmbeddedAgentEndInputAuthors(
+            messagesSnapshot,
+            sessionRuntime.boundary?.getUserTranscriptContexts,
+          ),
           success: !lifecycleForAgentEnd.aborted && !promptError,
           error: agentEndError,
           durationMs: Date.now() - promptStartedAt,

@@ -450,6 +450,7 @@ export function activateCodexAttemptTurn(
         if (!recorder.hasPersisted()) {
           throw new Error("Codex steering requires a persisted user turn before submission");
         }
+        state.acceptedInputRecorders.add(recorder);
       }
     },
   });

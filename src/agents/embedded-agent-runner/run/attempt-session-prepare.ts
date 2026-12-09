@@ -225,7 +225,9 @@ type CurrentUserTimestampOverride = NonNullable<LlmBoundaryOptions["currentUserT
 export async function prepareEmbeddedAttemptSessionBoundary(
   input: EmbeddedAttemptSessionBoundaryInput,
 ): Promise<{
-  getUserTranscriptContexts?: () => LlmBoundaryOptions["userTranscriptContexts"];
+  getUserTranscriptContexts?: (
+    runtimeMessages?: readonly AgentMessage[],
+  ) => LlmBoundaryOptions["userTranscriptContexts"];
   boundaryTimezone: string | undefined;
   includeBoundaryTimestamp: boolean;
   orphanRepair: ReturnType<typeof resolveOrphanRepairPlan>;
@@ -674,7 +676,7 @@ export async function prepareEmbeddedAttemptSessionManager(
       replayCompletedMoves:
         responsesApi ||
         (attempt.model.api === "openai-completions" && isLocalBaseUrl(attempt.model.baseUrl)),
-      getUserTranscriptContexts: () => {
+      getUserTranscriptContexts: (runtimeMessages?: readonly AgentMessage[]) => {
         const transcriptMessage =
           latestPersistedUserMessage ?? latestUserTurnTranscriptRecorder?.getPersistedMessage?.();
         // A suppressed retry reuses the canonical persisted row, while the SDK
@@ -687,6 +689,7 @@ export async function prepareEmbeddedAttemptSessionManager(
           runtimeMessage,
           transcriptMessage,
           latestUserTurnTranscriptRecorder,
+          runtimeMessages,
         );
       },
       preparedUserTurnMessage,
