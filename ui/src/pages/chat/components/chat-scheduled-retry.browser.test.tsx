@@ -1,10 +1,11 @@
-// @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
+import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createSessionContext } from "../chat-application-context.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
@@ -92,6 +93,13 @@ it.each(["ready", "error"] as const)(
         expect(view.getByText("Couldn’t check scheduled retry. Try again.")).not.toBeNull(),
       );
     }
+    const toggle = view.container.querySelector<HTMLButtonElement>(".chat-run-failure__toggle")!;
+    const panel = view.container.querySelector<HTMLElement>(".chat-run-failure__panel")!;
+    await userEvent.click(toggle);
+    await phase(panel, "open");
+    expect(panel.ownerDocument).toBe(toggle.ownerDocument);
+    await userEvent.keyboard("{Escape}");
+    await phase(panel, "hidden");
     view.getByRole("button", { name: "Try again" }).click();
     expect(onRetryRun).toHaveBeenCalledWith("failed-run");
     expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(

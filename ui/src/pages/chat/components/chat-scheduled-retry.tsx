@@ -194,7 +194,7 @@ export function ChatScheduledRetry(props: {
         return <>{props.children(unavailable)}</>;
       }}
     >
-      {props.children(schedule)}
+      <Show when={{ value: schedule() }}>{(ready) => props.children(() => ready().value)}</Show>
     </Errored>
   );
 }
