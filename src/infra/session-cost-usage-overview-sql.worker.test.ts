@@ -50,7 +50,7 @@ it("decodes only the window's sessions, and only the fields the overview reads",
     }
 
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
-    const parse = vi.spyOn(sessionEntryJson, "parseCanonicalSqliteSessionEntry");
+    const parse = vi.spyOn(sessionEntryJson, "admitCanonicalSessionEntry");
     try {
       const result = await readUsageOverviewSqlInWorker({
         operation: {
@@ -68,7 +68,7 @@ it("decodes only the window's sessions, and only the fields the overview reads",
         isCacheStore: () => true,
       });
       expect("report" in result && result.report.population).toBe(3);
-      const decoded = parse.mock.calls.map(([row]) => row.entry_json);
+      const decoded = parse.mock.calls.map(([record]) => JSON.stringify(record));
       expect(decoded.length).toBeGreaterThan(0);
       for (const json of decoded) {
         expect(json).not.toContain("unread-");

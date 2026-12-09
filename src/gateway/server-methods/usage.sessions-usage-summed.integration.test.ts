@@ -379,6 +379,15 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             ),
           { timeout: 10_000, interval: 100 },
         );
+        // An event committed without its usage (a failed usage write) leaves the source behind
+        // its transcript; a recently appended session reads as refreshing, never fresh.
+        openOpenClawAgentDatabase({ agentId: "main" }).db.exec(`
+          UPDATE session_usage_sources SET applied_seq = applied_seq - 1
+            WHERE source_id = (SELECT min(source_id) FROM session_usage_sources
+              WHERE applied_seq > 0 AND session_id IS NOT NULL);`);
+        expect((await readUsage({ ...request, groupBy: "family" })).cacheStatus?.status).toBe(
+          "refreshing",
+        );
       } finally {
         uncached.mockRestore();
       }

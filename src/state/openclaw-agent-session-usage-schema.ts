@@ -1,3 +1,4 @@
+import { sql, type RawBuilder } from "kysely";
 import { getNodeSqliteKysely, executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
@@ -15,6 +16,39 @@ export const SESSION_USAGE_TABLES = [
   "session_usage_models",
   "session_usage_tools",
 ] as const;
+
+/** Session entry fields the usage overview reads, in the order of the indexed facts array. */
+export const SESSION_NODE_USAGE_FACT_FIELDS = [
+  "sessionId",
+  "updatedAt",
+  "createdActor",
+  "delivery",
+  "modelProvider",
+  "providerOverride",
+  "model",
+  "usageFamilySessionIds",
+] as const;
+
+/**
+ * The overview's fields of one `session_nodes` row as a JSON array, or NULL when the row's
+ * identity is unreadable (as `parseSqliteSessionEntryRecord` refuses it). The index below
+ * stores it, so the overview reads it without the entry; a reader must use this exact text.
+ */
+export const SESSION_NODE_USAGE_FACTS_SQL = `CASE WHEN json_valid(entry_json) AND json_type(entry_json, '$.sessionId') = 'text' AND json_type(entry_json, '$.updatedAt') IN ('integer', 'real') AND entry_json ->> '$.sessionId' = current_session_id AND entry_json ->> '$.updatedAt' = updated_at THEN json_array(${SESSION_NODE_USAGE_FACT_FIELDS.map((field) => `entry_json -> '$.${field}'`).join(", ")}) END`;
+
+/** The entry record of one `SESSION_NODE_USAGE_FACTS_SQL` value, before canonical admission. */
+export function decodeSessionNodeUsageFacts(
+  value: string,
+): Record<string, unknown> & { sessionId: string; updatedAt: number } {
+  const values = JSON.parse(value) as unknown[];
+  const record: Record<string, unknown> = {};
+  for (const [index, field] of SESSION_NODE_USAGE_FACT_FIELDS.entries()) {
+    if (values[index] !== null) {
+      record[field] = values[index];
+    }
+  }
+  return record as Record<string, unknown> & { sessionId: string; updatedAt: number };
+}
 
 const SESSION_USAGE_TABLES_SQL = `
 CREATE TABLE IF NOT EXISTS session_usage_sources (
@@ -113,12 +147,42 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
   FOREIGN KEY (source_id, quarter_time)
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
 ) STRICT;
+
+-- The overview reads every session's usage facts from this index alone, never the entry.
+CREATE INDEX IF NOT EXISTS session_nodes_usage_creator ON session_nodes (
+  session_key, (${SESSION_NODE_USAGE_FACTS_SQL})
+);
 `;
 
 const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_USAGE_TABLES_SQL, {
   tables: SESSION_USAGE_TABLES,
-  indexes: ["session_usage_quarters_by_time"],
+  indexes: ["session_usage_quarters_by_time", "session_nodes_usage_creator"],
 });
+
+const warmedStores = new WeakSet<object>();
+
+/**
+ * Run before a write transaction that may install the tables: on a store without the facts
+ * index, read every entry its build reads, holding no lock, so the build under the write lock
+ * reads cached pages. Appends wait for that lock only up to the busy timeout.
+ */
+export function readSessionUsageIndexInputs(db: EngineConnection): void {
+  if (isPostgresSqlConnection(db) || warmedStores.has(db)) {
+    return;
+  }
+  warmedStores.add(db);
+  const kysely = getNodeSqliteKysely<DB>(db);
+  /* kysely-allow-raw: schema lookup and the indexed facts expression are constants. */
+  const read = (statement: RawBuilder<unknown>) =>
+    executeSqliteQuerySync(db, kysely.selectFrom(statement.as("q")).selectAll()).rows;
+  if (
+    read(
+      sql`(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'session_nodes_usage_creator')`,
+    ).length === 0
+  ) {
+    read(sql`(SELECT count(${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)}) FROM session_nodes)`);
+  }
+}
 
 /**
  * Facts promoted to source columns. The rollup facts (checkpoint, `applied_seq`) count only

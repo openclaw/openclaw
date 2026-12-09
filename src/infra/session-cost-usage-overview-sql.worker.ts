@@ -4,12 +4,16 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
-import { selectSessionEntryFieldRows } from "../config/sessions/session-accessor.sqlite-entry-query.js";
-import { parseCanonicalSqliteSessionEntry } from "../config/sessions/session-entry-json.js";
+import { admitCanonicalSessionEntry } from "../config/sessions/session-entry-json.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import {
+  decodeSessionNodeUsageFacts,
+  SESSION_NODE_USAGE_FACT_FIELDS,
+  SESSION_NODE_USAGE_FACTS_SQL,
+} from "../state/openclaw-agent-session-usage-schema.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import {
@@ -42,6 +46,9 @@ import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
+
+/** How long after an append a source behind its transcript reads as refreshing. */
+const RECENT_APPEND_MS = 5 * 60_000;
 
 /** Raw creator inputs: the created actor JSON and the external delivery channel and account. */
 export type UsageOverviewSqlCreator = {
@@ -186,51 +193,57 @@ type ReportRow = {
   duration_count: number;
 } & UsageTotalsColumns;
 
-/** Entry fields the overview and its ownership rule read; rows decode only these. */
-const OVERVIEW_ENTRY_FIELDS = [
-  "sessionId",
-  "updatedAt",
-  "usageFamilySessionIds",
-  "createdActor",
-  "delivery",
-  "modelProvider",
-  "providerOverride",
-  "model",
-] as const;
+type OverviewEntry = Pick<SessionEntry, (typeof SESSION_NODE_USAGE_FACT_FIELDS)[number]>;
 
-type OverviewEntry = Pick<SessionEntry, (typeof OVERVIEW_ENTRY_FIELDS)[number]>;
+const FACT_INDEX = Object.fromEntries(
+  SESSION_NODE_USAGE_FACT_FIELDS.map((field, index) => [field, index]),
+) as Record<(typeof SESSION_NODE_USAGE_FACT_FIELDS)[number], number>;
+
+/**
+ * Session rows' usage facts from `session_nodes_usage_creator` alone: the rows recording
+ * history (`"history"`), or the rows whose current session is one of `sessionIds`.
+ */
+export function overviewEntryFactsQuery(sessionIds: "history" | readonly string[]) {
+  const where =
+    sessionIds === "history"
+      ? sql`json_type(facts, ${`$[${FACT_INDEX.usageFamilySessionIds}]`}) = 'array'`
+      : sql`facts ->> ${`$[${FACT_INDEX.sessionId}]`} IN ${sqliteStringSet(sessionIds)}`;
+  /* kysely-allow-raw: the indexed facts expression is a schema constant. */
+  return sql<{ session_key: string; facts: string | null }>`SELECT session_key, facts
+    FROM (SELECT session_key, ${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)} AS facts FROM session_nodes)
+    WHERE ${where}`;
+}
 
 /**
  * The stored sessions that can own a transcript of `sessionIds`, keyed by session key, or
  * `undefined` when one needs migration. Ownership of those ids over these rows equals ownership
- * over the whole store: every row recording history (`has_optional_references`, which its
- * writer keeps for `usageFamilySessionIds`), and the rows whose current session is one of the
- * ids or one that history claims. Each row decodes only the overview's fields through the
- * canonical parser, as the resident projection reads them.
+ * over the whole store: every row recording history, and the rows whose current session is one
+ * of the ids or one that history claims. Each row's facts pass the canonical admission, as the
+ * resident projection reads them; rows with an unreadable identity are skipped, as there.
  */
 function readOverviewEntries(
   db: EngineConnection,
   sessionIds: Iterable<string>,
 ): Map<string, OverviewEntry> | undefined {
   const entries = new Map<string, OverviewEntry>();
-  const rows = selectSessionEntryFieldRows({ db }, OVERVIEW_ENTRY_FIELDS);
-  const decode = (query: typeof rows) => {
-    for (const node of executeSqliteQuerySync(db, query).rows) {
-      let entry: OverviewEntry | null;
+  const decode = (query: ReturnType<typeof overviewEntryFactsQuery>) => {
+    for (const row of runStatement(db, query)) {
+      if (row.facts === null) {
+        continue;
+      }
       try {
-        entry = parseCanonicalSqliteSessionEntry(node);
+        entries.set(
+          row.session_key,
+          admitCanonicalSessionEntry(decodeSessionNodeUsageFacts(row.facts)),
+        );
       } catch {
         // Entries that need migration keep the per-session path and its own handling.
         return false;
       }
-      // The resident projection skips rows it cannot read; so does usage selection.
-      if (entry) {
-        entries.set(node.session_key, entry);
-      }
     }
     return true;
   };
-  if (!decode(rows.where("has_optional_references", "=", 1))) {
+  if (!decode(overviewEntryFactsQuery("history"))) {
     return undefined;
   }
   const ids = new Set(sessionIds);
@@ -239,12 +252,7 @@ function readOverviewEntries(
       ids.add(id);
     }
   }
-  const owned = rows
-    .where("has_optional_references", "=", 0)
-    .where(
-      /* kysely-allow-raw: indexed membership in one JSON-encoded id set. */ sql<boolean>`current_session_id IN ${sqliteStringSet([...ids])}`,
-    );
-  return decode(owned) ? entries : undefined;
+  return decode(overviewEntryFactsQuery([...ids])) ? entries : undefined;
 }
 
 /**
@@ -611,18 +619,22 @@ filt AS MATERIALIZED (
 -- session_usage_sources has no session_id index, and a session's source may be keyed by its
 -- SQLite transcript or by an archive file; a materialized copy gets an automatic index.
 srcs AS MATERIALIZED (
-  SELECT session_id, source_id, scanned_at, checkpoint_generation,
+  SELECT session_id, source_id, scanned_at, checkpoint_generation, applied_seq,
     ${countedRules("session_usage_sources")} AS counted
   FROM session_usage_sources WHERE session_id IS NOT NULL
 ),
 -- Every source of this build's counting rules counts with its stored rows, whatever its
 -- refresh state: appends add to them in their transaction, and the refresh repairs a broken
--- chain from its tail. State 1: the transcript was rewritten since the rows were counted, so
--- they count and the refresh recounts them. State 2: no such rows yet, nothing to count.
+-- chain from its tail. State 1: the transcript was rewritten since the rows were counted, or a
+-- recently appended event is missing from them (a failed usage write), so they count and the
+-- refresh recounts them. State 2: no such rows yet, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
     CASE WHEN s.source_id IS NULL OR NOT s.counted THEN 2
-      WHEN s.checkpoint_generation IS NOT rw.generation THEN 1 ELSE 0 END AS state,
+      WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
+      WHEN w.transcript_updated_at >= ${Date.now() - RECENT_APPEND_MS} AND s.applied_seq <
+        (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
+      ELSE 0 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx
   FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
   LEFT JOIN srcs s ON s.session_id = w.session_id
