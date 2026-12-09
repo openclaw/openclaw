@@ -94,7 +94,7 @@ function createSteeringRuntimeContext(
     context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
   )
     .filter((fragment) => fragment.text.trim())
-    .map((fragment) => ({ ...fragment }));
+    .map((fragment) => Object.assign({}, fragment));
   const runtimeContext = buildRuntimeContextCustomMessage(
     projectRuntimeContextFragments(fragments),
     fragments,
