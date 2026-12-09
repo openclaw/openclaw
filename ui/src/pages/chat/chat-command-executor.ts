@@ -535,6 +535,54 @@ function formatUsageCostAmount(totalCost: number | undefined, missingCostEntries
   return `**${formatCost(totalCost)}**`;
 }
 
+// The Usage page converges incomplete usage reads with UsageRefreshPolicy's 5s × 2ⁿ
+// backoff (pages/usage/refresh-policy.ts). The slash command renders a one-shot card,
+// so it converges here instead of telling the user to run the command again; the cap is
+// shorter than the page's because the user is waiting on the response.
+const USAGE_COST_CACHE_RETRY_LIMIT = 2;
+const USAGE_COST_CACHE_RETRY_BASE_MS = 5_000;
+const USAGE_COST_RETRY_POLL_MS = 250;
+
+function requestUsageCostReads(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  agentQuery: { agentId?: string },
+) {
+  // The whole-history read carries the session's lifetime cost; the 30-day window
+  // provides the same Today/Last-30d aggregates the gateway-side /usage cost reports.
+  // The window read only consumes aggregates, so it asks for the overview projection:
+  // detail reports reject ranges over 20,000 session instances regardless of row limit.
+  return Promise.all([
+    requestSessionUsage(
+      client,
+      { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
+      { key: sessionKey },
+    ),
+    requestSessionUsage(
+      client,
+      { range: "30d", scope: "instance", timeZone: "local", ...agentQuery },
+      { projection: "overview" },
+    ),
+  ]);
+}
+
+/** Sleeps in short slices so a cancelled command stops retrying promptly. */
+async function waitForUsageCostRetry(
+  context: SlashCommandContext,
+  waitMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    if (context.runRequest?.signal.aborted || context.isCurrent?.() === false) {
+      return false;
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, Math.min(USAGE_COST_RETRY_POLL_MS, deadline - Date.now()));
+    });
+  }
+  return true;
+}
+
 async function executeUsageCost(
   client: GatewayBrowserClient,
   sessionKey: string,
@@ -548,27 +596,27 @@ async function executeUsageCost(
     assertCurrentSlashCommand(context);
     const agentId = resolveSelectedAgentId(sessionKey, context);
     const agentQuery = agentId ? { agentId } : {};
-    // The whole-history read carries the session's lifetime cost; the 30-day window
-    // provides the same Today/Last-30d aggregates the gateway-side /usage cost reports.
-    // The window read only consumes aggregates, so it asks for the overview projection:
-    // detail reports reject ranges over 20,000 session instances regardless of row limit.
-    const [lifetime, window] = await Promise.all([
-      requestSessionUsage(
-        client,
-        { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
-        { key: sessionKey },
-      ),
-      requestSessionUsage(
-        client,
-        {
-          range: "30d",
-          scope: "instance",
-          timeZone: "local",
-          ...agentQuery,
-        },
-        { projection: "overview" },
-      ),
-    ]);
+    let [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+    // A cold or stale cost cache answers partial and tells the user to run the command
+    // again. Converge such reads here so the one-shot card resolves on its own. (#217068)
+    for (
+      let attempt = 1;
+      attempt <= USAGE_COST_CACHE_RETRY_LIMIT &&
+      usageWindow.cacheStatus &&
+      usageWindow.cacheStatus.status !== "fresh";
+      attempt += 1
+    ) {
+      const waited = await waitForUsageCostRetry(
+        context,
+        USAGE_COST_CACHE_RETRY_BASE_MS * 2 ** (attempt - 1),
+      );
+      if (!waited) {
+        break; // Cancelled mid-wait; the assert below surfaces the cancelled state.
+      }
+      assertCurrentSlashCommand(context);
+      [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+      assertCurrentSlashCommand(context);
+    }
     assertCurrentSlashCommand(context);
     const row = lifetime.sessions.find((item) => areUiSessionKeysEquivalent(item.key, sessionKey));
     const usage = row?.usage ?? null;
@@ -601,7 +649,7 @@ async function executeUsageCost(
       );
     }
     const todayKey = new Date().toLocaleDateString("en-CA");
-    const todayEntry = window.aggregates?.costDaily?.find((entry) => entry.date === todayKey);
+    const todayEntry = usageWindow.aggregates?.costDaily?.find((entry) => entry.date === todayKey);
     lines.push(
       t("chat.commandResults.usage.costToday", {
         cost: `${formatUsageCostAmount(todayEntry?.totalCost, todayEntry?.missingCostEntries)}${usageCostSuffix(Boolean(todayEntry && todayEntry.missingCostEntries > 0))}`,
@@ -609,10 +657,10 @@ async function executeUsageCost(
     );
     lines.push(
       t("chat.commandResults.usage.costLast30", {
-        cost: `${formatUsageCostAmount(window.totals?.totalCost, window.totals?.missingCostEntries)}${usageCostSuffix(window.totals.missingCostEntries > 0)}`,
+        cost: `${formatUsageCostAmount(usageWindow.totals?.totalCost, usageWindow.totals?.missingCostEntries)}${usageCostSuffix(usageWindow.totals.missingCostEntries > 0)}`,
       }),
     );
-    const cacheStatus = window.cacheStatus;
+    const cacheStatus = usageWindow.cacheStatus;
     if (cacheStatus && cacheStatus.status !== "fresh") {
       lines.push(t("chat.commandResults.usage.costCacheNote", { status: cacheStatus.status }));
     }

@@ -513,21 +513,135 @@ describe("executeSlashCommand directives", () => {
     );
   });
 
-  it("notes incomplete usage aggregates when the cost cache is stale", async () => {
-    const request = usageCostRequest(
-      {
+  it("notes incomplete usage aggregates when the cost cache is stale after retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = usageCostRequest(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "stale", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = runCommand(request, "usage", "cost");
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
+        true,
+      );
+      // The note only appears after the initial read plus the bounded retry budget.
+      const windowReads = request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.usage" && (params as { range?: string })?.range === "30d",
+      );
+      expect(windowReads).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a partial cost-cache read until the aggregates are fresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const lifetime = {
         sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
         totals: { totalCost: 0.0041, missingCostEntries: 0 },
         aggregates: {},
-      },
-      usageCostWindow({
-        cacheStatus: { status: "stale", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
-      }),
-    );
-    const result = await runCommand(request, "usage", "cost");
-    expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
-      true,
-    );
+      };
+      let windowReads = 0;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "sessions.describe") {
+          return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+        }
+        if (method === "sessions.usage") {
+          const range = (params as { range?: unknown } | undefined)?.range;
+          if (range === "all") {
+            return lifetime;
+          }
+          windowReads += 1;
+          return usageCostWindow(
+            windowReads === 1
+              ? {
+                  totals: { totalCost: 0.01, missingCostEntries: 2 },
+                  aggregates: {
+                    costDaily: [
+                      {
+                        date: new Date().toLocaleDateString("en-CA"),
+                        totalCost: 0.002,
+                        missingCostEntries: 2,
+                      },
+                    ],
+                  },
+                  cacheStatus: {
+                    status: "partial",
+                    cachedFiles: 0,
+                    pendingFiles: 2,
+                    staleFiles: 2,
+                  },
+                }
+              : {},
+          );
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const pending = runCommand(request, "usage", "cost");
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      // The refreshed read replaces the partial card: no cache note, no partial amounts.
+      expect(result.content).not.toContain(resultText("usage.costCacheNote"));
+      expect(result.content).not.toContain(resultText("usage.costPartial"));
+      expect(result.content).toContain(
+        resultText("usage.costToday", { cost: `**${formatCost(0.0041)}**` }),
+      );
+      expect(result.content).toContain(
+        resultText("usage.costLast30", { cost: `**${formatCost(0.05)}**` }),
+      );
+      const windowCalls = request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.usage" && (params as { range?: string })?.range === "30d",
+      );
+      expect(windowCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops retrying a partial cost read when the command loses currentness", async () => {
+    vi.useFakeTimers();
+    try {
+      let current = true;
+      const request = usageCostRequest(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => current },
+      );
+      // Let the first read land and the retry wait begin, then cancel mid-wait.
+      await vi.advanceTimersByTimeAsync(250);
+      current = false;
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBe(true);
+      // No retry reads happened: only the initial pair.
+      const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+      expect(usageCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sets the usage footer mode through the session owner", async () => {
