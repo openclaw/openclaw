@@ -217,7 +217,6 @@ class QuickChatFixture(GatewayFixture):
             if bounds.width <= 0 or bounds.height <= 0:
                 raise RuntimeError("Quick Chat control has no visible bounds")
             x, y = bounds.x + bounds.width // 2, bounds.y + bounds.height // 2
-            # Querying coordinates also handles a pointer already resting at the target.
             self.chrome.command("xdotool", "mousemove", str(x), str(y))
             location = dict(line.split("=", 1) for line in self.chrome.command(
                 "xdotool", "getmouselocation", "--shell",
@@ -344,7 +343,6 @@ class QuickChatFixture(GatewayFixture):
                 "import", "-window", "root",
                 str(self.artifacts_dir / "quick-chat-widget-collapsed-desktop.png"),
             )
-        # WebKit retains descendant SHOWING after GTK hides its WebView. Test native hit behavior.
         self.widget_hit_windows["collapsed"] = point_at(child_bounds)
         if self.widget_hit_windows["collapsed"] == self.widget_hit_windows["expanded"]:
             raise RuntimeError("The collapsed widget remained the native pointer target")
