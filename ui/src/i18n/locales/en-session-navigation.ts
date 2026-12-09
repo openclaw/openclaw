@@ -38,10 +38,11 @@ const enSessionNavigation = {
       bootDraftRecovery: "Copy any text below before opening another session.",
       homeUnavailableTitle: "Start a session",
       homeUnavailableBody:
-        "This Home is unavailable. Start a new session, or open one from Sessions.",
+        "OpenClaw couldn’t open Home. Choose New session or open another session from Sessions.",
       startConversation: "New session",
       catalogShareUnavailable: "This shared session route is unavailable.",
-      catalogShareInvalid: "This {catalog} share URL is invalid.",
+      catalogShareInvalid:
+        "The session ID in this {catalog} link has the wrong length or characters. Ask whoever shared it for a fresh link.",
     },
   },
 } satisfies TranslationMap;

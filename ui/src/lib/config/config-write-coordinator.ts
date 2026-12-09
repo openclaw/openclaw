@@ -2,6 +2,7 @@ import { createDeferredCore, type Deferred } from "../../../../src/shared/deferr
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import { createConfigAutoSaveSchedule } from "./config-autosave-schedule.ts";
 import { createConfigDraftDiscard } from "./config-draft-discard.ts";
 import {
@@ -39,6 +40,8 @@ import {
   createConfigWriteReconciliation,
   type ConfigWriteFlight,
 } from "./config-write-reconciliation.ts";
+
+registerSettingsSidebarEnglish();
 
 /** Debounce window between the last form edit and its automatic config.set. */
 const CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS = 800;
