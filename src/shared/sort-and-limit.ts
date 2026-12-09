@@ -54,11 +54,11 @@ export function sortAndLimitBy<T>(
     }
     return selected;
   }
-  const selected = entries.slice(0, limit);
+  let selected = entries.slice(0, limit);
   let index = limit;
   do {
-    // oxlint-disable-next-line unicorn/no-array-sort -- Prune the private buffer in place.
-    selected.sort(compare).length = limit;
+    selected = selected.toSorted(compare);
+    selected.length = limit;
     const cutoff = selected[limit - 1]!;
     while (index < entries.length && selected.length < limit * 2) {
       const entry = entries[index++]!;
