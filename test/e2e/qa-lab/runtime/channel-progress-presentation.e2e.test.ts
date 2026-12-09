@@ -822,7 +822,10 @@ describe("channel progress presentation through an isolated Gateway", () => {
         }
         const needsAck = label !== "control" && label !== "next-control" && label !== "leading";
         const sendProgressTool = compact && needsAck && toolResults.length === 0;
-        const sendTool = needsAck && toolResults.length === (compact ? 1 : 0);
+        const sendTool =
+          needsAck &&
+          (toolResults.length === (compact ? 1 : 0) ||
+            (label === "duplicate-top" && toolResults.length === 1));
         if (sendTool && !toolNames.includes("message")) {
           throw new Error("message tool is not exposed: " + JSON.stringify(toolNames));
         }
@@ -840,7 +843,11 @@ describe("channel progress presentation through an isolated Gateway", () => {
                 tool_calls: [
                   {
                     index: 0,
-                    id: sendProgressTool ? "slack-first-progress" : "slack-first-ack",
+                    id: sendProgressTool
+                      ? "slack-first-progress"
+                      : toolResults.length === 1 && label === "duplicate-top"
+                        ? "slack-first-answer"
+                        : "slack-first-ack",
                     type: "function",
                     function: {
                       name: sendProgressTool ? "exec" : "message",
@@ -860,7 +867,11 @@ describe("channel progress presentation through an isolated Gateway", () => {
                               action: "send",
                               channel: "slack",
                               target: "channel:" + channelId,
-                              message: "FIRST-ACK",
+                              message:
+                                label === "duplicate" ||
+                                (label === "duplicate-top" && toolResults.length === 1)
+                                  ? "FIRST-FINAL-" + label
+                                  : "FIRST-ACK",
                               final: false,
                             },
                       ),
@@ -906,7 +917,12 @@ describe("channel progress presentation through an isolated Gateway", () => {
       });
       await waitForChannel(gateway, "slack", ["running"]);
       const observations: Array<Record<string, unknown>> = [];
-      for (const label of ["ack", "control", "thread"]) {
+      for (const label of [
+        "ack",
+        "control",
+        "thread",
+        ...(queued ? ["duplicate", "duplicate-top"] : []),
+      ]) {
         currentCase = label;
         previewOffset = writes.length;
         if (queued) {
@@ -1019,6 +1035,17 @@ describe("channel progress presentation through an isolated Gateway", () => {
             "second queued input final",
           );
         }
+        if (label === "duplicate" || label === "duplicate-top") {
+          await waitForFact(
+            () =>
+              requests.some(
+                (request) =>
+                  request.case === label &&
+                  (request.toolResults as unknown[]).length === (label === "duplicate-top" ? 2 : 1),
+              ),
+            "ordinary final provider execution after the equal-text tool send",
+          );
+        }
         await waitForFact(async () => {
           const sessions = (await listSessions(gateway)).filter(
             (session) => dm || String(session.key).includes(":slack:"),
@@ -1080,6 +1107,20 @@ describe("channel progress presentation through an isolated Gateway", () => {
             write.body.text === "FIRST-FINAL-next-control",
         );
         expect(nextFinal?.body.thread_ts).toBe(nextControlTs);
+        const duplicate = observations.find((row) => row.case === "duplicate" && row.posts)!;
+        const duplicatePosts = (duplicate.posts as WireWrite[]).filter((post) => post.accepted);
+        expect(duplicatePosts.map((post) => post.body.text)).toEqual(["FIRST-FINAL-duplicate"]);
+        expect(duplicatePosts[0]?.body.thread_ts).toBe(
+          asRecord(asRecord(duplicate.inbound).event).ts,
+        );
+        const duplicateTop = observations.find((row) => row.case === "duplicate-top" && row.posts)!;
+        const topPosts = (duplicateTop.posts as WireWrite[]).filter((post) => post.accepted);
+        expect(topPosts.map((post) => post.body.text)).toEqual([
+          "FIRST-ACK",
+          "FIRST-FINAL-duplicate-top",
+        ]);
+        expect(topPosts[0]?.body.thread_ts).toBeTruthy();
+        expect(topPosts[1]?.body.thread_ts).toBeUndefined();
       }
       expect(ackPosts[1]?.body.thread_ts).toBeUndefined();
     },

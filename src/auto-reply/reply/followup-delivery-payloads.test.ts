@@ -50,6 +50,17 @@ describe("resolveFollowupDeliveryPayloads", () => {
     },
   );
 
+  it("preserves Telegram first-reply quoting after a message-tool send", () => {
+    const [reply] = resolve([{ text: answer }], {
+      originatingChannel: "telegram",
+      originatingReplyToMode: "first",
+      currentMessageId: threadId,
+      implicitReplyToId: threadId,
+      hasRepliedRef: { value: true },
+    });
+    expect(reply?.replyToId).toBe(threadId);
+  });
+
   it("drops payloads without visible content", () => {
     expect(resolve([{ text: " \t\n " }, { text: "", mediaUrls: [" "] }])).toEqual([]);
   });

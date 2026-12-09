@@ -118,7 +118,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
           }) ?? []),
     );
     return sanitizedPayloads.flatMap((incomingPayload) => {
-      let payload = applyReplyTagsToPayload({
+      const payload = applyReplyTagsToPayload({
         payload: incomingPayload,
         replyToMode,
         currentMessageId: params.currentMessageId,
@@ -130,17 +130,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
             ? { implicitCurrentMessage: "allow" }
             : undefined),
       });
-      if (
-        replyToMode === "first" &&
-        params.hasRepliedRef?.value &&
-        !isReplyPayloadStatusNotice(payload)
-      ) {
-        const unthreaded = stripImplicitReplyToId(payload);
-        if (unthreaded !== payload) {
-          payload = setReplyPayloadMetadata(unthreaded, { replyTargetSuppressed: true });
-        }
-      }
-      return filterMessagingToolReplyPayload({
+      const dedupeParams = {
         payload: applyReplyToMode.preview(
           setReplyPayloadMetadata(payload, {
             replyDelivery,
@@ -157,9 +147,26 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         sentMediaUrls: options.sentMediaUrls,
         sentTexts: options.sentTexts,
         onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
-      })
-        .filter(isRenderablePayload)
-        .map(applyReplyToMode);
+      };
+      return filterMessagingToolReplyPayload(dedupeParams).flatMap((remainingPayload) => {
+        const unthreaded =
+          replyToChannel === "slack" &&
+          replyToMode === "first" &&
+          params.hasRepliedRef?.value &&
+          !isReplyPayloadStatusNotice(remainingPayload)
+            ? stripImplicitReplyToId(remainingPayload)
+            : remainingPayload;
+        return (
+          unthreaded === remainingPayload
+            ? [remainingPayload]
+            : filterMessagingToolReplyPayload({
+                ...dedupeParams,
+                payload: setReplyPayloadMetadata(unthreaded, { replyTargetSuppressed: true }),
+              })
+        )
+          .filter(isRenderablePayload)
+          .map(applyReplyToMode);
+      });
     });
   };
 }
