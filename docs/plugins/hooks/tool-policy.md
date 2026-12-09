@@ -32,6 +32,9 @@ contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/h
 - optional `event.attemptId` when a plugin subscribes to `exec_audit`. A blocked hook can receive this ID before the tool runs.
 - context fields such as `ctx.agentId`, `ctx.sessionKey`, `ctx.sessionId`,
   `ctx.runId`, `ctx.toolKind`, `ctx.toolInputKind`, and diagnostic `ctx.trace`
+- optional run source ids `ctx.sourceTurnId`, `ctx.hookIdempotencyKey`, and
+  `ctx.cronOccurrenceId`, which tie the call to what started its run; see
+  [run source ids](/plugins/hooks#run-source-ids)
 - optional `ctx.abortSignal`, which aborts when the owning tool call is
   cancelled; handlers should pass it to cancellable I/O and remove any
   listeners they register

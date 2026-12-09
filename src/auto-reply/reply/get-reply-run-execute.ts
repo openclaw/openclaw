@@ -84,6 +84,8 @@ import {
   resolveReplySourceTurnId,
   setChannelSourceTurnId,
   shouldMintChannelSourceTurnId,
+  markChannelIngressSourceTurn,
+  carryChannelIngressSourceTurn,
 } from "./source-turn-id.js";
 
 export async function executePreparedReplyRun(
@@ -244,8 +246,9 @@ export async function executePreparedReplyRun(
   const sourceMessageId =
     normalizeOptionalString(sessionCtx.MessageSidFull) ??
     normalizeOptionalString(sessionCtx.MessageSid);
+  const presetSourceTurnId = readChannelSourceTurnId(sessionCtx);
   const sourceTurnId =
-    readChannelSourceTurnId(sessionCtx) ??
+    presetSourceTurnId ??
     (shouldMintChannelSourceTurnId(ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider)
       ? buildChannelSourceTurnId({
           provider: messageProvider,
@@ -255,6 +258,7 @@ export async function executePreparedReplyRun(
         })
       : undefined);
   setChannelSourceTurnId(sessionCtx, sourceTurnId);
+  markChannelIngressSourceTurn(sessionCtx, presetSourceTurnId ? undefined : sourceTurnId);
   // Direct sender identity is safe only after channel admission and an ingress-owned
   // self check. Gateway-local and from-me turns must keep the operator identity.
   const persistChannelSender =
@@ -704,6 +708,7 @@ export async function executePreparedReplyRun(
       ctx.SenderIsBot ? undefined : (ctx.Provider ?? ctx.Surface),
     );
   }
+  carryChannelIngressSourceTurn(followupRun, sessionCtx);
   copyChildSessionPublication(sessionCtx, followupRun.run);
   if (channelOwnerAuthority) {
     bindCommandOwnerAuthority(followupRun.run, channelOwnerAuthority);

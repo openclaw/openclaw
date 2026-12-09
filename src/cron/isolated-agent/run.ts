@@ -454,6 +454,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   cfg: params.cfg,
                   job: params.job,
                   trigger: params.trigger,
+                  hookIdempotencyKey: params.hookIdempotencyKey,
                   deliveryAttemptFence: params.deliveryAttemptFence,
                   lane: params.lane,
                   agentVerboseDefault: prepared.context.agentCfg?.verboseDefault,

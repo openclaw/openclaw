@@ -33,6 +33,7 @@ export type RunCronAgentTurnParams = {
   job: CronStoredJob;
   /** Trusted caller classification; stored jobs default to cron, not their payload or audit ingress. */
   trigger?: "cron" | "event";
+  hookIdempotencyKey?: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   message: string;
   abortSignal?: AbortSignal;

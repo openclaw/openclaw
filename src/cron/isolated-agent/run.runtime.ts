@@ -12,6 +12,7 @@ export { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 export { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 export { deriveSessionTotalTokens, hasNonzeroUsage } from "../../agents/usage.js";
 export { ensureAgentWorkspace } from "../../agents/workspace.js";
+export { setScheduledRunHookSource } from "../../auto-reply/reply/source-turn-id.js";
 export { setSessionRuntimeModel } from "../../config/sessions/types.js";
 export { logWarn } from "../../logger.js";
 export { normalizeAgentId } from "../../routing/session-key.js";

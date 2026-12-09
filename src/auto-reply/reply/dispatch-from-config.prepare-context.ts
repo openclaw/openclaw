@@ -47,6 +47,7 @@ import {
   readChannelSourceTurnId,
   setChannelSourceTurnId,
   shouldMintChannelSourceTurnId,
+  markChannelIngressSourceTurn,
 } from "./source-turn-id.js";
 import {
   isReplyOperationStalledBeforeOutput,
@@ -330,8 +331,9 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     };
   };
 
+  const presetSourceTurnId = readChannelSourceTurnId(ctx);
   const durableSourceTurnId =
-    readChannelSourceTurnId(ctx) ??
+    presetSourceTurnId ??
     (shouldMintChannelSourceTurnId(ctx.Provider ?? ctx.Surface)
       ? buildChannelSourceTurnId({
           provider: resolveOriginMessageProvider({
@@ -346,6 +348,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       : undefined);
   // Compute once before hooks. The prepared agent turn reuses this exact route-scoped id.
   setChannelSourceTurnId(ctx, durableSourceTurnId);
+  markChannelIngressSourceTurn(ctx, presetSourceTurnId ? undefined : durableSourceTurnId);
   const sourceRunId = normalizeOptionalString(ctx.MessageSid);
   const recorder = params.replyOptions?.userTurnTranscriptRecorder;
   let reclaimPendingInput: (() => boolean) | undefined;

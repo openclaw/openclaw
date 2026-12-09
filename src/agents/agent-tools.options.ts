@@ -1,4 +1,5 @@
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
+import type { PluginHookRunSource } from "../auto-reply/reply/source-turn-id.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
@@ -39,6 +40,7 @@ import type { CronCreatorToolAllowlistEntry, CronToolsAllowCaptureRef } from "./
 /** Public options for building one plugin-owned agent tool surface. */
 export type OpenClawCodingToolsOptions = {
   agentId?: string;
+  hookRunSource?: PluginHookRunSource;
   /** Retained policy owner; execution identity remains agentId/runSessionKey. */
   policyAgentId?: string;
   exec?: ExecToolDefaults & ProcessToolDefaults;

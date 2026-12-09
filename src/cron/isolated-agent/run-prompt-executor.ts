@@ -72,7 +72,7 @@ import {
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
-import { resolveThinkingSelection } from "./run.runtime.js";
+import { resolveThinkingSelection, setScheduledRunHookSource } from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
 
 type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
@@ -612,7 +612,7 @@ export function createCronPromptExecutor(
         // Embedded runs receive both the explicit route and the current-channel
         // id so message-tool policy can target the same chat as fallback delivery.
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
-          ...buildCommonRunParams(),
+          ...setScheduledRunHookSource(buildCommonRunParams(), params),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,

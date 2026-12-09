@@ -35,6 +35,7 @@ import {
   bindSourceReplyDeliveryRuntime,
   readSourceReplyDeliveryRuntime,
 } from "./source-reply-delivery-runtime.js";
+import { carryChannelIngressSourceTurn } from "./source-turn-id.js";
 
 export async function runEmbeddedFallbackCandidate(
   params: AgentFallbackCandidateCommonParams & {
@@ -384,7 +385,7 @@ export async function runEmbeddedFallbackCandidate(
             : undefined,
         };
       };
-      return runEmbeddedAgent(embeddedRunParams);
+      return runEmbeddedAgent(carryChannelIngressSourceTurn(embeddedRunParams, turn.sessionCtx));
     });
     const resultCompactionCount = Math.max(0, result.meta?.agentMeta?.compactionCount ?? 0);
     attemptCompactionCount = Math.max(attemptCompactionCount, resultCompactionCount);
