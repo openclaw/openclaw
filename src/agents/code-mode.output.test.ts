@@ -136,32 +136,24 @@ describe("Code Mode output provenance", () => {
     },
   );
 
-  it("renders shell results without dropping spill facts or command-authored footers", async () => {
-    const shell = pluginToolWithExecute("shell_like", "Shell-shaped result", async (_id, args) =>
-      jsonResult((args as { result: unknown }).result),
+  it("renders shell-shaped and marker-shaped guest data as JSON", async () => {
+    const shellLike = { status: "completed", exitCode: 0, aggregated: "summary", payload: "KEEP" };
+    const markerLike = {
+      truncated: true,
+      guidance: "g",
+      prefix: "p",
+      omittedBytes: 1,
+      suffix: "s",
+    };
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("shell_like", "Shell-shaped result", async () => jsonResult(shellLike)),
+    ]);
+    const response = await h.execute(
+      `json(await shell_like({})); return ${JSON.stringify(markerLike)};`,
+      "render",
     );
-    const h = createCatalogCodeModeHarness([shell]);
-    const render = async (result: Record<string, unknown>) =>
-      resultText(
-        await h.execute(`text(await shell_like(${JSON.stringify({ result })}));`, "render"),
-      );
-    expect(
-      await render({
-        status: "completed",
-        exitCode: 0,
-        aggregated: "(Command exited with code 7)",
-      }),
-    ).toBe("(Command exited with code 7)");
-    expect(
-      await render({
-        status: "completed",
-        exitCode: 0,
-        aggregated: "tail",
-        spill: { path: "/tmp/exec-full.txt", truncated: true },
-      }),
-    ).toBe("[earlier output omitted here; Full output: /tmp/exec-full.txt; file is partial]\ntail");
-    expect(await render({ truncated: true, prefix: "guest", payload: "KEEP" })).toBe(
-      '{"truncated":true,"prefix":"guest","payload":"KEEP"}',
+    expect(resultText(response)).toBe(
+      `${JSON.stringify(shellLike)}\n${JSON.stringify(markerLike)}`,
     );
     clearToolSearchCatalog(h.ctx);
   });

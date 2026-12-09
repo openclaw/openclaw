@@ -781,18 +781,7 @@ export function parseToolOutputJson(toolOutput: string): Record<string, unknown>
 
 export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
   const json = parseToolOutputJson(toolOutput);
-  if (typeof json?.status === "string") {
-    return json;
-  }
-  const lines = toolOutput.split("\n");
-  const exitLine = lines.findLastIndex((line) => /^exit -?\d+$/u.test(line));
-  if (exitLine < 0) {
-    return { status: "completed", value: json ?? toolOutput };
-  }
-  return {
-    status: "completed",
-    value: toolOutput,
-    exitCode: Number(lines[exitLine].slice(5)),
-    isError: lines.slice(exitLine + 1).some((line) => line.trim()),
-  };
+  return typeof json?.status === "string"
+    ? json
+    : { status: "completed", value: json ?? toolOutput };
 }

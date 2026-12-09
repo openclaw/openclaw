@@ -690,12 +690,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     setTimeout: { value: (callback, delay, ...args) => scheduleTimer(callback, delay, args), enumerable: true },
     clearTimeout: { value: cancelTimer, enumerable: true },
     console: { value: guestConsole, enumerable: true },
-    text: {
-      value: (value) => emitOutput(typeof value?.aggregated === "string" && "exitCode" in value
-        ? { type: "json", value: safe(value, true) }
-        : { type: "text", text: asText(value) }),
-      enumerable: true,
-    },
+    text: { value: (value) => emitOutput({ type: "text", text: asText(value) }), enumerable: true },
     json: { value: (value) => emitOutput({ type: "json", value: safe(value, true) }), enumerable: true },
     yield_control: { value: (reason) => request("yield", [reason]), enumerable: true },
     __openclawSettleBridge: { value: settleHostReplies },

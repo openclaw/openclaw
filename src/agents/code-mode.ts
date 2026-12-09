@@ -24,6 +24,7 @@ import {
 } from "./code-mode-errors.js";
 import { runCodeModeExec, runWait } from "./code-mode-execution.js";
 import { runCodeModeScriptHeadless } from "./code-mode-headless.js";
+import { isCodeModeTruncationMarker } from "./code-mode-json.js";
 import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
@@ -37,7 +38,6 @@ import { telemetry } from "./code-mode-state.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { executionTitleSchema } from "./schema/typebox.js";
-import { formatFullOutputFooter } from "./sessions/tools/tool-contracts.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { describeRequiredHumanActionTool } from "./tool-description-presets.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
@@ -280,73 +280,28 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
   );
 }
 
-function renderModelValue(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (
-    isRecord(value) &&
-    Object.keys(value).toSorted().join() === "guidance,omittedBytes,prefix,suffix,truncated" &&
-    value.truncated === true &&
-    typeof value.prefix === "string" &&
-    typeof value.suffix === "string" &&
-    typeof value.guidance === "string" &&
-    typeof value.omittedBytes === "number"
-  ) {
-    return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
-  }
-  if (
-    isRecord(value) &&
-    (value.status === "completed" || value.status === "failed") &&
-    typeof value.aggregated === "string" &&
-    "exitCode" in value
-  ) {
-    if (typeof value.output === "string") {
-      const footer = value.output.lastIndexOf("\n\nProcess ");
-      const note = /^\[earlier output (?:omitted here|was discarded)[^\n]*\]\n\n/u.exec(
-        value.output,
-      );
-      return `${note?.[0] ?? ""}${value.aggregated || "(no output)"}${footer < 0 ? "" : value.output.slice(footer)}`;
+function renderCompletedText(
+  result: { output?: unknown[]; value?: unknown; warnings?: string[] },
+  shellText: ReadonlyMap<string, string> | undefined,
+): string {
+  const render = (value: unknown) => {
+    if (isCodeModeTruncationMarker(value)) {
+      return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
     }
-    const spill = isRecord(value.spill) ? value.spill : undefined;
-    const notes =
-      typeof spill?.path === "string"
-        ? `[earlier output omitted here; ${formatFullOutputFooter(spill.path)}${spill.truncated ? "; file is partial" : ""}]`
-        : "";
-    const footer = `(Command exited with code ${String(value.exitCode)})`;
-    const output =
-      value.status === "completed" && value.exitCode !== 0 && value.aggregated.endsWith(footer)
-        ? value.aggregated.slice(0, -footer.length).replace(/\n{1,2}$/, "")
-        : value.aggregated;
-    const lines = [...(notes ? [notes] : []), output || "(no output)"];
-    if (typeof value.exitCode === "number" && value.exitCode !== 0) {
-      lines.push(`exit ${value.exitCode}`);
-    } else if (value.exitSignal != null) {
-      lines.push(`signal ${String(value.exitSignal)}`);
-    }
-    if (value.status === "failed") {
-      lines.push(String(value.message ?? value.exitReason ?? value.failureKind ?? "failed"));
-    }
-    if (typeof value.warningText === "string") {
-      lines.push(value.warningText);
-    }
-    return lines.join("\n");
-  }
-  return JSON.stringify(value);
-}
-
-function renderCompletedText(result: {
-  output?: unknown[];
-  value?: unknown;
-  warnings?: string[];
-}): string {
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    return shellText?.get(text) ?? text;
+  };
   const parts = (result.output ?? []).map((entry) =>
-    isRecord(entry) && entry.type === "text" && typeof entry.text === "string"
-      ? entry.text
-      : renderModelValue(isRecord(entry) && entry.type === "json" ? entry.value : entry),
+    render(
+      isRecord(entry) && entry.type === "text"
+        ? entry.text
+        : isRecord(entry) && entry.type === "json"
+          ? entry.value
+          : entry,
+    ),
   );
   if (result.value !== null && result.value !== undefined) {
-    parts.push(renderModelValue(result.value));
+    parts.push(render(result.value));
   }
   parts.push(...(result.warnings ?? []));
   return parts.join("\n") || "(no output)";
@@ -372,7 +327,14 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
       {
         terminalBatchStatus: result.status,
         ...(result.status === "completed"
-          ? { modelContent: [{ type: "text" as const, text: renderCompletedText(result) }] }
+          ? {
+              modelContent: [
+                {
+                  type: "text" as const,
+                  text: renderCompletedText(result, runtime?.shellResultText),
+                },
+              ],
+            }
           : { modelPayload: result }),
       },
     );

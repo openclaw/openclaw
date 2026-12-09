@@ -122,6 +122,13 @@ function retainedMarker(reference: CodeModeResultReference, maxBytes: number) {
   return fitted ? { truncated: true, reference: fitted, guidance: RETAINED_GUIDANCE } : undefined;
 }
 
+type TruncationMarker = { guidance: string; prefix: string; omittedBytes: number; suffix: string };
+const truncationMarkers = new WeakSet<object>();
+
+export function isCodeModeTruncationMarker(value: unknown): value is TruncationMarker {
+  return typeof value === "object" && value !== null && truncationMarkers.has(value);
+}
+
 function createTruncationMarker(
   source: CodeModeJsonSource,
   maxBytes: number,
@@ -151,12 +158,14 @@ function createTruncationMarker(
     const omittedBytes = originalBytes - prefix.bytes - suffix.bytes;
     return {
       marker() {
-        return {
+        const fitted = {
           ...marker,
           omittedBytes,
           prefix: prefix.text,
           suffix: reverseCodePoints(suffix.text),
         };
+        truncationMarkers.add(fitted);
+        return fitted;
       },
       budget() {
         const fixed = (fixedBudget ??= jsonBudget(JSON.stringify(marker)));

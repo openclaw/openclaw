@@ -429,7 +429,9 @@ describe("Code Mode agent-loop error recovery", () => {
       .map((message) =>
         message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
       );
-    expect(texts[2]).toBe(`ordinary-exit\nexit 7\n${storeEnvWarning}`);
+    expect(texts[2]).toBe(
+      `${storeEnvWarning}\n\n\n\nordinary-exit\n\n(Command exited with code 7)`,
+    );
     for (const result of results.slice(1)) {
       expect(resultDetails({ details: result?.value })).not.toHaveProperty("message");
       expect(resultDetails({ details: result?.value }).warningText).toBe(storeEnvWarning);
@@ -553,9 +555,11 @@ describe("Code Mode agent-loop error recovery", () => {
       ],
     });
     const last = agent.state.messages.findLast((message) => message.role === "toolResult");
-    expect(last?.content).toEqual([
-      { type: "text", text: "bg-done\n\nProcess exited with code 7." },
-    ]);
+    const [part] = last?.content ?? [];
+    expect(JSON.parse(part?.type === "text" ? part.text : "")).toMatchObject({
+      exitCode: 7,
+      aggregated: "bg-done",
+    });
   });
 
   it("keeps the retention notice when a polled background command overflowed", async ({
