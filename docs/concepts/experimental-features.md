@@ -614,8 +614,8 @@ verified and that email is the email of the sign-in you connected with (your Tai
 login or trusted-proxy identity, compared case-insensitively after trimming). Email
 aliases stored on your profile do not count. A connection whose sign-in is not an
 email address cannot link this way. When the account is already linked to your profile,
-the row shows it with **Unlink**. Otherwise an owner invites it as **Existing person on
-this claw** and approves the request (see below).
+the row shows it with **Remove profile association**. Otherwise an owner invites it
+as **Existing person on this claw** and approves the request (see below).
 When the claw's OpenClaw ID owner account is linked to your profile, owner devices
 arrive as you (your name, sessions, personal instructions and My GitHub) instead of
 the shared owner. Their owner authority still
@@ -629,8 +629,10 @@ shows one device code as before.
 
 - One profile per account: linking an account already linked to another profile, or to
   a member's profile, is refused. Merging profiles in **Users** carries the link.
-- **Unlink** returns owner devices to the shared owner on their next connection.
-  Sessions they already created are not rewritten. While signed in, **Turn on remote access**
+- **Remove profile association** removes this profile’s OpenClaw ID links, not device access.
+  Owner devices reconnect as **Shared owner**. To revoke a device, open **Signed-in devices**
+  in the account menu on an owner device. Sessions already created are not rewritten.
+  While signed in, **Turn on remote access**
   gets its link code from your account instead of asking you to paste one.
 
 ### Invite someone who already has a profile

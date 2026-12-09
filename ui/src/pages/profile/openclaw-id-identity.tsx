@@ -166,6 +166,10 @@ export function OpenClawIdIdentity() {
                       )}
                     </For>
                   </span>
+                  <span> {t("profilePage.openclawId.unlinkHelp")}</span>
+                  <Show when={current().links.some((linked) => linked.owner)}>
+                    <span> {t("profilePage.openclawId.unlinkOwnerHelp")}</span>
+                  </Show>
                 </Show>
               )}
             </Match>

@@ -49,14 +49,17 @@ const enProfile = {
       loadFailed: "Couldn’t load your OpenClaw ID link.",
       link: "Link OpenClaw ID",
       linkShort: "Link",
-      unlink: "Unlink",
+      unlink: "Remove profile association",
+      unlinkHelp: "Removing profile links does not revoke device access.",
+      unlinkOwnerHelp:
+        "Owner devices reconnect as Shared owner. To revoke a device, open Signed-in devices in the account menu on an owner device.",
       ownerOf: "{email} · Owner of {claw}",
       linkedElsewhere:
         "This OpenClaw ID is already linked to another profile. Unlink it from that profile first. If both profiles belong to you, an admin can merge them instead.",
       approvalRequired:
         "You can link this OpenClaw ID yourself only if its verified email matches the email you signed in with. Otherwise, ask a Claw owner to invite it to your profile and approve your request in People.",
       profileLinked:
-        "This profile already has an OpenClaw ID. To link another, use Unlink in Settings → Profile to remove this profile’s existing OpenClaw ID links.",
+        "This profile already has an OpenClaw ID. To link another, use Remove profile association in Settings → Profile. This removes all OpenClaw ID links from this profile.",
       failed: "Couldn’t update the OpenClaw ID link. Try again.",
     },
     access: {

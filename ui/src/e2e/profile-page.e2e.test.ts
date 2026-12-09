@@ -117,37 +117,60 @@ suite.define(() => {
     return gateway;
   }
 
-  it("shows the saved OpenClaw ID link over the tunnel without offering link changes", async () => {
-    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      const gateway = await openProfilePage(
-        page,
-        {
-          "openclawId.status": {
-            status: { state: "on" },
-            link: { linked: true, hostname: "studio-test.claws.example.test" },
-            channel: "tunnel",
-            accountSignIn: null,
-            remoteAccessSetup: null,
-            services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
+  it.each(["device", "tunnel"] as const)(
+    "shows a linked owner account over %s",
+    async (connection) => {
+      await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+        const gateway = await openProfilePage(
+          page,
+          {
+            "openclawId.status": {
+              status: { state: "on" },
+              link: { linked: true, hostname: "studio-test.claws.example.test" },
+              channel: connection === "tunnel" ? "tunnel" : null,
+              accountSignIn: connection === "device" ? "device" : null,
+              remoteAccessSetup: null,
+              services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
+            },
+            "openclawId.account": { linked: [{ email: "test@example.com", owner: true }] },
           },
-          "openclawId.account": { linked: [{ email: "test@example.com", owner: true }] },
-        },
-        testPresenceUsers,
-        true,
-      );
-      const identity = page.locator("#settings-profile-identity");
-      await expect(identity.getByText("OpenClaw ID", { exact: true })).toBeVisible();
-      await expect(identity.getByText("Loading…", { exact: true })).toHaveCount(0);
-      await screenshot(page, "openclaw-id-tunnel.png");
-      await expect(identity).toContainText("test@example.com · Owner of studio");
-      await gateway.waitForRequest("openclawId.account", { match: { action: "link_status" } });
-      await expect(identity.getByRole("button", { name: "Unlink", exact: true })).toHaveCount(0);
-      await expect(
-        identity.getByRole("button", { name: "Link OpenClaw ID", exact: true }),
-      ).toHaveCount(0);
-      await expect(identity).not.toContainText("Link over a personal sign-in");
-    });
-  });
+          testPresenceUsers,
+          true,
+        );
+        const identity = page.locator("#settings-profile-identity");
+        await expect(identity.getByText("OpenClaw ID", { exact: true })).toBeVisible();
+        await expect(identity.getByText("Loading…", { exact: true })).toHaveCount(0);
+        await expect(identity).toContainText("test@example.com · Owner of studio");
+        await gateway.waitForRequest("openclawId.account", { match: { action: "link_status" } });
+        await expect(identity).toContainText("does not revoke device access");
+        await expect(identity).toContainText("Owner devices reconnect as Shared owner");
+        await expect(identity).toContainText(
+          "Signed-in devices in the account menu on an owner device",
+        );
+        const remove = identity.getByRole("button", {
+          name: "Remove profile association",
+          exact: true,
+        });
+        if (connection === "device") {
+          await expect(remove).toBeEnabled();
+        } else {
+          await expect(remove).toHaveCount(0);
+        }
+        await screenshot(page, `openclaw-id-${connection}.png`);
+        await expect(
+          identity.getByRole("button", { name: "Link OpenClaw ID", exact: true }),
+        ).toHaveCount(0);
+        await expect(identity).not.toContainText("Link over a personal sign-in");
+        if (connection === "device") {
+          await gateway.setMethodResponse("openclawId.account", { linked: [] });
+          await remove.click();
+          await gateway.waitForRequest("openclawId.account", { match: { action: "unlink" } });
+          await expect(identity.getByRole("button", { name: "Link OpenClaw ID" })).toBeEnabled();
+          await expect(identity).not.toContainText("Owner devices reconnect as Shared owner");
+        }
+      });
+    },
+  );
 
   it("wraps a long display name and email in both hero fields on narrow screens", async () => {
     const longName = "Primaryuser".repeat(8);

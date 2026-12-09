@@ -52,7 +52,10 @@ it("shows the linked account with its claw role and unlinks it", async () => {
   await waitForSolid(() =>
     expect(view.container.textContent).toContain("josh@id.test · Owner of studio"),
   );
-  view.getByText("Unlink").click();
+  expect(view.container.textContent).toContain("does not revoke device access");
+  expect(view.container.textContent).toContain("Owner devices reconnect as Shared owner");
+  expect(view.container.textContent).toContain("Signed-in devices");
+  view.getByRole("button", { name: "Remove profile association" }).click();
   await waitForSolid(() => expect(view.container.textContent).toContain("Not linked"));
   expect(request).toHaveBeenCalledWith("openclawId.account", { action: "unlink" });
   expect(view.getByText("Link")).toBeDefined();
@@ -68,7 +71,7 @@ it("shows an existing link without offering mutations over the tunnel", async ()
   await waitForSolid(() =>
     expect(view.container.textContent).toContain("josh@id.test · Owner of studio"),
   );
-  expect(view.queryByText("Unlink")).toBeNull();
+  expect(view.queryByText("Remove profile association")).toBeNull();
   expect(view.queryByText("Link")).toBeNull();
   expect(view.container.textContent).not.toContain("Link over a personal sign-in");
 });
@@ -191,7 +194,9 @@ it("offers supported conflict recovery without merging profiles and clears the e
   expect.soft(error).toContain("If both profiles belong to you, an admin can merge them instead.");
   await waitForSolid(() => expect(view.getByText("Link").hasAttribute("disabled")).toBe(false));
   view.getByText("Link").click();
-  await waitForSolid(() => expect(view.queryByText("Unlink")).not.toBeNull());
+  await waitForSolid(() => expect(view.queryByText("Remove profile association")).not.toBeNull());
+  expect(view.container.textContent).toContain("does not revoke device access");
+  expect(view.container.textContent).not.toContain("Owner devices reconnect as Shared owner");
   expect(view.container.querySelector('[role="alert"]')).toBeNull();
   expect(request).toHaveBeenCalledWith("openclawId.account", {
     action: "link_held",

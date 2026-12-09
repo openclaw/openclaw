@@ -379,10 +379,17 @@ export function buildPluginManifestRegistry(
       return file.ok ? `${manifestRes.manifestPath}:${file.hash}` : manifestRes.manifestPath;
     })();
 
+    const nativeManifest = isBundleRecord
+      ? loadPluginManifest(candidate.rootDir, rejectHardlinks)
+      : undefined;
     const record = isBundleRecord
       ? buildBundleManifestRecord({
           // SAFETY: discovery pairs bundle candidates with the bundle parser above.
           manifest: manifest as Parameters<typeof buildBundleManifestRecord>[0]["manifest"],
+          nativeName:
+            nativeManifest?.ok && nativeManifest.manifest.id === manifest.id
+              ? nativeManifest.manifest.name
+              : undefined,
           candidate,
           manifestPath: manifestRes.manifestPath,
           rejectHardlinks,
