@@ -1,5 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createDraftStream,
   createMockDraftApi,
@@ -12,10 +12,6 @@ import { buildTelegramRichMarkdownPlan, type TelegramInputRichMessage } from "./
 
 type DraftApi = ReturnType<typeof createMockDraftApi>;
 type SendParams = Record<string, unknown>;
-
-function createForumDraftStream(api: DraftApi) {
-  return createDraftStream(api, { thread: { id: 99, scope: "forum" } });
-}
 
 function expectPreviewSend(api: DraftApi, text: string, params: SendParams = {}) {
   expect(api.sendMessage).toHaveBeenCalledWith(123, text, params);
@@ -136,7 +132,7 @@ describe("createTelegramDraftStream", () => {
   it("waits for in-flight updates before final flush edit", async () => {
     const firstSend = createDeferred<MockSentMessage>();
     const api = createMockDraftApi(() => firstSend.promise);
-    const stream = createForumDraftStream(api);
+    const stream = createDraftStream(api, { thread: { id: 99, scope: "forum" } });
 
     stream.update("Hello");
     await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1));
@@ -263,7 +259,9 @@ describe("createTelegramDraftStream", () => {
 
     await updateAndFlush(stream, "Answer preview");
     const staleDispatch = vi.fn();
+    const staleParent = vi.fn(() => "Stale parent");
     stream.update("Buffered parent edit", { onPlatformSendDispatch: staleDispatch });
+    stream.updateLazy(staleParent);
     stream.rotateToNewMessageDeferringDelete();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
@@ -272,6 +270,7 @@ describe("createTelegramDraftStream", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(api.sendMessage).toHaveBeenCalledTimes(2);
     expect(staleDispatch).not.toHaveBeenCalled();
+    expect(staleParent).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(api.deleteMessage).not.toHaveBeenCalled();
@@ -639,12 +638,7 @@ describe("createTelegramDraftStream", () => {
       "ABCDEFGHIJ",
     ]);
   });
-});
-
-describe("draft stream initial message debounce", () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-  it("sends short complete rich progress and resumes after clear", async () => {
+  itWithFakeTimers("sends short complete rich progress and resumes after clear", async () => {
     const api = createMockDraftApi(async () => ({ message_id: 42 }));
     const stream = createDraftStream(api, { richMessages: true, minInitialChars: 30 });
     const progress = (text: string) => ({

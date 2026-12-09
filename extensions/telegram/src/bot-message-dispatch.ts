@@ -297,7 +297,8 @@ export const dispatchTelegramMessage = async (
     return await dispatchPreparedTurn(turn);
   } finally {
     turn.dispatchSettled = true;
-    await cleanupDrafts(turn);
+    const parentFailed = turn.dispatchError != null || turn.agentRunFailed;
+    await cleanupDrafts(turn, parentFailed ? undefined : turn.queuedFollowupOutcome);
   }
 };
 

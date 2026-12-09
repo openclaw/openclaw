@@ -338,6 +338,7 @@ function createTelegramDispatchReplyOptions(
           })
       : () => false,
     onQueuedFollowupAdmitted: () => {
+      turn.queuedFollowupOutcome = undefined;
       turn.progressCompositor.cancel();
       return enqueueDraftEvent(
         turn,
@@ -355,6 +356,7 @@ function createTelegramDispatchReplyOptions(
       if (turn.dispatchSettled) {
         return cleanupDrafts(turn, outcome);
       }
+      turn.queuedFollowupOutcome = outcome;
       turn.progressCompositor.cancel();
       return turn.draftEventQueue;
     },

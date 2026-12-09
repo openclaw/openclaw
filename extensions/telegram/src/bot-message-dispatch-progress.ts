@@ -152,10 +152,7 @@ export function createProgressState(
   };
 }
 
-export async function cleanupDrafts(
-  turn: Turn,
-  outcome?: "completed" | "failed" | "aborted",
-): Promise<void> {
+export async function cleanupDrafts(turn: Turn, outcome?: Turn["queuedFollowupOutcome"]) {
   turn.progressCompositor.cancel();
   const settle = async () => {
     if (outcome === "failed" && !turn.isSuperseded()) {

@@ -388,32 +388,43 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(deletedIds()).toEqual([id]);
     expect(texts()).toEqual(send ? ["Answer"] : []);
   });
-  it.each([false, true])(
-    "retires progress on completion (queued follow-up: %s)",
-    async (queued) => {
+  it.each(["silent", "answered", "failed", "readmitted"] as const)(
+    "settles progress when the parent returns normally (%s)",
+    async (end) => {
       let id: number | undefined;
       await produce(async ({ replyOptions: o, dispatcher }) => {
-        if (queued) {
+        let queuedFinal = false;
+        if (end === "answered") {
           await o?.onCompactionStart?.();
           await http.waitForContaining("Compacting context");
-        } else {
-          await startTool(o, "silent");
-        }
-        id = firstId();
-        if (queued) {
+          id = firstId();
           await o?.onQueuedFollowupAdmitted?.();
+          queuedFinal = dispatcher.sendFinalReply({ text: "Answer" });
+        } else if (end === "silent") {
+          id = await startTool(o, "silent");
+          queuedFinal = dispatcher.sendFinalReply(
+            setReplyPayloadMetadata({ text: "NO_REPLY" }, { silentReply: true }),
+          );
+        } else {
+          await o?.onQueuedFollowupAdmitted?.();
+          id = await startTool(o, "early-failure");
+          await o?.onQueuedFollowupSettled?.("failed");
+          if (end === "readmitted") {
+            await o?.onQueuedFollowupAdmitted?.();
+            await startTool(o, "newer");
+          }
         }
-        const payload = queued
-          ? { text: "Answer" }
-          : setReplyPayloadMetadata({ text: "NO_REPLY" }, { silentReply: true });
         return {
-          queuedFinal: dispatcher.sendFinalReply(payload),
+          queuedFinal,
           counts: dispatcher.getQueuedCounts(),
-          ...(!queued && { deliberateSilentTerminalReply: true }),
+          ...(end === "silent" && { deliberateSilentTerminalReply: true }),
         };
       });
-      expect(deletedIds()).toEqual([id]);
-      expect(texts()).toEqual(queued ? ["Answer"] : []);
+      expect(texts()).toEqual(
+        end === "failed" ? [DELIVERY_WARNING] : end === "answered" ? ["Answer"] : [],
+      );
+      expect(end === "failed" ? [...visibleMessages.keys()] : deletedIds()).toContain(id);
+      expect(wireTexts().includes(DELIVERY_WARNING)).toBe(end === "failed");
     },
   );
   it.each(["delivered notice", "refused notice", "silent retry"] as const)(
