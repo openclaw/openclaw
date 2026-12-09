@@ -190,7 +190,6 @@ describe("personal navigation rail", () => {
 
   it("marks rail Home as the current page while the chat page shows Home", async () => {
     const { sidebar, dom } = await fixture();
-    // "My sessions" hides Home from the list, so the rail is the only place it can show.
     sidebar.setSessionOwnerFilter("self");
     const current = () =>
       dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-current") ?? "none";

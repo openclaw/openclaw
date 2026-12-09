@@ -370,11 +370,9 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
   );
   const profileGateway = projectGateway(context.gateway);
   const home = () => host.visibleHomeSession(host.expandedAgentId());
-  // Session filters can hide Home from the list, so the rail marks it even then.
   const homeIsPage = () =>
     host.activeRouteId === "chat" &&
     areUiSessionKeysEquivalent(host.getRouteSessionKey(), host.selectedAgentMainSessionKey());
-  // The dock reports Home closed while the page shows it, so pressed and current never overlap.
   const homeDock = projectOwner(
     context.assistantDock,
     (dock) => dock.homeOpen,
