@@ -125,7 +125,7 @@ it("advances oversized saved rows one verified passage at a time", async () => {
     present,
   );
   expect(await work.observe(page, undefined, undefined, undefined, present)).toContain(
-    '"passage":"#2"',
+    '"excerpt":"#2"',
   );
   expect(await work.observe({ listedSource: row.path, passage: 2 })).toEqual({
     sha256: "a",
