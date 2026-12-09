@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import {
   emitTrustedDiagnosticEvent,
@@ -499,6 +500,30 @@ describe("realtime voice agent consult runtime", () => {
     ).resolves.toEqual({ text: "Speak this." });
     expect(forkSessionEntryFromParent).not.toHaveBeenCalled();
     expect(requireEmbeddedAgentCall(runEmbeddedAgent).agentId).toBe("meet-consult");
+  });
+
+  it("tags a consult refused after its session was replaced without typing it as a work-start error", async () => {
+    const { runtime, runEmbeddedAgent, sessionStore } = createAgentRuntime();
+    const sessionKey = "voice:replaced-race";
+    sessionStore[sessionKey] = { sessionId: "active-session", updatedAt: 1 };
+    const readEntry = runtime.session.getSessionEntryAsync;
+    runtime.session.getSessionEntryAsync = async (params) => {
+      const entry = await readEntry(params);
+      sessionStore[sessionKey] = { sessionId: "replacement-session", updatedAt: 2 };
+      return entry;
+    };
+
+    const error = await runConsult(runtime, { sessionKey }).then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+
+    expect(error).toMatchObject({
+      message: 'Session "voice:replaced-race" changed while starting work. Retry.',
+      reason: "session_replaced",
+    });
+    expect(isSessionWorkStartInvalidatedError(error)).toBe(false);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
   });
 
   it("fresh-checks archive state after a queued lifecycle mutation", async () => {
