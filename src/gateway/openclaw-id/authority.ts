@@ -25,6 +25,7 @@ import {
   type IrohEndpointKey,
   parseStatement,
   registerInvite,
+  type InviteCapBody,
   ROOT_EPOCH,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
@@ -548,7 +549,11 @@ export function createOpenClawIdAuthority(
      * Registers an owner-signed InviteCap and its proof key, sent directly by an
      * owner device (tunnel or loopback, never the mailbox).
      */
-    registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {
+    registerInvite(
+      input: InviteRegistration,
+      channel: Channel,
+      signRequest?: (cap: InviteCapBody) => Promise<string | undefined>,
+    ): Promise<InviteRegistrationResult> {
       return serialize<InviteRegistrationResult>(async () => {
         const stored = await load();
         if (!stored?.authority) {
@@ -573,6 +578,8 @@ export function createOpenClawIdAuthority(
         const inviteId = Object.keys(result.state.invites).find(
           (id) => !Object.hasOwn(current.authority.invites, id),
         )!;
+        const cap = result.state.invites[inviteId]!.cap;
+        const requestUri = cap.audience.kind === "email" ? await signRequest?.(cap) : undefined;
         const existingProfile = await selectInviteProfile(
           input,
           current,
@@ -595,6 +602,7 @@ export function createOpenClawIdAuthority(
           status: result.status,
           events: [...events, ...result.events],
           ...(existingProfile?.placeholder ? { profileId: existingProfile.id } : {}),
+          ...(requestUri ? { requestUri } : {}),
         };
       }).catch(refuseMemberRole);
     },

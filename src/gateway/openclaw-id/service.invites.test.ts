@@ -28,11 +28,19 @@ async function redeem(claw: LinkedClaw, invite: Awaited<ReturnType<typeof ownerI
 
 async function invitedClaw() {
   const claw = await linkedClaw();
-  const { service, log } = serviceFor(claw.authority);
+  const { service, log } = serviceFor(claw.authority, {
+    enabled: true,
+    issuerUrl: "https://id.example.test/api/auth",
+  });
   const invite = await ownerInvite(claw, { email: "bob@example.com" });
-  expect(
-    await service.registerInvite("local_operator", { cap: invite.cap, proofKey: invite.proofKey }),
-  ).toMatchObject({ ok: true });
+  const result = await service.registerInvite("local_operator", {
+    cap: invite.cap,
+    proofKey: invite.proofKey,
+  });
+  expect(result).toMatchObject({
+    ok: true,
+    requestUri: expect.stringContaining(`:${invite.inviteId}:`),
+  });
   return { claw, service, invite, log };
 }
 

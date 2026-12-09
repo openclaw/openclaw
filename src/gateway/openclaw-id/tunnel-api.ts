@@ -126,7 +126,11 @@ async function answerWrite(
     sendError(res, refusalStatus(result.code), result.code, result.detail);
     return;
   }
-  sendJson(res, 200, { status: result.status, seq: await owner.seq() });
+  sendJson(res, 200, {
+    status: result.status,
+    seq: await owner.seq(),
+    ...("requestUri" in result && result.requestUri ? { requestUri: result.requestUri } : {}),
+  });
 }
 
 /** True when the request path belongs to the tunnel API. */

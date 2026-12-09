@@ -3,6 +3,7 @@ import type {
   AuthorityEvent,
   Channel,
   Ed25519PublicKey,
+  InviteCapBody,
   IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
@@ -225,6 +226,14 @@ export function createOpenClawIdService(params: {
   };
 
   const gatewayKey = createServiceGatewayKey({ getStateDir: params.getStateDir, getAuthority });
+  const signInvite = async (cap: InviteCapBody) => {
+    const issuer = params.getConfig()?.issuerUrl;
+    if (!issuer) {
+      return undefined;
+    }
+    const { signInviteRequest } = await import("./invite-sign-in.js");
+    return signInviteRequest(cap, issuer, (await gatewayKey.load()).signer);
+  };
 
   // Local membership needs inactivity upkeep even when remote access cannot start.
   const armOwnerExpiry = (owner: OpenClawIdAuthority) =>
@@ -627,7 +636,7 @@ export function createOpenClawIdService(params: {
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
       registerInvite: async (input) => {
-        const result = await owner.registerInvite(input, "tunnel");
+        const result = await owner.registerInvite(input, "tunnel", signInvite);
         if (result.ok) {
           await applyEvents(result.events);
         }
@@ -836,7 +845,7 @@ export function createOpenClawIdService(params: {
       if (!channel) {
         return refusal("not_direct", "invites are registered from an owner device on this claw");
       }
-      const result = await (await getAuthority()).registerInvite(input, channel);
+      const result = await (await getAuthority()).registerInvite(input, channel, signInvite);
       if (result.ok) {
         await applyEvents(result.events);
       }

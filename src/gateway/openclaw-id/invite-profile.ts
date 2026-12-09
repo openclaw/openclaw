@@ -18,7 +18,7 @@ export type InviteRegistration = {
 
 /** A registered invite names its placeholder so the owner can mention it at once. */
 export type InviteRegistrationResult =
-  | (AuthorityAccepted & { profileId?: string })
+  | (AuthorityAccepted & { profileId?: string; requestUri?: string })
   | AuthorityRefusal;
 
 export async function selectInviteProfile(

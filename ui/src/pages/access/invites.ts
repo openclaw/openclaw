@@ -46,17 +46,24 @@ export async function createInvite(
     single_use: true,
     secret_hash: await inviteSecretHash(proofKey),
   });
-  const registered = await request<{ profileId?: string } | undefined>("openclawId.authority", {
-    action: "register_invite",
-    cap,
-    proofKey: bytesToBase64url(proofKey),
-    ...profile,
-  });
+  const registered = await request<{ profileId?: string; requestUri?: string } | undefined>(
+    "openclawId.authority",
+    {
+      action: "register_invite",
+      cap,
+      proofKey: bytesToBase64url(proofKey),
+      ...profile,
+    },
+  );
   // SAFETY: the Gateway reports rootPub as a formatted ed25519 key; fingerprint rejects anything else.
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
+  const url = new URL(buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp }));
+  if (registered?.requestUri) {
+    url.hash += `&${new URLSearchParams({ login_hint: email, request_uri: registered.requestUri })}`;
+  }
   return {
     email,
-    url: buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp }),
+    url: url.href,
     expiresAt: now + PENDING_REDEMPTION_TTL_SECONDS,
     ...(registered?.profileId ? { profileId: registered.profileId } : {}),
   };
