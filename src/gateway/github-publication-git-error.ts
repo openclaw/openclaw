@@ -5,6 +5,23 @@ import { createCommandError } from "../process/command-error.js";
 import type { BufferedCommandResult } from "../process/exec.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 
+export function gitConfigError(stdout: Buffer): Error {
+  const keys = [
+    ...new Set(
+      stdout
+        .toString("utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((key) => key.replace(/^([^.]+)\..+\.([^.]+)$/su, "$1.*.$2")),
+    ),
+  ];
+  return new Error(
+    keys.length
+      ? `GitHub publication workspace has unsupported Git transport configuration: ${keys.join(", ")}`
+      : "GitHub publication workspace has unsupported Git transport configuration.",
+  );
+}
+
 export function createGitHubPublicationGitError(
   failure: string,
   stage: string,

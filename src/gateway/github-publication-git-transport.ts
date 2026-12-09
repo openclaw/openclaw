@@ -18,9 +18,9 @@ import {
   githubPublicationUnsafeConfigArgs,
   parseGitHubPublicationBaseRef,
 } from "./github-publication-base.js";
-import { publicationCommandEnv } from "./github-publication-command-env.js";
+import { GITHUB_CREDENTIAL_ARGS, publicationCommandEnv } from "./github-publication-command-env.js";
 import { GitHubPublicationApiError } from "./github-publication-failure.js";
-import { createGitHubPublicationGitError } from "./github-publication-git-error.js";
+import { createGitHubPublicationGitError, gitConfigError } from "./github-publication-git-error.js";
 
 type GitCommandOptions = {
   cwd?: string;
@@ -338,7 +338,7 @@ export async function assertSafeGitPublicationWorkspace(
       (worktreeConfigValue === "true" || worktreeConfigValue === "false")) ||
     (worktreeConfig.code === 1 && worktreeConfig.stdout.length === 0);
   if (localUnsafe.code !== 1 || localUnsafe.stdout.length > 0 || !worktreeConfigKnown) {
-    throw new Error("GitHub publication workspace has unsupported Git transport configuration.");
+    throw gitConfigError(localUnsafe.stdout);
   }
   const worktreeUnsafe =
     worktreeConfigValue === "true"
@@ -348,7 +348,7 @@ export async function assertSafeGitPublicationWorkspace(
         })
       : undefined;
   if (worktreeUnsafe && (worktreeUnsafe.code !== 1 || worktreeUnsafe.stdout.length > 0)) {
-    throw new Error("GitHub publication workspace has unsupported Git transport configuration.");
+    throw gitConfigError(worktreeUnsafe.stdout);
   }
   const [replacements, graftPath] = await Promise.all([
     run(["git", "for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"], { cwd }),
@@ -638,14 +638,6 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
   }
 }
 
-const GITHUB_CREDENTIAL_ARGS = [
-  "git",
-  "-c",
-  "credential.helper=",
-  "-c",
-  "credential.helper=!gh auth git-credential",
-] as const;
-
 export async function readGitHubPublicationCoauthorTrailers(params: {
   cwd: string;
   headCommit: string;
@@ -712,8 +704,13 @@ export function githubPublicationPushArgs(
     ...GITHUB_CREDENTIAL_ARGS,
     "-c",
     `core.hooksPath=${os.devNull}`,
+    "-c",
+    "push.pushOption=",
+    "-c",
+    "push.negotiate=false",
     "push",
     "--porcelain",
+    "--no-signed",
     // The executor proves ancestry first. Pin that proof to this exact remote
     // value (or absence); the lease never substitutes for the fast-forward check.
     `--force-with-lease=refs/heads/${branch}:${expectedRemoteHead}`,

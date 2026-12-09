@@ -18,3 +18,11 @@ export function createGitHubPublicationReadEnvironment(env: NodeJS.ProcessEnv) {
   return () =>
     (prepared ??= resolveCommandEnv({ argv: ["gh"], env: publicationCommandEnv(["gh"], env) }));
 }
+
+export const GITHUB_CREDENTIAL_ARGS = [
+  "git",
+  "-c",
+  "credential.helper=",
+  "-c",
+  "credential.helper=!gh auth git-credential",
+] as const;
