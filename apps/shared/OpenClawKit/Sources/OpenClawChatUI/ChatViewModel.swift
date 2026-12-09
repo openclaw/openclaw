@@ -329,6 +329,8 @@ public final class OpenClawChatViewModel {
 
     let haptics: OpenClawChatHaptics
     let transcriptCache: (any OpenClawChatTranscriptCache)?
+    @ObservationIgnored
+    var transcriptCacheReadTask: Task<Void, Never>?
     let outbox: (any OpenClawChatCommandOutbox)?
     /// The client-state store owns drafts when it is also the outbox.
     let composerDraftStore: OpenClawChatSQLiteTranscriptCache?
@@ -764,6 +766,7 @@ public final class OpenClawChatViewModel {
         self.bootstrapOutboxBranchStateCapture?.task.cancel()
         self.presentationModelCatalogRequest?.task.cancel()
         self.presentationModelCatalogRequest = nil
+        self.cancelTranscriptCacheRead()
         self.swarmRefreshTask?.cancel()
         self.outboxRetryTask?.cancel()
         self.outboxChangesTask?.cancel()
@@ -1030,6 +1033,7 @@ extension OpenClawChatViewModel {
         self.unreadPatchGuard.activate(key: self.sessionMutationIdentity(for: sessionKey))
         self.bootstrapGeneration &+= 1
         self.bootstrapTask?.cancel()
+        self.cancelTranscriptCacheRead()
         self.cancelHistoryInvalidationRefresh()
         self.isLoading = true
         self.errorText = nil

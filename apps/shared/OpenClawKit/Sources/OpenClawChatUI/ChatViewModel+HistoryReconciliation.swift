@@ -826,6 +826,7 @@ extension OpenClawChatViewModel {
 
     func advanceSessionGeneration() {
         self.cancelHistoryInvalidationRefresh()
+        self.cancelTranscriptCacheRead()
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -1027,6 +1028,7 @@ extension OpenClawChatViewModel {
         // Live history is the source of truth: it clears the cached marker and
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
+        self.cancelTranscriptCacheRead()
         self.isShowingCachedTranscript = false
         self.recordTranscriptPresentationTarget(from: payload, isDelta: isDelta)
         self.syncSessionReactions()
