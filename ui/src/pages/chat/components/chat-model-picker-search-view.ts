@@ -213,6 +213,9 @@ export function createChatModelSearchView(
       }
     },
     onPickerKeydown: handleModelPickerKeydown,
+    focusOnRowMount(key: string) {
+      state.focusRow = key;
+    },
     rowRef(readKey: () => string) {
       let element: HTMLElement;
       onSettled(() => {

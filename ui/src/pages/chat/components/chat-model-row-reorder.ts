@@ -1,11 +1,11 @@
 import { createSignal } from "solid-js";
 import type { ChatModelPickerOptionProps } from "./chat-model-picker-options.ts";
 
-export function createChatModelFavoriteReorder(options: {
+export function createChatModelRowReorder(options: {
   scope: () => object | undefined;
-  rows: () => readonly { value: string }[] | undefined;
+  rows: () => readonly string[];
   disabled: () => boolean;
-  move: (source: string, destination: string, side: "before" | "after") => void;
+  move: (source: string, destination: string, side: "before" | "after", keyboard: boolean) => void;
 }) {
   const [dragSource, setDragSource] = createSignal<{ model: string; scope: object }>();
   const [drop, setDrop] = createSignal<{ model: string; side: "before" | "after" }>();
@@ -13,7 +13,7 @@ export function createChatModelFavoriteReorder(options: {
     setDragSource(undefined);
     setDrop(undefined);
   };
-  const indexOf = (model: string) => options.rows()?.findIndex((row) => row.value === model) ?? -1;
+  const indexOf = (model: string) => options.rows().indexOf(model);
   return (model: () => string): NonNullable<ChatModelPickerOptionProps["reorder"]> => {
     function dropSlot(
       event: DragEvent & { currentTarget: HTMLElement },
@@ -51,7 +51,7 @@ export function createChatModelFavoriteReorder(options: {
         }
         setDragSource({ model: model(), scope });
         event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("application/x-openclaw-model-favorite", "move");
+        event.dataTransfer.setData("application/x-openclaw-model-row", "move");
       },
       onDragEnd: end,
       onDragOver(event) {
@@ -87,13 +87,13 @@ export function createChatModelFavoriteReorder(options: {
         event.preventDefault();
         event.stopPropagation();
         end();
-        options.move(slot.source, model(), slot.side);
+        options.move(slot.source, model(), slot.side, false);
       },
       onMove(offset) {
         const index = indexOf(model());
-        const destination = index < 0 ? undefined : options.rows()?.[index + offset];
+        const destination = index < 0 ? undefined : options.rows()[index + offset];
         if (destination && !options.disabled()) {
-          options.move(model(), destination.value, offset < 0 ? "before" : "after");
+          options.move(model(), destination, offset < 0 ? "before" : "after", true);
         }
       },
     };
