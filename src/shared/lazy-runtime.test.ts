@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createLazyRuntimeModule, createLazyRuntimeSurface } from "./lazy-runtime.js";
+import {
+  createLazyRuntimeModule,
+  createLazyRuntimeNamedExport,
+  createLazyRuntimeSurface,
+} from "./lazy-runtime.js";
 
 describe("lazy runtime helpers", () => {
   it("caches imported modules", async () => {
@@ -11,6 +15,22 @@ describe("lazy runtime helpers", () => {
     expect(load.peek()).toBe(first);
     await expect(first).resolves.toEqual({ value: "module" });
     expect(importer).toHaveBeenCalledOnce();
+  });
+
+  it("selects a named export once across concurrent and later loads", async () => {
+    const selected = () => "selected";
+    const read = vi.fn(() => selected);
+    const importer = vi.fn(async () => ({
+      default: () => "other",
+      get target() {
+        return read();
+      },
+    }));
+    const load = createLazyRuntimeNamedExport(importer, "target");
+    await expect(Promise.all([load(), load()])).resolves.toEqual([selected, selected]);
+    await expect(load()).resolves.toBe(selected);
+    expect(importer).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("can clear imported modules", async () => {
