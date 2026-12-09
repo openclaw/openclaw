@@ -170,6 +170,31 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     expect(result.preparedTerminalReply).toEqual(terminalReply(expected.join("\n\n")));
   });
 
+  it("keeps every final answer after the last Stop hook revision request", async () => {
+    const projector = await createProjector();
+    const items = [];
+    for (const id of ["first", "second"]) {
+      const draft = finalItem(id, `Rejected ${id} draft.`);
+      const prompt = {
+        type: "hookPrompt",
+        id: `hook-${id}`,
+        fragments: [{ text: "Revise the answer.", hookRunId: `stop-${id}` }],
+      };
+      await streamFinalAnswer(projector, draft.id, draft.text);
+      await fixture.complete(projector, prompt);
+      items.push(draft, prompt);
+    }
+    const answer = finalItem("answer", "Corrected answer.");
+    const coda = finalItem("coda", "Supporting details.");
+    await streamFinalAnswer(projector, answer.id, answer.text);
+    await streamFinalAnswer(projector, coda.id, coda.text);
+    await fixture.finish(projector, [...items, answer, coda]);
+
+    const result = fixture.result(projector);
+    expect(result.assistantTexts).toEqual([answer.text, coda.text]);
+    expect(result.preparedTerminalReply).toEqual(terminalReply(`${answer.text}\n\n${coda.text}`));
+  });
+
   it("bounds combined terminal snapshots without truncating either delivered answer", async () => {
     const projector = await createProjector();
     const answer = "a".repeat(4_000);

@@ -164,6 +164,8 @@ export function shouldAdvancePersistableAssistantBarrier(item: CodexThreadItem):
   return (
     shouldClearTerminalPresentationForNativeItem(item) ||
     item.type === "dynamicToolCall" ||
+    // A Stop hook can reject a draft and request a revision in the same turn.
+    item.type === "hookPrompt" ||
     item.type === "sleep"
   );
 }
