@@ -310,8 +310,8 @@ test("refreshes expired redirects for each pinned Windows release asset", async 
   const cancelled = new Set();
   const { work, pin } = releaseFixture(t, (url, name) => {
     const previous = requests.get(name) ?? [];
-    requests.set(name, [...previous, url.href]);
-    if (!url.search || previous.includes(url.href)) {
+    requests.set(name, [...previous, url.search]);
+    if (!url.search || previous.includes(url.search)) {
       return {
         ok: false,
         status: 618,
@@ -335,11 +335,11 @@ test("refreshes expired redirects for each pinned Windows release asset", async 
     now += 1000;
   }
   for (const name of ["SHA256SUMS", "manifest.json", pin.artifacts["windows-x64"].asset]) {
-    assert.deepEqual(requests.get(name).map((url) => Boolean(new URL(url).search)), [false, true, false, true], name);
+    assert.deepEqual(requests.get(name).map(Boolean), [false, true, false, true], name);
   }
 });
 
-for (const [status, limit] of [[404, 1], [618, 2]]) {
+for (const [status, limit] of [[404, 1], [503, 1], [618, 2]]) {
   test(`stops Windows release staging after HTTP ${status}`, async (t) => {
     let attempts = 0;
     const { work, pin } = releaseFixture(t, () => {
