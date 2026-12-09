@@ -648,6 +648,115 @@ describe("scribes state", () => {
     });
     expect(await detectSources({ request: failing } as never, "main")).toEqual({});
   });
+
+  it("walks older chat.history pages to recover savedRecords for a long completed turn", async () => {
+    const label = "Scribe · Learn from conversations";
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "cron.list") {
+        return { jobs: [] };
+      }
+      if (method === "sessions.list") {
+        return {
+          sessions:
+            params?.search === label
+              ? [{ key: "s-long", sessionId: "sid-long", displayName: label }]
+              : [],
+        };
+      }
+      if (method === "chat.history" && params?.sessionKey === "s-long") {
+        if (!params.cursor) {
+          return {
+            messages: [
+              { ...assistant("step 100"), timestamp: 9_000 },
+              { ...assistant("Scribe status: done — processed 63, skipped 71"), timestamp: 10_000 },
+            ],
+            olderCursor: "page-1",
+            hasMore: true,
+          };
+        }
+        if (params.cursor === "page-1") {
+          return {
+            messages: [{ ...assistant("step 50"), timestamp: 7_000 }],
+            olderCursor: "page-2",
+            hasMore: true,
+          };
+        }
+        if (params.cursor === "page-2") {
+          return {
+            messages: [
+              { ...user("Earlier turn prompt"), timestamp: 1_000 },
+              { ...assistant("Earlier turn answer"), timestamp: 2_000 },
+              { ...user("Start this long scribe run"), timestamp: 5_000 },
+              { ...assistant("step 1"), timestamp: 5_500 },
+            ],
+            hasMore: false,
+          };
+        }
+      }
+      return { messages: [] };
+    });
+    const invoke = vi.fn(async () => ({
+      items: [
+        // Earlier turn write: before start (5_000) -> excluded
+        { id: "claim-earlier", kind: "claim", at: new Date(1_500).toISOString() },
+        // In-run write: within [5_000, 10_000] -> included
+        { id: "claim-in-run", kind: "claim", at: new Date(8_000).toISOString() },
+        // Later turn write: after answer (10_000) -> excluded
+        { id: "claim-later", kind: "claim", at: new Date(12_000).toISOString() },
+      ],
+      nextBefore: null,
+    }));
+    const snapshots = await loadScribes({ request } as never, "main", { invoke } as never);
+    const snapshot = snapshots.find((entry) => entry.scribe.id === "conversations")!;
+    expect(snapshot.status).toBe("done");
+    expect(snapshot.savedRecords).toEqual({ count: 1, kind: "claims", morePossible: false });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("session_activity", {
+      sessionKey: "s-long",
+      sessionId: "sid-long",
+      filter: "write",
+      limit: 50,
+    });
+  });
+
+  it("keeps status done and leaves savedRecords undefined when session_activity fails", async () => {
+    const label = "Scribe · Learn from conversations";
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "cron.list") {
+        return { jobs: [] };
+      }
+      if (method === "sessions.list") {
+        return {
+          sessions:
+            params?.search === label
+              ? [{ key: "s-err", sessionId: "sid-err", displayName: label }]
+              : [],
+        };
+      }
+      if (method === "chat.history" && params?.sessionKey === "s-err") {
+        if (!params.cursor) {
+          return {
+            messages: [{ ...assistant("Scribe status: done — finished"), timestamp: 10_000 }],
+            olderCursor: "page-1",
+            hasMore: true,
+          };
+        }
+        return {
+          messages: [{ ...user("Start"), timestamp: 5_000 }],
+          hasMore: false,
+        };
+      }
+      return { messages: [] };
+    });
+    const invoke = vi.fn(async () => {
+      throw new Error("activity unavailable");
+    });
+    const snapshots = await loadScribes({ request } as never, "main", { invoke } as never);
+    const snapshot = snapshots.find((entry) => entry.scribe.id === "conversations")!;
+    expect(snapshot.status).toBe("done");
+    expect(snapshot.savedRecords).toBeUndefined();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("plugin readiness", () => {

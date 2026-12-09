@@ -355,16 +355,83 @@ async function findJobs(host: ScribeReader, agentId: string) {
   return jobs;
 }
 
+type HistoryPage = {
+  messages: unknown[];
+  olderCursor?: string;
+  hasMore: boolean;
+  nextOffset?: number;
+};
+
+const MAX_HISTORY_CONTINUATION_PAGES = 10;
+
 /** Recent messages of a scribe conversation; empty when the transcript can't be read. */
-async function readMessages(host: ScribeReader, session: ScribeSession, agentId: string) {
+async function readHistoryPage(
+  host: ScribeReader,
+  session: ScribeSession,
+  agentId: string,
+  continuation?: { cursor?: string; offset?: number },
+): Promise<HistoryPage> {
   const history = await host
-    .request<{ messages?: unknown[] }>("chat.history", {
+    .request<{
+      messages?: unknown[];
+      olderCursor?: string;
+      hasMore?: boolean;
+      nextOffset?: number;
+    }>("chat.history", {
       sessionKey: session.key,
       agentId,
       limit: 100,
+      ...(continuation?.cursor ? { cursor: continuation.cursor } : {}),
+      ...(continuation?.offset !== undefined ? { offset: continuation.offset } : {}),
     })
     .catch(() => undefined);
-  return history?.messages ?? [];
+  return {
+    messages: history?.messages ?? [],
+    olderCursor:
+      typeof history?.olderCursor === "string" && history.olderCursor
+        ? history.olderCursor
+        : undefined,
+    hasMore: history?.hasMore === true,
+    nextOffset: typeof history?.nextOffset === "number" ? history.nextOffset : undefined,
+  };
+}
+
+/**
+ * Walk older history pages (bounded) to locate the initiating user message timestamp when a long
+ * turn pushed that message out of the latest 100-message page.
+ */
+async function findTurnStart(
+  host: ScribeReader,
+  session: ScribeSession,
+  agentId: string,
+  firstPage: HistoryPage,
+): Promise<number | undefined> {
+  const seenCursors = new Set<string>();
+  const seenOffsets = new Set<number>();
+  let page = firstPage;
+  for (let step = 0; step < MAX_HISTORY_CONTINUATION_PAGES; step++) {
+    let next: { cursor?: string; offset?: number } | undefined;
+    if (page.olderCursor && !seenCursors.has(page.olderCursor)) {
+      seenCursors.add(page.olderCursor);
+      next = { cursor: page.olderCursor };
+    } else if (page.hasMore && page.nextOffset !== undefined && !seenOffsets.has(page.nextOffset)) {
+      seenOffsets.add(page.nextOffset);
+      next = { offset: page.nextOffset };
+    }
+    if (!next) {
+      return undefined;
+    }
+    const older = await readHistoryPage(host, session, agentId, next);
+    if (!older.messages.length) {
+      return undefined;
+    }
+    const sent = lastSent(older.messages);
+    if (sent >= 0) {
+      return messageTime(older.messages[sent]);
+    }
+    page = older;
+  }
+  return undefined;
 }
 
 // When a message was written, when the transcript records it.
@@ -446,7 +513,10 @@ export async function loadScribes(
     SCRIBES.map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
-      const messages = session ? await readMessages(host, session, agentId) : [];
+      const page = session
+        ? await readHistoryPage(host, session, agentId)
+        : { messages: [], hasMore: false };
+      const messages = page.messages;
       const { result: said, index: resultIndex } = parseScribeResult(messages);
       const sentIndex = lastSent(messages);
       // A status line older than the latest message sent answers an earlier turn.
@@ -477,11 +547,19 @@ export async function loadScribes(
       if (feature && (result?.state === "done" || result?.state === "on")) {
         const history = run?.run;
         const beforeAnswer = messages.slice(0, answer.index);
+        const startInPage = lastSent(beforeAnswer);
+        const since = history
+          ? history.runAtMs
+          : startInPage >= 0
+            ? messageTime(beforeAnswer[startInPage])
+            : session && answer.index >= 0
+              ? await findTurnStart(host, session, agentId, page)
+              : undefined;
         snapshot.savedRecords = await findSavedRecords(
           feature,
           history ? history.sessionKey : session?.key,
           history ? history.sessionId : session?.sessionId,
-          history ? history.runAtMs : messageTime(beforeAnswer[lastSent(beforeAnswer)]),
+          since,
           history ? history.ts : messageTime(messages[answer.index]),
         );
       }
