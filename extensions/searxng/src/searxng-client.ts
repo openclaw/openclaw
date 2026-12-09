@@ -273,8 +273,6 @@ export async function runSearxngSearch(params: {
       }
     }
     const { results, unresponsiveEngines } = page;
-    // No results while engines were suspended, rate-limited or timing out is a failed
-    // search, not an empty one: fail so the caller does not treat (and cache) it as "nothing found".
     if (results.length === 0 && unresponsiveEngines.length > 0) {
       throw new Error(
         `SearXNG returned no results and reported unresponsive engines: ${unresponsiveEngines.join(", ")}.`,

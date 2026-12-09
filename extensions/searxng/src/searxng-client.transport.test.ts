@@ -81,6 +81,39 @@ it("aborts a provider's stalled response body and closes the request", async () 
   await expect(clientClosed.promise).resolves.toBeUndefined();
 });
 
+it("retries after an unresponsive search and caches partial and empty successes", async () => {
+  const tool = createTool();
+  const query = { query: "recovering engines" };
+  respond = (_request, response) => {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({
+        results: requests === 1 ? [] : [makeResult("recovered")],
+        unresponsive_engines: [["engine", "timeout"]],
+      }),
+    );
+  };
+
+  await expect(tool.execute(query)).rejects.toThrow("engine (timeout)");
+  expect(requests).toBe(1);
+  const recovered = await tool.execute(query);
+  expect(recovered).toMatchObject({
+    count: 1,
+    results: [{ url: "https://example.com/recovered" }],
+  });
+  expect(recovered.cached).toBeUndefined();
+  expect(requests).toBe(2);
+  expect(await tool.execute(query)).toEqual({ ...recovered, cached: true });
+  expect(requests).toBe(2);
+
+  respond = (_request, response) => sendResults(response, []);
+  const emptyQuery = { query: "responsive empty engines" };
+  const empty = await tool.execute(emptyQuery);
+  expect(empty).toMatchObject({ count: 0, results: [] });
+  expect(await tool.execute(emptyQuery)).toEqual({ ...empty, cached: true });
+  expect(requests).toBe(3);
+});
+
 it("keeps configured and explicit result counts separate in the cache", async () => {
   respond = (_request, response) => sendResults(response, [1, 2, 3, 4]);
   const args = { query: "configured count" };
