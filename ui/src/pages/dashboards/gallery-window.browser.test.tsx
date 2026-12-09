@@ -4,7 +4,7 @@ import { page, userEvent } from "vitest/browser";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
-import type { DashboardReturnEntry } from "./gallery-return.ts";
+import type { DashboardReturnEntry, DashboardReturnRequest } from "./gallery-return.ts";
 import { DashboardsView } from "./view.tsx";
 import "../../styles.css";
 
@@ -173,4 +173,93 @@ it("keeps an independent offscreen track and its tab neighbor mounted during a p
   setReturnEntry({ key: key(155), top: 60, focus: true });
   await expect.poll(() => verdict.mock.calls.at(-1)?.[0]).toBe("restored");
   expect(document.activeElement).toBe(link(155));
+});
+
+it("keeps ownership through modeled tab deactivation but yields to a real focus change", async () => {
+  await page.viewport(1280, 850);
+  const first = "agent:main:first-dashboard";
+  const second = "agent:main:second-dashboard";
+  const rows: GatewaySessionRow[] = [
+    { key: first, displayName: "First dashboard", kind: "direct", updatedAt: 2 },
+    { key: second, displayName: "Second dashboard", kind: "direct", updatedAt: 1 },
+  ];
+  const [request, setRequest] = createSignal<DashboardReturnRequest>();
+  const [result, setResult] = createSignal(sessionsResult(rows));
+  const complete = vi.fn();
+  const { container, unmount } = mountSolid(() => (
+    <div class="content" style={{ height: "500px", overflow: "auto" }}>
+      <DashboardsView
+        data={{
+          result: result(),
+          error: null,
+          basePath: "",
+          fallbackAgentId: "main",
+          agents: [],
+          mainKey: "main",
+          globalScope: false,
+        }}
+        filters={{ view: "list", group: "none", sort: "updated", ownerIds: [], query: "" }}
+        returnEntry={request()}
+        handlers={{
+          onFilterChange: () => {},
+          onReturnComplete: (entry, outcome) => {
+            complete(entry, outcome);
+            setRequest(undefined);
+          },
+        }}
+      />
+    </div>
+  ));
+  onTestFinished(unmount);
+  const firstLink = container.querySelector<HTMLAnchorElement>(
+    `[data-dashboard-session="${first}"] a`,
+  )!;
+  const other = container.querySelector<HTMLAnchorElement>(
+    `[data-dashboard-session="${second}"] a`,
+  )!;
+  const top =
+    firstLink.getBoundingClientRect().top -
+    firstLink.closest(".content")!.getBoundingClientRect().top;
+  const restoreFirst = async () => {
+    setRequest({ key: first, top, focus: true });
+    await expect.poll(() => document.activeElement).toBe(firstLink);
+    await expect.poll(request).toBeUndefined();
+  };
+  await restoreFirst();
+  const pageFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  try {
+    firstLink.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+    expect(firstLink.isConnected).toBe(true);
+    expect(document.activeElement).toBe(firstLink);
+  } finally {
+    pageFocus.mockRestore();
+  }
+  firstLink.dispatchEvent(new FocusEvent("focusin", { bubbles: true, relatedTarget: null }));
+  setRequest(null);
+  await expect.poll(request).toBeUndefined();
+  expect(document.activeElement).toBe(document.body);
+  expect(complete).toHaveBeenLastCalledWith(null, "restored");
+
+  await restoreFirst();
+  other.focus();
+  setRequest(null);
+  await expect.poll(request).toBeUndefined();
+  expect(document.activeElement).toBe(other);
+
+  other.blur();
+  await restoreFirst();
+  firstLink.blur();
+  firstLink.focus();
+  setRequest(null);
+  await expect.poll(request).toBeUndefined();
+  expect(document.activeElement).toBe(firstLink);
+
+  firstLink.blur();
+  await restoreFirst();
+  setResult(sessionsResult(rows.slice(1)));
+  await expect.poll(() => firstLink.isConnected).toBe(false);
+  other.focus();
+  setRequest(null);
+  await expect.poll(request).toBeUndefined();
+  expect(document.activeElement).toBe(other);
 });

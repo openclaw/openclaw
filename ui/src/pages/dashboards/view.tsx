@@ -478,7 +478,16 @@ function DashboardGrid(props: {
     <div
       ref={(element) => (gallery = element)}
       onFocusOut={(event) => {
-        if (event.target === restoredLink) {
+        if (!restoredLink || event.target !== restoredLink) {
+          return;
+        }
+        const document = restoredLink.ownerDocument;
+        if (
+          event.relatedTarget !== null ||
+          document.hasFocus() ||
+          document.activeElement !== restoredLink ||
+          !restoredLink.isConnected
+        ) {
           restoredLink = undefined;
         }
       }}
