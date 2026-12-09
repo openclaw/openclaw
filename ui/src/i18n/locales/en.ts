@@ -1763,9 +1763,7 @@ const startupEnglish = {
       send: "Send",
       sendMessage: "Send message",
     },
-    queue: {
-      steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",
-    },
+    queue: {},
     goals: {},
     asyncQuestions: {},
     questions: {

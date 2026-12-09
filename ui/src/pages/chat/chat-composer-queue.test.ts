@@ -181,9 +181,16 @@ describe("chat composer steering queue", () => {
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
 
-  it.for(["handler", "result catalog"] as const)(
-    "keeps a queued retry scoped while its %s loads",
-    async (loading) => {
+  it.for([
+    { loading: "handler", failed: false, navigated: true },
+    { loading: "result catalog", failed: false, navigated: true },
+    { loading: "handler", failed: true, navigated: false },
+    { loading: "handler", failed: true, navigated: true },
+    { loading: "result catalog", failed: true, navigated: false },
+    { loading: "result catalog", failed: true, navigated: true },
+  ] as const)(
+    "keeps $loading scoped after failure=$failed navigation=$navigated",
+    async ({ loading, failed, navigated }) => {
       const loaded = createDeferred();
       const release = createDeferred();
       onTestFinished(() => release.resolve());
@@ -198,6 +205,10 @@ describe("chat composer steering queue", () => {
         ) {
           loaded.resolve();
           await release.promise;
+          if (failed)
+            throw new TypeError(
+              "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
+            );
         }
         return module;
       });
@@ -207,51 +218,11 @@ describe("chat composer steering queue", () => {
       expect(host.request).not.toHaveBeenCalled();
       expect(view.queuedInputs).toEqual([queued]);
       expect(host.chatMessage).toBe("Unsent draft");
-      host.sessionKey = "agent:main:other";
-      release.resolve();
-      await retry;
-      expect(host.request).not.toHaveBeenCalled();
-      expect(view.queuedInputs).toEqual([queued]);
-      expect(host.chatMessage).toBe("Unsent draft");
-    },
-  );
-
-  it.for([
-    { loading: "handler", navigated: false },
-    { loading: "handler", navigated: true },
-    { loading: "result catalog", navigated: false },
-    { loading: "result catalog", navigated: true },
-  ] as const)(
-    "keeps $loading failure scoped after navigation=$navigated",
-    async ({ loading, navigated }) => {
-      const loaded = createDeferred();
-      const failure = createDeferred<never>();
-      vi.spyOn(chunkImports, "retryControlUiImport").mockImplementation(async (load) => {
-        const module = await load();
-        if (
-          module &&
-          typeof module === "object" &&
-          (loading === "handler"
-            ? "steerQueuedChatMessage" in module
-            : "registerChatCommandResultsEnglish" in module)
-        ) {
-          loaded.resolve();
-          return failure.promise;
-        }
-        return module;
-      });
-      const { queued, host, view } = pendingSteerFixture();
-      const retry = host.steerQueuedChatMessage(`pending-input:${input.id}`);
-      await loaded.promise;
       if (navigated) {
         host.sessionKey = "agent:main:other";
         host.chatError = "Other conversation error";
       }
-      failure.reject(
-        new TypeError(
-          "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
-        ),
-      );
+      release.resolve();
       await retry;
       if (navigated) {
         expect(host.chatError).toBe("Other conversation error");

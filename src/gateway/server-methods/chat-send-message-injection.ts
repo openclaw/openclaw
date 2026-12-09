@@ -34,6 +34,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
 import type { InboundDocumentContext } from "../../media-understanding/file-context.js";
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
@@ -204,8 +205,18 @@ export function createChatSendMessageInjectionStarter(params: {
       const documentImages = rendered?.images ?? [];
       const imageOrder = followup ? followup.imageOrder : params.imageOrder;
       const media = followup ? followup.media : replyOptionMedia;
+      const preparedInlineSlots = followup?.mediaImageLayout?.slots.filter(
+        (slot) => slot.kind === "inline",
+      );
       const injectionImages: ChatImageContent[] | undefined = followup
-        ? followup.images
+        ? preparedInlineSlots && followup.images
+          ? finalizeRuntimePromptImages(
+              followup.images.map((image, index) => ({
+                image,
+                factIndex: preparedInlineSlots[index]?.factIndex ?? null,
+              })),
+            ).images
+          : followup.images
         : documentImages.length > 0
           ? [
               ...(replyOptionImages ?? []),

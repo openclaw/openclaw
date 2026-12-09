@@ -4,14 +4,13 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createPdfFixture } from "../../../extensions/document-extract/document-extractor.test-support.js";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
-import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
+import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
 import { createTestSession } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
@@ -71,8 +70,6 @@ import {
   finalizeAcceptedChatSendMessageInjection,
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
-import { prepareTurn } from "./chat-send-user-turn-family.test-support.js";
-import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
 import type { GatewayRequestContext } from "./types.js";
 
 vi.mock("../../auto-reply/reply/dispatch-from-config.audit.js", () => ({
@@ -298,14 +295,15 @@ describe("finalizeAcceptedChatSendMessageInjection", () => {
 
 describe("createChatSendMessageInjectionStarter admission fence", () => {
   it.for([
-    { mode: "gateway", legacy: false, queued: false, document: false },
-    { mode: undefined, legacy: false, queued: false, document: false },
-    { mode: "gateway", legacy: true, queued: false, document: false },
-    { mode: "gateway", legacy: false, queued: true, document: false },
-    { mode: "gateway", legacy: false, queued: true, document: true },
+    { mode: "gateway", legacy: false, queued: false, document: false, imageOnly: false },
+    { mode: undefined, legacy: false, queued: false, document: false, imageOnly: false },
+    { mode: "gateway", legacy: true, queued: false, document: false, imageOnly: false },
+    { mode: "gateway", legacy: false, queued: true, document: false, imageOnly: false },
+    { mode: "gateway", legacy: false, queued: true, document: true, imageOnly: false },
+    { mode: "gateway", legacy: false, queued: true, document: false, imageOnly: true },
   ] as const)(
-    "retains the incumbent task surface ($mode, legacy=$legacy, queued=$queued, document=$document)",
-    async ({ mode, legacy, queued, document }, { signal }) => {
+    "retains the incumbent task surface ($mode, legacy=$legacy, queued=$queued, document=$document, imageOnly=$imageOnly)",
+    async ({ mode, legacy, queued, document, imageOnly }, { signal }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const entry = { sessionId: "session-1", updatedAt: 1 };
         const sessionKey = "agent:main:dashboard:task-surface";
@@ -389,43 +387,11 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
                 "1 0 0 rg 50 50 300 500 re f",
               ]),
             );
-            const prepared = prepareTurn({
-              inputText: "steer",
-              request: { inboundMessage: "steer" },
-              session: params.session,
-              attachments: {
-                parsedMessage: "steer",
-                imageOrder: ["inline"],
-                parsedImages: [
-                  {
-                    type: "image",
-                    mimeType: "image/png",
-                    data: createSolidPngBuffer(24, 24, { r: 80, g: 130, b: 190 }).toString(
-                      "base64",
-                    ),
-                  },
-                ],
-              },
-            });
-            params.turn.ctx.media = [];
-            applyChatSendManagedMedia(
-              params.turn.ctx,
-              await prepared.pluginBoundMediaPromise,
-              "append-missing",
-            );
-            params.turn.ctx.media.push(
-              { path: pdf, contentType: "application/pdf", kind: "document", staged: true },
-              { kind: "audio" },
-            );
-            params.turn.replyOptionImages = prepared.replyOptionImages;
-            params.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
-              input: await prepared.readInput(),
-              target: createTestUserTurnTranscriptTarget({
-                agentId: "main",
-                sessionKey,
-                sessionId: entry.sessionId,
-                storePath,
-              }),
+            params.turn.ctx.media.push({
+              path: pdf,
+              contentType: "application/pdf",
+              kind: "document",
+              staged: true,
             });
             params.documentContext = await prepareChatSendSteerDocumentContext({
               steering: false,
@@ -435,6 +401,33 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             });
             expect(params.documentContext).toBeUndefined();
           }
+          if (document || imageOnly) {
+            params.turn.replyOptionImages = [
+              {
+                type: "image",
+                mimeType: "image/png",
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+              },
+            ];
+          }
+          if (imageOnly) {
+            params.turn.ctx.media.unshift({
+              kind: "image",
+              contentType: "image/png",
+              hydrationSuppressed: true,
+            });
+            params.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+              input: {
+                text: "steer",
+                media: params.turn.ctx.media,
+                mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+              },
+              target: createTestUserTurnTranscriptTarget({
+                sessionKey,
+                sessionId: entry.sessionId,
+              }),
+            });
+          }
           expect(await createChatSendMessageInjectionStarter(params)()).toBeUndefined();
           const preparedMedia = document
             ? await applyMediaUnderstanding({
@@ -443,14 +436,15 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
                 processingMode: "files-only",
               })
             : undefined;
-          const preparedImages = document
-            ? await resolveCurrentTurnImages({
-                ctx: params.turn.ctx,
-                cfg: params.session.cfg,
-                images: params.turn.replyOptionImages,
-                extractedFileImages: preparedMedia?.extractedFileImages,
-              })
-            : undefined;
+          const preparedImages =
+            document || imageOnly
+              ? await resolveCurrentTurnImages({
+                  ctx: params.turn.ctx,
+                  cfg: params.session.cfg,
+                  images: params.turn.replyOptionImages,
+                  extractedFileImages: preparedMedia?.extractedFileImages,
+                })
+              : undefined;
           if (document) {
             expect(preparedMedia?.extractedFileImages).toHaveLength(2);
             expect(preparedImages?.images).toHaveLength(3);
@@ -465,15 +459,15 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
                   document && source === input
                     ? (params.turn.ctx.BodyForAgent ?? params.turn.ctx.Body ?? prompt)
                     : prompt,
-                ...(document && source === input
+                ...((document || imageOnly) && source === input
                   ? {
                       images: preparedImages?.images,
                       imageOrder: preparedImages?.imageOrder,
                       media: params.turn.ctx.media,
                       mediaImageLayout: buildPersistedMediaImageLayout({
                         ctx: params.turn.ctx,
-                        media: params.turn.ctx.media ?? [],
-                        ctxMediaCount: params.turn.ctx.media?.length ?? 0,
+                        media: params.turn.ctx.media,
+                        ctxMediaCount: params.turn.ctx.media.length,
                         imageOrder: preparedImages?.imageOrder,
                         imageSourceIndexes: preparedImages?.imageSourceIndexes,
                       }),
@@ -520,7 +514,7 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           toolAuthorityFingerprint: fingerprint,
           taskSuggestionDeliveryMode: mode,
           supportsTranscriptCommitWait: true,
-          ...(document ? { supportsQueueMessageImages: true } : {}),
+          ...(document || imageOnly ? { supportsQueueMessageImages: true } : {}),
           cancel,
           messageInjectionV2: {
             version: 2,
@@ -570,6 +564,9 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           const [text, options] = expectDefined(queueMessage.mock.calls[0], "delivered input");
           if (document) {
             expect
+              .soft(options?.images, "inline image followed by both PDF page images")
+              .toHaveLength(3);
+            expect
               .soft(text.split("Original document correction"), "document text exactly once")
               .toHaveLength(2);
             expect.soft(options?.media, "original queued source media").toEqual(queuedMedia);
@@ -587,6 +584,10 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
               expect.soft(png.subarray(1, 4).toString()).toBe("PNG");
               expect.soft(png.readUInt32BE(16)).toBeGreaterThan(1);
             }
+          } else {
+            expect(text).toBe("steer");
+          }
+          if (imageOnly) {
             const { session } = await createTestSession();
             onTestFinished(() => session.dispose());
             const admission = vi.spyOn(session.agent, "admitSteeringMessage");
@@ -597,25 +598,13 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
               options?.media,
               options?.imageOrder,
             );
-            const nativeMessage = expectDefined(
-              admission.mock.calls[0]?.[0],
-              "native queued message",
+            const [hydrated] = await hydratePromptMediaMessages(
+              [expectDefined(admission.mock.calls[0]?.[0], "native queued message")],
+              { workspaceDir: state.workspaceDir, model: { input: ["text", "image"] } },
             );
-            if (nativeMessage.role !== "user")
-              throw new Error("Expected the original native user message");
-            const provider = await materializeProviderContext({
-              context: { messages: [nativeMessage] },
-              workspaceDir: state.workspaceDir,
+            expect(hydrated).toMatchObject({
+              content: expect.arrayContaining(params.turn.replyOptionImages ?? []),
             });
-            const content = provider.messages[0]?.content;
-            expect
-              .soft(
-                Array.isArray(content) ? content.filter((part) => part.type === "image") : [],
-                "native provider receives the original image and both PDF pages",
-              )
-              .toHaveLength(3);
-          } else {
-            expect(text).toBe("steer");
           }
           expect(options?.queueIdentity).toBe(input.instance.id);
           expect(options?.userTurnTranscriptRecorder).toBe(params.userTurnTranscriptRecorder);
