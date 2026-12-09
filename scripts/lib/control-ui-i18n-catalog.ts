@@ -503,16 +503,23 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       subagentsPanel[name] = panelCopy[name];
     }
   }
-  const continueInTerminal: TranslationMap = {};
-  for (const [key, value] of Object.entries(
-    registerChatSessionEnglish.catalog.chat.sessionHeader.continueInTerminal,
-  )) {
-    continueInTerminal[key] = value;
-    if (key === "action") {
-      Object.assign(
-        continueInTerminal,
-        registerChatSessionOptionalEnglish.catalog.chat.sessionHeader.continueInTerminal,
-      );
+  const sessionHeader: TranslationMap = {};
+  const hotHeader = registerChatSessionEnglish.catalog.chat.sessionHeader;
+  const coldHeader = registerChatSessionOptionalEnglish.catalog.chat.sessionHeader;
+  for (const [key, value] of Object.entries(hotHeader)) {
+    sessionHeader[key] = value;
+    // Rejoin labels from the lazy header menu and versions panel in translation-memory order.
+    if (key === "continueInTerminal") {
+      sessionHeader[key] = { ...hotHeader.continueInTerminal, ...coldHeader.continueInTerminal };
+    } else if (key === "branches") {
+      sessionHeader.versionsHelp = coldHeader.versionsHelp;
+      sessionHeader.versionsEmptyTitle = coldHeader.versionsEmptyTitle;
+      sessionHeader.versionsEmptyDescription = coldHeader.versionsEmptyDescription;
+    } else if (key === "branchSwitchUnavailable") {
+      sessionHeader.untitledBranch = coldHeader.untitledBranch;
+      sessionHeader.oneMessage = coldHeader.oneMessage;
+      sessionHeader.messages = coldHeader.messages;
+      sessionHeader.activeBranch = coldHeader.activeBranch;
     }
   }
   const toolCards: TranslationMap = {};
@@ -681,9 +688,8 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           ...registerChatSystemNoticeEnglish.catalog.chat.pendingInputs,
         },
         sessionHeader: {
-          ...registerChatSessionEnglish.catalog.chat.sessionHeader,
+          ...sessionHeader,
           moveToProject: registerChatMoveToProjectEnglish.catalog.chat.sessionHeader.moveToProject,
-          continueInTerminal,
         },
         sessionSuggestions: {
           ...registerSessionNavigationEnglish.catalog.chat.sessionSuggestions,

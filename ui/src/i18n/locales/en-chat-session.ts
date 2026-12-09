@@ -107,11 +107,6 @@ const enChatSession = {
       panels: "Panels",
       continueInTerminal: {
         action: "Continue in terminal…",
-        disconnected: "Reconnect to continue in a terminal.",
-        queryRouted:
-          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
-        unavailable:
-          "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
       workspaceAria: "Workspace actions for {workspace}",
       revealFinder: "Reveal in Finder",
@@ -121,15 +116,7 @@ const enChatSession = {
       copyBranch: "Copy branch name",
       copied: "Copied",
       branches: "Versions",
-      versionsHelp:
-        "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
-      versionsEmptyTitle: "No earlier versions yet.",
-      versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
       branchSwitchUnavailable: "Wait for the agent to finish before switching versions.",
-      untitledBranch: "Untitled version",
-      oneMessage: "{count} message",
-      messages: "{count} messages",
-      activeBranch: "Current version",
     },
     board: {
       resetTitle: "Reset conversation?",

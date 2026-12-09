@@ -358,7 +358,20 @@ const catalog = {
           "Copy this command to continue the current session. It is safe to paste in common terminals and shells.",
         authNote:
           "The command contains no secrets. The terminal signs in separately, and session access controls still apply.",
+        disconnected: "Reconnect to continue in a terminal.",
+        queryRouted:
+          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
+        unavailable:
+          "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
+      versionsHelp:
+        "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
+      versionsEmptyTitle: "No earlier versions yet.",
+      versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
+      untitledBranch: "Untitled version",
+      oneMessage: "{count} message",
+      messages: "{count} messages",
+      activeBranch: "Current version",
     },
     workspaceConflict: {
       titleOne: "1 cloud workspace conflict",
