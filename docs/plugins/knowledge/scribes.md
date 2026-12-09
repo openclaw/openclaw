@@ -369,7 +369,7 @@ An enabled plugin can offer its own scribe. Knowledge lists it on the Scribes
 tab with the built-in ones, starts it once or on a schedule, and manages its
 automation the same way: Run now, Disable, Change schedule, Change settings,
 Turn off, and the updates the page makes on its own. Its detail names the
-plugin under **Added by**.
+plugin whose skill it follows.
 
 The plugin registers a Gateway method whose name ends in
 `.knowledgeScribes.v1`, with `operator.read` scope. Each time the Scribes tab

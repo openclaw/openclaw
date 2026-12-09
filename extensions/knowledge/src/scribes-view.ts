@@ -80,7 +80,12 @@ const listText = (items: string[]) =>
     ? t("knowledge.common.andList", { items: items.slice(0, -1).join(", "), last: items.at(-1)! })
     : (items[0] ?? "");
 /** Human schedule for a scribe automation; daily cron expressions read as a time of day. */
-function scheduleText(schedule: ScribeJob["schedule"]) {
+function scheduleText(schedule: ScribeJob["schedule"], scribe?: ScribeDefinition) {
+  const supplied = scribe?.supplied?.schedule;
+  if (schedule.kind === "cron" && supplied && schedule.expr?.trim() === supplied.cron) {
+    const words = `${supplied.words[0]!.toUpperCase()}${supplied.words.slice(1)}`;
+    return schedule.tz ? `${words} · ${schedule.tz}` : words;
+  }
   if (schedule.kind === "cron" && schedule.expr) {
     // Daily ("M H * * *") and weekly ("M H * * D", one day 0-7) read as a time of day.
     const fields = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/.exec(schedule.expr.trim());
@@ -151,7 +156,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
     parts.push(t("knowledge.scribes.runningNow"));
   }
   if (job && status !== "missing") {
-    parts.push(scheduleText(job.schedule));
+    parts.push(scheduleText(job.schedule, snapshot.scribe));
     if (job.state.lastRunAtMs) {
       parts.push(t("knowledge.scribes.lastRunAt", { time: when(job.state.lastRunAtMs) }));
     }
@@ -602,7 +607,7 @@ function detail(
   const lastRun = runs[0];
   const facts: [string, string | Node][] = [[t("knowledge.scribes.facts.status"), statusValue]];
   if (job) {
-    const scheduleValue = el("span", scheduleText(job.schedule), "scribe-status");
+    const scheduleValue = el("span", scheduleText(job.schedule, scribe), "scribe-status");
     // A schedule change replaces an automation an agent turn created; Upgrade does that first.
     if (status !== "missing" && !scribe.unavailable && !needsUpgrade(snapshot)) {
       const change = button(
@@ -690,11 +695,13 @@ function detail(
   if (scribe.skill) {
     facts.push([
       t("knowledge.scribes.facts.follows"),
-      t("knowledge.scribes.skill", { skill: scribe.skill }),
+      scribe.supplied
+        ? t("knowledge.scribes.suppliedSkill", {
+            skill: scribe.skill,
+            plugin: scribe.supplied.plugin.name,
+          })
+        : t("knowledge.scribes.skill", { skill: scribe.skill }),
     ]);
-  }
-  if (scribe.supplied) {
-    facts.push([t("knowledge.scribes.facts.addedBy"), scribe.supplied.plugin.name]);
   }
   const readiness = neededPluginState(scribe, detection);
   if (scribe.plugin && readiness) {

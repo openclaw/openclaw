@@ -105,7 +105,6 @@ export default {
       store: "Store",
       follows: "Follows",
       source: "Source",
-      addedBy: "Added by",
       ifFails: "If it fails",
     },
     runningNow: "Running now",
@@ -119,6 +118,7 @@ export default {
     notFound: "Not found",
     defaultModel: "{agent}’s default",
     skill: "{skill} skill · ships with Knowledge",
+    suppliedSkill: "{skill} skill · ships with {plugin}",
     noAlert: "No alert",
     alertAfter: {
       one: "Alert after {count} failed run",
