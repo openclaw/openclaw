@@ -74,6 +74,7 @@ import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
+import { registerNativeGatewayEnglish } from "../../ui/src/i18n/locales/en-native-gateway.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
 import { registerNativeRuntimeRecoveryEnglish } from "../../ui/src/i18n/locales/en-native-runtime-recovery.ts";
 import { registerNewSessionSetupEnglish } from "../../ui/src/i18n/locales/en-new-session-setup.ts";
@@ -143,6 +144,7 @@ const sourceFiles = [
   "en-native-link-menu.ts",
   "en-worker-capacity.ts",
   "en.ts",
+  "en-native-gateway.ts",
   "en-local-errors.ts",
   "en-permission-errors.ts",
   "en-route-subtitles.ts",
@@ -737,6 +739,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerAppsEnglish.catalog,
     registerLogbookEnglish.catalog,
     registerPermissionErrorsEnglish.catalog,
+    registerNativeGatewayEnglish.catalog,
     registerLocalErrorsEnglish.catalog,
     registerLogsEnglish.catalog,
     registerApprovalsEnglish.catalog,

@@ -1,20 +1,7 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Native and notification details are optional; keep their copy out of startup.
 const enLocalErrors = {
-  runtimeErrors: {
-    nativeCredential:
-      "The app sent Gateway sign-in details OpenClaw couldn’t use. Reconnect in the app.",
-    nativeAuthorization:
-      "OpenClaw couldn’t use the app’s response to authorize this window. Reconnect in the app.",
-    nativeGateway: "This window belongs to a different Gateway. Select the Gateway in the app.",
-    nativeUnavailable:
-      "Native Gateway authorization is unavailable. Reopen this window in the app.",
-    nativeChallenge: "OpenClaw couldn’t use the Gateway’s request to verify this connection.",
-    nativeTimeout: "The app did not authorize this window in time. Reconnect in the app.",
-    nativeClosed: "Native dashboard document closed",
-  },
   notificationErrors: {
     testFailed: "Couldn’t send the test notification. Try again.",
     changeFailed: "Couldn’t start the notification change. Try again.",
@@ -41,7 +28,6 @@ const enLocalErrors = {
 
 export const registerLocalErrorsEnglish = Object.assign(
   () => {
-    Object.assign(en.runtimeErrors, enLocalErrors.runtimeErrors);
     en.notificationErrors = enLocalErrors.notificationErrors;
     en.nativeDeviceEditError = enLocalErrors.nativeDeviceEditError;
   },
