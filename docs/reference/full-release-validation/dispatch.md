@@ -241,6 +241,12 @@ Both selections are frozen in P admission and the execution plan. Resume keeps
 them unchanged even when npm advances. The new parent must pass its own gates;
 selecting a failed historical parent never adopts its aggregate verdict.
 
+When reusing evidence for a candidate-bound child with a matching job or step
+waiver in Q, pass both flags from the original same-C qualification. The helper
+refuses an unpinned request before admission rather than guessing which parent
+supplied the receipt. A whole-child waiver does not require a receipt or these
+pins for that child. Explicit pins do not bypass receipt verification.
+
 Ordinary `reuse_evidence=true` is not an explicit selection of a publication
 artifact source. For a candidate publish request with `rerun_group=all`, the
 helper warns in the preview and at dispatch if no

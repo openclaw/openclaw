@@ -60,6 +60,11 @@ import {
   resolveQualificationBaselines,
   validateQualificationBaselines,
 } from "./lib/release-upgrade-baseline.mjs";
+import {
+  hasChildRoleWaiver,
+  isWaived,
+  readReleaseValidationWaivers,
+} from "./lib/release-validation-waivers.mjs";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
 import { validateActiveExtendedStableLine } from "./openclaw-npm-extended-stable-release.mjs";
 import { validatePackageSourceRef } from "./package-source-preflight.mjs";
@@ -2341,6 +2346,28 @@ async function main() {
       workflow?.env?.FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT === "1",
       "Candidate lacks the frozen qualification admission contract; deliberately backport it, never fall back to main",
     );
+    if (
+      trustedWorkflowHarness.contract === RELEASE_ISOLATION_TOOLING_CONTRACT &&
+      args.inputs.rerun_group === "all" &&
+      args.inputs.reuse_evidence === "true" &&
+      (!args.inputs.publication_artifact_source_json?.trim() ||
+        !args.inputs.qualification_baselines_json?.trim())
+    ) {
+      const waivers = readReleaseValidationWaivers((path) =>
+        run("git", ["show", `${workflowSha}:${path}`]),
+      );
+      const artifactBoundRoles = ["pluginPrereleaseCandidate"];
+      if (!args.inputs.release_package_spec?.replaceAll(" ", "")) {
+        artifactBoundRoles.push("releaseChecksCandidate");
+      }
+      for (const childRole of artifactBoundRoles) {
+        const scope = { targetVersion, targetSha, childRole };
+        requireDispatch(
+          !hasChildRoleWaiver(scope, waivers) || isWaived(scope, waivers),
+          `Q has a waiver for ${childRole} that requires reusing its candidate receipt. Before dispatch, pass -f publication_artifact_source_json='<original parent runId/runAttempt JSON>' and -f qualification_baselines_json='<original baseline JSON>' from the same candidate qualification.`,
+        );
+      }
+    }
   }
   const admissionWorkflowSha = candidateOwned
     ? resolveTrustedWorkflowSha(args.admissionWorkflowSha, args.admissionWorkflowRef)

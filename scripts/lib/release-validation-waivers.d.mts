@@ -88,6 +88,10 @@ export function isWaived(
   waivers?: ReleaseValidationWaiver[],
 ): boolean;
 export function decodeReleaseValidationSource(payload: unknown, sourcePath: string): string;
+export function hasChildRoleWaiver(
+  scope: { targetVersion?: string; targetSha?: string; childRole: string },
+  waivers?: ReleaseValidationWaiver[],
+): boolean;
 export function readReleaseValidationWaivers(
   readSource: (path: string) => string,
 ): ReleaseValidationWaiver[];

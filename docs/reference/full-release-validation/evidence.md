@@ -178,6 +178,11 @@ inputs, artifact digests, and raw conclusions. A prior accepted verdict is not a
 substitute for reevaluation: removing or narrowing a grant can make retained
 failures blocking again.
 
+Job- or step-waived reuse in the artifact-bound candidate phase must preserve
+the exact candidate artifact and baseline inputs. Before a new dispatch, select
+both pins from the original same-C qualification using the
+[dispatch procedure](/reference/full-release-validation/dispatch#recover-qualification-tooling-without-changing-the-candidate).
+
 Accepted receipts return before another unwaived child is dispatched. A waiver
 does not create a receipt or turn an old failed parent green. A new parent must
 complete admission, collection of required evidence, and final verification.

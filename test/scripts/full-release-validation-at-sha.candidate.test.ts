@@ -50,6 +50,53 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(dispatches(f)).toEqual([]);
   });
 
+  it("requires both original pins before dispatching a Q-waived candidate child", () => {
+    const f = createDispatchFixture({ candidateOwned: true });
+    const ledger = "scripts/lib/release-validation-waivers.json";
+    writeFileSync(
+      join(f.checkout, ledger),
+      JSON.stringify({
+        schema: "openclaw.release-validation-waivers/v1",
+        waivers: [
+          {
+            targetVersion: "2026.8.1",
+            targetSha: f.targetSha,
+            childRole: "releaseChecksCandidate",
+            jobName: "Candidate fixture job",
+            reason: "Keep the original candidate receipt",
+          },
+        ],
+      }),
+    );
+    runGit(f.checkout, ["add", ledger]);
+    runGit(f.checkout, ["commit", "-m", "test: waive one exact candidate job in Q"]);
+    const q = runGit(f.checkout, ["rev-parse", "HEAD"]);
+    runGit(f.checkout, ["push", "origin", "HEAD:refs/heads/fixture-q"]);
+
+    for (const pins of [
+      [],
+      ["-f", 'publication_artifact_source_json={"runId":"51","runAttempt":1}'],
+    ]) {
+      const result = f.run(["--workflow-sha", q, "-f", "reuse_evidence=true", ...pins]);
+      expect(f.calls("POST")).toEqual([]);
+      expectDispatchFailure(result, "releaseChecksCandidate");
+      expect(result.stderr).toContain("-f publication_artifact_source_json=");
+      expect(result.stderr).toContain("-f qualification_baselines_json=");
+    }
+    expect(f.refs()).toEqual([]);
+
+    const accepted = f.run([
+      "--workflow-sha",
+      q,
+      "-f",
+      'publication_artifact_source_json={"runId":"51","runAttempt":1}',
+      "-f",
+      "qualification_baselines_json=" + JSON.stringify(frozenBaselines),
+    ]);
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(dispatches(f)).toEqual([P, Q]);
+  });
+
   it("rejects an invalid frozen mock before dispatch unless the local preflight is skipped", () => {
     const f = createDispatchFixture({
       candidateOwned: true,
