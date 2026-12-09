@@ -12,6 +12,7 @@ export const publicationSourceToolingPaths = new Set([
   "packages/plugin-package-contract/src/index.ts",
   "packages/plugin-package-contract/src/recommended-prompts.ts",
   "scripts/lib/bounded-response.mjs",
+  "scripts/lib/browser-relay-auth-record.mjs",
   "scripts/lib/canonical-json.mjs",
   "scripts/lib/clawhub-package-family.mjs",
   "scripts/lib/clawhub-publication-state.mjs",

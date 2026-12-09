@@ -32,6 +32,11 @@ export function createNativeBootstrapController(params: {
   status(): Promise<{ disabled: boolean; state: string; failureCode?: string }>;
 };
 
+export function inspectRelayHost(
+  pairing: import("./relay-core.js").BrowserRelayPairing,
+  target: import("./relay-core.js").RelayRollbackTarget,
+): Promise<import("./relay-core.js").OlderRelayHostProof>;
+
 export function requestRelayEnsure(relayPort: number): Promise<void>;
 
 export function prepareRetiredCopilotState(): Promise<{ blocked: boolean }>;

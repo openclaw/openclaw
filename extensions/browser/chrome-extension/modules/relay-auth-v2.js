@@ -62,19 +62,35 @@ function assertSafeTimestamp(value, field) {
  * One connection-bound client state machine. Any invalid or out-of-order
  * security frame permanently fails this instance; callers must close the socket.
  */
-export async function createExtensionRelayAuthClient({
-  token,
-  relayUrl,
-  cryptoApi = globalThis.crypto,
-  now = () => Date.now(),
-  clientNonce,
-}) {
+export function createExtensionRelayAuthClient(params) {
+  return createRelayAuthClient(params);
+}
+
+export function createRelayOwnerAuthClient(params) {
+  if (
+    !Number.isInteger(params.port) ||
+    params.port < 1 ||
+    params.port > 65535 ||
+    !/^[a-z0-9-]{1,128}$/.test(params.profile)
+  ) {
+    throw new Error("Invalid relay owner target.");
+  }
+  return createRelayAuthClient(
+    params,
+    `/_openclaw/relay/owner?port=${params.port}&profile=${encodeURIComponent(params.profile)}`,
+  );
+}
+
+async function createRelayAuthClient(
+  { token, relayUrl, cryptoApi = globalThis.crypto, now = () => Date.now(), clientNonce },
+  ownerResource,
+) {
   const runtime = requireRelayCrypto(cryptoApi);
   const keyId = await deriveRelayAuthKeyId(token, runtime);
   const key = await importRelayHmacKey(token, runtime);
   const nonce = clientNonce ?? randomRelayBase64Url(runtime, 32);
   relayBytesFromBase64Url(nonce, 32, "clientNonce");
-  const resource = extensionRelayAuthResource(relayUrl);
+  const resource = ownerResource ?? extensionRelayAuthResource(relayUrl);
   let state = "new";
   let challenge = null;
   let clientProof = null;
@@ -101,15 +117,22 @@ export async function createExtensionRelayAuthClient({
         if (!hasExactKeys(message, CHALLENGE_KEYS) || message.type !== "auth.challenge") {
           throw new Error("invalid relay auth challenge shape");
         }
+        const owner =
+          ownerResource && typeof message.resource === "string"
+            ? message.resource.slice(`${resource}&owner=`.length)
+            : undefined;
+        if (ownerResource) {
+          relayBytesFromBase64Url(owner, 16, "owner");
+        }
         if (
           message.v !== RELAY_AUTH_VERSION ||
           message.keyId !== keyId ||
           message.clientNonce !== nonce ||
-          message.role !== "extension" ||
+          message.role !== (ownerResource ? "cdp" : "extension") ||
           message.transport !== "websocket" ||
           message.method !== "GET" ||
-          message.resource !== resource ||
-          message.flow !== "extension"
+          message.resource !== (ownerResource ? `${resource}&owner=${owner}` : resource) ||
+          message.flow !== (ownerResource ? "owner" : "extension")
         ) {
           throw new Error("relay auth challenge binding mismatch");
         }

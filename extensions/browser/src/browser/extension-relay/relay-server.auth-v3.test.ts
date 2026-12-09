@@ -38,8 +38,6 @@ import {
   type ExtensionRelayHandle,
 } from "./relay-server.js";
 
-vi.mock("./auth-release.js", () => ({ browserRelayAcceptsV2: false }));
-
 const KEY = "0123456789abcdef".repeat(4);
 const SOURCE = "127.0.0.1";
 const hello = (tabs: unknown[] = [], userAgent = "test", browserVersion = "Chrome/test") => ({

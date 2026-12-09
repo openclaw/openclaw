@@ -413,7 +413,7 @@ async function attach(h: Awaited<ReturnType<typeof ready>>, ...tabIds: number[])
 }
 
 describe("relay command authorization", () => {
-  it("reconnects the retained v3 pairing when a stale replacement is rejected", async () => {
+  it("keeps the retained v3 connection when a stale replacement is rejected", async () => {
     const config = { ...relayConfig("selected"), authVersion: 3, listener: "relay:18797" };
     const harness = await ready("selected", [45], { storedConfig: config });
     const minimum = structuredClone(harness.storageValues.relayProtocolMinimumV1);
@@ -428,13 +428,10 @@ describe("relay command authorization", () => {
     });
     expect(harness.storageValues).toMatchObject(config);
     expect(harness.storageValues.relayProtocolMinimumV1).toEqual(minimum);
-    expect(harness.socket.close).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(harness.relaySockets).toHaveLength(2));
-    const replacement = harness.relaySockets[1]!;
-    expect(replacement.url).toBe(config.relayUrl);
-    expect(replacement.protocols).toEqual(["openclaw-extension-relay.v3"]);
-    await harness.authenticate(replacement);
-    expect(relayFrames(replacement).find((frame) => frame.type === "hello").tabs).toEqual([]);
+    expect(harness.socket.close).not.toHaveBeenCalled();
+    expect(harness.relaySockets).toHaveLength(1);
+    expect(harness.socket.protocols).toEqual(["openclaw-extension-relay.v3"]);
+    expect(await harness.request({ type: "ping" })).toMatchObject({ type: "pong" });
     await expectAccess(harness, 45, false);
   });
   it("does not resume a rejected pairing after unpair revokes it", async () => {
@@ -445,7 +442,7 @@ describe("relay command authorization", () => {
     let minimumReads = 0;
     harness.storageGet.mockImplementation(async (keys) => {
       const result = await readStorage(keys);
-      if (keys.length === 1 && keys[0] === "relayProtocolMinimumV1" && ++minimumReads === 3) {
+      if (keys.includes("relayProtocolMinimumV1") && ++minimumReads === 3) {
         await blocked.promise;
       }
       return result;

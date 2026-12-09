@@ -9,7 +9,7 @@ import {
 import { redactCdpUrl, resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { resolveBrowserControlAuth } from "./browser/control-auth.js";
 import {
-  browserRelayAcceptsV2,
+  effectiveBrowserRelayAuthRelease,
   browserRelayAuthStatus,
 } from "./browser/extension-relay/auth-release.js";
 
@@ -51,14 +51,14 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
     return findings;
   }
 
-  if (browserRelayAcceptsV2) {
+  if (effectiveBrowserRelayAuthRelease().minimumAuthVersion === 2) {
     findings.push({
       checkId: "browser.extension_relay_v2_grace",
       severity: "warn",
       title: "Browser relay migration is in progress",
       detail: browserRelayAuthStatus(),
       remediation:
-        "Update paired Chrome extensions and external CDP clients before installing the later enforcement release.",
+        "Update paired Chrome extensions and external CDP clients before the reported v2 deadline.",
     });
   }
 

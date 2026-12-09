@@ -28,6 +28,10 @@ on:
         description: Exact terminal source-check evidence for verify
         type: string
         default: ""
+      browser_relay_auth_qualified_json:
+        description: Admitted browser relay release plan and qualification identity
+        type: string
+        default: ""
       use_github_hosted_runners:
         type: boolean
         default: false
@@ -56,6 +60,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   NODE_VERSION: "24.22.1"
   PREFLIGHT_WORKFLOW_SHA: ${{ github.workflow_sha }}
+  OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED: ${{ inputs.browser_relay_auth_qualified_json }}
 
 jobs:
   validate_npm_request:
@@ -380,7 +385,9 @@ jobs:
 
       - name: Resolve preflight build cache key
         id: preflight_cache_key
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)-$(printf %s "$OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED" | sha256sum | cut -d " " -f 1)" >> "$GITHUB_OUTPUT"
 
       # setup-node-env may restore a broader build-all snapshot. Clear every
       # preflight cache output first so actions/cache cannot overlay stale or

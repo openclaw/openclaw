@@ -10,7 +10,6 @@ import {
 import { withEnvAsync, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parsePairingString } from "../../../chrome-extension/modules/relay-core.js";
 import { relayTestKey } from "../../../chrome-extension/relay-key.test-support.js";
 import {
   createBrowserControlContext,
@@ -18,7 +17,6 @@ import {
   startBrowserControlServiceFromConfig,
   stopBrowserControlService,
 } from "../../control-service.js";
-import { buildBrowserExtensionPairing } from "../extension-pairing.js";
 import { getGatewayExtensionRelayModule } from "../extension-relay.runtime.js";
 import { runExtensionRelayDaemon } from "../relay-daemon.js";
 import { getFreePort } from "../test-port.js";
@@ -191,13 +189,7 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
                 daemon = await runExtensionRelayDaemon({ port: relayPort });
               }
 
-              const pairing = await buildBrowserExtensionPairing({
-                cfg: config,
-                localTransport: "gateway",
-              });
-              expect(pairing).toMatchObject({ relayPort, topology: "local" });
-              const parsed = parsePairingString(pairing.pairingString);
-              assert(parsed, "local pairing did not parse");
+              const relayUrl = `ws://127.0.0.1:${gatewayPort}/browser/extension`;
 
               if (waiting) {
                 await startBrowserControlServiceFromConfig();
@@ -212,7 +204,7 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
               if (saturatedSource) {
                 saturationSockets = await Promise.all(
                   Array.from({ length: 32 }, async () => {
-                    const ws = new WebSocket(parsed.relayUrl, protocols, {
+                    const ws = new WebSocket(relayUrl, protocols, {
                       headers: { "x-test-client-ip": "198.51.100.10" },
                     });
                     ws.on("error", () => {});
@@ -220,7 +212,7 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
                     return ws;
                   }),
                 );
-                const overflow = new WebSocket(parsed.relayUrl, protocols, {
+                const overflow = new WebSocket(relayUrl, protocols, {
                   headers: { "x-test-client-ip": "198.51.100.10" },
                 });
                 overflow.on("error", () => {});
@@ -229,7 +221,7 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
                 const [overflowCode] = await overflowClosed;
                 expect(overflowCode).toBe(4013);
               }
-              extension = new WebSocket(parsed.relayUrl, protocols, {
+              extension = new WebSocket(relayUrl, protocols, {
                 ...(saturatedSource ? { headers: { "x-test-client-ip": "203.0.113.20" } } : {}),
                 origin: "chrome-extension://gateway-wakeup-integration",
               });
@@ -253,7 +245,7 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
                 .toBe(true);
               await expect(browserAvailable ?? Promise.resolve()).resolves.toBeUndefined();
               const relay = getBrowserControlState()?.extensionRelays?.get("chrome");
-              expect(relay?.port).toBe(pairing.relayPort);
+              expect(relay?.port).toBe(relayPort);
               assert(relay, "extension relay did not start");
               if (coalesced) {
                 await expect(relayInventory(relayPort)).resolves.toMatchObject(INVENTORY.tabs);
@@ -288,13 +280,13 @@ describe("local Gateway extension relay wakeup", { concurrent: false }, () => {
               const authorization = Buffer.from(
                 `openclaw-internal:${relay.internalToken}`,
               ).toString("base64");
-              const response = await fetch(`http://127.0.0.1:${pairing.relayPort}/json/version`, {
+              const response = await fetch(`http://127.0.0.1:${relayPort}/json/version`, {
                 headers: { Authorization: `Basic ${authorization}` },
               });
               expect(response.status).toBe(200);
               await expect(response.json()).resolves.toMatchObject({
                 Browser: "Chrome/test",
-                webSocketDebuggerUrl: `ws://127.0.0.1:${pairing.relayPort}/cdp`,
+                webSocketDebuggerUrl: `ws://127.0.0.1:${relayPort}/cdp`,
               });
             } finally {
               requestController.abort();

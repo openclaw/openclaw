@@ -101,6 +101,25 @@ export class RelayOwnerClient {
     return new RelayOwnerClient(ws);
   }
 
+  static async inspectLegacy(params: {
+    port: number;
+    profile: string;
+    token: string;
+    signal: AbortSignal;
+  }): Promise<RelayOwnerStatus> {
+    const { ws } = await authenticateRelayOwner({ ...params, authVersion: 2 });
+    const client = new RelayOwnerClient(ws);
+    try {
+      const status = await client.status();
+      if (status.canRetire || status.minimumAuthVersion !== 2) {
+        throw new Error("The relay owner is not an older v2-only host");
+      }
+      return status;
+    } finally {
+      await client.close();
+    }
+  }
+
   adoptProfileLease(assertCurrent: () => void): void {
     this.profileAdmission = assertCurrent;
   }
@@ -278,6 +297,12 @@ export class RelayOwnerClient {
         }
       });
     };
+  }
+
+  async retire(): Promise<void> {
+    await this.request("retire");
+    this.invalidate("Relay owner retired");
+    this.ws.close();
   }
 
   close(): Promise<void> {

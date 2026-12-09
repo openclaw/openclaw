@@ -25,6 +25,7 @@ export type { OomScoreAdjustedSpawn, OomWrapOptions } from "../process/linux-oom
 export { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 export { resolvePackageRuntimeProcessEntrypointUrl } from "../infra/runtime-process-package-url.js";
 export { createPluginRuntimeProcessEntrypoint } from "../infra/runtime-process-manifest.js";
+export { retirePluginRuntimeListenerV1 } from "../infra/runtime-process-retirement.js";
 export {
   resolveRuntimeDependencyEntrypointUrl,
   resolvePluginRuntimeProcessAssetUrl,

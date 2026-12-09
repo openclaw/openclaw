@@ -205,6 +205,7 @@ jobs:
       extension_test_exclude_patterns_json: ${{ steps.publication_dispatch.outputs.extension_test_exclude_patterns_json }}
       qualification_baselines_json: ${{ steps.publication_dispatch.outputs.qualification_baselines_json }}
       publication_artifact_source_json: ${{ steps.publication_dispatch.outputs.publication_artifact_source_json }}
+      browser_relay_auth_qualified_json: ${{ steps.publication_dispatch.outputs.browser_relay_auth_qualified_json }}
       live_suite_filter: ${{ steps.filters.outputs.live_suite_filter }}
       cross_os_suite_filter: ${{ steps.filters.outputs.cross_os_suite_filter }}
       candidate_required: ${{ steps.candidate_request.outputs.required }}
@@ -1580,6 +1581,7 @@ jobs:
               if [[ "$stage" == "npm" ]]; then
                 args+=(-f npm_dist_tag="$NPM_DIST_TAG" -f release_candidate_branch="$RELEASE_CANDIDATE_BRANCH")
                 args+=(-f npm_preflight_use_github_hosted_runners="$NPM_PREFLIGHT_USE_GITHUB_HOSTED_RUNNERS")
+                if [[ -n "${BROWSER_RELAY_AUTH_QUALIFIED_JSON:-}" ]]; then args+=(-f browser_relay_auth_qualified_json="$BROWSER_RELAY_AUTH_QUALIFIED_JSON"); fi
               elif [[ "$stage" == "candidate" ]]; then
                 args+=(-f request_json="$CANDIDATE_REQUEST_JSON" -f prepared_npm_bundle_json="$PREPARED_NPM_BUNDLE_JSON")
               fi
@@ -2020,6 +2022,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PUBLICATION_ARTIFACTS_REUSED: ${{ needs.evidence_reuse.outputs.publication_artifacts_reused }}
       CHILD_WORKFLOW_KIND: artifact-npm
+      BROWSER_RELAY_AUTH_QUALIFIED_JSON: ${{ needs.resolve_target.outputs.browser_relay_auth_qualified_json }}
       ARTIFACT_STAGE: npm
       ARTIFACT_DISPATCH_ID: full-release-validation-${{ github.run_id }}-1-artifacts-npm
       TARGET_SHA: ${{ needs.resolve_target.outputs.sha }}
@@ -2097,6 +2100,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PUBLICATION_ARTIFACTS_REUSED: ${{ needs.evidence_reuse.outputs.publication_artifacts_reused }}
       PREFLIGHT_FIRST_CHILD_WORKFLOW_KIND: artifact-npm
+      BROWSER_RELAY_AUTH_QUALIFIED_JSON: ${{ needs.resolve_target.outputs.browser_relay_auth_qualified_json }}
       ARTIFACT_STAGE: npm
       ARTIFACT_DISPATCH_ID: full-release-validation-${{ github.run_id }}-1-artifacts-npm
       TARGET_SHA: ${{ needs.resolve_target.outputs.sha }}

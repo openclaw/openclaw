@@ -34,6 +34,7 @@ const TOOLING_MODULE_PATHS = [
   "packages/plugin-package-contract/src/recommended-prompts.ts",
   "scripts/lib/actions-artifact-archive.mjs",
   "scripts/lib/bounded-response.mjs",
+  "scripts/lib/browser-relay-auth-record.mjs",
   "scripts/lib/canonical-json.mjs",
   "scripts/lib/full-release-child-request.mjs",
   "scripts/lib/npm-publish-plan.mjs",
@@ -634,6 +635,51 @@ function runOperation(
   const identityResponses =
     qualificationCapture?.responses ??
     verifyRemoteTooling(params, runGh, request.operation === "produce-inventory");
+  if (
+    request.operation === "produce" ||
+    request.operation === "produce-lock" ||
+    request.operation === "verify-lock"
+  ) {
+    const selectionPath = "scripts/lib/browser-relay-auth-rollout.json";
+    if (gitPathExists(repoRoot, params.candidateSha, selectionPath)) {
+      const selection = JSON.parse(
+        readGitFile(repoRoot, params.candidateSha, selectionPath).toString("utf8"),
+      ) as Record<string, unknown>;
+      for (const [kind, repository] of [
+        ["extension", REPOSITORY],
+        ["mcporter", "openclaw/mcporter"],
+      ]) {
+        const tag = selection[kind + "Tag"];
+        if (typeof tag !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(tag)) {
+          throw new Error("Invalid browser relay predecessor tag");
+        }
+        const args = ["api", "repos/" + repository + "/releases/tags/" + tag, "--method", "GET"];
+        const raw = runGh(args);
+        if (Buffer.byteLength(raw) > 1024 * 1024) {
+          throw new Error("Browser relay release exceeds response bound");
+        }
+        identityResponses.push([JSON.stringify(args), raw]);
+        const release = JSON.parse(raw) as { assets?: Array<{ name?: string; id?: number }> };
+        const asset = release.assets?.find((entry) => entry.name === "browser-relay-auth-v3.json");
+        if (!asset || !Number.isSafeInteger(asset.id) || asset.id! < 1) {
+          throw new Error("Missing public browser relay compatibility receipt");
+        }
+        const assetArgs = [
+          "api",
+          "repos/" + repository + "/releases/assets/" + asset.id,
+          "--method",
+          "GET",
+          "-H",
+          "Accept: application/octet-stream",
+        ];
+        const receipt = runGh(assetArgs);
+        if (Buffer.byteLength(receipt) > 16 * 1024) {
+          throw new Error("Browser relay compatibility receipt exceeds bound");
+        }
+        identityResponses.push([JSON.stringify(assetArgs), receipt]);
+      }
+    }
+  }
   const toolingSha = requireSha(params.toolingSha, "tooling SHA");
   const executionHead = gitBytes(EXECUTION_ROOT, ["rev-parse", "HEAD"]).toString("utf8").trim();
   if (executionHead !== toolingSha) {

@@ -309,6 +309,37 @@ Native signing/publication may finish separately from npm, Docker, and GitHub.
 Check platform assets/announcements: a published Gateway, pending app build,
 or accepted request does not prove app publication. Extended-stable excludes apps.
 
+### Browser relay authentication rollout
+
+Unstamped builds require relay authentication v3. Release tooling may admit v2
+only through the canonical release plan’s `browser_relay_auth` record. The
+release owner commits `scripts/lib/browser-relay-auth-rollout.json` with `phase`,
+`extensionTag`, `mcporterTag`, and a canonical absolute UTC `v2ExpiresAt`. The
+verified plan producer reads the exact candidate’s selection and the public
+GitHub predecessor releases in `openclaw/openclaw` and `openclaw/mcporter`. Both
+releases must publish a `browser-relay-auth-v3.json` compatibility receipt and
+the digest-matched downloadable client asset it identifies. The receipt schema
+is `openclaw.browser-relay-client.v1`, with `kind` (`extension` or `mcporter`),
+`version`, `authVersions`, `assetName`, and `digest`. Publication dates come from
+GitHub’s public release and asset metadata, not caller-provided dates.
+
+The deadline must be at least 30 days after both compatible clients became
+public. A grace artifact stops accepting v2 at that absolute deadline without
+an upgrade or restart. A strict artifact cannot be qualified before it. Put
+the compact canonical plan lock, without its trailing LF, in the authenticated
+FRV dispatch envelope’s `laneInputs.browser_relay_auth_plan_lock_json`. The
+package builder authenticates the existing qualification admission and publish
+intent, checks the exact candidate, and re-reads the predecessor receipts.
+Missing inputs stay strict; invented receipts or a diagnostic clock cannot
+qualify a publication. No rollout selection or public receipt is supplied here.
+
+For an unpublished controlled-clock proof, private-QA runtime builds may set
+`OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` to a JSON object
+with `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and (for grace)
+`v2ExpiresAt`, together with `OPENCLAW_BUILD_PRIVATE_QA=1`, then run
+`pnpm build:runtime`. Release builds reject this input. The runtime’s deadline-delay function caps each timer interval;
+callers recheck the effective phase and rearm until the absolute deadline.
+
 ## Release notes and verification
 
 [Release notes](/releases) describe user changes; GitHub carries validation,

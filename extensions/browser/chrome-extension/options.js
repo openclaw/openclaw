@@ -7,6 +7,11 @@ const pairingString = document.getElementById("pairingString");
 const pair = document.getElementById("pair");
 const refreshPairing = document.getElementById("refreshPairing");
 const allowRollback = document.getElementById("allowRollback");
+const revokeRollback = document.getElementById("revokeRollback");
+const rollbackDetails = document.getElementById("rollbackDetails");
+const rollbackTarget = document.getElementById("rollbackTarget");
+const rollbackExpiry = document.getElementById("rollbackExpiry");
+let currentRollbackTarget;
 const useLocal = document.getElementById("useLocal");
 const disconnect = document.getElementById("disconnect");
 const message = document.getElementById("message");
@@ -42,10 +47,27 @@ async function refresh() {
   pairingString.disabled = custodyBlocked;
   pair.disabled = custodyBlocked;
   refreshPairing.disabled = !status.paired || custodyBlocked;
-  allowRollback.classList.toggle(
-    "hidden",
-    !status.paired || status.authVersion !== 3 || custodyBlocked,
-  );
+  currentRollbackTarget = status.rollbackTarget;
+  const canRollback = status.paired && Boolean(currentRollbackTarget) && !custodyBlocked;
+  rollbackDetails.classList.toggle("hidden", !canRollback);
+  rollbackTarget.textContent = currentRollbackTarget
+    ? [
+        ["Connection", currentRollbackTarget.relayUrl],
+        ["Gateway", currentRollbackTarget.gatewayUrl || "Not recorded"],
+        ["Owner", currentRollbackTarget.owner ?? "Not recorded"],
+        ["Browser profile", currentRollbackTarget.browserProfile ?? "Not recorded"],
+        ["Key ID", currentRollbackTarget.keyId],
+        ["Listener", currentRollbackTarget.listener ?? "Not recorded"],
+        ["Local relay port", currentRollbackTarget.localRelayPort ?? "Not recorded"],
+      ]
+        .map(([label, value]) => `${label}: ${value}`)
+        .join("\n")
+    : "";
+  rollbackExpiry.textContent = status.rollbackAllowed
+    ? `Older protection expires at ${new Date(status.rollbackExpiresAt).toLocaleString()}.`
+    : "The host must be verified as an actual older version. Permission expires after one hour.";
+  allowRollback.classList.toggle("hidden", !canRollback || status.rollbackAllowed === true);
+  revokeRollback.classList.toggle("hidden", !canRollback || status.rollbackAllowed !== true);
   disconnect.disabled = !status.paired && !custodyBlocked;
 }
 
@@ -106,14 +128,35 @@ for (const [element, event, request, success] of [
 }
 
 allowRollback.addEventListener("click", () => {
+  const target = currentRollbackTarget;
   if (
+    target &&
     confirm(
-      "Use older protection only for this saved connection? This is intended for an explicit host rollback. Updating or refreshing the connection restores newer protection.",
+      `Use older protection for one hour only for this exact connection?\n\n${rollbackTarget.textContent}`,
     )
   ) {
     void showResult(
-      () => chrome.runtime.sendMessage({ type: "allowRelayRollback", confirmed: true }),
+      () =>
+        chrome.runtime.sendMessage({
+          type: "allowRelayRollback",
+          confirmed: true,
+          expectedSnapshot: target.snapshot,
+        }),
       "Temporary rollback allowed for this connection.",
+    );
+  }
+});
+
+revokeRollback.addEventListener("click", () => {
+  const target = currentRollbackTarget;
+  if (target) {
+    void showResult(
+      () =>
+        chrome.runtime.sendMessage({
+          type: "revokeRelayRollback",
+          expectedSnapshot: target.snapshot,
+        }),
+      "Temporary rollback revoked. Newer protection is required.",
     );
   }
 });

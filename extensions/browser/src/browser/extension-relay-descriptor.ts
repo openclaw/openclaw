@@ -1,34 +1,145 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveLocalHostIdentityV1 } from "openclaw/plugin-sdk/gateway-runtime";
-import { relayListenerAudience } from "../../chrome-extension/modules/relay-listener.js";
+import {
+  resolveGatewayPort,
+  resolveLocalHostIdentityV1,
+} from "openclaw/plugin-sdk/gateway-config-runtime";
+import { callGatewayFromCli, type GatewayRpcOpts } from "openclaw/plugin-sdk/gateway-runtime";
+import { z } from "zod";
+import {
+  isRelayListenerAudience,
+  relayListenerAudience,
+  type RelayListenerAudience,
+} from "../../chrome-extension/modules/relay-listener.js";
 import {
   resolveBrowserConfig,
   resolveFirstExtensionProfileName,
   resolveProfile,
 } from "./config.js";
-import { browserRelayAcceptsV2 } from "./extension-relay/auth-release.js";
+import { effectiveBrowserRelayAuthRelease } from "./extension-relay/auth-release.js";
 import { BROWSER_RELAY_AUTH_LABEL, relayKeyIdFromHex } from "./extension-relay/auth-v3-crypto.js";
 import {
   BROWSER_RELAY_AUTH_CHALLENGE_PATH,
   BROWSER_RELAY_AUTH_COMPLETE_PATH,
 } from "./extension-relay/auth-v3.js";
-import { ensureExtensionRelayToken } from "./extension-relay/relay-auth.js";
+import {
+  ensureExtensionRelayToken,
+  readExtensionRelayToken,
+} from "./extension-relay/relay-auth.js";
 
-/** One host-owned requirement, shared by native pairing and CDP discovery. */
-export async function resolveBrowserRelayDescriptor(
-  cfg: OpenClawConfig,
-  requestedProfile?: string,
-) {
+export const BROWSER_RELAY_DESCRIPTOR_PATH = "/extension/relay-auth";
+const gatewayRelayDescriptor = z.strictObject({
+  schemaVersion: z.literal(1),
+  authVersion: z.literal(3),
+  owner: z.string().regex(/^[0-9a-f]{64}$/u),
+  profile: z.string().min(1).max(128),
+  relayPort: z.number().int().min(1).max(65535),
+  keyId: z.string().regex(/^[A-Za-z0-9_-]{22}$/u),
+  listener: z.custom<RelayListenerAudience>((value) => isRelayListenerAudience(value, "gateway")),
+  minimumAuthVersion: z.union([z.literal(2), z.literal(3)]),
+});
+
+function resolveRelayProfile(cfg: OpenClawConfig, requestedProfile?: string) {
   const resolved = resolveBrowserConfig(cfg.browser, cfg);
   const profileName = requestedProfile || resolveFirstExtensionProfileName(resolved);
   const profile = profileName ? resolveProfile(resolved, profileName) : null;
   if (requestedProfile && profile?.driver !== "extension") {
     throw new Error("Browser relay pairing requires an existing extension profile");
   }
-  const relayPort = profile?.cdpPort ?? resolved.extensionRelayDefaultPort;
+  return {
+    resolved,
+    profileName,
+    profile,
+    relayPort: profile?.cdpPort ?? resolved.extensionRelayDefaultPort,
+  };
+}
+
+export async function projectBrowserGatewayRelayDescriptor(
+  cfg: OpenClawConfig,
+  requestedProfile?: string,
+) {
+  const { profile } = resolveRelayProfile(cfg, requestedProfile);
+  const token = readExtensionRelayToken();
+  const owner = await resolveLocalHostIdentityV1(false);
+  if (!token || !owner || profile?.driver !== "extension") {
+    throw new Error("The selected browser relay has not been paired on this host");
+  }
+  return {
+    schemaVersion: 1 as const,
+    authVersion: 3 as const,
+    owner,
+    profile: profile.name,
+    relayPort: profile.cdpPort,
+    keyId: relayKeyIdFromHex(token),
+    listener: relayListenerAudience("gateway", resolveGatewayPort(cfg)),
+    minimumAuthVersion: effectiveBrowserRelayAuthRelease().minimumAuthVersion,
+  };
+}
+
+export async function readAuthenticatedBrowserGatewayDescriptor(
+  opts: GatewayRpcOpts,
+  profile?: string,
+) {
+  return gatewayRelayDescriptor.parse(
+    await callGatewayFromCli(
+      "browser.request",
+      { ...opts, json: true },
+      {
+        method: "GET",
+        path: BROWSER_RELAY_DESCRIPTOR_PATH,
+        target: "host",
+        query: profile ? { profile } : {},
+      },
+      { scopes: ["operator.admin"], progress: false },
+    ),
+  );
+}
+
+function relayMetadata(token: string, relayPort: number, version: 2 | 3) {
+  const browserUrl = "http://127.0.0.1:" + relayPort;
+  return {
+    browserUrl,
+    wsEndpoint: "ws://127.0.0.1:" + relayPort + "/cdp",
+    auth: {
+      label: BROWSER_RELAY_AUTH_LABEL,
+      version,
+      keyId: relayKeyIdFromHex(token),
+      challengeUrl: new URL(
+        BROWSER_RELAY_AUTH_CHALLENGE_PATH.replace("/v3/", "/v" + version + "/"),
+        browserUrl,
+      ).toString(),
+      completeUrl: new URL(
+        BROWSER_RELAY_AUTH_COMPLETE_PATH.replace("/v3/", "/v" + version + "/"),
+        browserUrl,
+      ).toString(),
+      role: "cdp" as const,
+      transport: "connection" as const,
+      method: "SEQUENCE" as const,
+      resource: "/json/version -> /cdp" as const,
+      flow: "cdp" as const,
+    },
+  };
+}
+
+export async function resolveBrowserRelayDescriptor(
+  cfg: OpenClawConfig,
+  requestedProfile?: string,
+  authVersion: 2 | 3 = 3,
+) {
+  const { resolved, profileName, relayPort } = resolveRelayProfile(cfg, requestedProfile);
   const token = await ensureExtensionRelayToken();
-  const owner = await resolveLocalHostIdentityV1();
-  const browserUrl = `http://127.0.0.1:${relayPort}`;
+  const base = relayMetadata(token, relayPort, authVersion);
+  if (authVersion === 2) {
+    return {
+      resolved,
+      token,
+      relayPort,
+      metadata: { ...base, auth: { ...base.auth, version: 2 as const } },
+    };
+  }
+  const owner = await resolveLocalHostIdentityV1(true);
+  if (!owner) {
+    throw new Error("Browser relay host identity is unavailable");
+  }
   return {
     resolved,
     token,
@@ -37,21 +148,12 @@ export async function resolveBrowserRelayDescriptor(
       schemaVersion: 1 as const,
       owner,
       profile: profileName ?? "default",
-      minimumAuthVersion: browserRelayAcceptsV2 ? (2 as const) : (3 as const),
-      browserUrl,
-      wsEndpoint: `ws://127.0.0.1:${relayPort}/cdp`,
+      minimumAuthVersion: effectiveBrowserRelayAuthRelease().minimumAuthVersion,
+      ...base,
       auth: {
-        label: BROWSER_RELAY_AUTH_LABEL,
+        ...base.auth,
         version: 3 as const,
-        keyId: relayKeyIdFromHex(token),
         audience: relayListenerAudience("relay", relayPort),
-        challengeUrl: new URL(BROWSER_RELAY_AUTH_CHALLENGE_PATH, browserUrl).toString(),
-        completeUrl: new URL(BROWSER_RELAY_AUTH_COMPLETE_PATH, browserUrl).toString(),
-        role: "cdp" as const,
-        transport: "connection" as const,
-        method: "SEQUENCE" as const,
-        resource: "/json/version -> /cdp" as const,
-        flow: "cdp" as const,
       },
     },
   };

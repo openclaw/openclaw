@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import net from "node:net";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveBrowserConfig, resolveProfile } from "./config.js";
 import type { BrowserNativeRelayEnsureStatus } from "./extension-native-protocol.js";
+import { reconcileExtensionRelayOwner } from "./extension-relay/owner-reconcile.js";
 import { readExtensionRelayToken } from "./extension-relay/relay-auth.js";
 
 const PORT_PROBE_TIMEOUT_MS = 750;
@@ -34,20 +36,39 @@ export async function ensureExtensionRelayDaemonProcess(params: {
   // Resolve current config only after native caller validation. A pairing may
   // outlive its profile; never wake a removed target or substitute another port.
   const resolved = resolveBrowserConfig(params.cfg.browser, params.cfg);
-  const configured = Object.keys(resolved.profiles).some((name) => {
+  const profiles = Object.keys(resolved.profiles).filter((name) => {
     const profile = resolved.profiles[name];
     return (
       profile?.driver === "extension" && resolveProfile(resolved, name)?.cdpPort === params.port
     );
   });
-  if (!resolved.enabled || !configured) {
+  if (!resolved.enabled || profiles.length !== 1) {
     throw new Error("Relay port is not configured for an extension profile");
   }
-  if (!readExtensionRelayToken()) {
+  const token = readExtensionRelayToken();
+  if (!token) {
     return "skipped";
   }
   if (await isRelayPortServed(params.port)) {
-    return "running";
+    const signal = AbortSignal.timeout(15_000);
+    const owner = await reconcileExtensionRelayOwner({
+      port: params.port,
+      profile: profiles[0]!,
+      token,
+      allowLegacyAuth: params.cfg.browser?.extensionRelay?.allowLegacyAuth === true,
+      signal,
+    });
+    if (owner) {
+      await owner.client.close();
+      return "running";
+    }
+    const deadline = Date.now() + 5_000;
+    while (await isRelayPortServed(params.port)) {
+      if (Date.now() >= deadline) {
+        throw new Error("The previous relay owner has not released its listener");
+      }
+      await sleepWithAbort(25, signal);
+    }
   }
   const child = spawn(process.execPath, [params.entryPath, "--port", String(params.port)], {
     detached: true,

@@ -454,7 +454,7 @@ it("fences a captured operation when profile stop advances the generation but re
   });
 });
 
-it("reports an explicit stricter policy conflict without reconfiguring the existing owner", async () => {
+it("retires an authenticated broader owner before binding the stricter replacement", async () => {
   await withConnectedDaemon(
     async ({ port, token }) => {
       const resolved = resolveBrowserConfig({
@@ -468,13 +468,11 @@ it("reports an explicit stricter policy conflict without reconfiguring the exist
       }
       const external = await externalRelayClient(port, token);
       try {
-        await expect(ensureExtensionRelayForProfile(state, profile)).rejects.toThrow(
-          "Existing relay permits legacy authentication",
-        );
-        expect(state.extensionRelays?.size).toBe(0);
-        await expect(externalVersion(external)).resolves.toMatchObject({
-          result: { product: "Chrome/test" },
-        });
+        const closed = once(external, "close");
+        const replacement = await ensureExtensionRelayForProfile(state, profile);
+        expect(replacement).toMatchObject({ ownership: "owned", port, allowLegacyAuth: false });
+        expect(state.extensionRelays?.get("chrome")).toBe(replacement);
+        await closed;
       } finally {
         external.terminate();
         await stopExtensionRelays(state);

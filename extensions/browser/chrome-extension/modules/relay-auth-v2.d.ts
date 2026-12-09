@@ -1,5 +1,13 @@
 export const EXTENSION_RELAY_V2_PROTOCOL: string;
 export function parseRelayAuthJson(raw: string): Record<string, unknown> | null;
+export function createRelayOwnerAuthClient(params: {
+  token: string;
+  port: number;
+  profile: string;
+  cryptoApi?: Crypto;
+  now?: () => number;
+  clientNonce?: string;
+}): ReturnType<typeof createExtensionRelayAuthClient>;
 export function createExtensionRelayAuthClient(params: {
   token: string;
   relayUrl: string;

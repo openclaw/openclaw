@@ -34,6 +34,7 @@ it("keeps completed owner cleanup successful when its retirement notice fails", 
       ws: socket,
       bridge,
       allowLegacyAuth: false,
+      retire: async () => {},
       isCurrent: () => true,
     });
     const opened = once(peer, "message");

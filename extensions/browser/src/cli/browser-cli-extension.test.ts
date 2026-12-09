@@ -1,9 +1,9 @@
 import { Command } from "commander";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveRelayAuthRelease } from "../../scripts/relay-auth-release.mjs";
 import type { installChromeExtensionBootstrap } from "../browser/extension-install.js";
 import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v3-crypto.js";
-import { createBrowserCliCapture } from "./browser-cli-extension.test-support.js";
 
 // Metadata output must remain usable without loading browser or agent execution runtimes.
 const rejectRuntimeImport = vi.hoisted(() => () => {
@@ -48,7 +48,9 @@ vi.mock("../browser/extension-install.js", async (importOriginal) => ({
   ...installMocks,
 }));
 
-const { installRuntime, resetRuntimeCapture } = createBrowserCliCapture();
+let runtimeCapture: ReturnType<
+  typeof import("./browser-cli-extension.test-support.js").createBrowserCliCapture
+>;
 
 const createExtensionStatus = () => ({
   platformSupport: "automatic" as const,
@@ -70,15 +72,30 @@ async function run(args: string[], pluginRoot?: string, parentJson = false) {
 }
 
 describe("browser extension pairing Gateway URL", () => {
-  let output: ReturnType<typeof installRuntime>;
+  let output: ReturnType<typeof runtimeCapture.installRuntime>;
   const loggedMessages = () => output.log.mock.calls.map(([message]) => String(message));
   async function expectFailure(args: string[], message: string) {
     await expect(run(args)).rejects.toThrow("__exit__:1");
     expect(output.error).toHaveBeenCalledWith(expect.stringContaining(message));
   }
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.stubGlobal(
+      "BROWSER_RELAY_AUTH_RELEASE",
+      resolveRelayAuthRelease(
+        JSON.stringify({
+          phase: "rehearsal",
+          effectivePhase: "grace",
+          clockAt: "2030-01-01T00:00:00.000Z",
+          v2ExpiresAt: "2030-02-01T00:00:00.000Z",
+        }),
+      ),
+    );
+    vi.resetModules();
     configMocks.read.mockReset().mockReturnValue({});
-    output = installRuntime();
+    runtimeCapture = (
+      await import("./browser-cli-extension.test-support.js")
+    ).createBrowserCliCapture();
+    output = runtimeCapture.installRuntime();
     installMocks.browserExtensionStatus.mockResolvedValue(createExtensionStatus());
     installMocks.installChromeExtensionBootstrap.mockResolvedValue(createExtensionStatus());
     installMocks.removeChromeStoreInstallRequests.mockResolvedValue({ removed: [], refused: [] });
@@ -90,11 +107,12 @@ describe("browser extension pairing Gateway URL", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     for (const mock of Object.values(installMocks)) {
       mock.mockReset();
     }
-    resetRuntimeCapture();
+    runtimeCapture.resetRuntimeCapture();
   });
 
   it("repairs only the explicitly selected native target without profile discovery or pairing", async () => {

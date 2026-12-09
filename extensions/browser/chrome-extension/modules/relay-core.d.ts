@@ -22,7 +22,21 @@ export type BrowserRelayPairing = {
 export function parsePairingString(
   raw: unknown,
 ): (BrowserRelayPairing & { authVersion: 2 | 3 }) | null;
-export function createPairingConfigStore(): {
+export type RelayRollbackTarget = {
+  snapshot: string;
+  relayUrl: string;
+  gatewayUrl: string;
+  owner: string | null;
+  browserProfile: string | null;
+  keyId: string;
+  listener: string | null;
+  localRelayPort: number | null;
+  authVersion: 2 | 3;
+};
+export type OlderRelayHostProof = { snapshot: string; authVersion: 2; supportsV3: false };
+export function createPairingConfigStore(options?: {
+  inspectRelayHost?(pairing: BrowserRelayPairing, target: RelayRollbackTarget): Promise<unknown>;
+}): {
   readonly invalidationRevision: number;
   read(): Promise<{
     relayUrl: string;
@@ -31,6 +45,8 @@ export function createPairingConfigStore(): {
     listener?: import("./relay-listener.js").RelayListenerAudience;
     authVersion?: 2 | 3;
     rollbackAllowed?: boolean;
+    rollbackTarget?: RelayRollbackTarget;
+    rollbackExpiresAt?: number;
     accessMode: "all" | "selected";
     groupColor: string;
     pairingStatusHint: string;
@@ -48,8 +64,8 @@ export function createPairingConfigStore(): {
     listener?: import("./relay-listener.js").RelayListenerAudience;
   }): Promise<boolean>;
   refresh(pairingString: string): Promise<void>;
-  refreshTrustedTls(): Promise<void>;
-  allowRollback(): Promise<void>;
+  allowRollback(expectedSnapshot: string): Promise<void>;
+  revokeRollback(expectedSnapshot: string): Promise<void>;
   setAccessMode(accessMode: unknown): Promise<"all" | "selected">;
   clear(): Promise<void>;
 };

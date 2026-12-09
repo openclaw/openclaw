@@ -1,12 +1,11 @@
 export type RelayAuthRelease = {
+  minimumAuthVersion: 2 | 3;
+  v2ExpiresAt: string | null;
   phase: "grace" | "strict";
-  rehearsal?: true;
-  extensionVersion?: string;
-  mcporterVersion?: string;
-  clientsAvailableAt: string | null;
-  graceReleasedAt: string | null;
-  strictNotBefore: string | null;
+  rehearsal: boolean;
+  clockAt?: string;
 };
+export const STRICT_RELAY_AUTH_RELEASE: Readonly<RelayAuthRelease>;
 export function resolveRelayAuthRelease(
   raw?: string,
   builtAt?: string,

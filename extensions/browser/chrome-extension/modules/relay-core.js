@@ -176,6 +176,9 @@ function validatePairingFields(relayUrl, token, gatewayUrl, listener, metadata =
       !Number.isInteger(metadata.localRelayPort) ||
       metadata.localRelayPort < 1 ||
       metadata.localRelayPort > 65535 ||
+      (relay.searchParams.has("profile") &&
+        relay.searchParams.get("profile") !== metadata.browserProfile) ||
+      (listenerKind === "relay" && listener !== `relay:${metadata.localRelayPort}`) ||
       !listener)
   ) {
     return null;
@@ -296,10 +299,11 @@ export function parsePairingString(raw) {
 }
 
 /** Validate the canonical tuple persisted in chrome.storage.local. */
-function parseStoredPairing(stored) {
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+function parseStoredPairing(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
+  const stored = Object.fromEntries(Object.entries(value).filter(([, entry]) => entry != null));
   const parsed = validatePairingFields(
     stored.relayUrl,
     stored.token,
@@ -363,35 +367,75 @@ function parseMinimumHistory(value) {
   return value;
 }
 
-/** Own serialized validation and mutation at the extension pairing storage boundary. */
-export function createPairingConfigStore() {
+async function pairingSnapshot(pairing) {
+  const keyId = await deriveRelayAuthKeyId(pairing.token);
+  if (pairing.keyId && pairing.keyId !== keyId) {
+    throw new Error("Pairing key does not match its host descriptor.");
+  }
+  const target = {
+    relayUrl: pairing.relayUrl,
+    gatewayUrl: pairing.gatewayUrl ?? "",
+    owner: pairing.owner ?? null,
+    browserProfile: pairing.browserProfile ?? null,
+    keyId,
+    listener: pairing.listener ?? null,
+    localRelayPort: pairing.localRelayPort ?? null,
+    authVersion: pairing.authVersion,
+  };
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(target)),
+  );
+  const snapshot = [...new Uint8Array(bytes)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return { ...target, snapshot };
+}
+
+function assertKnownIdentity(current, candidate) {
+  if (!current || current.token !== candidate.token) {
+    return;
+  }
+  for (const key of ["owner", "browserProfile"]) {
+    if (current[key] !== undefined && current[key] !== candidate[key]) {
+      throw new Error("Pairing does not match the saved OpenClaw host and browser profile.");
+    }
+  }
+}
+
+export function createPairingConfigStore({ inspectRelayHost } = {}) {
   const storage = chrome.storage.local;
   const run = createSerialQueue();
   let invalidObserved = false;
   let invalidationRevision = 0;
   let blockedObserved = "";
-  const rollbackIdentity = async (pairing) =>
-    JSON.stringify([pairing.relayUrl, await deriveRelayAuthKeyId(pairing.token)]);
-  async function retainMinimum(pairing, migratedFrom) {
-    const saved = await storage.get([MINIMUM_KEY, ROLLBACK_KEY]);
+  const storageKeys = [
+    ...PAIRING_STORAGE_KEYS,
+    ACCESS_MODE_KEY,
+    PAIRING_STATUS_KEY,
+    MINIMUM_KEY,
+    ROLLBACK_KEY,
+    "groupColor",
+  ];
+  const rollbackIsCurrent = (grant, snapshot) =>
+    grant?.snapshot === snapshot &&
+    Number.isSafeInteger(grant.expiresAt) &&
+    grant.expiresAt > Date.now();
+
+  async function minimumHistory(pairing, saved, migratedFrom) {
     const history = parseMinimumHistory(saved[MINIMUM_KEY]);
     const aliases = await pairingAliases(pairing);
     if (migratedFrom) {
       aliases.push(...(await pairingAliases(migratedFrom)));
     }
-    if (
-      pairing.authVersion === 2 &&
-      aliases.some((alias) => history[alias] === 3) &&
-      saved[ROLLBACK_KEY] !== (await rollbackIdentity(pairing))
-    ) {
+    if (pairing.authVersion === 2 && aliases.some((alias) => history[alias] === 3)) {
       throw new RelayProtocolMinimumError();
     }
-    if (pairing.authVersion === 3 && aliases.some((alias) => history[alias] !== 3)) {
-      await storage.set({
-        [MINIMUM_KEY]: { ...history, ...Object.fromEntries(aliases.map((alias) => [alias, 3])) },
-      });
-    }
+    return pairing.authVersion === 3
+      ? { ...history, ...Object.fromEntries(aliases.map((alias) => [alias, 3])) }
+      : history;
   }
+
   async function savePairing(candidate, groupColor, accessMode, migratedFrom) {
     const pairing = validatePairingFields(
       candidate.relayUrl,
@@ -403,51 +447,29 @@ export function createPairingConfigStore() {
     if (!pairing) {
       throw new Error("Invalid browser relay pairing.");
     }
-    await retainMinimum(pairing, migratedFrom);
-    const savedRollback = (await storage.get([ROLLBACK_KEY]))[ROLLBACK_KEY];
-    if (savedRollback && savedRollback !== (await rollbackIdentity(pairing))) {
-      await storage.remove([ROLLBACK_KEY]);
-    }
+    const saved = await storage.get(storageKeys);
+    const history = await minimumHistory(pairing, saved, migratedFrom);
+    assertKnownIdentity(parseStoredPairing(saved), pairing);
     await storage.set({
-      relayUrl: pairing.relayUrl,
-      token: pairing.token,
+      ...Object.fromEntries(PAIRING_STORAGE_KEYS.map((key) => [key, null])),
+      ...pairing,
       gatewayUrl: pairing.gatewayUrl ?? "",
-      authVersion: pairing.authVersion,
-      ...(pairing.listener ? { listener: pairing.listener } : {}),
-      ...(pairing.pairingSchemaVersion === 1
-        ? {
-            pairingSchemaVersion: 1,
-            owner: pairing.owner,
-            browserProfile: pairing.browserProfile,
-            keyId: pairing.keyId,
-            localRelayPort: pairing.localRelayPort,
-          }
-        : {}),
       accessMode: accessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL,
       groupColor,
+      [MINIMUM_KEY]: history,
+      [ROLLBACK_KEY]: null,
+      [PAIRING_STATUS_KEY]: null,
     });
-    await storage.remove([
-      PAIRING_STATUS_KEY,
-      ...(pairing.listener ? [] : ["listener"]),
-      ...(pairing.pairingSchemaVersion === 1
-        ? []
-        : ["pairingSchemaVersion", "owner", "browserProfile", "keyId", "localRelayPort"]),
-    ]);
   }
+
   return {
     get invalidationRevision() {
       return invalidationRevision;
     },
     read: () =>
       run(async () => {
-        const stored = await storage.get([
-          ...PAIRING_STORAGE_KEYS,
-          ACCESS_MODE_KEY,
-          PAIRING_STATUS_KEY,
-          ROLLBACK_KEY,
-          "groupColor",
-        ]);
-        const hasPairing = PAIRING_STORAGE_KEYS.some((key) => Object.hasOwn(stored, key));
+        const stored = await storage.get(storageKeys);
+        const hasPairing = PAIRING_STORAGE_KEYS.some((key) => stored[key] != null);
         const pairing = hasPairing ? parseStoredPairing(stored) : null;
         let pairingStatus =
           stored[PAIRING_STATUS_KEY] === UNSUPPORTED_PROXY_PREFIX_STATUS
@@ -477,8 +499,6 @@ export function createPairingConfigStore() {
             if (pairing.listener && stored.listener !== pairing.listener) {
               repairs.listener = pairing.listener;
             }
-            // Pairings created before access modes promised group-only access.
-            // Unknown future/corrupt values fail closed without discarding the key.
             if (
               stored[ACCESS_MODE_KEY] !== ACCESS_MODE_ALL &&
               stored[ACCESS_MODE_KEY] !== ACCESS_MODE_SELECTED
@@ -496,9 +516,18 @@ export function createPairingConfigStore() {
         }
         let usable = pairing;
         let blockedHint = "";
+        let rollbackTarget;
+        let rollbackAllowed = false;
         if (pairing) {
           try {
-            await retainMinimum(pairing);
+            const history = await minimumHistory(pairing, stored);
+            if (JSON.stringify(history) !== JSON.stringify(stored[MINIMUM_KEY] ?? {})) {
+              await storage.set({ [MINIMUM_KEY]: history });
+            }
+            if (pairing.authVersion === 3) {
+              rollbackTarget = await pairingSnapshot(pairing);
+              rollbackAllowed = rollbackIsCurrent(stored[ROLLBACK_KEY], rollbackTarget.snapshot);
+            }
           } catch (error) {
             usable = null;
             blockedHint = error instanceof Error ? error.message : String(error);
@@ -512,19 +541,20 @@ export function createPairingConfigStore() {
           blockedObserved = "";
         }
         return {
+          ...usable,
           relayUrl: usable?.relayUrl ?? "",
           token: usable?.token ?? "",
           gatewayUrl: usable?.gatewayUrl ?? "",
           listener: usable?.listener,
-          authVersion: usable?.authVersion,
-          ...(usable && stored[ROLLBACK_KEY] === (await rollbackIdentity(usable))
-            ? { rollbackAllowed: true }
+          authVersion: rollbackAllowed ? 2 : usable?.authVersion,
+          ...(rollbackTarget ? { rollbackTarget } : {}),
+          ...(rollbackAllowed
+            ? { rollbackAllowed: true, rollbackExpiresAt: stored[ROLLBACK_KEY].expiresAt }
             : {}),
-          accessMode: usable
-            ? stored[ACCESS_MODE_KEY] === ACCESS_MODE_ALL
+          accessMode:
+            usable && stored[ACCESS_MODE_KEY] === ACCESS_MODE_ALL
               ? ACCESS_MODE_ALL
-              : ACCESS_MODE_SELECTED
-            : ACCESS_MODE_SELECTED,
+              : ACCESS_MODE_SELECTED,
           groupColor: typeof stored.groupColor === "string" ? stored.groupColor : "orange",
           pairingStatusHint:
             blockedHint ||
@@ -537,26 +567,29 @@ export function createPairingConfigStore() {
       run(() => savePairing(candidate, groupColor, accessMode, migratedFrom)),
     confirmAuthenticated: ({ relayUrl, token, authVersion, listener }) =>
       run(async () => {
-        const stored = await storage.get(PAIRING_STORAGE_KEYS);
+        const stored = await storage.get(storageKeys);
         const pairing = parseStoredPairing(stored);
         if (
           !pairing ||
           pairing.relayUrl !== relayUrl ||
           pairing.token !== token ||
-          pairing.authVersion !== authVersion ||
-          (authVersion === 3 && pairing.listener !== listener)
+          (authVersion === 3 && (pairing.authVersion !== 3 || pairing.listener !== listener)) ||
+          (authVersion === 2 &&
+            pairing.authVersion !== 2 &&
+            !rollbackIsCurrent(stored[ROLLBACK_KEY], (await pairingSnapshot(pairing)).snapshot))
         ) {
           return false;
         }
-        await retainMinimum(pairing);
-        if (authVersion === 3) {
-          await storage.remove([ROLLBACK_KEY]);
-        }
+        const history = await minimumHistory(pairing, stored);
+        await storage.set({
+          [MINIMUM_KEY]: history,
+          ...(authVersion === 3 ? { [ROLLBACK_KEY]: null } : {}),
+        });
         return true;
       }),
     refresh: (pairingString) =>
       run(async () => {
-        const stored = await storage.get([...PAIRING_STORAGE_KEYS, ACCESS_MODE_KEY, "groupColor"]);
+        const stored = await storage.get(storageKeys);
         const current = parseStoredPairing(stored);
         const descriptor = parsePairingString(pairingString);
         if (
@@ -571,6 +604,7 @@ export function createPairingConfigStore() {
             "The new pairing must describe the same OpenClaw host and connection type.",
           );
         }
+        assertKnownIdentity(current, descriptor);
         await savePairing(
           { ...descriptor, relayUrl: current.relayUrl, gatewayUrl: current.gatewayUrl },
           stored.groupColor ?? "orange",
@@ -578,78 +612,42 @@ export function createPairingConfigStore() {
           current,
         );
       }),
-    refreshTrustedTls: () =>
+    allowRollback: (expectedSnapshot) =>
       run(async () => {
-        const stored = await storage.get([
-          ...PAIRING_STORAGE_KEYS,
-          ACCESS_MODE_KEY,
-          "groupColor",
-          ROLLBACK_KEY,
-        ]);
-        const current = parseStoredPairing(stored);
-        if (
-          !current ||
-          current.authVersion !== 2 ||
-          !current.relayUrl.startsWith("wss:") ||
-          stored[ROLLBACK_KEY] === (await rollbackIdentity(current))
-        ) {
-          return;
-        }
-        const url = new URL(current.relayUrl);
-        url.protocol = "https:";
-        url.searchParams.set("auth-version", "3");
-        let metadata;
-        try {
-          const response = await fetch(url, {
-            cache: "no-store",
-            redirect: "error",
-            credentials: "omit",
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!response.ok) {
-            return;
-          }
-          metadata = await response.json();
-        } catch {
-          return;
-        }
-        if (
-          metadata?.schemaVersion !== 1 ||
-          metadata.authVersion !== 3 ||
-          ![2, 3].includes(metadata.minimumAuthVersion) ||
-          metadata.keyId !== (await deriveRelayAuthKeyId(current.token)) ||
-          !isRelayListenerAudience(
-            metadata.listener,
-            extensionRelayListenerKind(new URL(current.relayUrl)),
-          )
-        ) {
-          return;
-        }
-        await savePairing(
-          { ...current, authVersion: 3, listener: metadata.listener },
-          stored.groupColor ?? "orange",
-          stored[ACCESS_MODE_KEY],
-          current,
-        );
-      }),
-    allowRollback: () =>
-      run(async () => {
-        const stored = await storage.get([...PAIRING_STORAGE_KEYS, ACCESS_MODE_KEY, "groupColor"]);
+        const stored = await storage.get(storageKeys);
         const current = parseStoredPairing(stored);
         if (!current || current.authVersion !== 3) {
           throw new Error("Only a saved newer connection can be rolled back.");
         }
-        await storage.set({ [ROLLBACK_KEY]: await rollbackIdentity(current) });
-        await savePairing(
-          {
-            relayUrl: current.relayUrl,
-            token: current.token,
-            gatewayUrl: current.gatewayUrl,
-            authVersion: 2,
-          },
-          stored.groupColor ?? "orange",
-          stored[ACCESS_MODE_KEY],
-        );
+        const target = await pairingSnapshot(current);
+        if (typeof expectedSnapshot !== "string" || expectedSnapshot !== target.snapshot) {
+          throw new Error("The saved connection changed. Review the rollback target again.");
+        }
+        if (!inspectRelayHost) {
+          throw new Error(
+            "Could not verify an older OpenClaw host. Restore the intended host or refresh its pairing.",
+          );
+        }
+        const proof = await inspectRelayHost(current, target);
+        if (
+          proof?.snapshot !== target.snapshot ||
+          proof.authVersion !== 2 ||
+          proof.supportsV3 !== false
+        ) {
+          throw new Error("The intended host was not verified as an older OpenClaw host.");
+        }
+        await storage.set({
+          [ROLLBACK_KEY]: { snapshot: target.snapshot, expiresAt: Date.now() + 60 * 60 * 1000 },
+        });
+      }),
+    revokeRollback: (expectedSnapshot) =>
+      run(async () => {
+        const stored = await storage.get(storageKeys);
+        const current = parseStoredPairing(stored);
+        if (!current || expectedSnapshot !== (await pairingSnapshot(current)).snapshot) {
+          throw new Error("The saved connection changed. Review the rollback target again.");
+        }
+        await storage.set({ [ROLLBACK_KEY]: null });
       }),
     setAccessMode: (accessMode) =>
       run(async () => {

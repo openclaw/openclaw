@@ -24,7 +24,11 @@ async function refresh() {
   }
   pairedDetails.classList.toggle("hidden", !status.paired);
   const custodyBlocked = status.retiredCopilotCustodyBlocked === true;
-  relayHint.textContent = !custodyBlocked ? (status.hint ?? "") : "";
+  relayHint.textContent = !custodyBlocked
+    ? status.rollbackAllowed
+      ? `Temporary older-host protection until ${new Date(status.rollbackExpiresAt).toLocaleString()}. Manage in Settings.`
+      : (status.hint ?? "")
+    : "";
   relayHint.classList.toggle("hidden", !relayHint.textContent);
   if (custodyBlocked || !status.paired) {
     statusLine.textContent = custodyBlocked

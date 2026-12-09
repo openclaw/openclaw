@@ -8,6 +8,7 @@ import {
   parseRelayAuthHello,
   parseRelayAuthResponse,
   type BrowserRelayAuthV3Authority,
+  type BrowserRelayAuthInvalidation,
 } from "./auth-v3.js";
 import {
   boundedRawDataByteLength,
@@ -15,8 +16,16 @@ import {
 } from "./preauth-websocket-guard.js";
 const log = createSubsystemLogger("browser").child("extension-relay");
 
-export function closeRotatedRelaySocket(ws: WebSocket): void {
-  ws.close(4003, "browser relay key rotated");
+export function closeRelayAuthSocket(
+  ws: WebSocket,
+  reason: BrowserRelayAuthInvalidation = "key-rotated",
+): void {
+  ws.close(
+    4003,
+    reason === "v2-expired"
+      ? "browser relay authentication v2 expired; update the client"
+      : "browser relay key rotated",
+  );
   // A peer can withhold its close frame. Retirement must still finish.
   setTimeout(() => ws.terminate(), 100).unref();
 }
@@ -25,7 +34,9 @@ export function trackAuthenticatedRelaySocket(
   authority: BrowserRelayAuthV3Authority,
   ws: WebSocket,
 ): boolean {
-  if (!authority.registerAuthenticatedConnection(ws, () => closeRotatedRelaySocket(ws))) {
+  if (
+    !authority.registerAuthenticatedConnection(ws, (reason) => closeRelayAuthSocket(ws, reason))
+  ) {
     ws.terminate();
     return false;
   }
@@ -72,7 +83,14 @@ export function authenticateExtensionWebSocket(params: {
     removePreAuthGuard();
     authority.releaseConnection(ws);
   };
-  if (!authority.registerPendingConnection(ws, () => closeRotatedRelaySocket(ws), params.source)) {
+  if (
+    !authority.registerPendingConnection(
+      ws,
+      (reason) => closeRelayAuthSocket(ws, reason),
+      params.source,
+      params.authVersion,
+    )
+  ) {
     clearTimeout(timer);
     closePreAuthSocket(4013, "browser relay auth capacity reached");
     return;

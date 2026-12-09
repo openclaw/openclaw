@@ -26,6 +26,7 @@ export type ReleasePlan = {
     soak: boolean;
     allowed_groups: string[];
   };
+  browser_relay_auth?: import("./lib/browser-relay-auth-record.mjs").BrowserRelayAuthRecord;
   inventory: {
     packages: Array<{ name: string; version: string; targets: Array<"clawhub" | "npm"> }>;
     platforms: Array<{ id: string; source: string }>;

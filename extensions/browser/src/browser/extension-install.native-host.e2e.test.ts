@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import { describe, expect, it } from "vitest";
+import { parsePairingString } from "../../chrome-extension/modules/relay-core.js";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import {
   chromeProductRoots,
@@ -241,7 +242,7 @@ describe.skipIf(process.platform === "win32")("native host registration", () => 
         entryMode === "launcher" ? manifest.path : process.execPath,
         entryMode === "launcher" ? [`chrome-extension://${extensionId}/`] : cliArgs,
         {
-          input: nativeFrame({ v: 1, op: "bootstrap", nonce }),
+          input: nativeFrame({ v: 1, op: "bootstrap", nonce, authVersion: 3 }),
           env: {
             HOME: value.homeDir,
             TMPDIR: os.tmpdir(),
@@ -252,11 +253,24 @@ describe.skipIf(process.platform === "win32")("native host registration", () => 
       );
       await expect(fs.stat(gatewayStatePath)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readFile(configPath)).toEqual(configBefore);
-      expect(nativeResponse(host)).toEqual({
+      const response = nativeResponse(host);
+      expect(response).toEqual({
         v: 1,
         ok: true,
         nonce,
-        pairingString: `ws://127.0.0.1:18789/browser/extension?profile=e2e&gateway=ws%3A%2F%2F127.0.0.1%3A18789#${token}`,
+        pairingString: expect.any(String),
+      });
+      expect(
+        response && typeof response === "object" && "pairingString" in response
+          ? parsePairingString(response.pairingString)
+          : null,
+      ).toMatchObject({
+        relayUrl: `ws://127.0.0.1:${relayPort}/extension`,
+        token,
+        authVersion: 3,
+        browserProfile: "e2e",
+        localRelayPort: relayPort,
+        listener: `relay:${relayPort}`,
       });
     },
   );

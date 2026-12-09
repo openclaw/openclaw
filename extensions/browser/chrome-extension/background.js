@@ -5,6 +5,7 @@
 import {
   createNativeBootstrapController,
   discardRetiredCopilotState,
+  inspectRelayHost,
   prepareRetiredCopilotState,
   requestRelayEnsure,
 } from "./modules/native-bootstrap.js";
@@ -33,6 +34,7 @@ const RELAY_ENSURE_MIN_INTERVAL_MS = 60_000;
 const RELAY_WATCHDOG_ALARM = "openclaw-relay-watchdog";
 const RELAY_OPENING_DEADLINE_ALARM = "openclaw-relay-opening-deadline";
 const RELAY_AUTH_TIMEOUT_MS = 10_000;
+const RELAY_ROLLBACK_EXPIRY_ALARM = "openclaw-relay-rollback-expiry";
 
 /** @type {WebSocket|null} */
 let relayWs = null;
@@ -43,6 +45,9 @@ let relayOpeningDeadlineAt = 0;
 let relayOpeningDeadlineTimer = null;
 let relayAuthenticatedSocket = null;
 let relaySocketOwner = null;
+let relaySocketAuthVersion;
+let rollbackExpiryAt = 0;
+let rollbackExpiryTimer;
 let relayStatusHint = "";
 let lastRelayEnsureAtMs = 0;
 let reconciledPairingInvalidationRevision = 0;
@@ -53,7 +58,7 @@ let nativeBootstrap = null;
 let retiredCopilotCustodyBlocked = true;
 let tabsSyncTimer = null;
 const runAccessMutation = createSerialQueue();
-const pairingConfigStore = createPairingConfigStore();
+const pairingConfigStore = createPairingConfigStore({ inspectRelayHost });
 const tabAccessPolicy = createTabAccessPolicy({
   getGroupColor: async () => (await getConfig()).groupColor,
 });
@@ -97,6 +102,7 @@ function closeRelaySocket(code, reason) {
   retireRelayOwner(relaySocketOwner);
   relaySocketOwner = null;
   relayWs = null;
+  relaySocketAuthVersion = undefined;
   if (relayAuthenticatedSocket === socket) {
     relayAuthenticatedSocket = null;
   }
@@ -134,6 +140,21 @@ function setBadge(kind) {
 async function getConfig() {
   await tabAccessReady;
   const config = await pairingConfigStore.read();
+  const expiresAt = config.rollbackExpiresAt ?? 0;
+  if (expiresAt !== rollbackExpiryAt) {
+    rollbackExpiryAt = expiresAt;
+    clearTimeout(rollbackExpiryTimer);
+    void chrome.alarms.clear(RELAY_ROLLBACK_EXPIRY_ALARM);
+    if (expiresAt) {
+      chrome.alarms.create(RELAY_ROLLBACK_EXPIRY_ALARM, { when: expiresAt });
+      rollbackExpiryTimer = setTimeout(
+        () => {
+          void connectRelay();
+        },
+        Math.max(0, expiresAt - Date.now()),
+      );
+    }
+  }
   if (retiredCopilotCustodyBlocked || !config.relayUrl) {
     tabAccessPolicy.setEnabled(false);
   }
@@ -353,7 +374,6 @@ async function connectRelay(isConnectionAllowed = () => true) {
     !relayConnectionsSuspended &&
     connectionGeneration === relayConnectionGeneration &&
     isConnectionAllowed();
-  await pairingConfigStore.refreshTrustedTls();
   const { relayUrl, token, listener, authVersion } = await getConfig();
   if (!connectionIsCurrent()) {
     return;
@@ -366,6 +386,9 @@ async function connectRelay(isConnectionAllowed = () => true) {
     clearRelayOpeningDeadline();
     setBadge("off");
     return;
+  }
+  if (relayWs && relaySocketAuthVersion !== authVersion) {
+    closeRelaySocket();
   }
   if (
     relayWs &&
@@ -414,6 +437,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
     },
   });
   try {
+    relaySocketAuthVersion = authVersion;
     ws = openAuthenticatedRelaySocket({
       relayUrl,
       token,
@@ -618,6 +642,8 @@ chrome.alarms.create(RELAY_WATCHDOG_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RELAY_WATCHDOG_ALARM) {
     void startAutomation();
+  } else if (alarm.name === RELAY_ROLLBACK_EXPIRY_ALARM) {
+    void connectRelay();
   } else if (alarm.name === RELAY_OPENING_DEADLINE_ALARM) {
     handleRelayOpeningDeadline();
   }

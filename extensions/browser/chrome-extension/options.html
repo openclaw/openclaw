@@ -134,9 +134,17 @@
         Refresh with a new pairing string from the intended host. Your current address and browser
         access stay unchanged.
       </p>
-      <button id="allowRollback" class="danger hidden" type="button">
-        Temporarily use an older host
-      </button>
+      <div id="rollbackDetails" class="hidden">
+        <h3>Temporary host rollback</h3>
+        <pre id="rollbackTarget" style="white-space: pre-wrap; overflow-wrap: anywhere"></pre>
+        <p id="rollbackExpiry" class="muted"></p>
+        <button id="allowRollback" class="danger hidden" type="button">
+          Verify and use an older host for one hour
+        </button>
+        <button id="revokeRollback" class="danger hidden" type="button">
+          Revoke temporary rollback
+        </button>
+      </div>
       <p class="muted">
         <a
           href="https://docs.openclaw.ai/tools/chrome-extension#relay-authentication-migration"

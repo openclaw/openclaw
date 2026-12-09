@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { DtsOptions, TsdownPlugin, UserConfig } from "tsdown";
-import { resolveRelayAuthRelease } from "./extensions/browser/scripts/relay-auth-release.mjs";
+import { resolveBrowserRelayAuthBuild } from "./scripts/browser-relay-auth-build.mjs";
 import {
   collectBundledPluginBuildEntries,
   collectRetainedDoctorBuildEntries,
@@ -98,11 +98,7 @@ type ExternalOptionFunction = (
   isResolved: boolean,
 ) => boolean | null | undefined;
 
-const browserRelayAuthRelease = resolveRelayAuthRelease(
-  process.env.OPENCLAW_BROWSER_RELAY_AUTH_RELEASE,
-  process.env.OPENCLAW_BUILD_TIMESTAMP,
-  process.env.OPENCLAW_CONTROL_UI_RELEASE_BUILD === "1",
-);
+const browserRelayAuthRelease = resolveBrowserRelayAuthBuild();
 const repoRoot = resolveRepoRoot(import.meta.url);
 
 const env = {

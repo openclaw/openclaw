@@ -303,7 +303,11 @@ Gateway `/browser/extension` routes and remote pairings never trigger local
 daemon wake-up. Browser-node pairings that use a direct loopback relay can use
 it even when their Gateway hint points to a remote host.
 
-An existing listener keeps ownership of its port. Otherwise, the native host
+An authenticated existing listener keeps ownership only when its effective
+authentication floor and deadline satisfy the current host. An incompatible
+modern owner retires through its authenticated owner protocol. A verified
+same-user older standalone daemon receives graceful termination; an unverified
+listener is left untouched with a restart instruction. Otherwise, the native host
 spawns `dist/extensions/browser/relay-daemon-entry.js` as a detached process.
 The daemon uses the same per-host relay key and stays alive while an extension
 or CDP client is connected. After both disconnect, it exits following ten
@@ -314,8 +318,9 @@ update replaces or removes the installation it was started from. Attached CDP
 clients must reconnect. The extension's reconnect starts a daemon from the
 current installation, usually within a minute.
 
-The standalone daemon defaults to **v3-only authentication**, independently of
-the Gateway relay's legacy default. Only an explicit
+The standalone daemon defaults to **v3 authentication**. A qualified grace
+build also accepts v2 until its absolute deadline, independently of the Gateway
+relay's legacy default. Only an explicit
 [`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
 enables legacy authentication.
 An unset value, `false`, or a config-read failure never enables it. Prefer v3
@@ -328,11 +333,11 @@ releases only Gateway's connections, leaving the daemon, its direct extension
 connection, and other CDP clients running. Gateway-first automatic setup through
 `/browser/extension` remains supported.
 
-Both the daemon and the Gateway must run builds that implement the owner-access
-protocol. Mixing versions is unsupported. A
-mismatched profile, port, key, or stricter authentication policy produces an
-error. Gateway never takes over the listener or falls back to legacy credentials.
-The daemon's stricter v3-only default is compatible with Gateway's default.
+Both the daemon and the Gateway must implement the owner-access protocol.
+A mismatched profile, port, or key produces an error. Gateway never borrows an
+owner with a broader authentication policy or later v2 deadline. It retires a
+verified incompatible owner before binding the replacement, without falling
+back to legacy credentials.
 
 ### Choose tab access
 
@@ -530,36 +535,38 @@ path without a path-rewriting proxy prefix.
 ## Relay authentication migration
 
 Update the Chrome extension and mcporter first. Matching native local pairings
-refresh automatically; a secure remote connection can refresh its metadata over
-HTTPS. For a plaintext tunnel, run `openclaw browser extension pair` on the
-intended destination, paste that string in extension Settings, and choose
+refresh automatically. For remote connections and plaintext tunnels, run
+`openclaw browser extension pair --auth-version 3` on the intended destination,
+paste that string in extension Settings, and choose
 **Refresh current connection**. This keeps the tunnel address, saved key, and
 browser access mode while recording the real destination listener.
 
 If you deliberately roll the host back, Settings offers **Temporarily use an
-older host** for that saved connection only. It does not erase the remembered
-v3 requirement and is cleared after a successful v3 connection. Network or
+older host** only after the intended local host positively proves it is an
+older v2-only host. Consent is bound to the exact saved connection, expires
+after one hour, and can be revoked. It does not erase the remembered v3
+requirement and is cleared after a successful v3 connection. Network or
 authentication failures never enable rollback automatically.
 
 `openclaw browser extension status --json`, Browser Doctor, and the security
-audit report the active phase. A grace build never switches phase merely
-because time passes. Release engineering must first publish compatible Chrome
-and mcporter clients and a grace host release. Build a later enforcement
-artifact with `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` set to JSON containing
-`phase` (`grace` or `strict`), `extensionVersion`, `mcporterVersion`,
-`clientsAvailableAt`, and `graceReleasedAt` (UTC timestamps). The normal build
-validates these dates against `OPENCLAW_BUILD_TIMESTAMP` or the actual build
-time and refuses strict before 30 full days after both recorded publication
-dates. Unstamped builds remain in grace with no announced enforcement date.
-Publication dates and client versions must come from real release receipts;
-this source change does not publish or activate that rollout.
+audit report the effective phase. Missing or unqualified release metadata
+defaults to strict v3. Release engineering must first publish compatible Chrome
+and mcporter clients, then qualify the host's grace record through the existing
+release plan and admission. Its absolute UTC deadline is at least 30 days after
+both compatible clients are publicly available. At that deadline the running
+host rejects new v2 authentication and closes existing v2 connections; v3 and
+independently enabled legacy authentication are unaffected. A later strict build
+cannot be qualified before the recorded deadline. See the
+[release-owned rollout procedure](/reference/RELEASING#browser-relay-authentication-rollout).
+This source change does not publish or activate that rollout.
 
-For local qualification of the same source before those publications exist,
-build with `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE='{"phase":"strict-rehearsal"}'`.
-This exercises the real strict admission path, reports `rehearsal: true` in
-status, and supplies no invented publication dates. Release-marked builds
-(`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1`) reject this stamp. To make an installable
-private rehearsal package without changing the built phase, run
+For local qualification before those publications exist, private-QA builds accept
+`OPENCLAW_BUILD_PRIVATE_QA=1` with `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` set to
+a JSON object containing `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and
+(for grace) `v2ExpiresAt`. Run `pnpm build:runtime` with those inputs. This exercises the real admission path, reports
+`rehearsal: true`, and supplies no invented publication dates. Release-marked
+builds reject rehearsal input. To make an installable private rehearsal
+package without changing the built phase, run
 `scripts/package-openclaw-for-docker.mjs --runtime-only --skip-build` through
 Node. The canonical package lifecycle bundles workspace dependencies and marks
 the package private. A rehearsal artifact is not a release candidate for
@@ -572,8 +579,9 @@ release, existing v2 clients also work, independently of `allowLegacyAuth`.
 The unqualified `openclaw browser extension cdp --json` output keeps the exact
 v2 discovery shape for existing clients. Capable clients request
 `openclaw browser extension cdp --json --auth-version 3` for schema-1 host and
-listener metadata. The later enforcement release rejects v2 with an
-update-required response; clients must not silently downgrade.
+listener metadata. Once the grace deadline expires, or in an unqualified or
+strict build, v2 receives an update-required response; clients must not silently
+downgrade.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not

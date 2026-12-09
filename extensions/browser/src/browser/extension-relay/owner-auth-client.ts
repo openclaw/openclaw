@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import { createRelayOwnerAuthClient } from "../../../chrome-extension/modules/relay-auth-v2.js";
 import { relayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import {
@@ -20,7 +21,9 @@ export async function authenticateRelayOwner(params: {
   profile: string;
   token: string;
   signal: AbortSignal;
+  authVersion?: 2 | 3;
 }): Promise<{ ws: WebSocket; owner: string }> {
+  const version = params.authVersion ?? 3;
   const resource = relayOwnerResource(params.port, params.profile);
   const audience = relayListenerAudience("relay", params.port);
   const disconnected = new AbortController();
@@ -32,7 +35,7 @@ export async function authenticateRelayOwner(params: {
   signal.throwIfAborted();
   const ws = new WebSocket(
     `ws://127.0.0.1:${params.port}${resource}`,
-    BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
+    version === 2 ? "openclaw-extension-relay.v2" : BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
     { maxPayload: 64 * 1024 * 1024 },
   );
   ws.once("close", () =>
@@ -52,10 +55,28 @@ export async function authenticateRelayOwner(params: {
   };
   try {
     await once(ws, "open", { signal });
+    if (version === 2) {
+      const client = await createRelayOwnerAuthClient(params);
+      const challengeRead = read();
+      ws.send(JSON.stringify(client.start()));
+      const challenge = await challengeRead;
+      const response = await client.acceptChallenge(challenge);
+      const acceptedRead = read();
+      ws.send(JSON.stringify(response));
+      await client.acceptOk(await acceptedRead);
+      signal.throwIfAborted();
+      return {
+        ws,
+        owner:
+          typeof challenge.resource === "string"
+            ? challenge.resource.slice(`${resource}&owner=`.length)
+            : "",
+      };
+    }
     const clientNonce = randomRelayNonce();
     const keyId = relayKeyIdFromHex(params.token);
     const challengeRead = read();
-    ws.send(JSON.stringify({ type: "auth.hello", v: 3, keyId, clientNonce }));
+    ws.send(JSON.stringify({ type: "auth.hello", v: version, keyId, clientNonce }));
     const challenge = await challengeRead;
     const owner =
       typeof challenge.resource === "string"
@@ -63,12 +84,12 @@ export async function authenticateRelayOwner(params: {
         : "";
     const now = Date.now();
     if (
-      Object.keys(challenge).length !== 16 ||
+      Object.keys(challenge).length !== (version === 3 ? 16 : 15) ||
       challenge.type !== "auth.challenge" ||
-      challenge.v !== 3 ||
+      challenge.v !== version ||
       challenge.keyId !== keyId ||
       challenge.clientNonce !== clientNonce ||
-      challenge.audience !== audience ||
+      (version === 3 && challenge.audience !== audience) ||
       challenge.role !== "cdp" ||
       challenge.transport !== "websocket" ||
       challenge.method !== "GET" ||
@@ -103,21 +124,28 @@ export async function authenticateRelayOwner(params: {
       flow: "owner",
       resource: `${resource}&owner=${owner}`,
     };
-    if (!verifyRelayProof(params.token, "server", fields, challenge.serverProof)) {
+    if (
+      !verifyRelayProof(params.token, "server", fields, challenge.serverProof, undefined, version)
+    ) {
       throw new Error("Relay owner did not prove the configured key");
     }
-    const clientProof = createRelayProof(params.token, "client", fields);
+    const clientProof = createRelayProof(params.token, "client", fields, undefined, version);
     const acceptedRead = read();
     ws.send(
-      JSON.stringify({ type: "auth.response", v: 3, sessionId: fields.sessionId, clientProof }),
+      JSON.stringify({
+        type: "auth.response",
+        v: version,
+        sessionId: fields.sessionId,
+        clientProof,
+      }),
     );
     const accepted = await acceptedRead;
     if (
       Object.keys(accepted).length !== 4 ||
       accepted.type !== "auth.ok" ||
-      accepted.v !== 3 ||
+      accepted.v !== version ||
       accepted.sessionId !== fields.sessionId ||
-      !verifyRelayProof(params.token, "accept", fields, accepted.acceptProof, clientProof)
+      !verifyRelayProof(params.token, "accept", fields, accepted.acceptProof, clientProof, version)
     ) {
       throw new Error("Relay owner acceptance proof failed");
     }

@@ -88,7 +88,7 @@ export async function collectBrowserReadinessFindings(
     report(
       browserRelayAuthStatus(),
       "recommended",
-      "Update paired extensions and external CDP clients before installing the later enforcement release.",
+      "Update paired extensions and external CDP clients before the reported v2 deadline.",
       "https://docs.openclaw.ai/tools/chrome-extension#relay-authentication-migration",
       "info",
     );

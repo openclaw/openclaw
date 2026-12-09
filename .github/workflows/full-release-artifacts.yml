@@ -34,6 +34,9 @@ on:
       prepared_npm_bundle_json:
         type: string
         default: ""
+      browser_relay_auth_qualified_json:
+        type: string
+        default: ""
       npm_preflight_use_github_hosted_runners:
         description: Run the npm stage's preflight jobs on GitHub-hosted ubuntu-24.04
         type: boolean
@@ -105,6 +108,7 @@ jobs:
       npm_dist_tag: ${{ inputs.npm_dist_tag }}
       release_candidate_branch: ${{ inputs.release_candidate_branch }}
       use_github_hosted_runners: ${{ inputs.npm_preflight_use_github_hosted_runners }}
+      browser_relay_auth_qualified_json: ${{ inputs.browser_relay_auth_qualified_json }}
 
   candidate:
     name: Prepare validation candidate

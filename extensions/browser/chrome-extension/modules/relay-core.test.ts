@@ -32,13 +32,25 @@ function pairingStore(stored: Record<string, unknown> = {}) {
 }
 
 describe("relay migration recovery", () => {
+  const modern = { ...localPairing, authVersion: 3 as const, listener: "relay:18797" as const };
+  const olderHost = vi.fn(async (_pairing: unknown, target: { snapshot: string }) => ({
+    snapshot: target.snapshot,
+    authVersion: 2 as const,
+    supportsV3: false as const,
+  }));
+  const setup = (stored: Record<string, unknown> = {}) => {
+    const fixture = pairingStore(stored);
+    return { ...fixture, store: createPairingConfigStore({ inspectRelayHost: olderHost }) };
+  };
+  const snapshot = async (store: ReturnType<typeof createPairingConfigStore>) =>
+    (await store.read()).rollbackTarget!.snapshot;
+
   it.each(["clear", "replace"] as const)(
     "requires new rollback consent after %s",
     async (action) => {
-      const modern = { ...localPairing, authVersion: 3 as const, listener: "relay:18797" as const };
-      const { store, stored } = pairingStore();
+      const { store, stored } = setup();
       await store.save(modern, "blue", "selected");
-      await store.allowRollback();
+      await store.allowRollback(await snapshot(store));
       if (action === "clear") {
         await store.clear();
       } else {
@@ -48,49 +60,21 @@ describe("relay migration recovery", () => {
           "selected",
         );
       }
-      expect(stored.relayProtocolRollbackV1).toBeUndefined();
+      expect(stored.relayProtocolRollbackV1).toBeFalsy();
       await expect(store.save(localPairing, "blue", "selected")).rejects.toThrow(
         "requires Browser Relay Authentication v3",
       );
     },
   );
 
-  it("refreshes only matching HTTPS metadata and retains the v3 requirement after failure", async () => {
-    const relayUrl = "wss://gateway.example.com/browser/extension";
-    const { store } = pairingStore({ relayUrl, token: RELAY_SECRET, accessMode: "selected" });
-    const fetcher = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        schemaVersion: 1,
-        authVersion: 3,
-        minimumAuthVersion: 2,
-        keyId: await deriveRelayAuthKeyId(RELAY_SECRET),
-        listener: "gateway:18789",
-      }),
-    });
-    vi.stubGlobal("fetch", fetcher);
-    await store.refreshTrustedTls();
-    expect(await store.read()).toMatchObject({
-      relayUrl,
-      authVersion: 3,
-      listener: "gateway:18789",
-      accessMode: "selected",
-    });
-    fetcher.mockRejectedValue(new Error("offline"));
-    await store.refreshTrustedTls();
-    await expect(
-      store.save({ relayUrl, token: RELAY_SECRET }, "orange", "selected"),
-    ).rejects.toThrow("requires Browser Relay Authentication v3");
-  });
-
-  it("keeps the exact tunnel and access mode, scopes rollback, and clears it after v3", async () => {
-    const { store, stored } = pairingStore({
+  it("keeps the exact tunnel and durable minimum while consent expires or is revoked", async () => {
+    const { store, stored } = setup({
       ...localPairing,
       relayUrl: "ws://127.0.0.1:17777/extension",
       accessMode: "selected",
       groupColor: "blue",
     });
-    const descriptor = `ws://127.0.0.1:18797/extension?listener=relay%3A18797#${RELAY_SECRET}`;
+    const descriptor = "ws://127.0.0.1:18797/extension?listener=relay%3A18797#" + RELAY_SECRET;
     await store.refresh(descriptor);
     const current = await store.read();
     expect(current).toMatchObject({
@@ -100,27 +84,69 @@ describe("relay migration recovery", () => {
       accessMode: "selected",
       groupColor: "blue",
     });
-    const history = { ...(stored.relayProtocolMinimumV1 as Record<string, unknown>) };
-    await store.allowRollback();
+    const history = structuredClone(stored.relayProtocolMinimumV1);
+    await store.allowRollback(current.rollbackTarget!.snapshot);
     expect(await store.read()).toMatchObject({
       authVersion: 2,
       rollbackAllowed: true,
       accessMode: "selected",
     });
+    expect(stored.authVersion).toBe(3);
     expect(stored.relayProtocolMinimumV1).toEqual(history);
-    await expect(
-      store.save(
-        { ...localPairing, relayUrl: current.relayUrl, token: "b".repeat(64) },
-        "blue",
-        "selected",
-      ),
-    ).rejects.toThrow("requires Browser Relay Authentication v3");
-    await store.refresh(descriptor);
-    expect(await store.confirmAuthenticated({ ...current, authVersion: 3 })).toBe(true);
-    expect(stored.relayProtocolRollbackV1).toBeUndefined();
+    await store.revokeRollback(current.rollbackTarget!.snapshot);
+    expect((await store.read()).authVersion).toBe(3);
+    await store.allowRollback(current.rollbackTarget!.snapshot);
+    const grant = stored.relayProtocolRollbackV1 as { expiresAt: number };
+    vi.spyOn(Date, "now").mockReturnValue(grant.expiresAt);
+    expect((await store.read()).authVersion).toBe(3);
+    vi.restoreAllMocks();
     await expect(
       store.save({ ...localPairing, relayUrl: current.relayUrl }, "blue", "selected"),
     ).rejects.toThrow("requires Browser Relay Authentication v3");
+  });
+
+  it("rejects stale or missing consent before asking for host proof", async () => {
+    olderHost.mockClear();
+    const { store } = setup();
+    await store.save(modern, "blue");
+    const previous = await snapshot(store);
+    await store.save({ ...modern, listener: "relay:18798" }, "blue");
+    await expect(store.allowRollback(previous)).rejects.toThrow("connection changed");
+    await expect(store.allowRollback(undefined as unknown as string)).rejects.toThrow(
+      "connection changed",
+    );
+    expect(olderHost).not.toHaveBeenCalled();
+    expect((await store.read()).authVersion).toBe(3);
+  });
+
+  it.each([undefined, { authVersion: 3, supportsV3: true }, { authVersion: 2, supportsV3: true }])(
+    "rejects missing or v3-capable host evidence %j",
+    async (proof) => {
+      const fixture = pairingStore();
+      const store = createPairingConfigStore({
+        inspectRelayHost: vi.fn(async (_pairing, target) => ({
+          ...proof,
+          snapshot: target.snapshot,
+        })),
+      });
+      await store.save(modern, "blue");
+      await expect(store.allowRollback(await snapshot(store))).rejects.toThrow("not verified");
+      expect(fixture.stored.relayProtocolRollbackV1).toBeFalsy();
+    },
+  );
+
+  it("does not partially save a replacement or its minimum when storage fails", async () => {
+    const { store, stored, set } = setup({
+      ...localPairing,
+      authVersion: 2,
+      accessMode: "selected",
+    });
+    await store.read();
+    const before = structuredClone(stored);
+    set.mockRejectedValueOnce(new Error("storage unavailable"));
+    await expect(store.save(modern, "blue")).rejects.toThrow("storage unavailable");
+    expect(stored).toEqual(before);
+    expect(await store.read()).toMatchObject({ ...localPairing, authVersion: 2 });
   });
 });
 

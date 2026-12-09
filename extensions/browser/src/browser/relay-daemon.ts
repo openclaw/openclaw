@@ -68,6 +68,7 @@ export async function runExtensionRelayDaemon(params: {
     );
   }
   const completion = createDeferred<RelayDaemonExitReason>();
+  const retirement = createDeferred<void>();
 
   const token = readExtensionRelayToken();
   if (!token) {
@@ -91,6 +92,7 @@ export async function runExtensionRelayDaemon(params: {
       token,
       allowLegacyAuth,
       profileName,
+      onRetire: () => retirement.resolve(),
     });
   } catch (error) {
     if (extractErrorCode(error) === "EADDRINUSE") {
@@ -130,6 +132,8 @@ export async function runExtensionRelayDaemon(params: {
       finish("idle");
     }
   }, IDLE_POLL_MS);
+
+  void retirement.promise.then(() => finish("superseded"));
 
   return {
     done: completion.promise,

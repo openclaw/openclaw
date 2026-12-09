@@ -2,6 +2,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  BROWSER_RELAY_AUTH_ROLLOUT_PATH,
+  produceBrowserRelayAuthRecord,
+  validateBrowserRelayAuthSelection,
+} from "./lib/browser-relay-auth-record.mjs";
 import { compareAscii } from "./lib/canonical-json.mjs";
 import { collectExtensionPackageJsonCandidates } from "./lib/plugin-publication-candidates.ts";
 import {
@@ -675,6 +680,16 @@ function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRunti
       allowed_groups: collectAllowedGroups(candidate.validationDocument),
     },
     inventory: candidate.inventory,
+    ...(gitPathExists(repoRoot, candidateSha, BROWSER_RELAY_AUTH_ROLLOUT_PATH)
+      ? {
+          browser_relay_auth: produceBrowserRelayAuthRecord(
+            validateBrowserRelayAuthSelection(
+              JSON.parse(readGitText(repoRoot, candidateSha, BROWSER_RELAY_AUTH_ROLLOUT_PATH)),
+            ),
+            runtime.runGh,
+          ),
+        }
+      : {}),
   });
 }
 

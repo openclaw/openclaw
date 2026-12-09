@@ -3,6 +3,7 @@ import {
   type RelayListenerAudience,
 } from "../../../chrome-extension/modules/relay-listener.js";
 import { hasExactKeys } from "../../../chrome-extension/modules/strict-json.js";
+import { browserRelayV2DeadlineDelay, effectiveBrowserRelayAuthRelease } from "./auth-release.js";
 import {
   createRelayProof,
   isBase64UrlText,
@@ -15,6 +16,8 @@ import {
   type BrowserRelayAuthOk,
   type BrowserRelayProofFields,
 } from "./auth-v3-crypto.js";
+
+export type BrowserRelayAuthInvalidation = "key-rotated" | "v2-expired";
 
 export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v3";
 export const BROWSER_RELAY_AUTH_CHALLENGE_PATH = "/_openclaw/relay/auth/v3/challenge";
@@ -214,17 +217,50 @@ export class BrowserRelayAuthV3Authority {
   private readonly challenges = new Map<string, ChallengeState>();
   private readonly pendingConnections = new Map<
     object,
-    { onInvalidate: () => void; source: string }
+    { onInvalidate: (reason: BrowserRelayAuthInvalidation) => void; source: string; version: 2 | 3 }
   >();
-  private readonly authenticatedConnections = new Map<object, () => void>();
+  private readonly authenticatedConnections = new Map<
+    object,
+    { onInvalidate: (reason: BrowserRelayAuthInvalidation) => void; version: 2 | 3 | null }
+  >();
+  private expiryTimer: NodeJS.Timeout | undefined;
   private readonly replay = new Map<string, { expiresAtMs: number; source: string }>();
   private disposed = false;
 
   constructor(private readonly keyHex: string) {
     this.keyId = relayKeyIdFromHex(keyHex);
+    this.armExpiry();
   }
 
-  registerPendingConnection(binding: object, onInvalidate: () => void, source: string): boolean {
+  private armExpiry(): void {
+    const delay = browserRelayV2DeadlineDelay();
+    if (this.disposed || delay === null) {
+      return;
+    }
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = undefined;
+      if (effectiveBrowserRelayAuthRelease().minimumAuthVersion === 2) {
+        this.armExpiry();
+        return;
+      }
+      for (const [binding, connection] of [
+        ...this.pendingConnections,
+        ...this.authenticatedConnections,
+      ]) {
+        if (connection.version === 2) {
+          this.releaseConnection(binding);
+          connection.onInvalidate("v2-expired");
+        }
+      }
+    }, delay).unref();
+  }
+
+  registerPendingConnection(
+    binding: object,
+    onInvalidate: (reason: BrowserRelayAuthInvalidation) => void,
+    source: string,
+    version: 2 | 3 = 3,
+  ): boolean {
     const normalizedSource = normalizeAuthSource(source);
     let pendingForSource = 0;
     for (const pending of this.pendingConnections.values()) {
@@ -232,6 +268,7 @@ export class BrowserRelayAuthV3Authority {
     }
     if (
       this.disposed ||
+      (version === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) ||
       this.pendingConnections.has(binding) ||
       this.authenticatedConnections.has(binding) ||
       pendingForSource >= MAX_PENDING_AUTH_CONNECTIONS_PER_SOURCE ||
@@ -239,11 +276,14 @@ export class BrowserRelayAuthV3Authority {
     ) {
       return false;
     }
-    this.pendingConnections.set(binding, { onInvalidate, source: normalizedSource });
+    this.pendingConnections.set(binding, { onInvalidate, source: normalizedSource, version });
     return true;
   }
 
-  registerAuthenticatedConnection(binding: object, onInvalidate: () => void): boolean {
+  registerAuthenticatedConnection(
+    binding: object,
+    onInvalidate: (reason: BrowserRelayAuthInvalidation) => void,
+  ): boolean {
     if (
       this.disposed ||
       this.pendingConnections.has(binding) ||
@@ -252,7 +292,7 @@ export class BrowserRelayAuthV3Authority {
     ) {
       return false;
     }
-    this.authenticatedConnections.set(binding, onInvalidate);
+    this.authenticatedConnections.set(binding, { onInvalidate, version: null });
     return true;
   }
 
@@ -298,6 +338,8 @@ export class BrowserRelayAuthV3Authority {
     if (
       this.disposed ||
       !pending ||
+      pending.version !== hello.v ||
+      (hello.v === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) ||
       hello.keyId !== this.keyId ||
       this.challenges.size >= MAX_PENDING_AUTH_CONNECTIONS
     ) {
@@ -359,6 +401,7 @@ export class BrowserRelayAuthV3Authority {
     // duplicate completion cannot race a successful verification.
     this.challenges.delete(response.sessionId);
     if (
+      (challenge.version === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) ||
       nowMs > challenge.fields.expiresAtMs ||
       !verifyRelayProof(
         this.keyHex,
@@ -378,7 +421,10 @@ export class BrowserRelayAuthV3Authority {
     // Promotion is synchronous and moves the exact binding between disjoint
     // registries, so pending admission can never consume active capacity.
     this.pendingConnections.delete(binding);
-    this.authenticatedConnections.set(binding, pending.onInvalidate);
+    this.authenticatedConnections.set(binding, {
+      onInvalidate: pending.onInvalidate,
+      version: challenge.version,
+    });
     return {
       fields: challenge.fields,
       ok: {
@@ -401,16 +447,20 @@ export class BrowserRelayAuthV3Authority {
       return;
     }
     this.disposed = true;
+    if (this.expiryTimer) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = undefined;
+    }
     const invalidators = [
       ...Array.from(this.pendingConnections.values(), ({ onInvalidate }) => onInvalidate),
-      ...this.authenticatedConnections.values(),
+      ...Array.from(this.authenticatedConnections.values(), ({ onInvalidate }) => onInvalidate),
     ];
     this.pendingConnections.clear();
     this.authenticatedConnections.clear();
     this.challenges.clear();
     this.replay.clear();
     for (const invalidate of invalidators) {
-      invalidate();
+      invalidate("key-rotated");
     }
   }
 }

@@ -53,7 +53,7 @@ describe("ensureExtensionRelayDaemonProcess", () => {
 });
 
 describe("relay port ownership", () => {
-  it("leaves an existing listener alone and spawns only after it closes", async () => {
+  it("refuses an unauthenticated listener and spawns only after it closes", async () => {
     vi.mocked(spawn).mockReturnValue(new ChildProcess());
     vi.mocked(readExtensionRelayToken).mockReturnValue("a".repeat(64));
     const params = {
@@ -66,7 +66,7 @@ describe("relay port ownership", () => {
       async (baseUrl) => {
         params.port = Number(new URL(baseUrl).port);
         params.cfg.browser.profiles.work.cdpPort = params.port;
-        expect(await ensureExtensionRelayDaemonProcess(params)).toBe("running");
+        await expect(ensureExtensionRelayDaemonProcess(params)).rejects.toThrow();
         expect(spawn).not.toHaveBeenCalled();
       },
     );

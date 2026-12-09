@@ -17,8 +17,7 @@ import {
 import { buildBrowserExtensionPairing } from "../browser/extension-pairing.js";
 import { resolveBrowserRelayDescriptor } from "../browser/extension-relay-descriptor.js";
 import {
-  browserRelayAcceptsV2,
-  browserRelayAuthRelease,
+  effectiveBrowserRelayAuthRelease,
   browserRelayAuthStatus,
 } from "../browser/extension-relay/auth-release.js";
 import {
@@ -30,33 +29,23 @@ import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shar
 /** Resolve safe v3 metadata, with an explicit gated legacy credential escape hatch. */
 async function buildCdpEndpoint(legacyBearer: boolean, authVersion: 2 | 3) {
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const { resolved, token, metadata } = await resolveBrowserRelayDescriptor(cfg);
+  const { resolved, token, metadata } = await resolveBrowserRelayDescriptor(
+    cfg,
+    undefined,
+    authVersion,
+  );
   if (legacyBearer && !resolved.extensionRelay.allowLegacyAuth) {
     throw new Error(
       "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v3.",
     );
   }
-  if (authVersion === 2 && !browserRelayAcceptsV2) {
+  if (authVersion === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) {
     throw new Error(
       "Browser relay authentication v3 is required; update this client and use --auth-version 3.",
     );
   }
-  const { audience: _audience, ...v2Auth } = metadata.auth;
-  const selected =
-    authVersion === 3
-      ? metadata
-      : {
-          browserUrl: metadata.browserUrl,
-          wsEndpoint: metadata.wsEndpoint,
-          auth: {
-            ...v2Auth,
-            version: 2 as const,
-            challengeUrl: metadata.auth.challengeUrl.replace("/v3/", "/v2/"),
-            completeUrl: metadata.auth.completeUrl.replace("/v3/", "/v2/"),
-          },
-        };
   return {
-    ...selected,
+    ...metadata,
     ...(legacyBearer ? { headers: { Authorization: `Bearer ${token}` } } : {}),
   };
 }
@@ -251,7 +240,10 @@ export function registerBrowserExtensionCommands(
           bundledDir,
         });
         if (json) {
-          defaultRuntime.writeJson({ ...status, relayAuthentication: browserRelayAuthRelease });
+          defaultRuntime.writeJson({
+            ...status,
+            relayAuthentication: effectiveBrowserRelayAuthRelease(),
+          });
           return;
         }
         defaultRuntime.log(
@@ -338,6 +330,7 @@ export function registerBrowserExtensionCommands(
   extension
     .command("pair")
     .description("Print an advanced manual pairing string")
+    .option("--auth-version <version>", "Request pairing authentication version (2 or 3)", "2")
     .option("--json", "Print the pairing string as JSON")
     .option("--local-gateway", "Pair through this host’s local Gateway for desktop native helpers")
     .option(
@@ -355,8 +348,14 @@ export function registerBrowserExtensionCommands(
         if (localGateway && cfg.gateway?.mode === "remote") {
           throw new Error("--local-gateway requires a local Gateway configuration");
         }
+        if (opts.authVersion !== "2" && opts.authVersion !== "3") {
+          throw new Error("--auth-version must be 2 or 3");
+        }
         const result = await buildBrowserExtensionPairing({
           cfg,
+          authVersion: opts.authVersion === "3" ? 3 : 2,
+          profile: parentOpts(command).browserProfile,
+          gatewayRpc: parentOpts(command),
           gatewayUrl: opts.gatewayUrl,
           localTransport: localGateway ? "gateway" : undefined,
         });
@@ -405,7 +404,15 @@ export function registerBrowserExtensionCommands(
         if (opts.authVersion !== "2" && opts.authVersion !== "3") {
           throw new Error("--auth-version must be 2 or 3");
         }
-        const endpoint = await buildCdpEndpoint(legacyBearer, opts.authVersion === "3" ? 3 : 2);
+        const selectedVersion =
+          legacyBearer &&
+          effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3 &&
+          command.getOptionValueSource("authVersion") === "default"
+            ? 3
+            : opts.authVersion === "3"
+              ? 3
+              : 2;
+        const endpoint = await buildCdpEndpoint(legacyBearer, selectedVersion);
         if (legacyBearer) {
           defaultRuntime.error(
             theme.warn(

@@ -1,6 +1,7 @@
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
+import { effectiveBrowserRelayAuthRelease } from "./auth-release.js";
 import { randomRelayId } from "./auth-v3-crypto.js";
 import {
   RELAY_OPERATION_TTL_MS,
@@ -15,6 +16,7 @@ export function attachRelayOwner(params: {
   ws: WebSocket;
   bridge: ExtensionRelayBridge;
   allowLegacyAuth: boolean;
+  retire: () => Promise<void>;
   isCurrent: () => boolean;
 }): () => Promise<void> {
   const { ws, bridge } = params;
@@ -109,6 +111,7 @@ export function attachRelayOwner(params: {
     }
     pending += 1;
     const requestId = request.data.id;
+    let retireAfterReply = false;
     void (async (): Promise<unknown> => {
       const req = request.data;
       // Revocation stops admission, not acknowledgement of this connection's
@@ -120,11 +123,14 @@ export function attachRelayOwner(params: {
         case "ready": {
           await bridge.waitForExtensionConnection(controller.signal, req.timeoutMs);
           assertCurrent();
+          const auth = effectiveBrowserRelayAuthRelease();
           return {
             ready: bridge.extensionConnected,
             identity: bridge.identity,
             generation: bridge.extensionGeneration,
             allowLegacyAuth: params.allowLegacyAuth,
+            minimumAuthVersion: auth.minimumAuthVersion,
+            v2ExpiresAt: auth.v2ExpiresAt,
           };
         }
         case "capture": {
@@ -204,6 +210,9 @@ export function attachRelayOwner(params: {
         case "stream.close":
           await closeStream(req.stream);
           return null;
+        case "retire":
+          retireAfterReply = true;
+          return null;
         case "close":
           await close();
           return null;
@@ -211,7 +220,15 @@ export function attachRelayOwner(params: {
       throw new Error("Unsupported relay owner operation");
     })()
       .then(
-        (result) => send({ id: requestId, result }),
+        (result) => {
+          if (retireAfterReply && ws.readyState === 1) {
+            ws.send(JSON.stringify({ id: requestId, result }), () => {
+              void params.retire().catch(() => ws.terminate());
+            });
+          } else {
+            send({ id: requestId, result });
+          }
+        },
         () => send({ id: requestId, error: "Relay owner operation failed or was superseded" }),
       )
       .finally(() => {

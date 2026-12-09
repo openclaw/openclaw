@@ -503,15 +503,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
       // Each upgrade handler validates its own authority before admitting the socket.
       auth: "plugin",
       match: "exact",
-      handler: async (req, res) => {
-        if (
-          path === "/browser/extension" &&
-          req.method === "GET" &&
-          new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("auth-version") === "3"
-        ) {
-          const { handleGatewayExtensionMetadata } = await getGatewayExtensionRelayModule();
-          return await handleGatewayExtensionMetadata(req, res);
-        }
+      handler: (_req, res) => {
         res.writeHead(426, { "Content-Type": "text/plain" });
         res.end(`Upgrade Required: connect ${client} over WebSocket.`);
       },

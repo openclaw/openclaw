@@ -20,11 +20,11 @@ import { relayListenerAudience } from "../../../chrome-extension/modules/relay-l
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import { EXTENSION_RELAY_MAX_PAYLOAD_BYTES } from "../constants.js";
 import { firstHeader } from "../http-auth.js";
-import { browserRelayAcceptsV2 } from "./auth-release.js";
+import { effectiveBrowserRelayAuthRelease } from "./auth-release.js";
 import { randomRelayId } from "./auth-v3-crypto.js";
 import {
   authenticateExtensionWebSocket,
-  closeRotatedRelaySocket,
+  closeRelayAuthSocket,
   trackAuthenticatedRelaySocket,
 } from "./auth-v3-websocket.js";
 import {
@@ -70,6 +70,7 @@ export type ExtensionRelayHandle = {
   port: number;
   token: string;
   allowLegacyAuth: boolean;
+  readonly retired: boolean;
   /** Process-only Basic credential for OpenClaw's own CDP client. Never persisted or printed. */
   internalToken: string;
   bridge: ExtensionRelayBridge;
@@ -187,7 +188,7 @@ function bindSocket(
       // A temporarily empty or unreadable secret cannot admit a new command.
     }
     if (!current) {
-      closeRotatedRelaySocket(ws);
+      closeRelayAuthSocket(ws);
       return;
     }
     handlers.onMessage(rawDataToString(data));
@@ -218,11 +219,13 @@ export async function startExtensionRelayServer(params: {
   profileName?: string;
   token: string;
   allowLegacyAuth?: boolean;
+  onRetire?: () => void;
 }): Promise<ExtensionRelayHandle> {
   const allowLegacyAuth = params.allowLegacyAuth ?? true;
   const internalToken = crypto.randomBytes(32).toString("base64url");
   const owner = randomRelayId();
   let retired = false;
+  let closing: Promise<void> | undefined;
   if (readExtensionRelayToken() === params.token) {
     getBrowserRelayAuthV3Authority(params.token);
   }
@@ -266,11 +269,12 @@ export async function startExtensionRelayServer(params: {
     socket: Duplex,
     authority: BrowserRelayAuthV3Authority,
     source: string,
+    authVersion: 2 | 3,
   ): boolean => {
     if (socketAuthorities.has(socket)) {
       return true;
     }
-    if (!authority.registerPendingConnection(socket, () => socket.destroy(), source)) {
+    if (!authority.registerPendingConnection(socket, () => socket.destroy(), source, authVersion)) {
       return false;
     }
     socketAuthorities.set(socket, authority);
@@ -300,7 +304,7 @@ export async function startExtensionRelayServer(params: {
       const authVersion = path.startsWith("/_openclaw/relay/auth/v2/") ? 2 : 3;
       const challengePath = BROWSER_RELAY_AUTH_CHALLENGE_PATH.replace("/v3/", `/v${authVersion}/`);
       const completePath = BROWSER_RELAY_AUTH_COMPLETE_PATH.replace("/v3/", `/v${authVersion}/`);
-      if (authVersion === 2 && !browserRelayAcceptsV2) {
+      if (authVersion === 2 && effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3) {
         rejectHttp(
           res,
           426,
@@ -315,7 +319,7 @@ export async function startExtensionRelayServer(params: {
           req.method !== "POST" ||
           existingState ||
           !authority ||
-          !registerHttpSocket(socket, authority, source)
+          !registerHttpSocket(socket, authority, source, authVersion)
         ) {
           rejectHttp(res, existingState ? 409 : 400, "Invalid relay auth sequence");
           return;
@@ -520,6 +524,10 @@ export async function startExtensionRelayServer(params: {
                 ws,
                 bridge,
                 allowLegacyAuth,
+                retire: async () => {
+                  await closeRelay();
+                  params.onRetire?.();
+                },
                 isCurrent: () => !retired && readExtensionRelayToken() === params.token,
               });
               ownerConnections.set(ws, closeOwner);
@@ -541,7 +549,10 @@ export async function startExtensionRelayServer(params: {
       }
       const protocols = requestProtocols(req);
       const isV2 = protocols.length === 1 && protocols[0] === "openclaw-extension-relay.v2";
-      if (protocols.includes("openclaw-extension-relay.v2") && (!isV2 || !browserRelayAcceptsV2)) {
+      if (
+        protocols.includes("openclaw-extension-relay.v2") &&
+        (!isV2 || effectiveBrowserRelayAuthRelease().minimumAuthVersion === 3)
+      ) {
         rejectWebSocketUpgrade(socket, { status: 426 });
         return;
       }
@@ -645,14 +656,8 @@ export async function startExtensionRelayServer(params: {
     return typeof address === "object" && address ? address.port : params.port;
   };
 
-  return {
-    ownership: "owned",
-    port: resolvedPort(),
-    token: params.token,
-    allowLegacyAuth,
-    internalToken,
-    bridge,
-    close: async () => {
+  function closeRelay(): Promise<void> {
+    return (closing ??= (async () => {
       retired = true;
       try {
         await Promise.all([...ownerConnections.values()].map((closeOwner) => closeOwner()));
@@ -672,6 +677,19 @@ export async function startExtensionRelayServer(params: {
           server.close(() => resolve());
         });
       }
+    })());
+  }
+
+  return {
+    ownership: "owned",
+    port: resolvedPort(),
+    token: params.token,
+    allowLegacyAuth,
+    get retired() {
+      return retired;
     },
+    internalToken,
+    bridge,
+    close: closeRelay,
   };
 }

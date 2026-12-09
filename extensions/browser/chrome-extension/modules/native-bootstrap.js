@@ -1,5 +1,7 @@
 import { randomRelayBase64Url } from "./relay-auth-v3-crypto.js";
+import { verifyLegacyRelayOwner, verifyRelayAuthV2 } from "./relay-connection.js";
 import { ACCESS_MODE_ALL, parsePairingString } from "./relay-core.js";
+import { extensionRelayListenerKind, relayListenerAudience } from "./relay-listener.js";
 import { hasExactKeys } from "./strict-json.js";
 
 const NATIVE_HOST_NAME = "ai.openclaw.browser_bootstrap";
@@ -87,6 +89,70 @@ export async function requestRelayEnsure(relayPort) {
   await sendNativeBootstrap(chrome, { v: 1, op: "ensure_relay", nonce, relayPort });
 }
 
+export async function inspectRelayHost(pairing, target) {
+  const probeNonce = randomRelayBase64Url(crypto, 16);
+  const probe = nativeResponse(
+    await sendNativeBootstrap(chrome, {
+      v: 1,
+      op: "bootstrap",
+      nonce: probeNonce,
+      authVersion: 3,
+    }),
+    probeNonce,
+  );
+  if (probe.kind !== "failure" || probe.code !== "invalid_request") {
+    throw new Error("The intended host was not verified as an older OpenClaw host.");
+  }
+  const legacyNonce = randomRelayBase64Url(crypto, 16);
+  const legacy = nativeResponse(
+    await sendNativeBootstrap(chrome, { v: 1, op: "bootstrap", nonce: legacyNonce }),
+    legacyNonce,
+  );
+  const legacyUrl = legacy.kind === "success" ? new URL(legacy.pairing.relayUrl) : null;
+  if (
+    legacy.kind !== "success" ||
+    legacy.pairing.authVersion !== 2 ||
+    legacy.pairing.token !== pairing.token ||
+    !legacyUrl ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(legacyUrl.hostname) ||
+    (legacyUrl.searchParams.has("profile") &&
+      legacyUrl.searchParams.get("profile") !== target.browserProfile)
+  ) {
+    throw new Error("The intended host was not verified as an older OpenClaw host.");
+  }
+  const legacyListener = relayListenerAudience(
+    extensionRelayListenerKind(legacyUrl),
+    Number(legacyUrl.port || (legacyUrl.protocol === "wss:" ? 443 : 80)),
+  );
+  if (target.listener !== legacyListener) {
+    if (target.listener !== relayListenerAudience("relay", target.localRelayPort)) {
+      throw new Error("The saved listener does not match the older native host.");
+    }
+    const ensureNonce = randomRelayBase64Url(crypto, 16);
+    const ensured = await sendNativeBootstrap(chrome, {
+      v: 1,
+      op: "ensure_relay",
+      nonce: ensureNonce,
+      relayPort: target.localRelayPort,
+    });
+    if (
+      !hasExactKeys(ensured, ["v", "ok", "nonce", "relay"]) ||
+      ensured.v !== 1 ||
+      ensured.ok !== true ||
+      ensured.nonce !== ensureNonce ||
+      !["running", "spawned"].includes(ensured.relay)
+    ) {
+      throw new Error("The saved listener does not match the older native host.");
+    }
+  }
+  await verifyRelayAuthV2(pairing);
+  await verifyLegacyRelayOwner({
+    token: pairing.token,
+    port: target.localRelayPort,
+    profile: target.browserProfile,
+  });
+  return { snapshot: target.snapshot, authVersion: 2, supportsV3: false };
+}
 /** Own coalescing, retry policy, opt-out, and late-response revocation. */
 export function createNativeBootstrapController({ getPairing, applyPairing }) {
   const chrome = globalThis.chrome;
@@ -150,6 +216,7 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
           v: 1,
           op: "bootstrap",
           nonce,
+          authVersion: 3,
         });
       } catch (error) {
         if (!isCurrent()) {
@@ -164,7 +231,26 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
       if (!isCurrent()) {
         return { status: "superseded" };
       }
-      const parsed = nativeResponse(response, nonce);
+      let parsed = nativeResponse(response, nonce);
+      if (parsed.kind === "failure" && parsed.code === "invalid_request") {
+        const legacyNonce = randomRelayBase64Url(crypto, 16);
+        try {
+          const legacyResponse = await sendNativeBootstrap(chrome, {
+            v: 1,
+            op: "bootstrap",
+            nonce: legacyNonce,
+          });
+          if (!isCurrent()) {
+            return { status: "superseded" };
+          }
+          parsed = nativeResponse(legacyResponse, legacyNonce);
+        } catch {
+          if (!isCurrent()) {
+            return { status: "superseded" };
+          }
+          return await writeState("manual_required", "native_host_error");
+        }
+      }
       if (parsed.kind === "malformed") {
         return await writeState("manual_required", "malformed_response");
       }
