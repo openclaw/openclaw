@@ -64,6 +64,7 @@ async function runReactionThroughMonitor(params: {
   baseUrl: string;
   postId: string;
   broadcast: boolean;
+  replyToMode: "all" | undefined;
 }) {
   const runtimeCore = createPluginRuntimeMock();
   runtimeCore.channel.routing.resolveAgentRoute = () => ({
@@ -89,7 +90,13 @@ async function runReactionThroughMonitor(params: {
     saveRemoteMedia: async () => ({ path: "/tmp/mattermost-loopback-media" }),
     mediaKindFromMime: () => null,
   });
-  const config = { ...connection, enabled: true, dmPolicy: "open", groupPolicy: "open" } as const;
+  const config = {
+    ...connection,
+    enabled: true,
+    dmPolicy: "open",
+    groupPolicy: "open",
+    ...(params.replyToMode ? { replyToMode: params.replyToMode } : {}),
+  } as const;
   const cfg = { channels: { mattermost: config } };
   const monitor = {
     account: resolveMattermostAccount({ cfg }),
@@ -123,12 +130,19 @@ describe("mattermost reaction thread placement", () => {
     {
       post: { id: "post-reply", root_id: "root-1" },
       sessionKey: `${BASE_SESSION_KEY}:thread:root-1`,
+      replyToMode: undefined,
     },
-    { post: null, sessionKey: BASE_SESSION_KEY },
-  ])("uses session $sessionKey after the production post lookup", async ({ post, sessionKey }) => {
+    { post: null, sessionKey: BASE_SESSION_KEY, replyToMode: undefined },
+    {
+      post: { id: "post-root" },
+      sessionKey: `${BASE_SESSION_KEY}:thread:post-root`,
+      replyToMode: "all",
+    },
+    { post: null, sessionKey: BASE_SESSION_KEY, replyToMode: "all" },
+  ] as const)("mode $replyToMode uses $sessionKey", async ({ post, sessionKey, replyToMode }) => {
     const postId = post?.id ?? "post-unknown";
     await withLoopbackMattermost(post, async (baseUrl, requests) => {
-      await runReactionThroughMonitor({ baseUrl, postId, broadcast: post !== null });
+      await runReactionThroughMonitor({ baseUrl, postId, broadcast: post !== null, replyToMode });
       expect(requests).toContain(`GET /api/v4/posts/${postId}`);
       expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledTimes(1);
       expect(loopbackState.enqueueSystemEvent).toHaveBeenCalledWith(

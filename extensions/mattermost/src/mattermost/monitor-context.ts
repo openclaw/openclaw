@@ -115,7 +115,6 @@ export function resolveMattermostThreadSessionContext(params: {
   replyToMode: ReplyToMode;
   threadRootId?: string | null;
 }): { effectiveReplyToId?: string; sessionKey: string; parentSessionKey?: string } {
-  // Flat DMs never thread; rooms retain existing roots even when new replies are off.
   const effectiveReplyToId =
     params.kind === "direct" && params.replyToMode === "off"
       ? undefined
@@ -125,7 +124,6 @@ export function resolveMattermostThreadSessionContext(params: {
     baseSessionKey: params.baseSessionKey,
     threadId: effectiveReplyToId,
     normalizeThreadId: (threadId) => threadId,
-    // DM threads start fresh; room threads inherit their base session.
     parentSessionKey:
       effectiveReplyToId && params.kind !== "direct" ? params.baseSessionKey : undefined,
   });

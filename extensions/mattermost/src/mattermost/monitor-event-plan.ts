@@ -19,7 +19,6 @@ type MattermostEventRouteParams = {
   channelDisplay?: string | null;
 };
 
-/** One route, thread and turn context for every Mattermost event that starts a turn. */
 export function planMattermostEventRoute(
   monitor: Pick<MattermostMonitorContext, "core" | "cfg" | "account">,
   params: MattermostEventRouteParams & { channelType: string },
@@ -131,8 +130,6 @@ export async function buildMattermostEventPlan(
   monitor: MattermostMonitorContext,
   params: MattermostEventRouteParams & { dropLabel: string },
 ) {
-  // Gather transport metadata once, then decide the route/thread identity every
-  // event consumer must share.
   const channelInfo =
     params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
   const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();

@@ -57,6 +57,25 @@ describe("Mattermost monitor context", () => {
     });
   });
 
+  it.each([
+    ["direct", undefined, "base", undefined],
+    ["channel", "root", "base:thread:root", "base"],
+    ["group", "root", "base:thread:root", "base"],
+  ] as const)(
+    "routes an existing %s thread when replies are off",
+    (kind, effectiveReplyToId, sessionKey, parentSessionKey) => {
+      expect(
+        resolveMattermostThreadSessionContext({
+          kind,
+          replyToMode: "off",
+          baseSessionKey: "base",
+          postId: "post",
+          threadRootId: "root",
+        }),
+      ).toEqual({ effectiveReplyToId, sessionKey, parentSessionKey });
+    },
+  );
+
   it("disables tool progress when streaming is off", () => {
     expect(
       shouldUpdateMattermostDraftToolProgress(
