@@ -3271,6 +3271,33 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
+  it.each(["checkout", "release"])(
+    "preserves a stopped Git Gateway still pointing at the %s",
+    (binding) => {
+      const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      INSTALL_METHOD=git
+      checkout="$(cd "$HOME" && pwd -P)/checkout"
+      prefix="$HOME/git-install"
+      mkdir -p "$checkout/.git" "$checkout/dist" "$prefix/releases/selected/openclaw/dist"
+      ln -s releases/selected/openclaw "$prefix/openclaw"
+      touch "$prefix/openclaw-launcher.mjs" "$checkout/dist/index.js" "$prefix/openclaw/dist/index.js"
+      echo "$prefix/openclaw-launcher.mjs" > "$checkout/.git/openclaw-launcher"
+      root="$(cd "$prefix/openclaw" && pwd -P)"
+      drift=false
+      status() { printf '{"service":{"loaded":true,"runtime":{"status":"stopped"},"command":{},"installationDrift":%s,"layout":{"packageRootReal":"%s","entrypointReal":"%s/dist/index.js"}}}\\n' "$drift" "$root" "$root"; }
+      bounded_probe_output() { status; }
+      capture_gateway_status_before_install /usr/bin/true "$checkout"
+      rm "$checkout/.git/openclaw-launcher"
+      gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "\${gateway_release_root:-}" < "$gateway_status_before")"
+      ${binding === "checkout" ? 'root="$checkout"' : "drift=true"}
+      gateway_service_refresh_plan status
+    `);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("stopped");
+    },
+  );
+
   it.each([
     ["stopped", true, "enabled", "stopped"],
     ["running", true, "enabled", "resume 28789"],
