@@ -154,7 +154,7 @@ it("keeps native controls editable and mounted through overlapping writes", asyn
 
 it.each([
   ["rejected", "Synthetic microphone unavailable"],
-  ["unacknowledged", "Native settings returned an invalid edit result"],
+  ["unacknowledged", "OpenClaw couldn’t confirm that the app saved this setting."],
 ] as const)(
   "toasts %s microphone edits and keeps the ordinary control",
   async (outcome, message) => {

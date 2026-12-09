@@ -1619,7 +1619,6 @@ const enSettings = {
       keepGatewayRunning: "Keep OpenClaw running when the app is closed",
       keepGatewayRunningHint:
         "Runs the Gateway as a background service so channels and automations keep working after you quit OpenClaw.",
-      keepGatewayRunningFailed: "Couldn’t change whether OpenClaw stays running. Try again.",
       quickChat: "Quick chat enabled",
       quickChatHint:
         "Show a floating composer for quick messages, summoned with a global shortcut.",
