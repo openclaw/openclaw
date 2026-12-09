@@ -11,12 +11,13 @@ import {
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import type { SessionTranscriptAnchorEntry } from "../config/sessions/session-transcript-anchor-read.types.js";
 import { retainCompletedTurnTranscriptAnchor } from "../config/sessions/session-transcript-authority.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../config/sessions/session-transcript-read-source.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
-import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import {
@@ -458,9 +459,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     });
     assertPreparationCurrent();
     // Deleting, replacing, or resetting the source session must not revive its captured evidence.
-    let sourceEntry:
-      | Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "permissionMode">
-      | undefined;
+    let sourceEntry: SessionTranscriptAnchorEntry | undefined;
     await readSessionTranscriptAnchorsAsync(
       scoped,
       { entryIds: [], contextAuthority: true, contextValidation: { through: source } },
@@ -709,6 +708,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       // Every session tool stays listed for the provider's cached prefix; the run gates execution.
       toolExecutionAllow: [...params.tools],
       sessionForkRequest: {
+        cliHistorySource: {
+          sessionId: sourceEntry.sessionId,
+          cliHistoryBoundary: sourceEntry.cliHistoryBoundary,
+        },
         ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,

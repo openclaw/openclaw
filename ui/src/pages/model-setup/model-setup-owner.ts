@@ -10,6 +10,7 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { subscribeModelCatalogChanges } from "../../lib/model-catalog-store.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
+import { showToast } from "../../lib/toast.ts";
 import {
   captureModelSetupConnection,
   modelSetupAgentSelection,
@@ -82,6 +83,7 @@ export function createModelSetup(
   let wizardMutationGeneration = 0;
   let wizardMutationActive = false;
   let wizardReturnFocus: HTMLElement | null = null;
+  let discoveryRefusalToast: string | undefined;
   let feedback: HTMLElement | undefined;
   let wizardDialog: import("../../components/modal-dialog.tsx").OpenClawModalDialog | undefined;
   const readConnection = () => {
@@ -364,7 +366,11 @@ export function createModelSetup(
     return actionsDisabled() || firstRun.unresolved;
   }
 
-  async function activate(params: SystemAgentSetupActivateParams, targetId: string): Promise<void> {
+  async function activate(
+    params: SystemAgentSetupActivateParams,
+    targetId: string,
+    refusalPresentation: "inline" | "toast" = "inline",
+  ): Promise<void> {
     const client = context.gateway.snapshot.client;
     if (!canUseSetup(client) || activationBlocked()) {
       return;
@@ -373,7 +379,14 @@ export function createModelSetup(
     state.activationState = { phase: "testing", targetId };
     pendingPrepareOption = null;
     state.wizardMode = "activate";
-    await runWizardMutation(() => wizard.activate(params, targetId));
+    const returnToDiscovery = routeData()?.firstRun !== true || props.discoveryOpen === true;
+    await runWizardMutation((reportRefusal) =>
+      wizard.activate(
+        params,
+        targetId,
+        refusalPresentation === "toast" && returnToDiscovery ? reportRefusal : undefined,
+      ),
+    );
   }
 
   function connectManual(): void {
@@ -386,7 +399,7 @@ export function createModelSetup(
       state.manualError = t("modelSetup.manual.required");
       return;
     }
-    void activate(activation, `manual:${state.manualProviderId}`);
+    void activate(activation, `manual:${state.manualProviderId}`, "toast");
   }
 
   function selectManualProvider(providerId: string): void {
@@ -398,6 +411,7 @@ export function createModelSetup(
   }
 
   function retireWizardMutation(): void {
+    discoveryRefusalToast = undefined;
     wizardSaving.retire();
     wizardMutationGeneration += 1;
     wizardMutationActive = false;
@@ -410,7 +424,7 @@ export function createModelSetup(
   }
 
   async function runWizardMutation(
-    task: () => Promise<ModelSetupWizardCompletion | null>,
+    task: (reportRefusal: (message: string) => void) => Promise<ModelSetupWizardCompletion | null>,
     settling = false,
   ): Promise<void> {
     const client = context.gateway.snapshot.client;
@@ -428,6 +442,7 @@ export function createModelSetup(
         active instanceof HTMLElement && props.host.contains(active) ? active : null;
     }
     const generation = ++wizardMutationGeneration;
+    let admissionRefusal: string | undefined;
     wizardMutationActive = true;
     notify();
     try {
@@ -436,7 +451,7 @@ export function createModelSetup(
           if (mutationClient !== client) {
             throw new Error("Connection changed before model setup continued.");
           }
-          return await task();
+          return await task((message) => (admissionRefusal = message));
         },
         {
           canDispatch: () =>
@@ -462,6 +477,15 @@ export function createModelSetup(
         return;
       }
       state.setupRefreshWarning = mutation.refresh.ok ? null : mutation.refresh.error;
+      if (admissionRefusal !== undefined) {
+        if (mutation.refresh.ok) {
+          discoveryRefusalToast = admissionRefusal;
+          wizard.close();
+        } else {
+          wizard.fail(admissionRefusal);
+        }
+        return;
+      }
       const completion = mutation.value;
       if (completion) {
         // The coordinated wizard action has settled; follow-up activation owns
@@ -550,6 +574,11 @@ export function createModelSetup(
         if (state.wizardState.phase === "idle") {
           wizardReturnFocus?.focus({ preventScroll: true });
           wizardReturnFocus = null;
+          if (discoveryRefusalToast !== undefined) {
+            const message = discoveryRefusalToast;
+            discoveryRefusalToast = undefined;
+            showToast({ message, severity: "error" });
+          }
         }
       },
       page: firstRun.visiblePageState(
@@ -592,6 +621,7 @@ export function createModelSetup(
         void activate(
           candidateActivation(candidate),
           activationTargetId(candidate.kind, candidate.modelRef),
+          "toast",
         ),
       onStartAuth: (option: NonNullable<SystemAgentSetupDetectResult["authOptions"]>[number]) => {
         wizard.prepareSignIn(option.kind, option.label, option.brandId);

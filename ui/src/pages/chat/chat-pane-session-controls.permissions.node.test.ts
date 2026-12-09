@@ -138,7 +138,7 @@ describe("chat pane model-setting permissions", () => {
     const { controls, container } = await createControlsFixture("operator.read");
     expect(
       container.querySelector("[data-chat-thinking-select]")?.getAttribute("aria-description"),
-    ).toBe("You don’t have permission to change the thinking level.");
+    ).toBe("You need write access to this session to change Effort.");
     const picker = mountSolid(ChatPermissionPicker, controls.permissionPicker!);
     expect(
       picker.container

@@ -21,7 +21,10 @@ export function createConfigPatchCoordinator(options: {
   // Recovery belongs to the rejected operation, not the unchanged whole-form
   // draft. The write owner clears it when that connection or intent is retired.
   let failedPatch: (() => ConfigPatchBuildResult) | null = null;
-  const queue = (resolveOptions: () => ConfigPatchBuildResult): Promise<boolean> => {
+  const queue = (
+    resolveOptions: () => ConfigPatchBuildResult,
+    onFailureReported?: () => void,
+  ): Promise<boolean> => {
     options.appliedRefresh.cancel();
     return options
       .dispatch(async (onSubmitted) => {
@@ -40,11 +43,14 @@ export function createConfigPatchCoordinator(options: {
           if (!client || !state.configSnapshot || resolved.options.canDispatch?.() === false) {
             return false;
           }
-          const patched = await patchConfig(state, resolved.options, onSubmitted);
+          const outcome = await patchConfig(state, resolved.options, onSubmitted);
+          const patched = outcome === "saved";
           if (isCurrentConfigConnection(state, client, epoch)) {
             failedPatch = patched ? null : resolveOptions;
             if (patched) {
               options.reconcileDraft();
+            } else if (outcome === "reported-failure") {
+              onFailureReported?.();
             }
           }
           return patched;

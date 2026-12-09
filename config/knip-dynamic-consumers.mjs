@@ -647,11 +647,12 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     .match(
       /\bbroker\.open(?:<[^>]+>)?\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*self\s*\)/u,
     )?.[1];
-  const creationFactory = fs
+  const workerFactories = fs
     .readFileSync("src/infra/sqlite-store.worker.ts", "utf8")
     .match(
-      /\bconst factoryName\s*=\s*request\.existingIdentity\s*\?\s*["'][^"'\r\n]+["']\s*:\s*["']([^"'\r\n]+)["']/u,
-    )?.[1];
+      /\bconst factoryName\s*=\s*request\.existingIdentity\s*\?\s*["']([^"'\r\n]+)["']\s*:\s*["']([^"'\r\n]+)["']/u,
+    );
+  const creationFactory = workerFactories?.[2];
   if (poolFixtureSpecifier && creationFactory) {
     imports.push(
       namedImport(
@@ -660,6 +661,20 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
         filePath,
         "PgPool",
       ),
+    );
+  }
+
+  const admissionBenchmarkPath = "scripts/perf/session-entry-patch-admission-measure.mjs";
+  const admissionFixtureSpecifier = fs
+    .readFileSync(admissionBenchmarkPath, "utf8")
+    .match(
+      /\bopenSqliteWorkerStore\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*import\.meta\.url\s*\)\s*,\s*databasePath:\s*[^,\r\n]+,\s*existingOnly:\s*true\s*,/u,
+    )?.[1];
+  const existingFactory = workerFactories?.[1];
+  if (admissionFixtureSpecifier && existingFactory) {
+    addNamedImport(
+      [existingFactory],
+      path.resolve(path.dirname(admissionBenchmarkPath), admissionFixtureSpecifier),
     );
   }
 
