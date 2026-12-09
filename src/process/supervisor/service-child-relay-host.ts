@@ -150,8 +150,13 @@ export async function createServiceChildRelayAdapter(
     cleanupDeadline.clear();
   });
 
+  let onOutputEnd = params.onOutputEnd;
   const settleWait = () => {
     retirement.reconcile();
+    if (onOutputEnd && stdoutRelay.ended && stderrRelay.ended) {
+      onOutputEnd();
+      onOutputEnd = undefined;
+    }
     // Authority loss cannot erase an already observed root result. Output must
     // still drain, while the independent extinction join keeps the failure.
     const error = resultError ?? (rootResult ? undefined : waitError);

@@ -39,6 +39,7 @@ async function openCommandPeer(
   vi.spyOn(spawn, "spawnProcess").mockReturnValueOnce(stub.child);
   const run = runCronCommandJob({
     job: cronTestJob({
+      id: "relay-fixture",
       payload: {
         kind: "command",
         argv: ["fixture-command"],
@@ -115,6 +116,22 @@ it.each(["root exit", "timeout"] as const)(
     }
   },
 );
+
+it("bounds failed-root output while cleanup is still running", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const peer = await openCommandPeer();
+  peer.ready();
+  await nextTurn();
+  peer.stub.stdout.write("before exit");
+  peer.exit(7);
+  await vi.advanceTimersByTimeAsync(200);
+  peer.stub.stdout.write("after drain");
+  await peer.close();
+  expect(await peer.run).toMatchObject({
+    error: "command exited with code 7",
+    summary: "before exit",
+  });
+});
 
 it("escalates a cancelled command after the ordinary command grace period", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -599,13 +599,15 @@ export function runServiceChildGroupAnchor(): void {
       await reportStartupFailure(error instanceof Error ? error : String(error));
       return;
     }
+    const cleanupOnLineageEnd =
+      !start.releaseOnRootExit && !(start.terminateOnHostLoss && start.retainNativeCustody);
     const markLineageClosed = () => {
       if (lineageClosed || lineageObservationFailed) {
         return;
       }
       lineageClosed = true;
       lineageDone.resolve();
-      if (state === "active" && !start?.releaseOnRootExit) {
+      if (state === "active" && cleanupOnLineageEnd) {
         // Programs can close inherited descriptors while still running. Keep this
         // observer waiting for the direct child's exit before reclaiming descendants.
         void (async () => {
@@ -664,7 +666,7 @@ export function runServiceChildGroupAnchor(): void {
       rootSettlementStarted = true;
       await rootResultDelivery;
       rootSettledDone.resolve();
-      if (lineageClosed && state === "active" && !start?.releaseOnRootExit) {
+      if (lineageClosed && state === "active" && cleanupOnLineageEnd) {
         await requestCleanup("lineage-lost");
       }
     };

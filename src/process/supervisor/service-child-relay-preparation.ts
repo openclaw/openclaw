@@ -44,6 +44,7 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   stderrDestination?: Writable;
   stdoutConsumption?: "awaited";
   terminateOnHostLoss?: true;
+  onOutputEnd?: () => void;
   oomScoreWrapperSelected: boolean;
   onWorkerMessage?: (message: unknown) => void;
   windowsShellCommand?: string;

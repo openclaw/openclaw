@@ -16,6 +16,7 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { copyOwnedBuffer } from "../shared/owned-buffer.js";
 import {
+  createChildProcessOutputRelease,
   EXIT_STDIO_GRACE_MS,
   hasChildProcessExited,
   releaseChildProcessOutputAfterExit,
@@ -59,7 +60,7 @@ import {
 } from "./exec-spawn.js";
 import type { SpawnCommandOptions } from "./exec-spawn.types.js";
 import { createCommandTerminationController } from "./exec-termination.js";
-import { startLinuxCommandRelay } from "./linux-command-relay.js";
+import type { startLinuxCommandRelay } from "./linux-command-relay.js";
 import type { ProcessExecutionIntent } from "./linux-exec-cgroup.js";
 import { setProcessTimeout } from "./process-deadline.js";
 import { BrokerChild } from "./spawn-broker/child.js";
@@ -103,7 +104,7 @@ export type CommandOptions = CommandInputOptions & {
   killGraceMs?: number;
 };
 
-export type HostBoundCommandOptions = Pick<
+type HostBoundCommandOptions = Pick<
   CommandOptions,
   | "cwd"
   | "env"
@@ -114,7 +115,7 @@ export type HostBoundCommandOptions = Pick<
   | "preserveOutputLine"
   | "onOutputChunk"
   | "windowsVerbatimArguments"
-> & { input?: string };
+> & { input?: string; start: typeof startLinuxCommandRelay };
 
 export function runHostBoundCommandWithTimeout(
   argv: string[],
@@ -281,14 +282,12 @@ async function runCommandWithOutputEncoding(
   let outputErrorStream: CommandOutputStream | undefined;
   let terminatingOutputError: Error | undefined;
 
-  const relay =
-    hostBound &&
-    startLinuxCommandRelay(argv, hostBound, cancelController.signal, {
-      exit: onRootExit,
-      stdout: (chunk) => onOutput(outputStreams[0], chunk),
-      stderr: (chunk) => onOutput(outputStreams[1], chunk),
-      error: onOutputError,
-    });
+  const relay = hostBound?.start(argv, hostBound, cancelController.signal, {
+    exit: onRootExit,
+    stdout: (chunk) => onRelayOutput(outputStreams[0], chunk),
+    stderr: (chunk) => onRelayOutput(outputStreams[1], chunk),
+    error: onOutputError,
+  });
   const spawnOptions = {
     executionIntent: options.executionIntent,
     executionScopeKey: options.executionScopeKey,
@@ -320,7 +319,27 @@ async function runCommandWithOutputEncoding(
   const child = isExeca ? launch.child : undefined;
   const nodeChild = child?.nodeChildProcess;
   const root = isExeca ? launch.child.nodeChildProcess : launch;
-  const completion = isExeca ? launch.child : launch.result;
+  let relayDrain: ReturnType<typeof createChildProcessOutputRelease> | undefined;
+  let relayOutputEnded = false;
+  let releasedOutput = false;
+  const completion = isExeca
+    ? launch.child
+    : (async () => {
+        const drained = createDeferredCore();
+        relayDrain = createChildProcessOutputRelease(() => {
+          releasedOutput = true;
+          drained.resolve();
+        });
+        void launch.outputEnd.then(() => {
+          relayOutputEnded = true;
+          drained.resolve();
+        }, drained.reject);
+        try {
+          await Promise.all([launch.ready, launch.rootExit, drained.promise]);
+        } finally {
+          relayDrain.dispose();
+        }
+      })();
   const startupReady =
     child &&
     (child.pid === undefined || process.platform === "linux" || process.platform === "android")
@@ -348,6 +367,16 @@ async function runCommandWithOutputEncoding(
     ownsExitedProcessTree &&
     (resolvedTimeoutMs !== undefined || resolvedNoOutputTimeoutMs !== undefined);
   let releaseOutput: (() => void) | undefined;
+  const boundOutputDrain = () => {
+    if (!releaseOutput) {
+      if (nodeChild) {
+        releaseOutput = releaseChildProcessOutputAfterExit(nodeChild);
+      } else if (relayDrain) {
+        relayDrain.onExit();
+        releaseOutput = relayDrain.dispose;
+      }
+    }
+  };
   let terminateTree: () => void;
   let cancelChild: () => void;
   let processCleanup: Promise<NonNullable<SpawnResult["cleanup"]>>;
@@ -373,9 +402,38 @@ async function runCommandWithOutputEncoding(
       return await terminationController.settle();
     })();
   } else {
-    cancelChild = () => cancelController.abort();
-    terminateTree = cancelChild;
-    processCleanup = launch.cleanup;
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    let cleanup: "normal" | "cooperative" | "forced" = "normal";
+    terminateTree = () => {
+      if (!escalation) {
+        cleanup = "cooperative";
+        launch.kill("SIGTERM");
+        escalation = setTimeout(() => {
+          cleanup = "forced";
+          launch.kill("SIGKILL");
+        }, resolvedKillGraceMs);
+      }
+    };
+    cancelChild = () => {
+      cancelController.abort();
+      terminateTree();
+    };
+    processCleanup = (async () => {
+      await completion.catch(() => {});
+      commandSettled = true;
+      await launch.ready.catch(() => {});
+      if (!escalation) {
+        launch.kill("SIGKILL");
+      }
+      try {
+        await launch.waitForExtinction();
+        return cleanup;
+      } catch {
+        return "uncertain";
+      } finally {
+        clearTimeout(escalation);
+      }
+    })();
   }
   retainCommandProcessCleanup(processCleanup);
   void processCleanup.catch(() => {});
@@ -383,8 +441,8 @@ async function runCommandWithOutputEncoding(
     childExitState = { code, signal: signalValue };
     // Successful tree output belongs to its command deadline, not the diagnostic
     // idle cutoff. Failed, terminated, and unowned output still gets a bounded drain.
-    if (nodeChild && (!ownsOutputDeadline || code !== 0 || termination)) {
-      releaseOutput = releaseChildProcessOutputAfterExit(nodeChild);
+    if (!ownsOutputDeadline || code !== 0 || termination) {
+      boundOutputDrain();
     }
     // An inner timeout can become an ordinary failed exit while its descendants survive.
     // Retain the existing tree owner through its drain without changing that exit result.
@@ -415,9 +473,10 @@ async function runCommandWithOutputEncoding(
         return;
       }
       if (
-        nodeChild &&
-        (!nodeChild.stdout || nodeChild.stdout.readableEnded) &&
-        (!nodeChild.stderr || nodeChild.stderr.readableEnded)
+        relayOutputEnded ||
+        (nodeChild &&
+          (!nodeChild.stdout || nodeChild.stdout.readableEnded) &&
+          (!nodeChild.stderr || nodeChild.stderr.readableEnded))
       ) {
         return;
       }
@@ -433,9 +492,9 @@ async function runCommandWithOutputEncoding(
     if (waitingForSpawn && !stdinFile) {
       startupCanceled.resolve(reason);
     }
-    if (childExitState && nodeChild) {
+    if (childExitState) {
       // An escaped pipe holder can survive group termination; bound its final drain.
-      releaseOutput ??= releaseChildProcessOutputAfterExit(nodeChild);
+      boundOutputDrain();
     }
     cancelChild();
   };
@@ -610,6 +669,12 @@ async function runCommandWithOutputEncoding(
             : decodeWindowsOutputBuffer({ buffer: stderr, windowsEncoding }),
         };
   };
+  function onRelayOutput(output: (typeof outputStreams)[number], chunk: Buffer) {
+    if (!releasedOutput) {
+      relayDrain?.onData();
+      onOutput(output, chunk);
+    }
+  }
   function onOutput(
     { stream, capture, maxBytes, mode }: (typeof outputStreams)[number],
     chunk: Buffer | string,
@@ -740,7 +805,10 @@ async function runCommandWithOutputEncoding(
       clearTimers();
       releaseOutput?.();
     })
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
+      if (relay && (childExitState || termination) && (await processCleanup) === "uncertain") {
+        return undefined;
+      }
       throw failedProcess(error);
     });
   if (result?.timedOut) {

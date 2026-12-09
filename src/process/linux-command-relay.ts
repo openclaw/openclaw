@@ -2,14 +2,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getProcessInstanceStartTime } from "../shared/pid-alive.js";
 import type { CommandOutputStream } from "./exec-output.js";
-import type { HostBoundCommandOptions } from "./exec-runner.js";
 import { reserveCommandProcessCustody, resolveScopedCommand } from "./exec-spawn.js";
 import { getSpawnBroker } from "./spawn-broker/context-state.js";
-import type { ServiceChildRelayAdapter } from "./supervisor/service-child-relay-preparation.js";
+import type { SpawnProcessAdapter } from "./supervisor/types.js";
 
 export function startLinuxCommandRelay(
   argv: string[],
-  options: HostBoundCommandOptions,
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string },
   signal: AbortSignal,
   events: {
     exit: (code: number | null, exitSignal: NodeJS.Signals | null) => void;
@@ -23,13 +22,16 @@ export function startLinuxCommandRelay(
   }
   const command = resolveScopedCommand(argv, options);
   const reservation = reserveCommandProcessCustody(command.argv);
-  let owner: ServiceChildRelayAdapter | undefined;
+  const rootExit = createDeferredCore();
+  const outputEnd = createDeferredCore();
+  let owner: SpawnProcessAdapter | undefined;
   let extinction: Promise<unknown> | undefined;
-  let admitted = false;
-  const stop = () => owner?.kill(admitted ? "SIGTERM" : "SIGKILL");
-  signal.addEventListener("abort", stop, { once: true });
-  const ready = createDeferredCore();
-  const result = (async () => {
+  let requested: "SIGTERM" | "SIGKILL" | undefined;
+  const fail = (error: unknown) => {
+    rootExit.reject(error);
+    outputEnd.reject(error);
+  };
+  const ready = (async () => {
     const { createServiceChildRelayAdapter } =
       await import("./supervisor/service-child-relay-host.js");
     signal.throwIfAborted();
@@ -48,53 +50,56 @@ export function startLinuxCommandRelay(
         return launch();
       },
       prepareInput: () => signal.throwIfAborted(),
+      onOutputEnd: outputEnd.resolve,
       onSpawnCleanup: (cleanup) => {
         extinction = cleanup;
+        void cleanup.catch(fail);
       },
     });
-    owner = started.adapter;
-    owner.onExit(events.exit);
-    owner.onError((error, source) => {
+    const { adapter } = started;
+    owner = adapter;
+    adapter.onExit((code, exitSignal) => {
+      events.exit(code, exitSignal);
+      rootExit.resolve();
+    });
+    adapter.onError((error, source) => {
       if (source === "stdout" || source === "stderr") {
         events.error(error, source);
       }
     });
-    owner.onStdout(() => {}, events.stdout);
-    owner.onStderr(() => {}, events.stderr);
-    if (signal.aborted) {
-      stop();
+    adapter.onStdout(() => {}, events.stdout);
+    adapter.onStderr(() => {}, events.stderr);
+    void adapter.wait().catch(fail);
+    if (requested) {
+      adapter.kill(requested);
     }
-    const ownerPid = owner.memoryRootPid ?? owner.pid;
+    const ownerPid = adapter.memoryRootPid ?? adapter.pid;
     if (reservation && ownerPid !== undefined) {
       reservation.spawned({ pid: ownerPid, startedAt: getProcessInstanceStartTime(ownerPid) });
     }
     await started.ready;
-    admitted = true;
-    if (signal.aborted) {
-      stop();
+    if (requested) {
+      adapter.kill(requested);
     }
-    ready.resolve();
-    await owner.wait();
   })();
-  const cleanup = result.catch(ready.reject).then(async () => {
-    signal.removeEventListener("abort", stop);
-    try {
-      owner?.kill("SIGKILL");
-      await extinction;
-      reservation?.settled();
-      return signal.aborted && admitted ? ("cooperative" as const) : ("normal" as const);
-    } catch {
-      return "uncertain" as const;
-    } finally {
-      owner?.dispose();
-    }
-  });
   return {
-    ready: ready.promise,
-    result,
-    cleanup,
+    ready,
+    rootExit: rootExit.promise,
+    outputEnd: outputEnd.promise,
     get pid() {
       return owner?.pid;
+    },
+    kill(stopSignal: "SIGTERM" | "SIGKILL") {
+      requested = stopSignal;
+      owner?.kill(stopSignal);
+    },
+    async waitForExtinction() {
+      try {
+        await extinction;
+        reservation?.settled();
+      } finally {
+        owner?.dispose();
+      }
     },
   };
 }

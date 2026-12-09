@@ -5,6 +5,7 @@ import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { runHostBoundCommandWithTimeout } from "../process/exec-runner.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { startLinuxCommandRelay } from "../process/linux-command-relay.js";
 import { isScheduledBackupCommand } from "./backup-command.js";
 import {
   buildCronCommandSummary,
@@ -130,6 +131,7 @@ export async function runCronCommandJob(params: {
       result = await withCommandProcessScope(async () => {
         const launch = resolveShellCommandLaunch(payload.argv);
         produced.result = await runHostBoundCommandWithTimeout(launch.argv, {
+          start: startLinuxCommandRelay,
           ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
