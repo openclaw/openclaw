@@ -1,6 +1,9 @@
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { writeStateSchemaContentVersion } from "../state/openclaw-state-schema-publication.js";
-import type { PluginStateDatabase } from "./plugin-state-store.kernel.js";
+import {
+  RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX,
+  type PluginStateDatabase,
+} from "./plugin-state-store.kernel.js";
 import { clearPluginStateNamespace } from "./plugin-state-store.mutations.js";
 import {
   readPluginStateRetention,
@@ -14,7 +17,11 @@ export function replacePluginStateNamespace(
   input: PluginStateNamespaceReplacement,
 ): void {
   if (input.bridge87ReaderFence) {
-    if (input.pluginId !== "core:openclaw-id" || input.namespace !== "claw" || isPostgresSqlConnection(store.db)) {
+    if (
+      input.pluginId !== "core:openclaw-id" ||
+      input.namespace !== `${RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX}claw` ||
+      isPostgresSqlConnection(store.db)
+    ) {
       throw new Error("bridge87 reader fence requires the OpenClaw ID SQLite owner");
     }
     // Do not publish a cached admission before the surrounding transaction commits.

@@ -16,6 +16,12 @@ function physicalFloor() {
   const { db } = openOpenClawStateDatabase();
   return withEngineStoreAdmission(() => db.prepare("SELECT value_json, min_reader FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'").get());
 }
+function physicalIdentityRows(devicePub: string) {
+  const { db } = openOpenClawStateDatabase();
+  return withEngineStoreAdmission(() =>
+    db.prepare("SELECT namespace, value_json FROM plugin_state_entries WHERE plugin_id = 'core:openclaw-id' AND entry_key = ? ORDER BY namespace").all(`identity-key-set:${devicePub}`),
+  );
+}
 
 it("atomically rolls back its fence, persists once, reopens and observes current-root recovery", async ({ state }) => {
   state.applyEnv(); vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "1");
@@ -37,6 +43,9 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   expect(await claw.authority.submit(wire, "local_operator", admission)).toMatchObject({ ok: true });
   const bound = await readStoredClaw();
   expect(bound?.authority?.seq).toBe(2);
+  expect(physicalIdentityRows(devicePub)).toEqual([
+    { namespace: "@retained.claw", value_json: JSON.stringify(bound!.authority!.identity_key_sets![devicePub]) },
+  ]);
   expect(bound?.authority?.owner_devices).toEqual(claw.authority.current()?.authority?.owner_devices);
   expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: null });
   await closeOpenClawStateDatabaseAsync();
@@ -50,6 +59,11 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   const cert = await signStatement("OwnerDeviceCert", { ...claw.cert.body, issued_at: now }, root);
   const recovery = await signStatement("MembershipChange", { claw_id: claw.clawId, seq: 3, issued_at: now, target: { op: "add_owner_device", cert } }, root);
   expect(await reopened.submit(recovery, "local_operator", admission)).toMatchObject({ ok: true });
+  const recovered = await readStoredClaw();
+  expect(recovered?.authority?.seq).toBe(3);
+  expect(physicalIdentityRows(devicePub)).toEqual([
+    { namespace: "@retained.claw", value_json: JSON.stringify(recovered!.authority!.identity_key_sets![devicePub]) },
+  ]);
   const status = await reopened.identityUpgradeStatus(devicePub, admission);
   expect(status.binding?.recovery).toMatchObject({ binding_seq: 2, membership_seq: 3, store_id: status.storeId });
   const floor: Bridge87MembershipBody = { claw_id: claw.clawId, seq: 4, issued_at: now, target: { ...prepared.body.target, op: "set_identity_floor", operation_id: "b".repeat(32), admission_digest: status.admissionDigest, recovery_source_digest: status.binding!.recovery!.source_digest } };
