@@ -9,6 +9,8 @@ const GOOGLE_GENERATION_CAPABILITIES = [
   "video-generation",
 ] as const;
 
+export type GoogleGenerationCapability = (typeof GOOGLE_GENERATION_CAPABILITIES)[number];
+
 export function resolveModelAuthPolicy(
   ctx: ProviderModelAuthPolicyContext,
 ): ProviderModelAuthPolicy | undefined {

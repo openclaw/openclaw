@@ -119,6 +119,7 @@ For thinking levels and model capabilities, see [Google (Gemini)](/providers/goo
 You can keep a plan sign-in and a Gemini API key under the `google` provider at the same time.
 
 - **The plan comes first.** When both are configured, OpenClaw uses your plan.
+- **Image, video, and music generation use the key.** The plan does not cover them, so with a Gemini API key configured those requests use the key and are billed to it.
 - **No surprise billing.** Without an explicit auth order that includes both routes, a plan turn never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
 - **Opt in to the key as a backup.** List both the plan profile and an API-key profile in the auth order. A plan-only order does not authorize retries on an inline provider key:
 
