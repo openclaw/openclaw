@@ -71,6 +71,7 @@ enum class WearProxyCapability(
   SessionScopedModelCatalog(wireValue = "session-scoped-model-catalog"),
   SessionSelectionLookup(wireValue = "session-selection-lookup"),
   ScopedSessionSelectionLookup(wireValue = "scoped-session-selection-lookup"),
+  NotificationSessionSelectionLookup(wireValue = "notification-session-selection-lookup"),
   SessionSearchPagination(wireValue = "session-search-pagination"),
   AgentPulse(wireValue = "agent-pulse"),
   AttemptScopedRealtimeAudio(wireValue = "attempt-scoped-realtime-audio"),

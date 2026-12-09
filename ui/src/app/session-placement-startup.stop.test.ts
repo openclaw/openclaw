@@ -640,7 +640,7 @@ describe("placement startup reload", () => {
         expect(startup.get(sessionKey)).toMatchObject({
           phase: "failed",
           retryable: false,
-          error: "Recovery needs a reload. Unsaved starts will be lost.",
+          error: "Page not reloaded. Reloading would discard an unsaved session start.",
         });
       }
       startup.retry(key);

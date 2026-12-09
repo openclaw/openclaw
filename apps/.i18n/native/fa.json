@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Gateway دستی",
     "native.android.e79f32b0af7b8ab2": "Gatewayهای عمومی به wss:// یا Tailscale Serve نیاز دارند. استفاده از ws:// برای localhost، میزبان‌های .local، شبیه‌ساز Android و آدرس‌های IP خصوصی شبکهٔ محلی مجاز است.",
     "native.android.e7e32633960b9a05": "خام",
+    "native.android.e7eaeee76840b1ea": "گفت‌وگوی اصلی را انتخاب کنید و پاسخ خود را دوباره وارد کنید.",
     "native.android.e811d66091630de4": "مکث پخش صدا",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "فهرست مطالعه",

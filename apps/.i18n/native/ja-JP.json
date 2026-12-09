@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "手動 Gateway",
     "native.android.e79f32b0af7b8ab2": "公開Gatewayにはwss://またはTailscale Serveが必要です。 ws://はlocalhost、.localホスト、Androidエミュレーター、およびプライベートLAN IPで使用できます。",
     "native.android.e7e32633960b9a05": "生データ",
+    "native.android.e7eaeee76840b1ea": "元のチャットを選択し、返信をもう一度入力してください。",
     "native.android.e811d66091630de4": "音声を一時停止",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "リーディングリスト",

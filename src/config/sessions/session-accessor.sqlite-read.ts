@@ -42,6 +42,7 @@ import {
 import {
   findTranscriptEventInRows,
   readLatestAssistantTextFromDatabase,
+  readTranscriptEventAtSeqInTransaction,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { canRebasePreparedAssistantInTransaction } from "./session-accessor.sqlite-transcript-parent.js";
@@ -70,6 +71,8 @@ import {
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
+
+export { readTranscriptEventAtSeqInTransaction };
 
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;
@@ -269,28 +272,6 @@ export function readTranscriptEventAtSeqSync(
   });
 }
 
-/** Reads one raw row within the caller's already validated transcript snapshot. */
-export function readTranscriptEventAtSeqInTransaction(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  seq: number,
-): SessionTranscriptEventRow | undefined {
-  const row = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
-      .where("session_id", "=", sessionId)
-      .where("seq", "=", seq),
-  );
-  return row
-    ? {
-        event: JSON.parse(readTranscriptPayload(row)) as TranscriptEvent,
-        seq: sqliteNumber(row.seq),
-      }
-    : undefined;
-}
-
 /** Select the same fenced rows for synchronous materialization and worker transfer. */
 export function prepareTranscriptEventReadQuery(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -483,6 +464,35 @@ export function isSqliteTranscriptDigestUnchanged(
 }
 
 /** Reads exact transcript storage rows for guarded doctor rewrites. */
+export function readTranscriptStorageRowsDigest(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  visit?: (row: SqliteTranscriptStorageRow) => void,
+): SqliteTranscriptSnapshotDigest {
+  return readHotSessionTranscriptSnapshot(database, sessionId, "storage rows", () => {
+    const hash = createHash("sha256");
+    let count = 0;
+    let lastSeq: number | null = null;
+    const query = getSessionKysely(database.db)
+      .selectFrom("transcript_events")
+      .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
+      .where("session_id", "=", sessionId)
+      .orderBy("seq", "asc");
+    for (const row of iterateSqliteQuerySync(database.db, query)) {
+      const storageRow = {
+        createdAt: sqliteNumber(row.created_at),
+        eventJson: readTranscriptPayload(row),
+        seq: sqliteNumber(row.seq),
+      };
+      hash.update(JSON.stringify([storageRow.createdAt, storageRow.eventJson, storageRow.seq]));
+      count++;
+      lastSeq = storageRow.seq;
+      visit?.(storageRow);
+    }
+    return { count, lastSeq, sha256: hash.digest("hex") };
+  });
+}
+
 export function readTranscriptStorageRows(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -527,7 +537,12 @@ export function findTranscriptEventInDatabase(
   {
     malformed = "skip",
     diagnostics,
-  }: { malformed?: "skip" | "throw"; diagnostics?: SessionTranscriptMatchDiagnostics } = {},
+    afterSeq,
+  }: {
+    malformed?: "skip" | "throw";
+    diagnostics?: SessionTranscriptMatchDiagnostics;
+    afterSeq?: number;
+  } = {},
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
     const events = getSessionKysely(database.db)
@@ -536,13 +551,13 @@ export function findTranscriptEventInDatabase(
     const selection = navigationMatch
       ? transcriptEventNavigationSql(database.db)
       : transcriptEventJsonSql(database.db);
-    for (const row of iterateSqliteQuerySync(
-      database.db,
-      events
-        .select(["seq", selection.as("event_json")])
-        .select((eb) => eb("navigation_json", "is not", null).as("projected"))
-        .orderBy("seq", "desc"),
-    )) {
+    let query = events
+      .select(["seq", selection.as("event_json")])
+      .select((eb) => eb("navigation_json", "is not", null).as("projected"));
+    if (afterSeq !== undefined) {
+      query = query.where("seq", ">", afterSeq);
+    }
+    for (const row of iterateSqliteQuerySync(database.db, query.orderBy("seq", "desc"))) {
       if (diagnostics) {
         diagnostics.rowsVisited++;
         if (row.projected) {
@@ -578,6 +593,7 @@ export function findAssistantTranscriptEventInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   idempotencyKey?: string,
+  afterSeq?: number,
 ): { event: TranscriptEvent } | undefined {
   const matches = (event: TranscriptEvent) => {
     const message = readTranscriptEventMessage(event);
@@ -586,7 +602,7 @@ export function findAssistantTranscriptEventInDatabase(
       (idempotencyKey === undefined || message.idempotencyKey === idempotencyKey)
     );
   };
-  return findTranscriptEventInDatabase(database, sessionId, matches, matches);
+  return findTranscriptEventInDatabase(database, sessionId, matches, matches, { afterSeq });
 }
 
 export function readTranscriptEventMessage(

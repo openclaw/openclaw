@@ -137,7 +137,10 @@ export class SqliteDatabaseCleanCloseSeals {
   markLoaded(record: Admission): void {
     const custody = this.references.descriptor(record) ?? record;
     const previous = this.loaded.get(custody);
-    if (previous && previous !== record.generation) {
+    if (previous === record.generation) {
+      return;
+    }
+    if (previous) {
       Atomics.store(
         new Int32Array(record.generation),
         SqliteDatabaseGenerationSlot.sealPresent,

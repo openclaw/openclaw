@@ -52,6 +52,7 @@ internal enum class WearLaunchTarget(
   val initialPage: WearHomePage,
 ) {
   Chat("chat", WearHomePage.Chat),
+  ChooseChat("choose-chat", WearHomePage.Chat),
   Voice("voice", WearHomePage.Voice),
   ;
 
@@ -96,7 +97,11 @@ internal data class WearLaunchState(
   fun handled(requestId: Int): WearLaunchState = if (navigationRequest?.id == requestId) copy(navigationRequest = null) else this
 
   companion object {
-    fun initial(intent: Intent?): WearLaunchState = WearLaunchState(initialTarget = consumeWearLaunchTarget(intent))
+    fun initial(intent: Intent?): WearLaunchState {
+      val target = consumeWearLaunchTarget(intent)
+      val initial = WearLaunchState(initialTarget = target)
+      return if (target == WearLaunchTarget.ChooseChat) initial.navigate(target) else initial
+    }
   }
 }
 
@@ -551,7 +556,8 @@ internal fun OpenClawWearApp(
         onClearModelSearch = viewModel::clearModelSearch,
         onAgentPulseVisibilityChanged = viewModel::setAgentPulseVisible,
         onAgentPulseRefresh = viewModel::refreshAgentPulse,
-        onRefresh = viewModel::refresh,
+        onRefresh = viewModel::refreshFromControls,
+        onConnectionRetry = viewModel::refresh,
         onGatewayEnabledChange = { enabled ->
           speaker.stop()
           viewModel.setGatewayEnabled(enabled)

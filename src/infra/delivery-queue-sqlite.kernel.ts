@@ -5,7 +5,6 @@ import { chunkItems } from "../utils/chunk-items.js";
 import {
   type FailedDeliveryQueueHealth,
   failedDeliveryQueueHealthAdmission,
-  oldestDeliveryQueueMediaStageAdmission,
 } from "./delivery-queue-cache.js";
 import {
   bindDeliveryQueueEntry,
@@ -28,9 +27,7 @@ import {
   type DeliveryQueueEntryState,
 } from "./delivery-queue-sqlite.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
-import { DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME } from "./outbound/delivery-queue-namespaces.js";
 import { publishSqliteDatabaseAdmission } from "./sqlite-database-admission.js";
-import { coerceRequiredSqliteNumber as sqliteNumber } from "./sqlite-number.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 export type DeliveryQueueStoredStatus = DeliveryQueueDatabase["delivery_queue_entries"]["status"];
@@ -53,61 +50,6 @@ export function upsertDeliveryQueueEntryInDatabase(
   database: OpenClawStateDatabase,
 ): boolean {
   return upsertBoundDeliveryQueueEntryInDatabase(bindDeliveryQueueEntry(params), database);
-}
-
-export function expireStagingAndLoadDeliveryQueueEntriesInDatabase(
-  database: OpenClawStateDatabase,
-  params: {
-    expireBeforeMs: number;
-    queueNames: readonly string[];
-  },
-): {
-  entries: DeliveryQueueEntryState[];
-  stagingEntries: DeliveryQueueEntryState[];
-} {
-  const snapshot = runSqliteImmediateTransactionSync(
-    database.db,
-    () => {
-      executeSqliteQuerySync(
-        database.db,
-        getNodeSqliteKysely<DeliveryQueueDatabase>(database.db)
-          .deleteFrom("delivery_queue_entries")
-          .where("queue_name", "=", DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME)
-          .where("status", "=", "pending")
-          .where("enqueued_at", "<=", params.expireBeforeMs),
-      );
-      const rows = executeSqliteQuerySync(
-        database.db,
-        deliveryQueueEntriesQuery(
-          database,
-          [...params.queueNames, DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME],
-          "unfinished",
-        )
-          .select("queue_name")
-          .orderBy("enqueued_at", "asc")
-          .orderBy("id", "asc"),
-      ).rows;
-      const oldest = rows.find((row) => row.queue_name === DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME);
-      publishSqliteDatabaseAdmission(
-        database.db,
-        oldestDeliveryQueueMediaStageAdmission,
-        oldest ? sqliteNumber(oldest.enqueued_at) : null,
-      );
-      return rows;
-    },
-    {
-      databaseLabel: "openclaw-state",
-      operationLabel: "expire delivery queue staging entries",
-    },
-  );
-  return {
-    entries: inflateDeliveryQueueRows(
-      snapshot.filter((row) => row.queue_name !== DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME),
-    ),
-    stagingEntries: inflateDeliveryQueueRows(
-      snapshot.filter((row) => row.queue_name === DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME),
-    ),
-  };
 }
 
 type DeliveryQueueOwner = { status: DeliveryQueueStoredStatus; settlementPending?: true };

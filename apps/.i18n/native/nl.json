@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Handmatige Gateway",
     "native.android.e79f32b0af7b8ab2": "Openbare gateways vereisen wss:// of Tailscale Serve. ws:// is toegestaan voor localhost, .local-hosts, de Android-emulator en privé-IP-adressen op het LAN.",
     "native.android.e7e32633960b9a05": "Onbewerkt",
+    "native.android.e7eaeee76840b1ea": "Kies de oorspronkelijke chat en voer je antwoord opnieuw in.",
     "native.android.e811d66091630de4": "Audio pauzeren",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Leeslijst",
