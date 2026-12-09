@@ -49,10 +49,17 @@ describe("normalizeBlockedLivenessWaitStatus", () => {
     ).toEqual({ status: "timeout" });
   });
 
-  it("keeps an abandoned observation pending", () => {
+  it("preserves the status and diagnostic for abandoned observations", () => {
     expect(
       normalizeBlockedLivenessWaitStatus({ status: "pending", livenessState: "abandoned" }),
     ).toEqual({ status: "pending" });
+    expect(
+      normalizeBlockedLivenessWaitStatus({
+        status: "error",
+        livenessState: "abandoned",
+        error: "worker stopped",
+      }),
+    ).toEqual({ status: "error", error: "worker stopped" });
   });
 
   it("passes through error string when liveness is not blocked", () => {
