@@ -136,6 +136,8 @@ it.each([
   { resolution: "720P", draft: true, expected: { resolution: "720p" } },
   { resolution: " ", draft: true, expected: { resolution: "480p" } },
   { resolution: undefined, draft: false, expected: {} },
+  { resolution: " ", draft: false, expected: {} },
+  { resolution: " 720P ", draft: false, expected: { resolution: "720p" } },
 ])(
   "applies the draft fallback to resolution $resolution with draft=$draft",
   async ({ resolution, draft, expected }) => {
