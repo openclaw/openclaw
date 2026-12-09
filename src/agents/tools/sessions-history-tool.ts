@@ -64,6 +64,7 @@ import {
   resolveVisibleSessionReference,
   shouldResolveSessionIdInput,
 } from "./sessions-helpers.js";
+import { SESSIONS_HISTORY_MAX_BYTES } from "./sessions-history-limits.js";
 
 const SessionsHistoryToolSchema = Type.Object({
   user: requesterProfileSchema({ defaultToTurnOwner: true }),
@@ -139,7 +140,6 @@ const SessionsHistoryOutputSchema = Type.Union([
   ),
 ]);
 
-const SESSIONS_HISTORY_MAX_BYTES = 80 * 1024;
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs"> &
