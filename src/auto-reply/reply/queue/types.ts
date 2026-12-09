@@ -57,6 +57,7 @@ export type QueuedGroupHistory = Pick<
 > & {
   own: QuietGroupRow[];
   ownText?: string;
+  carriedText?: string;
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;

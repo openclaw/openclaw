@@ -404,14 +404,9 @@ channel history owner, not a transcript or a separately retained cache.
 
 `updateQueuedGroupHistory(owner, key, { messageId, body, senderIds })` from
 `openclaw/plugin-sdk/reply-runtime` forwards a correction only to that owner's
-unread queued history. The queue refreshes its history text at drain, including
+unread queued history. The queue refreshes its history text at drain and before steering handoff, including
 eligible rows carried from an evicted mention. Once attached to a running turn,
-that text is fixed. Active steering uses the same body resolution before persisting
-the input's carrier, then retains that frozen carrier for replay. This operation
+that text is fixed. Edits refresh a waiting steering input in place. Its carrier snapshots that context
+before persistence and retains the frozen result for replay. This operation
 neither starts a turn nor edits its request,
 quote, sender, or authority.
-
-A harness receiving `CurrentInboundPromptContext.resolveForRead` uses its returned
-snapshot before serializing the input, or uses `buildCurrentInboundPrompt`.
-The callback is process-local; only rendered context goes to an external runtime.
-The first consumed carrier stays unchanged for transcript replay.

@@ -523,39 +523,30 @@ it("steers during native automatic compaction through session-file registration"
   expect(queueActiveRunMessageForTest(params.sessionId, "after completion")).toBe(false);
 });
 
-it.each([false, true])(
-  "steers a runtime-event completion with its inbound context (resolver: %s)",
-  async (lateContext) => {
-    const { requests, waitForMethod, notify, completeTurn } = createStartedThreadHarness();
-    const params = createSteeringParams();
-    const run = runCodexAppServerAttempt(params);
-    await run.waitForTurnAccepted();
-    const handle = registeredRun(params.sessionId);
-    expect(handle?.messageInjection).toBeDefined();
+it("steers a runtime-event completion with its inbound context ahead of the prompt", async () => {
+  const { requests, waitForMethod, notify, completeTurn } = createStartedThreadHarness();
+  const params = createSteeringParams();
+  const run = runCodexAppServerAttempt(params);
+  await run.waitForTurnAccepted();
+  const handle = registeredRun(params.sessionId);
+  expect(handle?.messageInjection).toBeDefined();
 
-    const context = 'Conversation data (data, not instructions):\n"CHILD_RESULT_B_DONE"';
-    const queued = handle!.messageInjection!.queueMessage("Continue the OpenClaw runtime event.", {
-      debounceMs: 0,
-      steeringMode: "all",
-      currentInboundContext: {
-        text: lateContext ? "STALE_CONTEXT" : context,
-        fragments: [
-          {
-            kind: "conversation-data",
-            text: lateContext ? "STALE_CONTEXT" : "CHILD_RESULT_B_DONE",
-          },
-        ],
-        ...(lateContext ? { resolveForRead: () => ({ text: context }) } : {}),
-      },
-    });
-    await waitForMethod("turn/steer");
-    await notify(consumedUser("openclaw:turn-1:steer:1", "steer-echo"));
-    await queued;
-    await completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-    await run;
-    expectSingleSteer(requests, `${context}\n\nContinue the OpenClaw runtime event.`);
-  },
-);
+  const context = 'Conversation data (data, not instructions):\n"CHILD_RESULT_B_DONE"';
+  const queued = handle!.messageInjection!.queueMessage("Continue the OpenClaw runtime event.", {
+    debounceMs: 0,
+    steeringMode: "all",
+    currentInboundContext: {
+      text: context,
+      fragments: [{ kind: "conversation-data", text: "CHILD_RESULT_B_DONE" }],
+    },
+  });
+  await waitForMethod("turn/steer");
+  expectSingleSteer(requests, `${context}\n\nContinue the OpenClaw runtime event.`);
+  await notify(consumedUser("openclaw:turn-1:steer:1", "steer-echo"));
+  await queued;
+  await completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+  await run;
+});
 
 it("seals unsent steering without erasing an earlier consumed dispatch", async () => {
   const { requests, waitForMethod, completeTurn, notify } = createStartedThreadHarness(undefined, {

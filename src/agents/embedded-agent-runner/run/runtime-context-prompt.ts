@@ -77,7 +77,7 @@ export function buildCurrentInboundPrompt(params: {
   prompt: string;
   preferResumableText?: boolean;
 }): string {
-  const context = params.context?.resolveForRead ? params.context.resolveForRead() : params.context;
+  const context = params.context;
   const contextText =
     params.preferResumableText === true ? (context?.resumableText ?? context?.text) : context?.text;
   const prefix = contextText?.trim() ?? "";
@@ -92,7 +92,9 @@ function createSteeringRuntimeContext(
   }
   const fragments = (
     context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
-  ).filter((fragment) => fragment.text.trim());
+  )
+    .filter((fragment) => fragment.text.trim())
+    .map((fragment) => ({ ...fragment }));
   const runtimeContext = buildRuntimeContextCustomMessage(
     projectRuntimeContextFragments(fragments),
     fragments,
@@ -114,24 +116,19 @@ export function attachSteeringRuntimeContext(
   if (!context) {
     return;
   }
-  let resolve = context.resolveForRead;
+  let pending: CurrentInboundPromptContext | undefined = context;
   let runtimeContext: RuntimeContextCustomMessage | undefined;
-  const value = resolve
-    ? () => {
-        if (resolve) {
-          runtimeContext = createSteeringRuntimeContext(resolve());
-          resolve = undefined;
-        }
-        return runtimeContext;
+  Object.defineProperty(message, STEERING_RUNTIME_CONTEXT, {
+    configurable: true,
+    enumerable: true,
+    value: () => {
+      if (pending) {
+        runtimeContext = createSteeringRuntimeContext(pending);
+        pending = undefined;
       }
-    : createSteeringRuntimeContext(context);
-  if (value) {
-    Object.defineProperty(message, STEERING_RUNTIME_CONTEXT, {
-      configurable: true,
-      enumerable: true,
-      value,
-    });
-  }
+      return runtimeContext;
+    },
+  });
 }
 
 /** Materialize an attached carrier immediately before its owning user turn. */

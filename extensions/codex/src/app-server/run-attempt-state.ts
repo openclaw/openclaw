@@ -129,8 +129,7 @@ export function prependCurrentInboundContext(
 ): string {
   // Inbound context carries quoted replies and room backlog, not the raw
   // current request; Codex must not resolve explicit mentions from it.
-  const resolved = context?.resolveForRead ? context.resolveForRead() : context;
-  const text = resolved?.text.trim();
+  const text = context?.text.trim();
   return text
     ? [neutralizeCodexExplicitMentionSigils(text), prompt].filter(Boolean).join("\n\n")
     : prompt;

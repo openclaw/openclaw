@@ -25,6 +25,7 @@ import {
 } from "../../../sessions/session-controller.target.js";
 import type { PendingGroupHistoryEdit } from "../../get-reply-options.types.js";
 import { normalizeThinkLevel } from "../../thinking.js";
+import { attachPendingGroupHistory } from "./ambient-context.js";
 import { completeFollowupRunLifecycle } from "./lifecycle.js";
 import {
   isFollowupRunAborted,
@@ -71,8 +72,13 @@ export function updateQueuedGroupHistory(
       ) {
         continue;
       }
+      let changed = false;
       for (const row of [...history.own, ...history.carried]) {
-        matched = row.edit?.(edit) || matched;
+        changed = row.edit?.(edit) || changed;
+      }
+      if (changed) {
+        attachPendingGroupHistory(run, false);
+        matched = true;
       }
     }
   }

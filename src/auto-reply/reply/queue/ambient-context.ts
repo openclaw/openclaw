@@ -68,7 +68,7 @@ export function carryPendingGroupHistory(
   }
 }
 
-export function attachPendingGroupHistory(run: InternalFollowupRun): void {
+export function attachPendingGroupHistory(run: InternalFollowupRun, final = true): void {
   const history = run.pendingGroupHistory;
   const current = run.currentInboundContext;
   if (!current || !history || history.attached) {
@@ -92,19 +92,31 @@ export function attachPendingGroupHistory(run: InternalFollowupRun): void {
           ...history.carried.map((row) => row.renderLine()),
         ].join("\n")
       : undefined;
-  history.attached = true;
-  if (refreshed === ownText && !carried) {
+  if (final) {
+    history.attached = true;
+  }
+  const previousCarried = history.carriedText;
+  if (refreshed === ownText && carried === previousCarried) {
     return;
   }
   const replaceOwn = (text: string) =>
     ownText && refreshed ? text.replace(ownText, () => refreshed) : text;
-  const render = (text: string) => [carried, replaceOwn(text)].filter(Boolean).join("\n\n");
+  const render = (text: string) => {
+    const refreshedText = replaceOwn(text);
+    return previousCarried
+      ? refreshedText.replace(previousCarried, () => carried ?? "")
+      : [carried, refreshedText].filter(Boolean).join("\n\n");
+  };
   const fragments = (values: RuntimeContextFragment[]) => [
-    ...(carried ? [{ kind: "conversation-data" as const, text: carried }] : []),
-    ...values.map((fragment) => ({ ...fragment, text: replaceOwn(fragment.text) })),
+    ...(carried && !previousCarried ? [{ kind: "conversation-data" as const, text: carried }] : []),
+    ...values.map((fragment) => ({
+      ...fragment,
+      text: previousCarried
+        ? replaceOwn(fragment.text).replace(previousCarried, () => carried ?? "")
+        : replaceOwn(fragment.text),
+    })),
   ];
-  run.currentInboundContext = {
-    ...current,
+  Object.assign(current, {
     text: render(current.text),
     ...(current.resumableText !== undefined
       ? { resumableText: render(current.resumableText) }
@@ -118,7 +130,9 @@ export function attachPendingGroupHistory(run: InternalFollowupRun): void {
         }
       : {}),
     fragments: fragments(current.fragments ?? [{ kind: "conversation-data", text: current.text }]),
-  };
+  });
+  history.ownText = refreshed;
+  history.carriedText = carried;
 }
 
 export function preview(text: string, limit: number): string {

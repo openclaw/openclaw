@@ -151,7 +151,6 @@ export function readRuntimeContextFragments(message: unknown): RuntimeContextFra
 
 export type CurrentInboundPromptContext = {
   text: string;
-  resolveForRead?: () => CurrentInboundPromptContext | undefined;
   /** Producer-owned fragments for model projection; text remains the legacy rendering. */
   fragments?: RuntimeContextFragment[];
   /** Producer rendering after the group participation decision has been made. */
