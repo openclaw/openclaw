@@ -353,7 +353,7 @@ function createTelegramDispatchReplyOptions(
     },
     onQueuedFollowupSettled: (outcome) => {
       if (turn.dispatchSettled) {
-        return cleanupDrafts(turn, outcome === "failed" || outcome === "aborted");
+        return cleanupDrafts(turn, outcome);
       }
       turn.progressCompositor.cancel();
       return turn.draftEventQueue;

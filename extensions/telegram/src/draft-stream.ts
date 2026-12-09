@@ -614,7 +614,7 @@ export function createTelegramDraftStream(params: {
       lastDeliveredText = "";
       loop.resetPending();
       lastRequestedPreview = undefined;
-      // The dropped pending update takes its send authority with it.
+      pendingPlatformSendDispatch = undefined;
       pendingPlatformSendAuthorization = undefined;
       requestedUpdates += 1;
     }

@@ -415,7 +415,12 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
     finalizeStatusInBackground("cancelled", "restart resume");
     return { kind: "completed" };
   }
-  if (!turn.sendPolicyDenied && deliverySummary.failedNonSilent > 0) {
+  const allowFailureFallback = !turn.suppressFailureFallback || turn.agentRunFailed;
+  if (
+    !turn.sendPolicyDenied &&
+    deliverySummary.failedNonSilent > 0 &&
+    (turn.previewLifecycle.finalFailed || !allowFailureFallback)
+  ) {
     await settleTelegramReplyNotice(turn, false);
     deliverySummary = turn.deliveryState.snapshot();
   }
@@ -425,7 +430,7 @@ async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<Telegra
     !turn.previewLifecycle.finalSuppressed &&
     !turn.sendPolicyDenied &&
     !turn.finalDispatchClaimed &&
-    (!turn.suppressFailureFallback || turn.agentRunFailed) &&
+    allowFailureFallback &&
     !turn.previewLifecycle.finalDelivered &&
     (terminalFailure ||
       (turn.finalHandoff === undefined &&

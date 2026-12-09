@@ -152,20 +152,27 @@ export function createProgressState(
   };
 }
 
-export async function cleanupDrafts(turn: Turn, failed = false): Promise<void> {
+export async function cleanupDrafts(
+  turn: Turn,
+  outcome?: "completed" | "failed" | "aborted",
+): Promise<void> {
   turn.progressCompositor.cancel();
   const settle = async () => {
-    if (failed && !turn.isSuperseded()) {
+    if (outcome === "failed" && !turn.isSuperseded()) {
       await turn.answerLane.stream?.discard();
       await settleTelegramReplyNotice(turn, false);
     }
-    const failedDelivery =
-      !turn.isSuperseded() && (failed || turn.deliveryState.snapshot().failedNonSilent > 0);
-    if (!failedDelivery && isDisposablePreview(turn, turn.answerLane)) {
+    if (isDisposablePreview(turn, turn.answerLane)) {
       await turn.answerLane.stream?.clear();
     }
-    const failedTurn = turn.isSuperseded() || turn.dispatchError != null || turn.agentRunFailed;
-    await turn.previewLifecycle.cleanup({ failed: failedTurn || failedDelivery });
+    const failed =
+      turn.isSuperseded() ||
+      turn.dispatchError != null ||
+      turn.agentRunFailed ||
+      outcome === "failed" ||
+      outcome === "aborted" ||
+      turn.deliveryState.snapshot().failedNonSilent > 0;
+    await turn.previewLifecycle.cleanup({ failed });
     for (const { stream } of Object.values(turn.lanes)) {
       stream?.retireSupersededPreviews();
     }

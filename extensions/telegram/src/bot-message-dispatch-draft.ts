@@ -537,8 +537,8 @@ export async function beginDraftQueuedFollowup(turn: Turn): Promise<void> {
     if (!lane.stream) {
       continue;
     }
+    await lane.stream.waitForInFlight();
     if (isDisposablePreview(turn, lane)) {
-      await lane.stream.waitForInFlight();
       lane.stream.rotateToNewMessageDeferringDelete();
     } else {
       lane.stream.forceNewMessage();

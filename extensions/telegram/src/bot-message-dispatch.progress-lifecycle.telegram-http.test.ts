@@ -452,9 +452,11 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     },
   );
 
-  it.each([false, true])(
-    "settles non-final block failure on the original card (superseded: %s)",
-    async (superseded) => {
+  it.each(["warning", "fallback", "superseded"] as const)(
+    "respects the %s disposition after a non-final block failure",
+    async (disposition) => {
+      const superseded = disposition === "superseded";
+      const warning = disposition === "warning";
       const abort = new AbortController();
       let id: number | undefined;
       await produce(
@@ -474,43 +476,57 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
         },
         {
           allowErrors: true,
-          suppressFailureFallback: true,
+          suppressFailureFallback: warning,
           turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => {} },
         },
       );
-      expect([...visibleMessages]).toEqual(superseded ? [] : [[id, DELIVERY_WARNING]]);
-      expect(deletedIds()).toEqual(superseded ? [id] : []);
-      expect(wireTexts().includes(DELIVERY_WARNING)).toBe(!superseded);
+      expect(texts()).toEqual(
+        superseded ? [] : [warning ? DELIVERY_WARNING : "No response generated. Please try again."],
+      );
+      expect(deletedIds()).toEqual(warning ? [] : [id]);
+      expect(wireTexts().includes(DELIVERY_WARNING)).toBe(warning);
     },
   );
 
   it.each([
-    ["partial", false],
-    ["block", false],
-    ["partial", true],
-    ["block", true],
-  ] as const)(
-    "retires rotated %s progress on failure (partial answer: %s)",
-    async (mode, hasAnswer) => {
-      const answer = "An actual streamed answer that must survive a dispatch failure.";
-      let id: number | undefined;
-      await produce(
-        async ({ replyOptions }) => {
+    ["partial", "quiet"],
+    ["block", "quiet"],
+    ["partial", "answer"],
+    ["block", "answer"],
+    ["partial", "held answer"],
+    ["block", "held answer"],
+  ] as const)("retires rotated %s progress on failure (partial answer: %s)", async (mode, kind) => {
+    const hasAnswer = kind !== "quiet";
+    const held = kind === "held answer";
+    const parent = "An in-flight answer from the earlier turn.";
+    const answer = "An actual streamed answer that must survive a dispatch failure.";
+    let id: number | undefined;
+    await produce(
+      async ({ replyOptions }) => {
+        if (held) {
+          const gate = heldCall();
+          http.holdNextCall = { predicate: matchesCall("sendMessage", parent), ...gate };
+          const partial = replyOptions?.onPartialReply?.({ text: parent });
+          await gate.arrived.promise;
+          const admitted = replyOptions?.onQueuedFollowupAdmitted?.();
+          gate.release.resolve();
+          await Promise.all([partial, admitted]);
+        } else {
           id = await startTool(replyOptions, "first");
           await replyOptions?.onQueuedFollowupAdmitted?.();
-          if (hasAnswer) {
-            await replyOptions?.onPartialReply?.({ text: answer });
-            await http.waitForText(answer);
-          }
-          await replyOptions?.onQueuedFollowupSettled?.("failed");
-          throw dispatchFailure();
-        },
-        { mode, suppressFailureFallback: true, allowErrors: true, outcome: "failed-retryable" },
-      );
-      expect(deletedIds()).toEqual([id]);
-      expect(texts()).toEqual(hasAnswer ? [answer] : []);
-    },
-  );
+        }
+        if (hasAnswer) {
+          await replyOptions?.onPartialReply?.({ text: answer });
+          await http.waitForText(answer);
+        }
+        await replyOptions?.onQueuedFollowupSettled?.("failed");
+        throw dispatchFailure();
+      },
+      { mode, suppressFailureFallback: true, allowErrors: true, outcome: "failed-retryable" },
+    );
+    expect(deletedIds()).toEqual(held ? [] : [id]);
+    expect(texts()).toEqual(held ? [parent, answer] : hasAnswer ? [answer] : []);
+  });
 
   it("gives a queued turn its own progress card while the adopted card stays retained", async () => {
     const { draft, parent, id } = await retainProgress();
@@ -653,10 +669,10 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
     expect(retiredAt).toBeGreaterThan(finalAt);
   });
 
-  it.each(["completed", "failed", "aborted"] as const)(
+  it.each(["completed", "failed", "aborted", "edit refused"] as const)(
     "keeps the accepted answer across tool and queued transitions (follow-up %s)",
     async (outcome) => {
-      const failed = outcome !== "completed";
+      const failed = outcome === "failed";
       let followup: ReplyResolverOptions;
       const advance = (ms = 1_500) => vi.advanceTimersByTimeAsync(ms);
       const sends = () => callsFor("sendMessage").length;
@@ -742,7 +758,7 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
           await card(["Exec"], ["Resumed", "Resume work"]);
 
           await start();
-          if (failed) {
+          if (outcome !== "completed") {
             await http.bot.api.sendMessage(123, "Done");
             await o.onObservedReplyDelivery?.();
           } else {
@@ -769,12 +785,20 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       await advance();
       await eventually(texts).toEqual(["Done", expect.stringContaining("Exec")]);
       const [, followupId] = visibleMessages.keys();
-      await followup?.onQueuedFollowupSettled?.(outcome);
+      const refused = outcome === "edit refused";
+      if (refused) {
+        respondWhen(
+          matchesCall("editMessageText", DELIVERY_WARNING),
+          reject("Bad Request: refused edit"),
+        );
+      }
+      await followup?.onQueuedFollowupSettled?.(refused ? "failed" : outcome);
       await advance(4_000);
       await eventually(() => [...visibleMessages.keys()]).toEqual(
         failed ? [finalId, followupId] : [finalId],
       );
       expect(texts()).toEqual(failed ? ["Done", DELIVERY_WARNING] : ["Done"]);
+      expect(wireTexts().includes(DELIVERY_WARNING)).toBe(failed || refused);
     },
     30_000,
   );
