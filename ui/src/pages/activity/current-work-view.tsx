@@ -1,5 +1,14 @@
 import { dynamic } from "@solidjs/web";
-import { Errored, For, createDeferred, createMemo, isPending, latest, Loading } from "solid-js";
+import {
+  Errored,
+  For,
+  createDeferred,
+  createMemo,
+  isPending,
+  latest,
+  Loading,
+  onSettled,
+} from "solid-js";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
@@ -13,11 +22,13 @@ import {
   resolveSessionPreferredFace,
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
+import type { ActivityPaneScroll } from "./activity-pane-scroll.ts";
 import { currentWorkIdentity } from "./current-work.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 
 type CurrentWorkProps = {
+  paneScroll?: ActivityPaneScroll;
   agents?: AgentsListResult["agents"];
   basePath: string;
   fallbackAgentId: string;
@@ -131,6 +142,14 @@ export function renderCurrentWork(props: CurrentWorkProps) {
     ) : undefined;
   }
   function Content(view: { pending: boolean }) {
+    let viewport!: HTMLDivElement;
+    onSettled(() =>
+      props.paneScroll?.present(
+        "live",
+        viewport,
+        () => props.result !== undefined && !view.pending,
+      ),
+    );
     return (
       <section
         class="activity-current-work"
@@ -140,7 +159,10 @@ export function renderCurrentWork(props: CurrentWorkProps) {
         <div class="settings-section__header">
           <h2 class="settings-section__heading">{t("activity.currentWork.title")}</h2>
         </div>
-        <div class="settings-group activity-current-work__rows">
+        <div
+          class="settings-group activity-current-work__rows"
+          ref={(element) => (viewport = element)}
+        >
           <Loading on={request()} fallback={feedback(false, true)}>
             <Errored fallback={() => feedback(true, false)}>
               {(latest(read), feedback(Boolean(props.error), props.loading || isPending(read)))}

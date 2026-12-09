@@ -95,6 +95,7 @@ let chromiumLaunchOptions: ReturnType<typeof resolveChromiumLaunchOptions> | nul
 
 // The accessibility-tree suite remains Chromium-only until its CDP probe is replaced.
 const webkitTestFiles = [
+  "src/pages/activity/activity-pane-scroll.browser.test.ts",
   "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
   "src/components/markdown-math.browser.test.ts",
   "src/pages/apps/apps-page.browser.test.tsx",
