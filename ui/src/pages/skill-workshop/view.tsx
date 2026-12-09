@@ -33,7 +33,6 @@ export type {
 registerEnglishCatalog(registerSkillWorkshopEnglish);
 
 export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopReads }) {
-  // A completed enable or verification may replace the focused button; keep focus in the panel.
   createPendingFocus(
     () => {
       const plugin = props.view().plugin;
