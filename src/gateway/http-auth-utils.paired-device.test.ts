@@ -765,9 +765,10 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         agents: { defaults: { workspace: state.workspaceDir } },
       };
       setRuntimeConfigSnapshot(cfg);
-      using _whois = vi
-        .spyOn(tailscale, "readTailscaleWhoisIdentity")
-        .mockResolvedValue({ login: user, name: "Browser Person" });
+      vi.spyOn(tailscale, "readTailscaleWhoisIdentity").mockResolvedValue({
+        login: user,
+        name: "Browser Person",
+      });
       const profile = await ensureCanonicalUserProfileForEmail(user);
       const issue = async (deviceId: string, scopes: string[]) => {
         const request = await requestDevicePairing({
