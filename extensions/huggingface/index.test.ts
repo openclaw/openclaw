@@ -28,6 +28,7 @@ function registerProvider() {
 
 describe("huggingface plugin", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     guardedFetch.mockReset();
     vi.restoreAllMocks();
   });
@@ -84,6 +85,9 @@ describe("huggingface plugin", () => {
     "keeps the bundled startup catalog offline with discovery enabled and %s",
     async (envVar) => {
       const token = "hf_test_token";
+      const ambientToken = "hf_ambient_test_token";
+      vi.stubEnv(envVar === "HF_TOKEN" ? "HUGGINGFACE_HUB_TOKEN" : "HF_TOKEN", undefined);
+      vi.stubEnv(envVar, ambientToken);
       const auth = {
         apiKey: token,
         discoveryApiKey: token,
@@ -97,7 +101,8 @@ describe("huggingface plugin", () => {
         .mockRejectedValue(new Error("unexpected discovery"));
       guardedFetch.mockRejectedValue(new Error("unexpected guarded discovery"));
 
-      const result = await registerProvider()?.staticCatalog?.run({
+      const staticCatalog = registerProvider()?.staticCatalog;
+      const result = await staticCatalog?.run({
         config: {
           plugins: { entries: { huggingface: { config: { discovery: { enabled: true } } } } },
         },
@@ -106,6 +111,14 @@ describe("huggingface plugin", () => {
         resolveProviderAuth,
       });
 
+      const startup = await staticCatalog?.run({
+        config: {},
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey: undefined }),
+        resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+      });
+      expect(startup).toEqual(result);
+      expect(JSON.stringify(result)).not.toContain(ambientToken);
       expect(result).toMatchObject({ provider: bundledProvider });
       expect(result).not.toHaveProperty("provider.apiKey");
       expect(JSON.stringify(result)).not.toContain(token);
