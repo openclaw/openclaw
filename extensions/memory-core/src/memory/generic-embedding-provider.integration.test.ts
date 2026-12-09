@@ -432,11 +432,18 @@ describe("memory-core embedding batch recovery over real transport", () => {
       limit: 16,
       requests: [16, 16, 1],
     },
+    {
+      model: "qianfan/openai-compatible/bge-large-en",
+      resolvedModel: "openai-compatible/bge-large-en",
+      wireModel: "bge-large-en",
+      limit: 16,
+      requests: [16, 16, 1],
+    },
     { model: "Embedding-V1", limit: 16, requests: [16, 16, 1] },
     { model: "custom-embedding-model", limit: 33, requests: [33] },
   ])(
     "indexes 33 inputs using Qianfan's documented cap for $model",
-    async ({ model, resolvedModel, limit, requests }) => {
+    async ({ model, resolvedModel, wireModel, limit, requests }) => {
       const server = await startEmbeddingServer({
         reject: (count) =>
           count > limit
@@ -470,6 +477,9 @@ describe("memory-core embedding batch recovery over real transport", () => {
         model: resolvedModel ?? model,
       });
 
+      expect(server.requests.map((request) => request.body.model)).toEqual(
+        requests.map(() => wireModel ?? resolvedModel ?? model),
+      );
       expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(
         requests,
       );
