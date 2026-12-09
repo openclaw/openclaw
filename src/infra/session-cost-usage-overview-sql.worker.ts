@@ -557,7 +557,12 @@ function readUsageOverviewSqlInDatabase(
   const pageOrder = params.page.ascending ? sql`ASC` : sql`DESC`;
   const pageThrough = params.page.ascending ? sql`<=` : sql`>=`;
   const noRows = (names: readonly string[]) =>
-    sql`SELECT ${sql.join(names.map((name) => sql`NULL AS ${sql.ref(name)}`))} LIMIT 0`;
+    sql`SELECT ${sql.join(
+      names.map(
+        (name) =>
+          sql`NULL AS ${/* kysely-allow-raw: literal usage table column names of this statement. */ sql.ref(name)}`,
+      ),
+    )} LIMIT 0`;
   const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
     hasRows
       ? sql``
