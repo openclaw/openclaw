@@ -147,7 +147,7 @@ type UsageOverviewSqlReport = {
   /** Counted sessions per creator and set of active report days (comma-joined day indexes). */
   creatorActivity: Array<UsageOverviewSqlCreator & { days: string; sessions: number }>;
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
-  /** Sessions through the page end in table order, with every session tied with the last. */
+  /** Sessions through the page end in table order (`usageOverviewPage`). */
   page: UsageOverviewSqlPageRow[];
   /**
    * Recorded history of page rows that the agent's whole store gives to another owner, or
@@ -284,11 +284,13 @@ function readUsageOverviewSqlInDatabase(
     sessionFileOf: (sessionId: string) => string;
   },
 ):
-  | { report: UsageOverviewSqlReport; sources: SessionUsageSourceSelection }
+  | { report: UsageOverviewSqlReport; sources?: SessionUsageSourceSelection }
   | UsageOverviewSqlRefusal {
-  // `applied_seq` arrived with the last source fact columns; stores written before them get the
-  // columns on their next usage write.
-  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
+  // A store no usage refresh has written yet has no rows to count: the statement reads empty
+  // tables, and every source reads as pending. `applied_seq` arrived with the last source fact
+  // columns; stores written before them get the columns on their next usage write.
+  const hasRows = hasSessionUsageTables(db);
+  if (hasRows && !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
     return "no-fact-columns";
   }
   const run = <T>(query: RawBuilder<T>) => runStatement(db, query);
@@ -498,6 +500,11 @@ function readUsageOverviewSqlInDatabase(
     const id = rowIds.get(key);
     return id === undefined ? [] : [String(id)];
   });
+  // The table's last order key: the session key, ascending in a descending table.
+  const ties = rowKeys
+    .map((key, rowId) => [key, rowId] as const)
+    .toSorted(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
+    .map(([, rowId], tie) => `${rowId}:${tie}`);
   const entries = (values: readonly string[]) =>
     sqliteStringSetEntries(encodeSqliteStringSet(values));
   // TOTAL_COLUMNS is a closed tuple of report columns; `from` names a CTE of this statement.
@@ -548,9 +555,23 @@ function readUsageOverviewSqlInDatabase(
     errors: sql`ps.errors`,
   }[params.page.sort];
   const pageOrder = params.page.ascending ? sql`ASC` : sql`DESC`;
-  const pageBeyond = params.page.ascending ? sql`<` : sql`>`;
   const pageThrough = params.page.ascending ? sql`<=` : sql`>=`;
-  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH
+  const noRows = (names: readonly string[]) =>
+    sql`SELECT ${sql.join(
+      names.map(
+        (name) =>
+          sql`NULL AS ${/* kysely-allow-raw: literal usage table column names of this statement. */ sql.ref(name)}`,
+      ),
+    )} LIMIT 0`;
+  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
+    hasRows
+      ? sql``
+      : sql`
+session_usage_sources AS (${noRows(["source_id", "session_id", "rollup_key", "rollup_facts", "rollup_updated_at", "facts_updated_at", "pricing_fingerprint", "checkpoint_generation", "applied_seq", "timed", "scanned_at"])}),
+session_usage_quarters AS (${noRows(["source_id", "quarter_time", "messages_total", "errors", "first_offset_ms", "last_offset_ms", "missing_cost_entries", ...TOTAL_COLUMNS])}),
+session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "missing_cost_entries"])}),
+session_usage_tools AS (${noRows(["source_id", "quarter_time", "tool"])}),`
+  }
 rowattr AS MATERIALIZED (
   SELECT CAST(substr(value, 1, p1 - 1) AS INTEGER) AS row_id,
     CAST(substr(r1, 1, instr(r1, ':') - 1) AS INTEGER) AS updated_at,
@@ -568,6 +589,11 @@ attr AS MATERIALIZED (
   SELECT CAST(substr(value, 1, instr(value, ':') - 1) AS INTEGER) AS row_id,
     substr(value, instr(value, ':') + 1) AS session_id
   FROM ${entries(members.map((member) => `${memberRows.get(member)}:${member}`))}
+),
+tie AS MATERIALIZED (
+  SELECT CAST(substr(value, 1, instr(value, ':') - 1) AS INTEGER) AS row_id,
+    CAST(substr(value, instr(value, ':') + 1) AS INTEGER) AS tie
+  FROM ${entries(ties)}
 ),
 kmem AS MATERIALIZED (
   SELECT CAST(substr(value, 1, instr(value, ':') - 1) AS INTEGER) AS row_id,
@@ -664,8 +690,9 @@ ps AS MATERIALIZED (
   HAVING count(state) > 0 AND count(creator_id) > 0
 ),
 bound AS MATERIALIZED (
-  SELECT ${pageMetric} AS metric, ps.updated_at FROM ps WHERE ${live}
-  ORDER BY 1 ${pageOrder}, ps.updated_at ${pageOrder} LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
+  SELECT ${pageMetric} AS metric, ps.updated_at, t.tie FROM ps JOIN tie t ON t.row_id = ps.row_id
+  WHERE ${live} ORDER BY 1 ${pageOrder}, 2 ${pageOrder}, 3 ${pageOrder}
+  LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
 ),
 models AS MATERIALIZED (
   SELECT DISTINCT pop.row_id, m.provider, m.model
@@ -767,9 +794,9 @@ UNION ALL SELECT ${columns({
     k3: sql`pop.file_idx`,
     num: sql`pop.mtime_ms`,
   })} FROM pop JOIN (
-    SELECT ps.row_id FROM ps LEFT JOIN bound ON 1
-    WHERE ${live} AND (bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
-      OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)
+    SELECT ps.row_id FROM ps JOIN tie t ON t.row_id = ps.row_id LEFT JOIN bound ON 1
+    WHERE ${live} AND (bound.metric IS NULL
+      OR (${pageMetric}, ps.updated_at, t.tie) ${pageThrough} (bound.metric, bound.updated_at, bound.tie)
       OR ps.row_id IN ${sqliteStringSet(selectedRows)})
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
@@ -880,6 +907,9 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
         }
       }
     }
+  }
+  if (!hasRows) {
+    return { report };
   }
   if (params.viewer) {
     // The operator's sums cover exactly the sources of the rows it sees.
@@ -1098,11 +1128,13 @@ export async function readUsageOverviewSqlInWorker(params: {
         if (typeof overview === "string") {
           return overview;
         }
-        const grouped = readSessionUsageGroupedRowsInDatabase(db, {
-          sources: overview.sources,
-          startMs: operation.startMs,
-          endMs: operation.endMs,
-        });
+        const grouped =
+          overview.sources &&
+          readSessionUsageGroupedRowsInDatabase(db, {
+            sources: overview.sources,
+            startMs: operation.startMs,
+            endMs: operation.endMs,
+          });
         return { report: overview.report, grouped };
       }),
     () => "busy" as const,
@@ -1111,7 +1143,7 @@ export async function readUsageOverviewSqlInWorker(params: {
     return { kind: "overview-sql", refusal: read };
   }
   let aggregate: UsageOverviewBatch | undefined;
-  if (read.grouped.quarters.length > 0) {
+  if (read.grouped && read.grouped.quarters.length > 0) {
     const fold = createUsageOverviewFold(range);
     fold.addInstance({ computedAt: read.report.refreshedAt });
     const rows: Parameters<typeof fold.addSourceRows>[0] = {
