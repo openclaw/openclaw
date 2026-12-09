@@ -251,6 +251,24 @@ suite.define(() => {
       await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
       await polledClipboard(page).toBe("these words");
       await polledCount(menu).toBe(0);
+
+      const selectFrom = (to: string) =>
+        prose.evaluate((element, endText) => {
+          const text = [...element.childNodes].find((node) =>
+            node.textContent?.includes("these words"),
+          )!;
+          const start = text.textContent!.indexOf("these words");
+          const end = text.textContent!.indexOf(endText) + endText.length;
+          window.getSelection()?.setBaseAndExtent(text, start, text, end);
+          const bounds = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+          return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+        }, to);
+      const firstWord = await selectFrom("these");
+      await page.mouse.click(firstWord.x, firstWord.y, { button: "right" });
+      await selectFrom("the clipboard");
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      await polledClipboard(page).toBe("these words for the clipboard");
+      await polledCount(menu).toBe(0);
       await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
       await copy(
