@@ -273,6 +273,9 @@ function recordMemoryMetrics(
       );
     }
   }
+  if (memory.workerHeapTotalBytes === undefined || memory.workerHeapUsedBytes === undefined) {
+    store.clearGauges("openclaw_memory_bytes");
+  }
   for (const [kind, field] of [
     ["rss", "rssBytes"],
     ["heap_total", "heapTotalBytes"],

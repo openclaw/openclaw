@@ -414,10 +414,32 @@ openclaw_worker_heap_used_bytes{script="sqlite-store.worker.js"} 250
 openclaw_worker_heap_space_used_bytes{script="sqlite-store.worker.js",space="old_space"} 180
 openclaw_worker_heap_space_used_bytes{script="sqlite-store.worker.js",space="future_v8_space"} 0`);
   expect(rendered).not.toContain('openclaw_worker_heap_used_bytes{script="other"}');
+  expectMetrics(rendered)(`openclaw_memory_bytes{kind="worker_heap_used"} 250
+openclaw_memory_bytes{kind="worker_heap_total"} 400`);
+  metrics.record(
+    memorySample({
+      rssBytes: 1200,
+      workerCount: 1,
+      workerHeapSampledCount: 0,
+      workerHeaps: [],
+      workerMemoryMissing: [{ script, threadId: 3, reason: "stale" }],
+    }),
+  );
+  const unavailable = metrics.render();
+  expectMetrics(unavailable)(`openclaw_memory_bytes{kind="rss"} 1200
+openclaw_worker_count 1
+openclaw_worker_heap_sampled_count 0`);
+  expectExcludes(
+    unavailable,
+    'openclaw_memory_bytes{kind="worker_heap_used"}',
+    'openclaw_memory_bytes{kind="worker_heap_total"}',
+  );
   metrics.record(
     memorySample({
       workerCount: 0,
       workerHeapSampledCount: 0,
+      workerHeapUsedBytes: 0,
+      workerHeapTotalBytes: 0,
       workerHeaps: [],
       workerLifecycle: lifecycle,
     }),
@@ -431,7 +453,9 @@ openclaw_worker_heap_space_used_bytes{script="sqlite-store.worker.js",space="fut
     "openclaw_worker_count{",
     "openclaw_worker_heap_sampled_count{",
   );
-  expectMetrics(retired)(`openclaw_worker_count 0
+  expectMetrics(retired)(`openclaw_memory_bytes{kind="worker_heap_used"} 0
+openclaw_memory_bytes{kind="worker_heap_total"} 0
+openclaw_worker_count 0
 openclaw_worker_heap_sampled_count 0
 openclaw_worker_started_total{script="sqlite-store.worker.js"} 5
 openclaw_worker_retired_total{reason="idle_timeout",script="sqlite-store.worker.js"} 2`);
