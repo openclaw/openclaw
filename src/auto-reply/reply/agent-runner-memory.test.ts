@@ -339,6 +339,34 @@ describe("runMemoryFlushIfNeeded", () => {
   );
 
   it.each([
+    { label: "the after-reply flush", recovery: false, outcome: "skipped" },
+    { label: "a checkpoint before compaction", recovery: true, outcome: "completed" },
+  ] as const)(
+    "after an earlier flush in this compaction cycle, $label returns $outcome",
+    async ({ recovery, outcome }) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      // The previous turn landed in the flush window and flushed after its reply.
+      const sessionEntry = createFlushSessionEntry({
+        memoryFlush: { kind: "succeeded", compactionCount: 1 },
+      });
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+
+      // This turn jumped past the window with new input and now compacts.
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        storePath,
+        recoveryContextTokenBudget: recovery ? 8_192 : undefined,
+      });
+
+      expect(result.outcome).toBe(outcome);
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(recovery ? 1 : 0);
+      expect(loadMainSessionEntry(storePath).memoryFlush).toEqual({
+        kind: "succeeded",
+        compactionCount: 1,
+      });
+    },
+  );
+
+  it.each([
     { label: "bounded tail", customTail: 512, newUser: false, tainted: true },
     { label: "new user boundary", customTail: 0, newUser: true, tainted: false },
     {

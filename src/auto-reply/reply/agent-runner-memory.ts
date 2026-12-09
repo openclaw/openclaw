@@ -121,7 +121,14 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
+  // One flush per compaction cycle applies to the after-reply flush. A checkpoint before
+  // compaction runs inside a turn, so its input is newer than any recorded flush, and the
+  // reply owner already limits it to one attempt per turn.
+  if (
+    !entry ||
+    (params.recoveryContextTokenBudget === undefined &&
+      hasAlreadyFlushedForCurrentCompaction(entry))
+  ) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }
