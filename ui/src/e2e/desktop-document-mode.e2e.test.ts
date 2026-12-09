@@ -878,6 +878,37 @@ suite.define(() => {
     },
   );
 
+  it("does not hand off focus when retrying Desktop source inventory", async () => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
+      const target = "node:calibration-violet";
+      const { gateway, panel } = await startDesktopDocument(
+        page,
+        "focus/desktop/source/" + encodeURIComponent(target),
+      );
+      expect((await gateway.waitForRequest("environments.status")).params).toEqual({
+        environmentId: target,
+      });
+      await gateway.rejectDeferred("environments.status", {
+        code: "UNAVAILABLE",
+        message: "Calibration inventory temporarily unavailable",
+      });
+      const retry = button(panel, "Retry");
+      await retry.waitFor();
+      const after = await gateway.deferNext("environments.status");
+      await retry.press("Enter");
+      expect((await gateway.waitForRequest("environments.status", { after })).params).toEqual({
+        environmentId: target,
+      });
+      await retry.waitFor({ state: "hidden" });
+      expect(
+        await panel.evaluate((element) =>
+          element.ownerDocument.activeElement?.matches(".desktop-content"),
+        ),
+      ).toBe(false);
+      await expectRequests(gateway, { "desktop.observe": 0 });
+    });
+  });
+
   it("keeps all six touch controls reachable at 320px, phone, and desktop widths", async () => {
     await suite.withPage(desktopContextOptions, async ({ page }) => {
       const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {

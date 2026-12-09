@@ -612,15 +612,14 @@ export function DesktopPanelRecovery(props: {
   presentation?: "desktop" | "mobile";
   kind?: "error" | "lost" | "closed" | null;
 }) {
+  const onRetry = (button: HTMLButtonElement) => {
+    if (!props.inventoryError) {
+      retainDesktopContentFocus(button);
+    }
+    props.onRetry();
+  };
   const retry = () => (
-    <button
-      class="desktop-button"
-      type="button"
-      onClick={(event) => {
-        retainDesktopContentFocus(event.currentTarget);
-        props.onRetry();
-      }}
-    >
+    <button class="desktop-button" type="button" onClick={(event) => onRetry(event.currentTarget)}>
       <Icon name="refresh" />
       {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
     </button>
@@ -640,10 +639,7 @@ export function DesktopPanelRecovery(props: {
           <button
             class="desktop-button desktop-button--primary"
             type="button"
-            onClick={(event) => {
-              retainDesktopContentFocus(event.currentTarget);
-              props.onRetry();
-            }}
+            onClick={(event) => onRetry(event.currentTarget)}
           >
             {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
           </button>
