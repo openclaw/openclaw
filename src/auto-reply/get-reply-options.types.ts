@@ -423,7 +423,6 @@ export type GetReplyOptions = {
   narrationHideCommandText?: boolean;
   /** In progress mode, classify Claude pre-tool text; true also renders it as commentary. */
   commentaryProgressEnabled?: boolean;
-  /** The channel presents routine progress in a native task card for this turn. */
   nativeProgressCard?: boolean;
   /** Bridge typed preambles to a channel-owned progress headline without commentary. */
   progressPreambleEnabled?: boolean;
