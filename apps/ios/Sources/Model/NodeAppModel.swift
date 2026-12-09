@@ -5288,9 +5288,10 @@ extension NodeAppModel {
         else { return false }
         do {
             let data = try JSONSerialization.data(withJSONObject: ["requestId": requestID])
+            guard let paramsJSON = String(bytes: data, encoding: .utf8) else { return false }
             _ = try await self.operatorGateway.request(
                 method: "device.pair.approvePersonal",
-                paramsJSON: String(decoding: data, as: UTF8.self),
+                paramsJSON: paramsJSON,
                 timeoutSeconds: 8,
                 ifCurrentRoute: route)
             guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),

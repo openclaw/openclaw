@@ -81,7 +81,11 @@ it("preserves the legacy advertised prefix and appends new methods", () => {
   expect(methods.slice(0, LEGACY_ADVERTISED_GATEWAY_METHODS.length)).toEqual(
     LEGACY_ADVERTISED_GATEWAY_METHODS,
   );
-  for (const method of ["mcp.events.list", "session.members.setAccess"]) {
+  for (const method of [
+    "mcp.events.list",
+    "session.members.setAccess",
+    "device.pair.approvePersonal",
+  ]) {
     expect(methods.indexOf(method)).toBeGreaterThanOrEqual(
       LEGACY_ADVERTISED_GATEWAY_METHODS.length,
     );
