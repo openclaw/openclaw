@@ -930,24 +930,29 @@ it("prepares locally when the local Gateway has no usable credentials", async ()
 });
 
 it.each([
-  { manager: "npm", version: "2026.11.10", target: true, action: undefined, pending: false },
-  { manager: "npm", version: "2026.11.7", target: false, action: undefined, pending: false },
-  { manager: "npm", version: "2026.11.10", target: true, action: "restart", pending: false },
-  { manager: "bun", version: "2026.11.10", target: true, action: "restart", pending: false },
-  { manager: "npm", version: "2026.11.10", target: false, action: "start", pending: true },
+  ["npm", "2026.11.10", true, undefined, "none"],
+  ["npm", "2026.11.7", false, undefined, "none"],
+  ["npm", "2026.11.10", true, "restart", "none"],
+  ["bun", "2026.11.10", true, "restart", "none"],
+  ["npm", "2026.11.10", false, "start", "pending"],
+  ["bun", "2026.11.10", false, "restart", "failed Bun build"],
+  ["bun", "2026.11.10", true, "restart", "restored global npm"],
+  ["bun", "2026.11.10", false, "restart", "different pending release"],
 ] as const)(
-  "lets the resident update from $manager $version without an implicit downgrade ($action, pending=$pending)",
-  async ({ manager, version, target, action, pending }) => {
+  "selects a release for %s %s (adopt=%s, action=%s, %s)",
+  async (manager, version, target, action, trial) => {
+    const pending = trial === "pending" || trial === "different pending release";
     const npmPrefix = path.join(home.home, "npm");
+    const npmGlobal = process.platform === "win32" ? npmPrefix : path.join(npmPrefix, "lib");
     const globalPrefix =
-      manager === "bun"
-        ? path.join(home.home, ".bun", "install", "global")
-        : process.platform === "win32"
-          ? npmPrefix
-          : path.join(npmPrefix, "lib");
+      manager === "bun" ? path.join(home.home, ".bun", "install", "global") : npmGlobal;
     const frontend = path.join(globalPrefix, "node_modules", "openclaw");
     const npmBin = process.platform === "win32" ? npmPrefix : path.join(npmPrefix, "bin");
-    const resident = path.join(resolvePrefix(), "releases", "resident", "openclaw");
+    const resident =
+      trial === "restored global npm"
+        ? path.join(npmGlobal, "node_modules", "openclaw")
+        : path.join(resolvePrefix(), "releases", "resident", "openclaw");
+    await fs.mkdir(path.join(resolvePrefix(), "releases"), { recursive: true });
     await fs.mkdir(frontend, { recursive: true });
     await fs.mkdir(resident, { recursive: true });
     await fs.mkdir(npmBin, { recursive: true });
@@ -974,6 +979,26 @@ it.each([
       `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    if (trial === "restored global npm" || trial === "failed Bun build") {
+      if (trial === "restored global npm") {
+        await fs.writeFile(
+          path.join(resident, ".openclaw-launcher"),
+          path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        );
+      }
+      const rejected = await createTrialPending({
+        runId: "rolled-back-run",
+        target: "releases/rejected/openclaw",
+        previous: resident,
+        version,
+        buildId: trial === "failed Bun build" ? "installed-build" : "another-build",
+      });
+      await writeTrial({
+        ...rejected,
+        phase: "rolled-back",
+        outcome: { status: "rolled-back", reason: "trial refused", at: Date.now() },
+      });
+    }
     if (pending) {
       await createTrialPending({
         runId: "prepared-without-forwarding",
@@ -983,27 +1008,32 @@ it.each([
         version,
       });
     }
-    expect(
-      await installationIdentity.resolveBunGatewayRestartRelease(frontend, true),
-    ).toMatchObject({
-      buildId: pending ? "pending-build" : target ? "installed-build" : "resident-build",
-    });
     if (action) {
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(frontend);
+      const json = trial !== "different pending release" && trial !== "failed Bun build";
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-      expect(await tryAdoptInstalledPackageForGateway({ json: true, action })).toBe(
-        pending ? "prepared-without-forwarding" : undefined,
-      );
+      const choice = await tryAdoptInstalledPackageForGateway({ json, action });
+      if (pending || trial === "failed Bun build") {
+        await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
+        const reason = pending ? "pending" : "rolled-back";
+        expect(choice).toMatchObject({
+          reason,
+          buildId: pending ? "pending-build" : "resident-build",
+        });
+        if (!json) {
+          expect(log).toHaveBeenCalledWith(
+            expect.stringMatching(pending ? /pending.*pending-build/i : /rolled back/i),
+          );
+        }
+        await expect(fs.stat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        return;
+      }
+      expect(choice).toMatchObject({ reason: "installed", buildId: "installed-build" });
       expect(stdout).not.toHaveBeenCalled();
     } else {
       await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend });
-    }
-    if (pending) {
-      await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
-      await expect(fs.stat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      return;
     }
     const args: string[] = JSON.parse(await fs.readFile(receipt, "utf8"));
     expect(args).toEqual([
@@ -1023,21 +1053,6 @@ it.each([
     }
   },
 );
-
-it("uses only a normalized build ID to identify a direct Bun Gateway", async () => {
-  const info = path.join(root, "dist", "build-info.json");
-  await fs.mkdir(path.dirname(info));
-  await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3" }));
-  for (const [fields, buildId] of [
-    [{ buildId: "  distinct  " }, "distinct"],
-    [{ version: "1.2.2", commit: "fixture" }, null],
-  ] as const) {
-    await fs.writeFile(info, JSON.stringify(fields));
-    expect(await installationIdentity.resolveBunGatewayRestartRelease(root, false)).toEqual({
-      buildId,
-    });
-  }
-});
 
 it.each([
   { phase: "committed", status: "succeeded", expected: undefined },

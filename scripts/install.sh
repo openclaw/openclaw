@@ -3433,11 +3433,25 @@ try {
 }
 
 resume_macos_gateway() {
-    if [[ "$2" == unloaded ]]; then
-        run_quiet_step "Resuming gateway service" "$1" gateway start
-    else
-        run_quiet_step "Resuming gateway service" "$1" gateway restart --preserve-definition
+    local -a action=(gateway restart --preserve-definition)
+    [[ "$2" != unloaded ]] || action=(gateway start)
+    if [[ "${3:-}" != installed ]]; then
+        run_quiet_step "Resuming gateway service" "$1" "${action[@]}"
+        return $?
     fi
+    local errors
+    mktempfile errors
+    ui_info "Resuming gateway service"
+    if ! EXPECTED_GATEWAY_RELEASE="$("$1" "${action[@]}" --json </dev/null 2>"$errors" | "$BUN_PATH" -e '
+        const reply = JSON.parse(require("fs").readFileSync(0, "utf8"));
+        if (!reply.ok) { console.error(reply.error || "Gateway restart failed."); process.exit(1); }
+        if (reply.gatewayRelease?.hint) console.error(reply.gatewayRelease.hint);
+        if (reply.gatewayRelease?.buildId) console.log(JSON.stringify({buildId:reply.gatewayRelease.buildId}));
+    ')"; then
+        tail -n 80 "$errors" >&2
+        return 1
+    fi
+    [[ -n "$EXPECTED_GATEWAY_RELEASE" ]] || ui_info "The CLI did not report a build ID for the selected release. Checking Gateway health only."
 }
 
 report_unmanaged_gateway_service() {
@@ -4112,15 +4126,11 @@ install_with_bun() {
                 if (reply?.ok) {
                     if (reply.message) console.error(reply.message);
                     console.log(reply.result);
-                    if (reply.result === "installed" && reply.gatewayRelease && process.argv[1] === "resume") {
-                        if (reply.gatewayRelease.hint) console.error(reply.gatewayRelease.hint);
-                        if (reply.gatewayRelease.buildId) console.log(JSON.stringify({buildId: reply.gatewayRelease.buildId}));
-                    }
                 } else {
                     if (reply?.error?.includes("service management skipped: non-default state dir or config path")) console.log("service-management-skipped");
                     process.exitCode = 1;
                 }
-            ' "$mode")"; then
+            ')"; then
                 if [[ "$result" == service-management-skipped ]]; then
                     report_unmanaged_gateway_service
                     mode=skipped
@@ -4133,14 +4143,8 @@ install_with_bun() {
             printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
         fi
         if [[ "$mode" == resume ]]; then
-            if [[ "$result" == installed$'\n'* ]]; then
-                EXPECTED_GATEWAY_RELEASE="${result#*$'\n'}"
-                result=installed
-            elif [[ "$result" == installed ]]; then
-                ui_info "The CLI did not report a build ID for the selected release. Checking Gateway health only."
-            fi
             if [[ "$result" == installed || "$detail" != running ]]; then
-                resume_macos_gateway "$OPENCLAW_BIN" "$detail" || return 1
+                resume_macos_gateway "$OPENCLAW_BIN" "$detail" "$result" || return 1
             fi
             VERIFY_INSTALL=1
         elif [[ "$mode" == policy-unknown ]]; then

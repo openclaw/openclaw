@@ -90,8 +90,10 @@ case "$1" in
               exit 1
             fi
             if [[ "$*" == *' --stage-only --json' ]]; then
-              printf '{"ok":true,"result":"%s","gatewayRelease":%s}\\n' "\${STAGE_RESULT:-installed}" "$STAGE_RELEASE"
+              printf '{"ok":true,"result":"%s"}\\n' "\${STAGE_RESULT:-installed}"
             fi ;;
+          'gateway restart --preserve-definition --json'|'gateway start --json')
+            printf '{"ok":true,"gatewayRelease":%s}\\n' "$LIFECYCLE_RELEASE" ;;
           'gateway status --deep --require-rpc --json') printf '{"rpc":{"ok":true,"server":{"version":"${version}","buildId":"%s"}}}' "\${SERVING_BUILD:-candidate}" ;;
           'gateway status --deep --require-rpc') [[ "\${UNHEALTHY_GATEWAY:-0}" == 0 ]] || exit 1 ;;
         esac
@@ -189,7 +191,7 @@ exec "$REAL_NODE" -e 'const fs = require("node:fs"); const { createHash } = requ
         OPENCLAW_INSTALL_BUN_PIN_URL: "https://pin.test/v{version}/pin.json",
         OPENCLAW_INSTALL_BUN_RELEASE_BASE_URL: "https://release.test",
         FIXTURE_ROOT: root,
-        STAGE_RELEASE: JSON.stringify({ version, buildId: "candidate" }),
+        LIFECYCLE_RELEASE: JSON.stringify({ version, buildId: "candidate" }),
         REAL_NODE: node,
         LAUNCHER_SOURCE: join(process.cwd(), "scripts/lib/bun-cli-launcher.mjs"),
         ...env,
@@ -454,7 +456,7 @@ describe("install.sh Bun runtime", () => {
         STAGE_SUPPORTED: support,
         STAGE_RESULT: result,
         SERVING_BUILD: servingBuild,
-        STAGE_RELEASE: JSON.stringify({
+        LIFECYCLE_RELEASE: JSON.stringify({
           version,
           buildId: servingBuild === "no-build-id" ? null : "candidate",
         }),
@@ -476,7 +478,7 @@ describe("install.sh Bun runtime", () => {
               `cli:gateway install --runtime bun --runtime-path ${join(f.home, ".openclaw/tools", `bun-${tag}`, "bun")} --force --stage-only --json`,
             ]
           : []),
-        ...(resume ? [`cli:gateway ${resume}`] : []),
+        ...(resume ? [`cli:gateway ${resume}${result === "installed" ? " --json" : ""}`] : []),
         ...(before === "running" && policy === "enabled"
           ? [
               result === "installed" && servingBuild !== "no-build-id"

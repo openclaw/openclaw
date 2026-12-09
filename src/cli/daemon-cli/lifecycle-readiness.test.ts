@@ -239,7 +239,11 @@ describe("Gateway service readiness", () => {
       tryAdoptInstalledPackageForGateway.mockResolvedValue(false);
       expect(await run({ json: true })).toBe(false);
       expect(action === "start" ? runServiceStart : runServiceRestart).not.toHaveBeenCalled();
-      tryAdoptInstalledPackageForGateway.mockResolvedValue("adopted-run");
+      tryAdoptInstalledPackageForGateway.mockResolvedValue({
+        reason: "installed",
+        runId: "adopted-run",
+        buildId: "installed-build",
+      });
       waitForReleaseUpdateFailure.mockResolvedValue(
         "Update failed: Candidate crashed. Restored 2026.11.8; Gateway ready.",
       );
