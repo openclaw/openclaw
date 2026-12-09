@@ -3698,12 +3698,11 @@ struct OnboardingAISetupTests {
                 try #require(!isPending(defaults))
                 try #require(!model.connected && model.phase == .idle)
                 // The welcome page's one action leaves the choice for setup.
-                try await pressOnboardingEntryButton("Use this Mac", in: hosting)
+                try await pressOnboardingEntryButton("Next", in: hosting)
                 if blocked {
                     func preparationFailureShown() async throws -> Bool {
                         let ax = try await inspectAISetupAccessibility(hosting)
-                        return ax.actions["Next"] == false && ax.actions["Use this Mac"] == nil &&
-                            ax.actions["Try again"] == true &&
+                        return ax.actions["Next"] == false && ax.actions["Try again"] == true &&
                             ax.labels.contains(GatewayProcessManager.Installation.ownershipFailure)
                     }
                     try await TestWait.state("unreadable ownership CLI gate") { try await preparationFailureShown() }
@@ -3792,13 +3791,9 @@ struct OnboardingAISetupTests {
                 window.orderFront(nil)
                 hosting.layoutSubtreeIfNeeded()
                 try await TestWait.state("welcome hosting choice") {
-                    try await inspectAISetupAccessibility(hosting).actions["Use this Mac"] == true
+                    try await inspectAISetupAccessibility(hosting).actions["Next"] == true
                 }
                 try await pressOnboardingEntryButton("On another computer", in: hosting)
-                try await TestWait.state("remote choice navigation") {
-                    let ax = try await inspectAISetupAccessibility(hosting)
-                    return ax.actions["Next"] == true && ax.actions["Use this Mac"] == nil
-                }
                 try await pressOnboardingEntryButton("Next", in: hosting)
                 // The finder needs a verified remote Gateway before Next unlocks.
                 try await TestWait.state("remote finder") {
