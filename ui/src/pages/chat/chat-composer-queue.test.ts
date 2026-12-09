@@ -169,8 +169,8 @@ describe("chat composer steering queue", () => {
   });
 
   it("keeps a queued retry scoped while its result catalog loads", async () => {
-    const loaded = createDeferred<void>();
-    const release = createDeferred<void>();
+    const loaded = createDeferred();
+    const release = createDeferred();
     onTestFinished(() => release.resolve());
     vi.spyOn(chunkImports, "retryControlUiImport").mockImplementation(async (load) => {
       const module = await load();
