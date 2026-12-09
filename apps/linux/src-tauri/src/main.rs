@@ -3407,10 +3407,6 @@ fn nvidia_driver_present_at(markers: &[&std::path::Path]) -> bool {
 
 #[cfg(target_os = "linux")]
 fn configure_linux_webkit_renderer() {
-    // WebKitGTK's DMA-BUF renderer leaks anon_inode:sync_file FDs on proprietary
-    // NVIDIA drivers until WebKitWebProcess hits RLIMIT_NOFILE (1024 under GNOME)
-    // and aborts with EMFILE. Disable DMA-BUF by default when NVIDIA is loaded
-    // unless the caller explicitly configured WebKit's DMA-BUF flags.
     let markers: Vec<&std::path::Path> = NVIDIA_DRIVER_MARKERS
         .iter()
         .map(std::path::Path::new)
