@@ -460,6 +460,7 @@ export async function prepareReplyAgentPayloads(state: {
     selectedModel,
     activeProvider: sessionModel.provider,
     activeModel: sessionModel.model,
+    requestedFastMode: runResult.meta.agentMeta?.requestedFastMode,
   };
   if (fallbackNoticeChanged && fallbackTransition.fallbackTransitioned) {
     emitAgentEvent({

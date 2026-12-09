@@ -56,6 +56,7 @@ const catalog = {
       fallbackSelected: "Selected: {model}",
       fallbackCurrent: "Active: {model}",
       fallbackPrevious: "Previous fallback: {model}",
+      fallbackSpeed: "Speed: {speed}",
       fallbackReason: "Reason: {reason}",
       fallbackAttempts: "Attempts: {attempts}",
       cancelReply: "Cancel reply",

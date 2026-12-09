@@ -5,6 +5,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
@@ -19,6 +20,7 @@ import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js"
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
+import { sameModelRoute } from "../../shared/model-key.js";
 import { formatThinkingLevelClampNotice } from "../thinking.shared.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
@@ -26,6 +28,7 @@ import {
   invalidateTurnCompactionContext,
   recordTurnCompaction,
 } from "./agent-runner-compaction-accounting.js";
+import { resolveFallbackOriginModel } from "./agent-runner-core.js";
 import { runEmbeddedFallbackCandidate } from "./agent-runner-embedded-candidate.js";
 import type { MessageToolDeliveryState } from "./agent-runner-event-handler.js";
 import type { EmbeddedAgentRunResult } from "./agent-runner-execution.types.js";
@@ -113,7 +116,16 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     milestone: "before_model_fallback",
   });
   const selection = resolveModelFallbackOptions(params.effectiveRun, params.runtimeConfig);
-  const sessionThinkLevel = turn.getActiveSessionEntry()?.thinkingLevel;
+  const speedEntry = turn.getActiveSessionEntry();
+  const speedModel = resolveSessionSpeedModelRef(
+    params.runtimeConfig,
+    speedEntry,
+    params.effectiveRun.agentId,
+  );
+  const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
+    ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
+    : undefined;
+  const sessionThinkLevel = speedEntry?.thinkingLevel;
   const resolveCandidateRuntime = (
     provider: string,
     model: string,
@@ -311,7 +323,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           config: params.runtimeConfig,
           provider,
           model,
-          sessionEntry: turn.getActiveSessionEntry(),
+          sessionEntry: speedEntry,
+          sessionModel: speedModel,
         });
         const activeProbe = params.effectiveRun.autoFallbackPrimaryProbe;
         if (activeProbe && provider === activeProbe.provider && model === activeProbe.model) {
@@ -325,8 +338,38 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           cliExecution: runtime.useCliExecution,
         });
         const runStart = params.createAgentRunStartCallbacks();
+        let announcedFallback = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
+            const route = runOptions.modelRoutingProvenance;
+            const origin = fallbackOrigin ?? {
+              provider: route.requestedProvider,
+              model: route.requestedModel,
+            };
+            if (
+              !announcedFallback &&
+              !route.selectionChanged &&
+              info.phase === "model_call_started" &&
+              sameModelRoute({ provider, model }, info) &&
+              (route.stage === "fallback" || fallbackOrigin?.persistedAutoFallback) &&
+              !sameModelRoute(origin, info)
+            ) {
+              announcedFallback = true;
+              emitAgentEvent({
+                runId: params.runId,
+                sessionKey: turn.sessionKey,
+                stream: "lifecycle",
+                data: {
+                  phase: "fallback",
+                  selectedProvider: origin.provider,
+                  selectedModel: origin.model,
+                  activeProvider: provider,
+                  activeModel: model,
+                  requestedFastMode: candidateFastMode.fastMode,
+                  reason: route.fallbackReason,
+                },
+              });
+            }
             if (
               params.state.compaction.count > 0 &&
               (info.phase === "model_call_started" || info.phase === "process_spawned")
@@ -440,6 +483,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             });
             params.state.maintenanceAuthProfile = candidate.maintenanceAuthProfile;
             result = candidate.result;
+          }
+          if (
+            result.meta.agentMeta &&
+            sameModelRoute({ provider, model }, result.meta.agentMeta) &&
+            result.meta.providerStarted !== false &&
+            candidateFastMode.fastMode !== undefined
+          ) {
+            result.meta.agentMeta.requestedFastMode = candidateFastMode.fastMode;
           }
           const thinking = result.meta.requestShaping?.thinking ?? candidateThinkLevel;
           const thinkingClamp = formatThinkingLevelClampNotice({
