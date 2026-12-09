@@ -10,11 +10,29 @@ import UIKit
 
 enum ChatMediaImageDecoder {
     static let maximumThumbnailPixels = 2048
+    static let composerPreviewShortSidePixels = 56 * 3
 
     static func decode(_ data: Data, maxPixelSize: Int = maximumThumbnailPixels) -> OpenClawPlatformImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0
         else { return nil }
+        return self.decode(source, maxPixelSize: maxPixelSize)
+    }
+
+    static func decodeComposerPreview(_ data: Data) -> OpenClawPlatformImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0
+        else { return nil }
+        let shortSide = min(width, height)
+        let target = min(shortSide, self.composerPreviewShortSidePixels)
+        let maxPixelSize = (max(width, height) * target + shortSide - 1) / shortSide
+        return self.decode(source, maxPixelSize: maxPixelSize)
+    }
+
+    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> OpenClawPlatformImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

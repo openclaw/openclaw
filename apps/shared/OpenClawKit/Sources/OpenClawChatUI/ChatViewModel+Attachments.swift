@@ -508,10 +508,11 @@ extension OpenClawChatViewModel {
         preparation: UUID? = nil)
         async throws(ChatAttachmentReadError) -> OpenClawPendingAttachment?
     {
-        let processed: Data
+        let processed: (data: Data, preview: OpenClawPlatformImage?)
         do {
             processed = try await Task.detached(priority: .userInitiated) {
-                try ChatImageProcessor.processForUpload(data: data)
+                let data = try ChatImageProcessor.processForUpload(data: data)
+                return (data, ChatMediaImageDecoder.decodeComposerPreview(data))
             }.value
         } catch {
             guard self.ownsAttachmentSession(expectedSession) else { return nil }
@@ -530,7 +531,13 @@ extension OpenClawChatViewModel {
         // publishing either the attachment or any session-scoped error state.
         guard self.ownsAttachmentSession(expectedSession) else { return nil }
         return try self.preparedImageAttachment(
-            processed, fileName: fileName, url: url, type: type, limits: limits, preparation: preparation)
+            processed.data,
+            preview: processed.preview,
+            fileName: fileName,
+            url: url,
+            type: type,
+            limits: limits,
+            preparation: preparation)
     }
 
     func addProcessedCameraImage(
@@ -542,17 +549,27 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session) else { return }
         self.beginAttachmentStaging()
         defer { self.endAttachmentStaging() }
+        let preview = await Task.detached(priority: .userInitiated) {
+            ChatMediaImageDecoder.decodeComposerPreview(data)
+        }.value
         let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
         guard !Task.isCancelled, self.isCurrentSession(session), !self.isAttachmentPreparationRemoved(preparation)
         else { return }
         guard let attachment = try? self.preparedImageAttachment(
-            data, fileName: fileName, url: nil, type: "file", limits: limits, preparation: preparation)
+            data,
+            preview: preview,
+            fileName: fileName,
+            url: nil,
+            type: "file",
+            limits: limits,
+            preparation: preparation)
         else { return }
         self.stageAttachment(attachment, limits: limits, preparation: preparation)
     }
 
     private func preparedImageAttachment(
         _ processed: Data,
+        preview: OpenClawPlatformImage?,
         fileName: String,
         url: URL?,
         type: String,
@@ -578,7 +595,7 @@ extension OpenClawChatViewModel {
             fileName: outputFileName,
             mimeType: "image/jpeg",
             type: type,
-            preview: OpenClawPlatformImage(data: processed),
+            preview: preview,
             id: preparation ?? UUID())
     }
 
