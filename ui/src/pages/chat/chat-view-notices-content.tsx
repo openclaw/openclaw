@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
@@ -11,7 +10,6 @@ import {
 } from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
-import { ErrorDetails } from "../../components/config-error.tsx";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { formatWebUiIconErrorText } from "../../components/error-presentation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
@@ -24,8 +22,8 @@ import { findChatSubmissionMessage } from "../../lib/chat/history-message-identi
 import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { ToastNotice } from "../../lib/toast-notice.tsx";
 import { openModelProviderSettings } from "../model-providers/navigation.ts";
+import { ChatErrorNotice } from "./chat-error-notice.tsx";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
 import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
@@ -308,63 +306,6 @@ function renderWorkerRuntimeInstallNotice(
 // floating toast surface, whose shadow the scrolling context would clip.
 const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-card--danger";
 
-function ChatErrorNotice(props: {
-  class?: string;
-  error: string;
-  detail?: unknown;
-  action?: JSX.Element;
-  displayError?: string;
-  summary?: string;
-  onDismiss?: () => void;
-}) {
-  const displayError = createMemo(() =>
-    props.detail === undefined
-      ? (props.displayError ?? formatWebUiIconErrorText(props.error))
-      : formatUiErrorDetails(props.detail),
-  );
-  const toast = createMemo(() => {
-    const summary = props.detail === undefined ? displayError() : props.error;
-    const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
-    return { message, severity: "error" as const };
-  });
-  const detail = createMemo(() => {
-    const diagnostic = displayError().trim();
-    return diagnostic && diagnostic !== toast().message.trim()
-      ? (props.detail ?? displayError())
-      : undefined;
-  });
-  const details = (
-    <ErrorDetails
-      error={detail()}
-      action={
-        <CopyButton
-          text={formatUiErrorDetails(props.detail ?? props.error)}
-          idleLabel={t("chat.copyError")}
-          bare
-          iconFeedback
-        />
-      }
-      label={t("chat.errorDetails")}
-    />
-  );
-  // The toast reads its action for presence and rendering; retain one DOM slot.
-  const actions = (
-    <Show when={props.action}>
-      {(action) => <div class="stack chat-error__actions">{action()}</div>}
-    </Show>
-  );
-  return (
-    <ToastNotice
-      class={props.class ? `chat-error ${props.class}` : "chat-error"}
-      toast={toast()}
-      action={actions}
-      onDismiss={props.onDismiss}
-      dismissLabel={t("chat.actions.dismissError")}
-      bodyContent={detail() !== undefined && details}
-    />
-  );
-}
-
 function ChatReplyErrorNotice(props: {
   error: ChatRunError;
   connected?: boolean;
@@ -437,15 +378,6 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
     <>
       {renderDiskSpaceNotice(props.diskSpace)}
       {renderWorkerRuntimeInstallNotice(props.workerRuntimeInstall)}
-      <Show when={props.error}>
-        {(error) => (
-          <ChatErrorNotice
-            error={error()}
-            detail={props.errorDetail}
-            onDismiss={props.onDismissError}
-          />
-        )}
-      </Show>
     </>
   );
 }

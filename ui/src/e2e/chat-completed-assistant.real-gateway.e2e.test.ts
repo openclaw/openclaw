@@ -13,7 +13,10 @@ import {
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
@@ -120,6 +123,52 @@ async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
 }
 
 suite.define(() => {
+  it("shows a request error offline without losing the draft", async () => {
+    const key = "agent:main:offline-request-error";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+    });
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: [
+          {
+            message: { role: "user", content: [text("Review the saved evidence.\n".repeat(600))] },
+          },
+        ],
+      },
+    );
+    await suite.withPage(
+      { viewport, colorScheme: "light", serviceWorkers: "block" },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        await page.locator(".chat-group.user").waitFor();
+        const { composer } = chatControls(page);
+        await composer.fill(draft);
+        await instance.stopGateway();
+        try {
+          await waitForControlUiGatewayReconnecting(page);
+          await composer.press("Control+Home");
+          await composer.press("ArrowUp");
+          await page
+            .locator(".chat-error")
+            .getByText("Couldn’t load the full prompt.", { exact: true })
+            .waitFor();
+          expect(await page.locator(".lazy-view-error").count()).toBe(0);
+          expect(await composer.inputValue()).toBe(draft);
+          await composer.fill("Keep editing offline.");
+          expect(await composer.inputValue()).toBe("Keep editing offline.");
+          await page.locator(".chat-error .app-toast__dismiss").click();
+          await page.locator(".chat-error").waitFor({ state: "detached" });
+        } finally {
+          await instance.startGateway();
+        }
+      },
+    );
+  });
   it("returns to a reply original after a tail refresh interrupts older history", async () => {
     const key = "agent:main:reply-refresh-proof";
     const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {

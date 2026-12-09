@@ -22,6 +22,8 @@ During a Gateway restart, lazy views and background UI imports wait for the
 server to return and retry in the open tab. Restarting the same build does not
 require a page reload. If an update changes the UI build, the existing reload
 recovery keeps unsaved work protected until it is safe to replace the page.
+Chat request errors remain readable and dismissible while disconnected, even
+when no notice was displayed before the connection stopped.
 
 For unmatched HTTP paths, the app-shell fallback respects the request's `Accept` header. An explicit HTML rejection such as `text/html;q=0, */*` overrides the broader wildcard, so the request reaches the startup `503` or final `404` response. Headerless and wildcard-only requests retain the browser navigation fallback.
 
