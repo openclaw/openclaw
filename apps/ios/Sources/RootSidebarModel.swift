@@ -118,15 +118,17 @@ extension NodeAppModel {
         params["includeDerivedTitles"] = AnyCodable(true)
         let request = OpenClawChatGatewayRequest(
             method: base.method, params: params, timeoutMs: base.timeoutMs)
-        let data = try await self.operatorSession.request(request, ifCurrentRoute: route)
         let response: Result<OpenClawChatSessionsListResponse, Error>
         do {
-            response = try await .success(GatewayPayloadDecoding.decode(
-                OpenClawChatSessionsListResponse.self, from: data))
+            response = try await .success(self.operatorSession.request(
+                method: request.method,
+                params: request.params,
+                timeoutMs: request.timeoutMs,
+                ifCurrentRoute: route,
+                as: OpenClawChatSessionsListResponse.self))
         } catch {
             response = .failure(error)
         }
-        // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
         guard await self.operatorSession.currentRoute() == route else {
             throw CancellationError()
         }
