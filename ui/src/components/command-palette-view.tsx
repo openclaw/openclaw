@@ -26,6 +26,7 @@ import {
   sessionNavigationTarget,
 } from "../lib/sessions/route-navigation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { nativeListener } from "../lib/solid-native-listener.ts";
 import { paneDomId } from "../pages/chat/components/chat-composer-dom.ts";
 import { HumanMentionMenuView } from "../pages/chat/components/chat-composer-mention-menu.tsx";
 import { SelectedHumanMentions } from "../pages/chat/components/chat-composer-selected-mentions.tsx";
@@ -186,6 +187,7 @@ function PaletteSearch(props: {
   catalogRead: Accessor<void | undefined>;
   modelRead: Accessor<unknown>;
   optionElements: Map<string, HTMLElement>;
+  optionIds: WeakMap<Element, string>;
 }) {
   const current = () => props.readProps();
   const sessionSearchPending = () => isPending(props.sessionRead);
@@ -279,9 +281,10 @@ function PaletteSearch(props: {
               </div>
               <For each={group()[1]} keyed={(item) => item.id}>
                 {(item) => {
-                  const optionRef = (key: string) =>
+                  const optionRef = (key: string, id: string) =>
                     elementRef<HTMLElement>((element) => {
                       props.optionElements.set(key, element);
+                      props.optionIds.set(element, id);
                       return () => props.optionElements.delete(key);
                     });
                   const index = () => results().items.indexOf(item());
@@ -319,7 +322,7 @@ function PaletteSearch(props: {
                     <a
                       href={disabled() ? undefined : href() || undefined}
                       tabindex={href() ? -1 : undefined}
-                      ref={[optionRef(`${item().category}:${item().id}`)]}
+                      ref={[optionRef(`${item().category}:${item().id}`, item().id)]}
                       id={getOptionId(index())}
                       class={[
                         "cmd-palette__item",
@@ -346,7 +349,6 @@ function PaletteSearch(props: {
                         event.preventDefault();
                         selectItem(item(), props.readCurrentProps());
                       }}
-                      onMouseEnter={() => props.readCurrentProps().onActiveIdChange(item().id)}
                     >
                       <CommandPaletteResult
                         item={item()}
@@ -424,6 +426,18 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
     const item = activeItem();
     return item && optionElements.get(`${item.category}:${item.id}`);
   };
+  const optionIds = new WeakMap<Element, string>();
+  // Keyboard navigation owns the selection; a scroll that slides another row
+  // under a resting pointer must not re-select it. Only real pointer movement
+  // moves the highlight.
+  const adoptPointerRow = (event: PointerEvent) => {
+    const option = (event.target as Element | null)?.closest?.('[role="option"]');
+    const id = option ? optionIds.get(option) : undefined;
+    if (id && id !== current().activeId) {
+      current().onActiveIdChange(id);
+    }
+  };
+  const pointerMoves = nativeListener("pointermove", adoptPointerRow, true);
   const mentionListboxId = () => paneDomId(current().mentionHost.paneId, "mention-menu-listbox");
   const mentionAnnouncementId = () =>
     paneDomId(current().mentionHost.paneId, "mention-announcement");
@@ -458,6 +472,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
         <div ref={(element) => (stack = element)} class="cmd-palette-stack">
           <div
             id="cmd-palette-panel"
+            ref={pointerMoves}
             role="tabpanel"
             aria-labelledby={`cmd-palette-tab-${current().mode}`}
             class={["cmd-palette agent-chat__input", { "cmd-palette--prompt": hideSearch() }]}
@@ -575,6 +590,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                       catalogRead={catalogRead}
                       modelRead={modelRead}
                       optionElements={optionElements}
+                      optionIds={optionIds}
                     />
                   </Loading>
                 </Errored>

@@ -83,6 +83,108 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
   expect(normalization.mock.contexts).not.toContain("nonmatching fixture");
 });
 
+it("keeps keyboard selection when scrolling moves a row under a parked pointer", async () => {
+  const { gateway } = createGateway(true, {
+    methods: ["skills.status"],
+    request: async (method) => (method === "skills.status" ? { skills: [] } : { models: [] }),
+  });
+  const context = createContext(gateway);
+  context.agents.ensureList = async () => ({
+    defaultId: "main",
+    mainKey: "main",
+    scope: "per-sender",
+    agents: Array.from({ length: 10 }, (_, index) => ({
+      id: `parked-${index}`,
+      name: `zzparked agent ${String(index).padStart(2, "0")}`,
+    })),
+  });
+  const { palette, provider } = await mountPalette(context);
+  onTestFinished(() => {
+    provider.remove();
+    vi.useRealTimers();
+  });
+  palette.openPalette();
+  await palette.updateComplete;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const input = palette.querySelector<HTMLTextAreaElement>("textarea")!;
+  input.focus();
+  await userEvent.keyboard("zzparked");
+  await vi.advanceTimersByTimeAsync(200);
+  await expect.poll(() => palette.querySelectorAll('[role="option"]').length).toBe(10);
+  const rows = [...palette.querySelectorAll<HTMLElement>('[role="option"]')];
+  const results = palette.querySelector<HTMLElement>(".cmd-palette__results")!;
+  const activeRow = () =>
+    palette.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+  const title = (row: Element | null) =>
+    row?.querySelector(".cmd-palette__item-title")?.textContent ?? null;
+  // Park the pointer inside the scrolling results, then drive the list with the
+  // keyboard until scrolling moves other rows under the stationary pointer.
+  await userEvent.hover(rows[3]!);
+  await palette.updateComplete;
+  expect(title(activeRow())).toBe("zzparked agent 03");
+  for (let step = 0; step < 6; step++) {
+    await userEvent.keyboard("{ArrowDown}");
+  }
+  await palette.updateComplete;
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => resolve());
+  });
+  expect(results.scrollTop).toBeGreaterThan(0);
+  const selected = activeRow();
+  expect(title(selected)).toBe("zzparked agent 09");
+  expect(document.getElementById(input.getAttribute("aria-activedescendant")!)).toBe(selected);
+  await userEvent.keyboard("{Enter}");
+  expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("agents", {
+    pathname: "/settings/agents/parked-9",
+  });
+});
+
+it("adopts a hovered row after the pointer actually moves", async () => {
+  const { gateway } = createGateway(true, {
+    methods: ["skills.status"],
+    request: async (method) => (method === "skills.status" ? { skills: [] } : { models: [] }),
+  });
+  const context = createContext(gateway);
+  context.agents.ensureList = async () => ({
+    defaultId: "main",
+    mainKey: "main",
+    scope: "per-sender",
+    agents: Array.from({ length: 10 }, (_, index) => ({
+      id: `moving-${index}`,
+      name: `zzmoving agent ${String(index).padStart(2, "0")}`,
+    })),
+  });
+  const { palette, provider } = await mountPalette(context);
+  onTestFinished(() => {
+    provider.remove();
+    vi.useRealTimers();
+  });
+  palette.openPalette();
+  await palette.updateComplete;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const input = palette.querySelector<HTMLTextAreaElement>("textarea")!;
+  input.focus();
+  await userEvent.keyboard("zzmoving");
+  await vi.advanceTimersByTimeAsync(200);
+  await expect.poll(() => palette.querySelectorAll('[role="option"]').length).toBe(10);
+  const rows = [...palette.querySelectorAll<HTMLElement>('[role="option"]')];
+  const title = () =>
+    palette.querySelector('[role="option"][aria-selected="true"] .cmd-palette__item-title')
+      ?.textContent ?? null;
+  await userEvent.keyboard("{ArrowDown}");
+  await palette.updateComplete;
+  expect(title()).toBe("zzmoving agent 01");
+  await userEvent.hover(rows[6]!);
+  await palette.updateComplete;
+  expect(title()).toBe("zzmoving agent 06");
+  await userEvent.keyboard("{ArrowDown}");
+  await palette.updateComplete;
+  expect(title()).toBe("zzmoving agent 07");
+  await userEvent.hover(rows[2]!);
+  await palette.updateComplete;
+  expect(title()).toBe("zzmoving agent 02");
+});
+
 it("keeps an idle search settled across usage updates and still accepts command changes", async () => {
   let skillName = "zzidlequery old skill";
   let modelName = "zzidlequery old model";
