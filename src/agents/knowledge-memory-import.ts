@@ -1,12 +1,14 @@
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { normalizePluginsConfig, resolveMemorySlotDecision } from "../plugins/config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "../plugins/hardlink-policy.js";
 import {
   isManifestOwnerTrustedForInspection,
   passesManifestOwnerBasePolicy,
 } from "../plugins/manifest-owner-policy.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { preparePluginModule } from "../plugins/plugin-module-loader-cache.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import {
@@ -14,7 +16,40 @@ import {
   withPreparedPluginSetupRead,
 } from "../plugins/plugin-setup-module.js";
 import { resolvePluginRootPublicSurfaceLocation } from "../plugins/public-surface-runtime.js";
+import { resolvePluginRootArtifactPath } from "../plugins/root-artifact-path.js";
+import { resolvePluginRuntimeRecord } from "../plugins/runtime-context.js";
 import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
+
+function resolveReaderLocation(plugin: PluginManifestRecord, slot: string | null | undefined) {
+  const surface = {
+    pluginRoot: plugin.rootDir,
+    pluginId: plugin.id,
+    entrySource: plugin.source,
+    origin: plugin.origin,
+    artifactBasename: "api.js",
+  };
+  const runtime = resolvePluginRootPublicSurfaceLocation(surface);
+  if (runtime) {
+    return runtime;
+  }
+  const owner = resolvePluginRuntimeRecord(surface);
+  if (owner?.status === "disabled" && owner.activationReason && slot && slot !== plugin.id) {
+    const decision = resolveMemorySlotDecision({
+      id: plugin.id,
+      kind: owner.kind,
+      slot,
+      selectedId: slot,
+    });
+    if (!decision.enabled && owner.activationReason === decision.reason) {
+      // The unselected memory slot retired its runtime instance. The installed
+      // inventory still owns this explicitly trusted, separately captured setup read.
+      const entry = path.parse(plugin.source);
+      const modulePath = resolvePluginRootArtifactPath(entry.dir, ["api" + entry.ext, "api.js"]);
+      return modulePath && { modulePath, boundaryRoot: plugin.rootDir };
+    }
+  }
+  return null;
+}
 
 export async function readLanceDbImportPage(
   config: OpenClawConfig,
@@ -38,13 +73,7 @@ export async function readLanceDbImportPage(
       rootConfig: config,
     };
     if (passesManifestOwnerBasePolicy(policy) && isManifestOwnerTrustedForInspection(policy)) {
-      const location = resolvePluginRootPublicSurfaceLocation({
-        pluginRoot: plugin.rootDir,
-        pluginId: id,
-        entrySource: plugin.source,
-        origin: plugin.origin,
-        artifactBasename: "api.js",
-      });
+      const location = resolveReaderLocation(plugin, policy.normalizedConfig.slots.memory);
       if (location) {
         const source = preparePluginModule({
           ...location,

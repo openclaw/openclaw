@@ -9,6 +9,7 @@ type ImportProgress = {
   files?: readonly ImportFile[];
   finishedPassage?: { path: string; sha256: string; passage: number };
   completed: readonly string[];
+  saved?: number;
   nextCursor?: string;
   /** Input cursor on a LanceDB page receipt. A first page has a null cursor. */
   lanceDbPageCursor?: string | null;
@@ -184,7 +185,17 @@ export class MemoryScribeWork {
         });
       }
     }
-    return this.nextAction();
+    if (this.sources && progress.saved !== undefined && !completedFile && !part) {
+      return 'This batch was saved. For more claims, save the next batch. If this was the final batch for a row or a file with a verified hash, repeat the full save call and change only operation to "complete". Keep file and result together, or row and items together. A file without a verified hash cannot be checkpointed.';
+    }
+    const next = this.nextAction();
+    if (
+      !next &&
+      (this.lanceDbStatus === "migration-required" || this.lanceDbStatus === "plugin-required")
+    ) {
+      return `End the run with this final reply. ${this.report()}`;
+    }
+    return next;
   };
 
   private nextAction(): string | undefined {

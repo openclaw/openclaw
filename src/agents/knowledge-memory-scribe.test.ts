@@ -66,6 +66,8 @@ it("advances oversized saved rows one verified passage at a time", async () => {
   const row = { path: "lancedb:large", sha256: "a", passages: ["first", "second"] };
   const page = { ...firstLanceDbPage, files: [row] };
   expect(await work.observe(page)).toContain('"passage":1');
+  expect(await work.observe({ completed: [], saved: 1 })).toContain("repeat the full save call");
+  expect(await work.observe(page)).toContain('"passage":1');
   expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toBeUndefined();
   expect(await work.observe({ completed: [], finishedPassage: { ...row, passage: 1 } })).toContain(
     '"passage":2',
@@ -94,8 +96,9 @@ it("cannot report a file-only check as a completed saved-memory import", async (
     '"operation":"lancedb"',
   );
   expect(work.report()).toMatch(/needs attention.*did not check the selected LanceDB memories/);
-  await work.observe({ ...firstLanceDbPage, lanceDbStatus: "plugin-required" });
+  const finalAction = await work.observe({ ...firstLanceDbPage, lanceDbStatus: "plugin-required" });
   expect(work.report()).toMatch(/needs attention.*installed, up to date, and allowed/);
+  expect(finalAction).toContain(work.report());
   const failure = "Scribe status: failed — The saved-memory reader was unavailable.";
   expect(work.formatReport(failure)).toContain(failure + " To import saved memories,");
   expect(work.continueIncomplete(failure)).toBeUndefined();
