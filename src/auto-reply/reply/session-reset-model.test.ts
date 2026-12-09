@@ -347,7 +347,10 @@ describe("applyResetModelOverride", () => {
       ...defaultModel,
       modelOverrideSource: "user",
     });
-    await expect(apply(fixture, { storePath })).rejects.toThrow(/changed while starting work/i);
+    await expect(apply(fixture, { storePath })).rejects.toMatchObject({
+      message: expect.stringMatching(/changed while starting work/i),
+      reason: "session_replaced",
+    });
     expect(fixture.sessionEntry.sessionId).toBe("s1");
     expect(fixture.sessionEntry.modelOverride).toBeUndefined();
     expect(fixture.sessionStore[sessionKey]).toBe(fixture.sessionEntry);
