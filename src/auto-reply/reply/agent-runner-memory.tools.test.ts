@@ -359,11 +359,8 @@ describe("provider-owned memory flush", () => {
   it("gives a checkpoint after an after-reply flush its own stable tools flush ID", async () => {
     const { entry, overrides } = await createToolsFlushFixture();
     runEmbeddedAgentMock.mockImplementation(persist);
-    // The after-reply flush records this compaction cycle.
     const afterReply = await runDefaultMemoryFlush(entry, overrides);
     expect(afterReply.outcome).toBe("completed");
-    // The next turn jumps past the window and checkpoints before compacting, twice
-    // when its first attempt fails and the same turn retries.
     const checkpoint = {
       ...overrides,
       recoveryContextTokenBudget: 8_192,

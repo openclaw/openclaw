@@ -345,13 +345,11 @@ describe("runMemoryFlushIfNeeded", () => {
     "after an earlier flush in this compaction cycle, $label returns $outcome",
     async ({ recovery, outcome }) => {
       const storePath = path.join(rootDir, "sessions.json");
-      // The previous turn landed in the flush window and flushed after its reply.
       const sessionEntry = createFlushSessionEntry({
         memoryFlush: { kind: "succeeded", compactionCount: 1 },
       });
       await writeTestSessionStore(storePath, "main", sessionEntry);
 
-      // This turn jumped past the window with new input and now compacts.
       const result = await runDefaultMemoryFlush(sessionEntry, {
         storePath,
         recoveryContextTokenBudget: recovery ? 8_192 : undefined,

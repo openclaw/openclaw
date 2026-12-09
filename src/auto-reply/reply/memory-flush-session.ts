@@ -26,7 +26,6 @@ export function deriveMemoryFlushId(params: {
   sourceSessionId: string;
   sourceLifecycleRevision: string | undefined;
   compactionCount: number;
-  /** A checkpoint before compaction can follow an after-reply flush in the same cycle. */
   checkpointRunId?: string;
 }): string {
   const checkpoint =

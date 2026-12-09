@@ -41,7 +41,6 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
-  /** The source turn whose checkpoint this flush is; absent for the after-reply flush. */
   sourceRunId?: string;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
