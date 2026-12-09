@@ -182,7 +182,11 @@ const enModelSetup = {
       sessionExpired:
         "This setup may have finished. Close this dialog and choose Check again to review it.",
       gatewayNotResponding:
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Check that the Gateway is connected before trying again.",
+      setupStartUnconfirmed:
         "OpenClaw couldn’t confirm within 30 seconds whether setup started. Close this dialog and choose Check again before starting over.",
+      dialogStartUnconfirmed:
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Close this dialog and check the connection’s status before starting over.",
       gatewayReconnecting: "Disconnected. Waiting to reconnect…",
       notComplete: "You’re signed in, but model setup isn’t complete yet.",
     },
