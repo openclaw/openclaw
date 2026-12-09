@@ -102,6 +102,58 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `swarm capability omits model catalog`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            let enabled = try await lease.isEnabled("agent:research:global")
+            let disabled = try await lease.isEnabled("agent:quiet:main")
+            #expect(enabled && !disabled)
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            let catalogs = requests.filter { $0.params["includeModels"]?.value as? Bool != false }.count
+            #expect(catalogs == 0)
+            #expect(requests.map { $0.params["agentId"]?.value as? String } == ["research", "quiet"])
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability falls back for legacy metadata schema`() async throws {
+        let error = GatewayResponseError(
+            method: "chat.metadata",
+            code: "INVALID_REQUEST",
+            message: "invalid chat.metadata params: at root: unexpected property 'includeModels'",
+            details: nil)
+        try await self.withSessionTransport(swarmError: error) { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            #expect(try await lease.isEnabled("agent:research:global"))
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            #expect(requests.count == 2)
+            #expect(requests.map { $0.params["includeModels"]?.value as? Bool } == [false, nil])
+            #expect(requests.allSatisfy { $0.params["agentId"]?.value as? String == "research" })
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability does not retry other errors`() async throws {
+        for (code, message) in [
+            ("FORBIDDEN", "Access denied"),
+            ("INVALID_REQUEST", "invalid chat.metadata params: at root: unexpected property 'agentId'"),
+        ] {
+            let expected = GatewayResponseError(method: "chat.metadata", code: code, message: message, details: nil)
+            try await self.withSessionTransport(swarmError: expected) { transport, recorder in
+                let lease = try #require(await transport.acquireSwarmRouteLease())
+                do {
+                    _ = try await lease.isEnabled("agent:research:global")
+                    Issue.record("Metadata errors must propagate without retrying")
+                } catch let error as GatewayResponseError {
+                    #expect(error.code == code)
+                    #expect(error.message == message)
+                }
+                let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+                #expect(requests.count == 1)
+            }
+        }
+    }
+
     private struct RecordedRequest: Decodable, Sendable {
         let id: String
         let method: String
@@ -126,6 +178,8 @@ struct IOSGatewayChatTransportTests {
         gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
         streamDeltas: Bool = false,
+        swarmError: GatewayResponseError? = nil,
+        modelCatalog: (@Sendable () async -> String)? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -145,7 +199,19 @@ struct IOSGatewayChatTransportTests {
                         "type": "event", "event": "chat", "payload": ["runId": runId, "state": "aborted"],
                     ])))
                 }
+                if request.method == "chat.metadata", let swarmError,
+                   request.params["includeModels"] != nil
+                {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": ["code": swarmError.code, "message": swarmError.message],
+                    ])))
+                    return
+                }
                 let payload = switch request.method {
+                case "chat.metadata":
+                    request.params["agentId"]?.value as? String == "research"
+                        ? #"{"swarmEnabled":true}"# : #"{"swarmEnabled":false}"#
                 case "github.detail", "github.preview":
                     try String(decoding: JSONEncoder().encode([
                         "url": #require(request.params["url"]?.value as? String),
@@ -153,6 +219,7 @@ struct IOSGatewayChatTransportTests {
                         "createdAt": request.params["refresh"]?.value as? Bool == true
                             ? "2026-03-19T12:00:00Z" : "2026-03-18T12:00:00Z",
                     ]), as: UTF8.self)
+                case "models.list": await modelCatalog?() ?? #"{"models":[]}"#
                 case "agents.list": GatewayWebSocketTestSupport.agentCatalogPayload
                 case "agent.identity.get":
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
@@ -169,7 +236,15 @@ struct IOSGatewayChatTransportTests {
                 case "session.reactions.list":
                     #"{"sessionId":"transcript-1","reactions":{"saved-1":[{"emoji":"👍","count":1,"identities":[{"id":"profile-viewer","label":"Alex"}]}]}}"#
                 case "session.reactions.set": #"{"messageId":"saved-1","reactions":[]}"#
-                default: #"{"entry":{}}"#
+                default:
+                    [
+                        "health": #"{"ok":false}"#,
+                        "sessions.list": #"{"sessions":[]}"#,
+                        "chat.history": #"""
+                        {"sessionKey":"agent:reviewer:sample","sessionId":"catalog-session",
+                         "messages":[{"role":"assistant","content":[{"type":"text","text":"Stored reply"}]}]}
+                        """#,
+                    ][request.method] ?? #"{"entry":{}}"#
                 }
                 socket.emitReceiveSuccess(.data(Data(
                     #"{"type":"res","id":"\#(request.id)","ok":true,"payload":\#(payload)}"#.utf8)))
@@ -190,7 +265,8 @@ struct IOSGatewayChatTransportTests {
                         "session.reactions.set",
                     ],
                     capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
-                        (streamDeltas ? ["session-scoped-stream-deltas"] : []),
+                        (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
+                        (modelCatalog != nil ? ["published-model-catalog"] : []),
                     scopes: ["operator.write"])
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
@@ -222,6 +298,69 @@ struct IOSGatewayChatTransportTests {
         } catch {
             await gateway.disconnect()
             throw error
+        }
+    }
+
+    @Test @MainActor func overlappingPresentationCatalogReadsShareOnlyThePendingRequest() async throws {
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        try await self.withSessionTransport(modelCatalog: {
+            entered.open()
+            await release.wait()
+            return #"""
+            {"models":[{"id":"allowed","name":"Allowed","provider":"fixture"}],
+             "modelSelectionPolicy":{"restricted":true,"defaultModel":"fixture/allowed"}}
+            """#
+        }, { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+            defer { model.detachTransport() }
+            model.load()
+            await entered.wait()
+            let first = try #require(model.bootstrapTask)
+            #expect(model.messages.flatMap { $0.content.compactMap(\.text) } == ["Stored reply"])
+            let joined = model.presentationModelCatalogRead(session: model.currentSessionSnapshot())
+            release.open()
+            await first.value
+            await joined.value
+            let overlapping = await recorder.all().filter { $0.method == "models.list" }
+            #expect(overlapping.count == 1)
+            #expect(model.modelChoices.map(\.selectionID) == ["fixture/allowed"])
+            #expect(model.modelSelectionPolicy?.restricted == true)
+            await model.presentationModelCatalogRead(session: model.currentSessionSnapshot()).value
+            let total = await recorder.all().filter { $0.method == "models.list" }
+            #expect(total.count == 2)
+            #expect(total.allSatisfy { $0.params["sessionKey"]?.value as? String == "agent:reviewer:sample" })
+        })
+    }
+
+    @Test @MainActor func invalidatedOrDifferentSessionCatalogReadsDoNotJoin() async throws {
+        for changesSession in [false, true] {
+            let entered = AsyncTestGate()
+            let release = AsyncTestGate()
+            try await self.withSessionTransport(modelCatalog: {
+                entered.open()
+                await release.wait()
+                return #"{"models":[]}"#
+            }, { transport, recorder in
+                let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+                defer { model.detachTransport() }
+                let first = model.presentationModelCatalogRead(session: model.currentSessionSnapshot())
+                await entered.wait()
+                var session = model.currentSessionSnapshot()
+                if changesSession {
+                    session.key = "agent:reviewer:other"
+                } else {
+                    model.invalidateModelChoices()
+                }
+                let replacement = model.presentationModelCatalogRead(session: session)
+                release.open()
+                await first.value
+                await replacement.value
+                let requests = await recorder.all().filter { $0.method == "models.list" }
+                #expect(requests.map { $0.params["sessionKey"]?.value as? String } == [
+                    "agent:reviewer:sample", changesSession ? "agent:reviewer:other" : "agent:reviewer:sample",
+                ])
+            })
         }
     }
 
