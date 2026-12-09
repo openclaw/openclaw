@@ -11,11 +11,7 @@ import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/type
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
-import {
-  getLatestLiveSubagentRunByChildSessionKey,
-  isSubagentRunQueued,
-  readLiveSessionSubagentYieldWait,
-} from "../agents/subagents/registry/subagent-registry-read.js";
+import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   sessionWorktreeAvailability,
@@ -606,10 +602,8 @@ export function readSessionRowYieldWait(
   { row, source }: SessionRowMaterialization,
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
 ) {
-  const child = getLatestLiveSubagentRunByChildSessionKey(row.key, undefined, source.agentId);
   return {
     background,
-    ...(child && isSubagentRunQueued(child) ? { queuedCollectorRunId: child.runId } : {}),
     subagent: readLiveSessionSubagentYieldWait({
       sessionKey: row.key,
       agentId: source.agentId,
@@ -635,14 +629,8 @@ export function presentSessionRow(
   // Stamp the temporal projection, not the reusable materialized inputs.
   // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const {
-    background,
-    subagent: subagentWait,
-    queuedCollectorRunId,
-  } = options.yieldWait ?? readSessionRowYieldWait(materialized);
-  if (queuedCollectorRunId !== undefined) {
-    row.queuedCollectorRunId = queuedCollectorRunId;
-  }
+  const { background, subagent: subagentWait } =
+    options.yieldWait ?? readSessionRowYieldWait(materialized);
   if (background.count > 0) {
     row.backgroundProcessCount = background.count;
   }

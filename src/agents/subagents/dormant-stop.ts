@@ -4,7 +4,6 @@ import { ensureSubagentControllerOwnsRun } from "./registry/subagent-control-sco
 import {
   SUBAGENT_KILL_TASK_ERROR,
   type SubagentAdminKillResult,
-  type SubagentAdminKillParams,
 } from "./registry/subagent-control.types.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./registry/subagent-registry-memory.js";
 import {
@@ -34,27 +33,23 @@ export function captureDormantSubagentStop(params: {
   sessionKey: string;
   agentId?: string;
   runId?: string;
-  cancelInput?: SubagentAdminKillParams["cancelInput"];
 }) {
   const entry = getLatestLiveSubagentRunByChildSessionKey(
     params.sessionKey,
     undefined,
     params.agentId,
   );
-  const queued = isSubagentRunQueued(entry);
   // The child index and exact-run lookup share the registry's resident record.
   if (
     !entry ||
-    (!queued && !isSubagentPausedByYield(entry)) ||
+    (!isSubagentRunQueued(entry) && !isSubagentPausedByYield(entry)) ||
     (params.runId && subagentRuns.get(params.runId) !== entry)
   ) {
     return undefined;
   }
   const parentSessionKey = entry.controllerSessionKey?.trim() || entry.requesterSessionKey;
-  const reservationOnly = queued && Boolean(params.runId);
   return {
     runId: entry.runId,
-    reservationOnly,
     parent: {
       runId: entry.requesterTurnRunId,
       sessionKey: parentSessionKey,
@@ -93,14 +88,12 @@ export function captureDormantSubagentStop(params: {
           sessionKey: params.sessionKey,
           agentId: params.agentId,
           expectedRunId: entry.runId,
-          cancelInput: reservationOnly ? params.cancelInput : undefined,
           expectedGeneration: entry.generation,
           expectedOwnerKey: entry.requesterSessionKey,
           onResult: (result) => onResult(projectDormantStopResult(result)),
         },
         {
           ...sessionControl,
-          beforeSessionKill: reservationOnly ? undefined : sessionControl.beforeSessionKill,
           onSnapshot: (result) => onSnapshot(projectDormantStopResult(result).cancelledRunId),
         },
       );

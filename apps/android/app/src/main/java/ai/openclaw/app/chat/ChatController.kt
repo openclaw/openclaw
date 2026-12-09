@@ -3990,14 +3990,15 @@ class ChatController internal constructor(
 
   /** Stops the captured selection's active runs, even if navigation happens during a request. */
   fun abort() {
-    val queuedCollectorRunId: String?
+    val stopQueuedWorker: Boolean
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
         val session = currentSelectedSession()
-        queuedCollectorRunId = session?.queuedCollectorRunId
-        queuedCollectorRunId?.let { return@synchronized snapshot to listOf(it) }
-        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds(session)
+        val advertised = advertisedRunIds(session)
+        stopQueuedWorker = session?.swarmGroupId != null && session.status == "queued" && advertised.size == 1
+        if (stopQueuedWorker) return@synchronized snapshot to advertised
+        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertised
         snapshot to
           when {
             knownRunIds.isNotEmpty() -> knownRunIds.toList()
@@ -4008,14 +4009,13 @@ class ChatController internal constructor(
     scope.launch {
       for (runId in runIds) {
         runCatchingCancellable {
-          val stopCollector = runId != null && runId == queuedCollectorRunId
           val params =
             buildJsonObject {
-              put(if (stopCollector) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+              put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
               put("agentId", JsonPrimitive(snapshot.ownerAgentId))
               if (runId != null) put("runId", JsonPrimitive(runId))
             }
-          val method = if (stopCollector) "sessions.abort" else "chat.abort"
+          val method = if (stopQueuedWorker) "sessions.abort" else "chat.abort"
           requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
         }.onFailure { err ->
           synchronized(gatewayScopeApplyLock) {
@@ -8741,8 +8741,6 @@ class ChatController internal constructor(
           .asArrayOrNull()
           ?.mapNotNull { it.asStringOrNull()?.trim()?.takeIf(String::isNotEmpty) },
       hasActiveRunMetadata = "hasActiveRun" in obj || "activeRunIds" in obj,
-      queuedCollectorRunId = obj.nonBlankString("queuedCollectorRunId"),
-      hasQueuedCollectorRunIdMetadata = "queuedCollectorRunId" in obj,
       hasActiveRunIdsMetadata = "activeRunIds" in obj,
       parentSessionKey = obj["parentSessionKey"].asStringOrNull()?.trim(),
       sidebarRoot = obj["sidebarRoot"].asBooleanOrNull(),
@@ -10202,8 +10200,6 @@ internal fun mergeChatSessionEntry(
       },
     hasActiveRun = hasActiveRun,
     activeRunIds = activeRunIds,
-    queuedCollectorRunId = if (replaceActiveRunIds || next.hasQueuedCollectorRunIdMetadata || next.hasActiveRunIdsMetadata) next.queuedCollectorRunId else existing.queuedCollectorRunId,
-    hasQueuedCollectorRunIdMetadata = if (replaceActiveRunIds) next.hasQueuedCollectorRunIdMetadata else existing.hasQueuedCollectorRunIdMetadata || next.hasQueuedCollectorRunIdMetadata,
     hasActiveRunMetadata = existing.hasActiveRunMetadata || next.hasActiveRunMetadata,
     hasActiveRunIdsMetadata =
       if (replaceActiveRunIds) {

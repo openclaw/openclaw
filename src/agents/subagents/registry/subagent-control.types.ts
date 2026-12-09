@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
-import type { SessionStopRequest } from "../../../sessions/session-controller.stop.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { captureSubagentCommands } from "./subagent-control-commands.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
@@ -63,7 +62,6 @@ export type SubagentAdminKillParams = {
   agentId?: string;
   expectedRunId?: string;
   expectedTaskRunId?: string;
-  cancelInput?: SessionStopRequest["cancelInput"];
   expectedGeneration?: number;
   expectedOwnerKey?: string;
   onResult?: (result: SubagentAdminKillResult) => undefined;
@@ -92,7 +90,6 @@ export type SubagentRunKillParams = {
   suppressTaskDelivery?: boolean;
   onCancelled?: (entry: SubagentRunRecord) => void;
   exactRunSelection?: boolean;
-  cancelInput?: SessionStopRequest["cancelInput"];
   commands?: ReturnType<typeof captureSubagentCommands>;
   beforeSessionKill?: () => boolean | Promise<boolean>;
   requiredSessionId?: string;

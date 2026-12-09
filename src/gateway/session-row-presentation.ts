@@ -625,8 +625,7 @@ export function prepareProjectedSessionPresentation(
       facts[23] = yieldWait.background.count;
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
-      facts[26] = yieldWait.queuedCollectorRunId;
-      facts.length = 27;
+      facts.length = 26;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);

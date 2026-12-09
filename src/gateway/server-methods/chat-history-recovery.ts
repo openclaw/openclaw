@@ -156,7 +156,9 @@ export function applyHistoryActiveRun(
   active: VisibleActiveSessionRunState,
 ) {
   sessionInfo.hasActiveRun = active.active;
-  sessionInfo.activeRunIds = active.runIds;
+  if (active.runIds !== undefined) {
+    sessionInfo.activeRunIds = active.runIds;
+  }
   if (active.active) {
     sessionInfo.status = active.status ?? "running";
   }

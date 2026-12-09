@@ -118,40 +118,17 @@ class ChatControllerAbortTest {
     }
 
   @Test
-  fun stopTargetsOnlyTheCollectorWhenAnOrdinaryChatIsAlsoAdvertised() =
+  fun stopUsesTheAdvertisedRunIdForAQueuedSwarmWorker() =
     runTest {
       val fixture = Fixture(this)
       val key = "agent:research:subagent:collector"
-      fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"a-collector"}""")
+      fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"collector"}""")
       fixture.controller.switchSession(key, "research")
       runCurrent()
       fixture.controller.handleGatewayEvent(
         "sessions.changed",
-        """{"session":{"key":"$key","agentId":"research","status":"running","swarmGroupId":"batch","activeRunIds":["a-collector","z-chat"],"queuedCollectorRunId":"a-collector"}}""",
+        """{"session":{"key":"$key","agentId":"research","swarmGroupId":"batch","status":"queued","activeRunIds":["collector"]}}""",
       )
-      fixture.controller.abort()
-      runCurrent()
-      assertNull(fixture.controller.errorText.value)
-      assertEquals(emptyList<String>(), fixture.aborts.map { it.params["runId"]?.jsonPrimitive?.content })
-      val stop = fixture.gateway.calls.single { it.method == "sessions.abort" }
-      assertEquals(
-        json.parseToJsonElement("""{"key":"$key","agentId":"research","runId":"a-collector"}"""),
-        stop.paramsJson?.let(json::parseToJsonElement),
-      )
-    }
-
-  @Test
-  fun stopUsesTheCollectorFromRestoredHistoryWhileAnotherTurnIsSettling() =
-    runTest {
-      val fixture = Fixture(this)
-      val key = "agent:research:subagent:collector"
-      fixture.gateway.respondWith(
-        "chat.history",
-        """{"sessionId":"child","messages":[],"sessionInfo":{"key":"$key","agentId":"research","hasActiveRun":true,"queuedCollectorRunId":"collector"}}""",
-      )
-      fixture.gateway.respondWith("sessions.abort", """{"ok":true,"status":"aborted","abortedRunId":"collector"}""")
-      fixture.controller.switchSession(key, "research")
-      runCurrent()
       fixture.controller.abort()
       runCurrent()
       assertTrue(fixture.aborts.isEmpty())

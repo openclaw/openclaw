@@ -2509,7 +2509,7 @@ class GatewaySessionReconnectTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
-  fun slowAudioAndSessionStopKeepTheirRequestsWithoutChangingExplicitDeadlines() =
+  fun audioSendWaitsForAdmissionWithoutChangingExplicitRequestDeadlines() =
     runBlocking {
       val connected = CompletableDeferred<Unit>()
       val issued = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
@@ -2517,7 +2517,7 @@ class GatewaySessionReconnectTest {
         startGatewayServer(json = Json) { socket, id, method ->
           when (method) {
             "connect" -> socket.send(connectResponseFrame(id))
-            "chat.send", "sessions.abort" -> issued.trySend(socket to id).getOrThrow()
+            "chat.send" -> issued.trySend(socket to id).getOrThrow()
           }
         }
       val harness = createReconnectHarness(onConnected = { connected.complete(Unit) })
@@ -2527,25 +2527,16 @@ class GatewaySessionReconnectTest {
       try {
         connectSession(harness.session, server.port)
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.await() }
-
-        suspend fun checkPending(
-          method: String,
-          requestParams: String,
-          elapsedMs: Long,
-        ) {
-          val request = async(dispatcher) { harness.session.requestDetailed(method, requestParams) }
-          scheduler.runCurrent()
-          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { issued.receive() }
-          scheduler.advanceTimeBy(elapsedMs)
-          scheduler.runCurrent()
-          assertFalse(method, request.isCompleted)
-          request.cancel()
-          scheduler.runCurrent()
-          request.join()
-          assertTrue(request.isCancelled)
-        }
-        checkPending("chat.send", params, 60_000)
-        checkPending("sessions.abort", """{"key":"agent:main:subagent:collector","runId":"collector"}""", 17_000)
+        val send = async(dispatcher) { harness.session.requestDetailed("chat.send", params) }
+        scheduler.runCurrent()
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { issued.receive() }
+        scheduler.advanceTimeBy(60_000)
+        scheduler.runCurrent()
+        assertFalse("Slow transcription must retain the original request", send.isCompleted)
+        send.cancel()
+        scheduler.runCurrent()
+        send.join()
+        assertTrue(send.isCancelled)
 
         val bounded =
           async(dispatcher) {
@@ -2762,6 +2753,8 @@ class GatewaySessionReconnectTest {
         Triple("AUTH_TOKEN_MISMATCH", false, true),
         Triple("AUTH_TOKEN_MISMATCH", true, false),
         Triple("AUTH_DEVICE_TOKEN_MISMATCH", false, true),
+        Triple("AUTH_DEVICE_TOKEN_STALE", false, true),
+        Triple("AUTH_DEVICE_TOKEN_LEGACY", false, true),
         Triple("AUTH_TOKEN_NOT_CONFIGURED", false, true),
         Triple("AUTH_PASSWORD_MISSING", false, true),
         Triple("AUTH_PASSWORD_NOT_CONFIGURED", false, true),

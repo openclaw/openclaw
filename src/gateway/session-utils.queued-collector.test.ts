@@ -25,20 +25,17 @@ import {
   releaseSwarmRun,
   reserveSwarmRun,
 } from "../agents/subagents/swarm/swarm-scheduler.js";
-import { getFollowupQueueDepth } from "../auto-reply/reply/queue.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
-import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
 import { clearAgentRunContext } from "../infra/agent-run-registry.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
-import { chatHistoryHandlers } from "./server-methods/chat-history-handler.js";
 import { handleChatSend } from "./server-methods/chat-send-handler.js";
 import { prepareAndAdmitChatSend } from "./server-methods/chat-send-setup.js";
 import { armTestProducer } from "./server-methods/chat.abort.test-helpers.js";
@@ -50,7 +47,7 @@ import { createLifecycleEventBroadcastHandler } from "./server-session-lifecycle
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import * as sessionStoreWorker from "./session-utils-store-worker.js";
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils.js";
-import { claimRpcSourceForTest, createRpcSourceForTest } from "./test-helpers.rpc-source.js";
+import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 const {
   parentKey,
@@ -149,7 +146,6 @@ describe("queued collector session projection", () => {
             rows.find((candidate) => candidate.key === result.childSessionKey),
             "collector session row",
           );
-          expect(row.queuedCollectorRunId).toBe(index === 1 ? second.runId : undefined);
           expect.soft(row).toMatchObject({
             label: index === 0 ? "Collector A" : "Collector B",
             swarmGroupId: `swarm:${parentKey}:parent-turn`,
@@ -176,7 +172,6 @@ describe("queued collector session projection", () => {
         expect.soft(published).toMatchObject({
           label: "Collector B",
           swarmGroupId: `swarm:${parentKey}:parent-turn`,
-          queuedCollectorRunId: second.runId,
           subagentRunState: "active",
           hasActiveRun: true,
           status: "queued",
@@ -197,11 +192,7 @@ describe("queued collector session projection", () => {
           status: "killed",
           hasActiveRun: false,
         });
-        expect([stopped?.startedAt, stopped?.runtimeMs, stopped?.queuedCollectorRunId]).toEqual([
-          undefined,
-          undefined,
-          undefined,
-        ]);
+        expect([stopped?.startedAt, stopped?.runtimeMs]).toEqual([undefined, undefined]);
         await expectUnstartedChildHistory(context, queued.key, []);
         await flushPendingSessionsChangedEvents(context);
         expectChanged(context, {
@@ -405,7 +396,6 @@ describe("queued collector session projection", () => {
           status: "running",
           hasActiveRun: true,
           activeRunIds: [entry.runId],
-          queuedCollectorRunId: entry.runId,
         }),
       ]);
     };
@@ -518,60 +508,19 @@ describe("queued collector session projection", () => {
     }
   });
 
-  it("stops the collector from restored history while another input waits", async () => {
+  it("allows an administrator to stop the exact queued child", async () => {
     const { entry } = await createQueuedReservation();
-    const context = requestContext();
-    const { storePath, entry: session } = await loadGatewaySessionEntryReadOnlyAsync(
-      entry.childSessionKey,
+    const unrelated = await createQueuedReservation("unrelated");
+    const respond = await abortCollector(
+      { key: entry.childSessionKey, runId: entry.runId, agentId: "main" },
+      requestContext(),
+      operatorClient("administrator", true),
     );
-    const target = {
-      sessionKey: entry.childSessionKey,
-      agentId: "main",
-      storeScope: storePath,
-      sessionId: expectDefined(session, "child session").sessionId,
-    };
-    const terminal = createRpcSourceForTest(
-      {
-        projectSessionActive: false,
-        projectSessionTerminalPending: true,
-        terminalOutcomeObserved: true,
-      },
-      { ...target, runId: "finished-chat" },
-    );
-    const waiting = createRpcSourceForTest(
-      { projectSessionActive: true },
-      { ...target, runId: "waiting-chat", accepted: true, phase: "waiting" },
-    );
-    rpcSourceTesting.set("finished-chat", terminal);
-    rpcSourceTesting.set("waiting-chat", waiting);
-    const hook = vi.fn();
-    registerInternalHook("command:stop", hook);
-    try {
-      const history = requestOptions(context, "chat.history", {
-        sessionKey: entry.childSessionKey,
-        agentId: "main",
-      });
-      await chatHistoryHandlers["chat.history"]!(history);
-      const row = history.respond.mock.calls[0]?.[1]?.sessionInfo;
-      expect(row).toMatchObject({ hasActiveRun: true, queuedCollectorRunId: entry.runId });
-      expect(row.activeRunIds).toBeUndefined();
-      expect(getFollowupQueueDepth(entry.childSessionKey)).toBe(1);
-      const stop = await abortCollector(
-        { key: entry.childSessionKey, runId: row.queuedCollectorRunId, agentId: "main" },
-        context,
-        operatorClient("administrator", true),
-      );
-      expectAborted(stop, entry.runId);
-      expect(subagentRuns.get(entry.runId)?.collectorCompletion?.status).toBe("killed");
-      expect(getFollowupQueueDepth(entry.childSessionKey)).toBe(1);
-      expect(waiting.input.abortSignal.aborted).toBe(false);
-      expect(hook).toHaveBeenCalledTimes(1);
-      expect(launchedRunIds).toEqual([]);
-    } finally {
-      unregisterInternalHook("command:stop", hook);
-      rpcSourceTesting.deleteExpected("waiting-chat", waiting);
-      rpcSourceTesting.deleteExpected("finished-chat", terminal);
-    }
+    expectAborted(respond, entry.runId);
+    expect(subagentRuns.get(entry.runId)?.collectorCompletion?.status).toBe("killed");
+    expect(subagentRuns.get(entry.runId)?.execution.startedAt).toBeUndefined();
+    expect(isSubagentRunQueued(unrelated.entry)).toBe(true);
+    expect(launchedRunIds).toEqual([]);
   });
 
   it("requires the original parent requester to stop an exact queued child", async () => {
@@ -888,8 +837,7 @@ describe("queued collector session projection", () => {
         }
         const stopped = !foreign && !exact;
         // A parent turn retired by this Stop's own abort does not revoke the admitted Stop.
-        const collectorStopped =
-          exact || (stopped && (scenario === "owned" || scenario === "parent-retired"));
+        const collectorStopped = stopped && (scenario === "owned" || scenario === "parent-retired");
         expect.soft(respond.mock.calls[0]?.[0]).toBe(collectorStopped);
         if (foreignAdmission) {
           expect(foreignAdmission.activeRunAbort.controller.signal.aborted).toBe(false);

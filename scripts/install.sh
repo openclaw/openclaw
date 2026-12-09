@@ -3414,7 +3414,11 @@ try {
   const state = service?.runtime?.state;
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
-  const before = service?.layout?.packageRootReal === process.argv[2] && !service?.installationDrift ? process.argv[1] : "";
+  const root = service?.layout?.packageRootReal;
+  const sameInstall = root === process.argv[2] && !service?.installationDrift;
+  const previous = process.argv[1];
+  const sameStoppedRelease = root && previous === "stopped " + root;
+  const before = sameInstall || sameStoppedRelease ? previous.split(" ", 1)[0] : "";
   if (process.argv[4] === "macos/bun") console.log(macosBunRefreshPlan(service, process.argv[1]));
   else if (before === "running" && service?.loaded === false && service.command && service.targetRole !== "diagnostic-only") {
     console.log(unloadedLaunchAgentPlan(service, "load", "disabled"));
@@ -3899,13 +3903,23 @@ macos_gateway_runtime_before_install() {
 
 macos_gateway_runtime_from_status() {
     "$1" -e '
-try {
-  const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  const root = process.argv[1];
-  if (root && (service?.targetRole === "diagnostic-only" || service?.layout?.packageRootReal !== root)) console.log("unknown");
-  else console.log(service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown");
-} catch { console.log("unknown"); }
-' "${2:-}"
+function runtime() {
+  const fs = require("node:fs");
+  const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const [installRoot, method] = process.argv.slice(1);
+  const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
+  if (!installRoot) return state;
+  if (service?.targetRole === "diagnostic-only") return "unknown";
+  const root = service?.layout?.packageRootReal;
+  if (root === installRoot) return state;
+  if (method !== "git" || !service?.loaded || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/openclaw$/.test(root)) return "unknown";
+  const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
+    ["--git-dir", dir + "/.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
+  return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
+}
+try { console.log(runtime()); } catch { console.log("unknown"); }
+' "${2:-}" "${3:-}"
 }
 
 supports_macos_bun_gateway_refresh() {
@@ -4288,8 +4302,8 @@ main() {
     warn_duplicate_openclaw_global_installs || true
 
     if [[ -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
-        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" < "$gateway_status_before")"
-        if [[ "$gateway_before_install" == running || "$gateway_before_install" == stopped ]]; then
+        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$INSTALL_METHOD" < "$gateway_status_before")"
+        if [[ "$gateway_before_install" == running || "${gateway_before_install%% *}" == stopped ]]; then
             is_upgrade=true
             VERIFY_INSTALL=1
         fi

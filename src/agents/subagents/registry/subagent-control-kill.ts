@@ -113,7 +113,6 @@ async function killLatestSubagentRun(params: {
   exactRunSelection?: boolean;
   suppressTaskDelivery?: boolean;
   beforeSessionKill?: () => boolean | Promise<boolean>;
-  cancelInput?: SubagentAdminKillParams["cancelInput"];
   requiredSessionId?: string;
   expectedGeneration?: number;
   expectedOwnerKey?: string;
@@ -664,7 +663,6 @@ export async function killSubagentRunAdmin(
         tree,
         scope,
         exactRunSelection,
-        cancelInput: params.cancelInput,
         beforeSessionKill: control?.beforeSessionKill,
         requiredSessionId: control?.requiredSessionId,
         expectedGeneration: params.expectedGeneration,
