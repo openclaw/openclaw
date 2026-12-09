@@ -23,6 +23,7 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import type { ApprovalOrigin } from "../../infra/approval-origin.js";
 import {
   captureGatewayContextResolver,
   getGatewayContextResolver,
@@ -72,6 +73,7 @@ type GatewayToolCallerIdentity = {
   /** Native callers have a committed ID; the built-in runner commits after tool preparation. */
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
+  approvalOrigin?: ApprovalOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
   /** The surface restates this caller session's own policy; follow-ups to that session skip it. */
@@ -185,6 +187,7 @@ type AdmittedGatewayToolCallerParams = {
   sessionKey?: string;
   userTurnEntryId?: GatewayToolCallerIdentity["userTurnEntryId"];
   runtimePolicySessionKey?: string;
+  approvalOrigin?: ApprovalOrigin;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -221,6 +224,7 @@ export function createAdmittedGatewayToolCallerIdentity(
     sessionKey,
     userTurnEntryId: params.userTurnEntryId,
     runtimePolicySessionKey: params.runtimePolicySessionKey,
+    approvalOrigin: params.approvalOrigin,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     ...(delegatedAuthority ? { approvalAuthority: delegatedAuthority } : {}),
@@ -535,6 +539,7 @@ export async function withGatewayToolCallerIdentity<T>(
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
+      approvalOrigin: inheritedValue("approvalOrigin"),
       sessionEventDelivery:
         inheritedOwner?.sessionEventDelivery === false || identity.sessionEventDelivery === false
           ? false

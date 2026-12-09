@@ -189,6 +189,35 @@ describe("named node host policy", () => {
   });
 });
 
+it("preserves the agent purpose without weakening a pinned node target", async () => {
+  const source = createLazyExecTool();
+  let executed: unknown;
+  source.execute = async (_id, args) => {
+    executed = args;
+    return { content: [], details: {} };
+  };
+  const pinned = pinExecToolTarget(source, { host: "node", node: "review-node" });
+
+  expect(pinned.parameters).toMatchObject({
+    properties: { title: expect.anything() },
+  });
+  await pinned.execute("purpose", {
+    command: "printf synthetic",
+    title: "Check the example service",
+    host: "gateway",
+    node: "other-node",
+    security: "full",
+    ask: "off",
+    background: true,
+  });
+  expect(executed).toEqual({
+    command: "printf synthetic",
+    title: "Check the example service",
+    host: "node",
+    node: "review-node",
+  });
+});
+
 describe("foreground node exec wait budgets", () => {
   it.each([
     { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_810_000 },

@@ -28,6 +28,7 @@ import {
   resolvePluginApprovalTimeoutMs,
   truncatePluginApprovalDetail,
 } from "../../infra/plugin-approvals.js";
+import { approvalRequestForClient } from "../approval-client-presentation.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
@@ -74,7 +75,15 @@ export function createPluginApprovalHandlers(
         ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
       });
       authority.assertCurrent();
-      respond(true, approvals, undefined);
+      respond(
+        true,
+        approvals.map((approval) =>
+          Object.assign({}, approval, {
+            request: approvalRequestForClient(approval.request, "plugin", client?.connect?.caps),
+          }),
+        ),
+        undefined,
+      );
     },
     "plugin.approval.request": defineValidatedGatewayHandler(
       "plugin.approval.request",

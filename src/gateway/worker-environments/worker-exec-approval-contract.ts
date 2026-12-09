@@ -2,8 +2,10 @@ import type {
   WorkerExecApprovalParams,
   WorkerExecApprovalResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
+import type { ApprovalOrigin } from "../../infra/approval-origin.js";
 
 export type WorkerApprovalTurnSource = {
+  approvalOrigin?: ApprovalOrigin;
   turnSourceChannel?: string;
   turnSourceTo?: string;
   turnSourceAccountId?: string;

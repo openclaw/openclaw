@@ -33,6 +33,8 @@ export function createWorkerExecApprovalTransport(
   observeToolAttempts = false,
 ): ExecApprovalTransport {
   const assertConnection = client.captureExecApprovalAuthority();
+  const reportPurpose =
+    client.state.kind === "ready" && client.state.hello.reportExecApprovalPurpose;
   const reportEnvOrigin =
     client.state.kind === "ready" && client.state.hello.reportExecReviewEnvOrigin;
   let binding: WorkerExecApprovalBinding | undefined;
@@ -123,6 +125,7 @@ export function createWorkerExecApprovalTransport(
     async request(input) {
       const result = await request({
         id: input.id,
+        ...(reportPurpose && input.agentPurpose ? { agentPurpose: input.agentPurpose } : {}),
         warningText: input.warningText,
         operation: "request",
         toolCallId,

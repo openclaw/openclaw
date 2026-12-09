@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { APPROVAL_AGENT_PURPOSE_MAX_LENGTH } from "../approval-purpose.js";
 import { closedObject } from "./closed-object.js";
 import {
   WorkerIdentifierSchema,
@@ -7,6 +8,7 @@ import {
 } from "./worker-protocol-primitives.js";
 
 export const WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE = "worker-exec-approval-v1";
+export const WORKER_EXEC_APPROVAL_PURPOSE_PROTOCOL_FEATURE = "worker-exec-approval-purpose-v1";
 export const WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE = "worker-exec-review-env-origin-v1";
 export const WORKER_EXEC_APPROVAL_METHOD = "worker.exec.approval";
 const Text = Type.String({ maxLength: 32_768 });
@@ -55,6 +57,7 @@ export const WorkerExecApprovalParamsSchema = Type.Union([
     ...Common,
     operation: Type.Literal("request"),
     id: WorkerIdentifierSchema,
+    agentPurpose: Type.Optional(Type.String({ maxLength: APPROVAL_AGENT_PURPOSE_MAX_LENGTH })),
     warningText: Type.Optional(Text),
   }),
   closedObject({ ...Common, operation: Type.Literal("wait"), id: WorkerIdentifierSchema }),

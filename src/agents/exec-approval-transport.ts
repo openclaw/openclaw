@@ -21,7 +21,11 @@ export type ExecApprovalTransport = {
   bindExecution(input: ExecApprovalExecution): void;
   assertExecution(input: ExecApprovalExecution): void;
   review(input: ExecAutoReviewInput, reviewId?: string): Promise<ExecAutoReviewDecision>;
-  request(input: { id: string; warningText?: string }): Promise<ExecApprovalRegistration>;
+  request(input: {
+    id: string;
+    warningText?: string;
+    agentPurpose?: string;
+  }): Promise<ExecApprovalRegistration>;
   waitDecision(input: {
     id: string;
   }): Promise<{ decision: string | null; terminalReason?: string }>;

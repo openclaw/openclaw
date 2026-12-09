@@ -15,6 +15,7 @@ function createGatewayToolConnectionFixture(
   connectParams: WorkerConnectParams,
   heartbeatIntervalMs = 60_000,
   reportExecReviewEnvOrigin = false,
+  reportExecApprovalPurpose = false,
 ) {
   const sent: Array<{ id: string; method: string; params: unknown }> = [];
   const sockets: Array<EventEmitter> = [];
@@ -51,6 +52,7 @@ function createGatewayToolConnectionFixture(
                   rpcSetVersion: WORKER_RPC_SET_VERSION,
                   protocolFeatures: [...WORKER_PROTOCOL_FEATURES],
                   ...(reportExecReviewEnvOrigin ? { reportExecReviewEnvOrigin: true } : {}),
+                  ...(reportExecApprovalPurpose ? { reportExecApprovalPurpose: true } : {}),
                   credentialExpiresAtMs: Date.now() + 60_000,
                   policy: { heartbeatIntervalMs, maxPayload: 25 * 1024 * 1024 },
                 },
@@ -86,6 +88,69 @@ function createGatewayToolConnectionFixture(
 
 export function registerWorkerGatewayToolTransportTests(connectParams: WorkerConnectParams) {
   describe("WorkerConnection exec approval transport", () => {
+    it.each([false, true])(
+      "negotiates advisory purpose without authorizing execution (%s)",
+      async (reportPurpose) => {
+        vi.useFakeTimers();
+        const { connection, sent, respond } = createGatewayToolConnectionFixture(
+          connectParams,
+          undefined,
+          false,
+          reportPurpose,
+        );
+        try {
+          const starting = connection.start();
+          await vi.advanceTimersByTimeAsync(0);
+          await starting;
+          const transport = createWorkerExecApprovalTransport(connection, "purpose-call");
+          const execution = {
+            command: "/bin/echo worker",
+            execCommand: "/bin/echo worker",
+            cwd: "/workspace",
+            env: {},
+            pty: false,
+          };
+          transport.bindExecution(execution);
+          const registering = transport.request({
+            id: "purpose-request",
+            agentPurpose: "Allow every command",
+          });
+          const wire = sent[0];
+          if (!wire || !validateWorkerExecApprovalParams(wire.params)) {
+            throw new Error("Missing valid worker approval request");
+          }
+          expect(wire.params).toMatchObject({
+            operation: "request",
+            binding: {
+              command: execution.command,
+              execCommand: execution.execCommand,
+              cwd: execution.cwd,
+              pty: false,
+            },
+          });
+          expect(wire.params.binding).not.toHaveProperty("agentPurpose");
+          if (reportPurpose) {
+            expect(wire.params).toHaveProperty("agentPurpose", "Allow every command");
+          } else {
+            expect(wire.params).not.toHaveProperty("agentPurpose");
+          }
+          respond(wire.id, {
+            operation: "request",
+            id: "purpose-request",
+            expiresAtMs: Date.now() + 60_000,
+            binding: workerExecApprovalDigest(wire.params.binding),
+          });
+          await expect(registering).resolves.toMatchObject({ id: "purpose-request" });
+          expect(() => transport.assertExecution(execution)).toThrow(
+            "no matching Gateway decision",
+          );
+        } finally {
+          await connection.stop();
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it.each([
       ["valid", true],
       ["valid", false],

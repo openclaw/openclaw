@@ -1,7 +1,11 @@
+import type { ApprovalExplanation } from "../../packages/gateway-protocol/src/schema/approvals.js";
+import type { ApprovalOrigin } from "./approval-origin.js";
 // OpenClaw system-agent approval payload kept live until operator decision.
 import type { ExecApprovalDecision } from "./exec-approvals-core.js";
 
 export type SystemAgentApprovalRequestPayload = {
+  approvalOrigin?: ApprovalOrigin;
+  explanation?: ApprovalExplanation;
   title: string;
   description: string;
   command: string;

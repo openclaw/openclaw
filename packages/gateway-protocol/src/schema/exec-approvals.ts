@@ -1,5 +1,6 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
+import { APPROVAL_AGENT_PURPOSE_MAX_LENGTH } from "../approval-purpose.js";
 import { ApprovalChannelReviewerSchema, ApprovalScopeSchema } from "./approvals.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
@@ -280,6 +281,7 @@ export const ExecApprovalsNativeRequestSchema = Type.Union([
 export const ExecApprovalRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
   command: Type.Optional(NonEmptyString),
+  agentPurpose: Type.Optional(Type.String({ maxLength: APPROVAL_AGENT_PURPOSE_MAX_LENGTH })),
   commandArgv: Type.Optional(Type.Array(Type.String())),
   systemRunPlan: Type.Optional(
     closedObject({

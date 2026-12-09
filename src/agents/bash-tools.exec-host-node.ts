@@ -146,6 +146,7 @@ export async function executeNodeHostCommand(
     await registerExecApprovalRequestForHostOrThrow({
       approvalId,
       systemRunPlan: prepared.plan,
+      agentPurpose: params.agentPurpose,
       env: target.env,
       workdir: prepared.cwd,
       host: "node",

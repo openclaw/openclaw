@@ -759,6 +759,7 @@ export async function processGatewayAllowlist(
         approvalId,
         command: params.command,
         env: params.requestedEnv,
+        agentPurpose: params.agentPurpose,
         workdir: params.workdir,
         host: "gateway",
         security: hostSecurity,

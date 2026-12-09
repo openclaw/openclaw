@@ -101,6 +101,7 @@ export function createWorkerExecApprovalOwner(params: {
           "exec.approval.request",
           {
             id: request.id,
+            ...(request.agentPurpose ? { agentPurpose: request.agentPurpose } : {}),
             command: request.binding.execCommand,
             cwd: request.binding.cwd,
             toolCallId: request.toolCallId,

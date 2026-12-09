@@ -10,7 +10,10 @@ import {
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
+import {
+  WORKER_EXEC_APPROVAL_PURPOSE_PROTOCOL_FEATURE,
+  WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import {
   type WorkerInferenceErrorReason,
   type WorkerInferenceErrorShape,
@@ -53,6 +56,9 @@ export function buildWorkerHello(identity: WorkerConnectionIdentity): WorkerHell
     // protocolFeatures echoes the worker build, not the Gateway's supported review fields.
     ...(identity.protocolFeatures.includes(WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE)
       ? { reportExecReviewEnvOrigin: true }
+      : {}),
+    ...(identity.protocolFeatures.includes(WORKER_EXEC_APPROVAL_PURPOSE_PROTOCOL_FEATURE)
+      ? { reportExecApprovalPurpose: true }
       : {}),
     credentialExpiresAtMs: identity.credentialExpiresAtMs,
     policy: {

@@ -254,6 +254,7 @@ describe("worker turn launcher remote handoff", () => {
           runIdentity(input.runId),
           {
             ...input,
+            trigger: "user",
             userTurnTranscriptRecorder: recorder,
             gatewayUiCommandTarget: { connId: "requesting-ui", profileId: "requester" },
             toolsAllow: ["browser"],
@@ -331,6 +332,7 @@ describe("worker turn launcher remote handoff", () => {
     expect(verifiedRuntimeIdentity).toMatchObject({
       agentId: sessionTarget.agentId,
       sessionKey: sessionTarget.sessionKey,
+      approvalOrigin: { kind: "channel" },
       turnSourceChannel: "telegram",
       turnSourceTo: "chat-worker",
       turnSourceAccountId: "worker-account",

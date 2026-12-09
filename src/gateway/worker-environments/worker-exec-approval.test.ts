@@ -443,6 +443,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         validateAgentRuntimeApprovalAuthority: () => true,
       });
       const turnSource = {
+        approvalOrigin: { kind: "channel" as const },
         turnSourceChannel: "telegram",
         turnSourceTo: "fixture-chat",
         turnSourceAccountId: "fixture-account",
@@ -512,6 +513,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         preparedModelRuntime: runtime,
         turn: {
           ...h.turn,
+          trigger: "user",
           gatewayUiCommandTarget: { connId: "requesting-ui", profileId: "requester" },
           messageChannel: "telegram",
           currentMessagingTarget: "fixture-chat",
@@ -576,7 +578,8 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       registry,
       pluginId: "worker-audit-fixture",
       hookName: "before_tool_call",
-      handler: (ev: PluginHookBeforeToolCallEvent) => {
+      handler: (ev: PluginHookBeforeToolCallEvent, context) => {
+        expect(context).not.toHaveProperty("approvalOrigin");
         seen.push(ev);
         if (ev.toolName !== "exec") {
           return undefined;
@@ -658,6 +661,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       expect(client?.internal?.agentRuntimeIdentity).toMatchObject({
         sessionKey,
         approvalOwnerPluginId: "worker-audit-fixture",
+        approvalOrigin: { kind: "channel" },
         gatewayUiCommandTarget: { connId: "requesting-ui", profileId: "requester" },
         delegatedAuthority: { kind: "worker", turnClaim: h.identity.turnClaim },
       });

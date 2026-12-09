@@ -19,6 +19,7 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
+import { approvalForClient } from "../approval-client-presentation.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import { projectOperatorApprovalSnapshot } from "../operator-approval-snapshot.js";
@@ -57,8 +58,10 @@ type CreateApprovalHandlersParams = {
 function buildApprovalSnapshot(
   record: OperatorApprovalRecord,
   controlUiBasePath: string,
+  client: GatewayClient | null,
 ): ApprovalSnapshot | null {
-  const snapshot = projectOperatorApprovalSnapshot(record, controlUiBasePath);
+  const projected = projectOperatorApprovalSnapshot(record, controlUiBasePath);
+  const snapshot = projected ? approvalForClient(projected, client?.connect?.caps) : null;
   if (!snapshot || snapshot.status === "pending") {
     return snapshot;
   }
@@ -234,7 +237,7 @@ export function createApprovalHandlers(
         if (!sessionAccess.canAccess(readOperatorApprovalRequestSource(record))) {
           return [];
         }
-        const snapshot = buildApprovalSnapshot(record, controlUiBasePath);
+        const snapshot = buildApprovalSnapshot(record, controlUiBasePath, client);
         return snapshot && snapshot.status !== "pending" ? [snapshot] : [];
       });
       const result: ApprovalHistoryResult = {
@@ -275,7 +278,7 @@ export function createApprovalHandlers(
       const controlUiBasePath = normalizeControlUiBasePath(
         context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
       );
-      const approval = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
+      const approval = record ? buildApprovalSnapshot(record, controlUiBasePath, client) : null;
       if (!approval) {
         respondApprovalNotFound(respond);
         return;
@@ -360,7 +363,7 @@ export function createApprovalHandlers(
         const controlUiBasePath = normalizeControlUiBasePath(
           context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
         );
-        const approval = buildApprovalSnapshot(record, controlUiBasePath);
+        const approval = buildApprovalSnapshot(record, controlUiBasePath, client);
         if (!approval || approval.status === "pending") {
           respondApprovalNotFound(respond);
           return;
@@ -437,7 +440,7 @@ export function createApprovalHandlers(
       const controlUiBasePath = normalizeControlUiBasePath(
         context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
       );
-      const approval = buildApprovalSnapshot(terminalRecord, controlUiBasePath);
+      const approval = buildApprovalSnapshot(terminalRecord, controlUiBasePath, client);
       if (!approval) {
         respondApprovalNotFound(respond);
         return;

@@ -3,6 +3,7 @@ import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interr
 import { resolveStateDir } from "../config/paths.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import { sanitizeApprovalAgentPurpose } from "../infra/approval-purpose.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
 import {
   loadExecApprovalsReadOnlyAsync,
@@ -457,6 +458,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           spillOwner: defaults?.spillOwner,
           approvalTransport,
           command: params.command,
+          agentPurpose: sanitizeApprovalAgentPurpose(params.title),
           runId: defaults?.runId,
           toolCallId,
           onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),

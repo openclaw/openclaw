@@ -85,6 +85,23 @@ afterEach(() => {
 });
 
 describe("agent harness host capability", () => {
+  it("captures approval origin before native tools run", async () => {
+    const { attempt } = await admittedAttempt("origin", { trigger: "user" });
+    const { tool } = testTool(
+      vi.fn(async () => {
+        expect(getGatewayToolCallerIdentity()?.approvalOrigin).toEqual({ kind: "channel" });
+        return { content: [], details: {} };
+      }),
+    );
+    const { host, bound } = bindTool(attempt, tool);
+    attempt.inputProvenance = { kind: "inter_session", sourceRelation: "parent" };
+    try {
+      await bound.execute("origin-call", {});
+    } finally {
+      host.close();
+    }
+  });
+
   it.each([
     ["direct input", true, false, undefined, "external_user"],
     ["explicit system input", true, false, "internal_system", "internal_system"],

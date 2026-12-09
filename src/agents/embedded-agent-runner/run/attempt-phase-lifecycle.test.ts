@@ -19,7 +19,10 @@ import { awaitAgentHarnessAgentEndHook } from "../../harness/lifecycle-hook-help
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
-import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
+import {
+  captureGatewayForkRequester,
+  getGatewayToolCallerIdentity,
+} from "../../tools/gateway-caller-context.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
@@ -195,11 +198,14 @@ describe("embedded attempt phase lifecycle state", () => {
       const attempt = {
         ...target,
         agentHarnessId: "openclaw",
+        trigger: "user" as const,
+        messageChannel: "webchat",
         admittedRunContext: await admission.admit("embedded"),
         userTurnTranscriptRecorder: recorder,
       };
       const requester = () => captureGatewayForkRequester(target.sessionKey, target.agentId);
       await withPreparedEmbeddedGatewayTools(attempt, async () => {
+        expect(getGatewayToolCallerIdentity()?.approvalOrigin).toEqual({ kind: "channel" });
         expect(requester()).toBeUndefined();
         const saved = await recorder.persistApproved();
         expect(saved?.messageId).toBeTruthy();

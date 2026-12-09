@@ -76,6 +76,22 @@ function makeTool(): AnyAgentTool {
 }
 
 describe("gateway caller context wrapper", () => {
+  it.each([true, false])("keeps origin with its captured run (same run: %s)", async (sameRun) => {
+    const run = runInstance("origin");
+    await withCallers(
+      [
+        { operationalRunInstance: run, approvalOrigin: { kind: "channel" } },
+        {
+          operationalRunInstance: sameRun ? run : runInstance("child"),
+          approvalOrigin: { kind: "parent" },
+        },
+      ],
+      () => {
+        expect(getCaller()?.approvalOrigin).toEqual({ kind: sameRun ? "channel" : "parent" });
+      },
+    );
+  });
+
   it("lets Stop on the caller refuse a prepared watch admission", async () => {
     const stop = new AbortController();
     await withCaller(

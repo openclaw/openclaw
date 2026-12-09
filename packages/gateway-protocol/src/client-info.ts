@@ -92,6 +92,7 @@ export type GatewayClientInfo = {
 export const GATEWAY_CLIENT_CAPS = {
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
+  APPROVAL_EXPLANATIONS: "approval-explanations",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
