@@ -774,7 +774,7 @@ struct ChatMarkdownProse {
     }
 
     let attributed: AttributedString
-    let plainText: String
+    let revealInput: ChatStreamingRevealInput
     let prefix: AttributedString
     let tail: [TailPiece]
     let inlineContent: [InlineContent]?
@@ -794,21 +794,18 @@ struct ChatMarkdownProse {
         let attributed = inlineContent == nil
             ? Self.parseMarkdown(markdown, isHeading: isHeading)
             : AttributedString()
-        let plainText = preparesReveal ? String(attributed.characters) : ""
-        let wordRanges = preparesReveal
-            ? Array(chatStreamingWordRanges(in: plainText).suffix(24))
-            : []
-        let tailStart = wordRanges.first?.lowerBound ?? plainText.count
-
+        let revealInput = ChatStreamingRevealInput(preparesReveal ? String(attributed.characters) : "")
         self.attributed = attributed
-        self.plainText = plainText
+        self.revealInput = revealInput
         self.inlineContent = inlineContent
         if preparesReveal {
+            let textLength = revealInput.text.count
+            let tailStart = revealInput.trailingWordRanges.first?.lowerBound ?? textLength
             self.prefix = Self.slice(attributed, characterRange: 0..<tailStart)
             self.tail = Self.tailPieces(
                 attributed: attributed,
-                textLength: plainText.count,
-                wordRanges: wordRanges,
+                textLength: textLength,
+                wordRanges: revealInput.trailingWordRanges,
                 tailStart: tailStart)
         } else {
             self.prefix = AttributedString()
@@ -888,7 +885,7 @@ struct ChatMarkdownProse {
         var fonts = fonts
         return Self(
             attributed: self.attributed,
-            plainText: self.plainText,
+            revealInput: self.revealInput,
             prefix: ChatMarkdownInlineChips.restyled(self.prefix, fonts: &fonts),
             tail: self.tail.map {
                 TailPiece(
@@ -900,13 +897,13 @@ struct ChatMarkdownProse {
 
     private init(
         attributed: AttributedString,
-        plainText: String,
+        revealInput: ChatStreamingRevealInput,
         prefix: AttributedString,
         tail: [TailPiece],
         inlineContent: [InlineContent]?)
     {
         self.attributed = attributed
-        self.plainText = plainText
+        self.revealInput = revealInput
         self.prefix = prefix
         self.tail = tail
         self.inlineContent = inlineContent
