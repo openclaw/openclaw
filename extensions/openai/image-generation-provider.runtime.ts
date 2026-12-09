@@ -109,12 +109,18 @@ function buildAzureImageUrl(
   return `${cleanBase}/openai/deployments/${model}/images/${action}?api-version=${resolveAzureApiVersion()}`;
 }
 
-function resolveConfiguredOpenAIImageBaseUrl(cfg: OpenClawConfig | undefined, model: string) {
+function resolveConfiguredOpenAIImageModel(cfg: OpenClawConfig | undefined, model: string) {
   const modelId = model.trim().replace(/^openai\//u, "");
-  const modelBaseUrl = cfg?.models?.providers?.openai?.models
-    ?.find((candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId)
-    ?.baseUrl?.trim();
-  return modelBaseUrl || resolveConfiguredOpenAIBaseUrl(cfg);
+  return cfg?.models?.providers?.openai?.models?.find(
+    (candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId,
+  );
+}
+
+function resolveConfiguredOpenAIImageBaseUrl(cfg: OpenClawConfig | undefined, model: string) {
+  return (
+    resolveConfiguredOpenAIImageModel(cfg, model)?.baseUrl?.trim() ||
+    resolveConfiguredOpenAIBaseUrl(cfg)
+  );
 }
 
 function shouldAllowPrivateImageEndpoint(req: ImageGenerationRequest) {
@@ -604,13 +610,22 @@ export function buildOpenAIImageGenerationRuntime(
       ]);
       const isAzure = isAzureOpenAIBaseUrl(rawBaseUrl);
       const openAIProviderConfig = req.cfg?.models?.providers?.openai;
+      const configuredHeaders = new Headers();
+      for (const source of [
+        filterStringRecord(openAIProviderConfig?.headers),
+        resolveConfiguredOpenAIImageModel(req.cfg, req.model)?.headers,
+      ]) {
+        for (const [name, value] of Object.entries(source ?? {})) {
+          configuredHeaders.set(name, value);
+        }
+      }
 
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         resolveProviderHttpRequestConfig({
           baseUrl: rawBaseUrl,
           defaultBaseUrl: DEFAULT_OPENAI_IMAGE_BASE_URL,
           allowPrivateNetwork: shouldAllowPrivateImageEndpoint(req),
-          headers: filterStringRecord(openAIProviderConfig?.headers),
+          headers: configuredHeaders,
           request: sanitizeConfiguredModelProviderRequest(openAIProviderConfig?.request),
           api: openAIProviderConfig?.api,
           defaultHeaders: isAzure
