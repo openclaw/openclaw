@@ -145,20 +145,61 @@ function responsesAssistantTurnKey(message: AssistantHistoryMessage) {
   return id ? `${message.provider}:${message.api}:${message.model}:${id}` : undefined;
 }
 
-function orderResponsesAsyncToolResults(source: Context["messages"]): Context["messages"] {
-  const lastAssistant = new Map<string, number>();
-  for (const [index, message] of source.entries()) {
-    if (message.role === "assistant") {
-      const key = responsesAssistantTurnKey(message);
-      if (key) {
-        lastAssistant.set(key, index);
-      }
+function terminalPrefixStart(blocks: AssistantHistoryMessage["content"]) {
+  let first = blocks.length;
+  while (first > 0) {
+    const block = blocks[first - 1];
+    if (
+      block?.type !== "thinking" ||
+      !("openclawResponsesTerminalPrefix" in block) ||
+      block.openclawResponsesTerminalPrefix !== true
+    ) {
+      break;
     }
+    first--;
+  }
+  return first;
+}
+
+function orderResponsesReplayFragments(source: Context["messages"]): Context["messages"] {
+  const turns = new Map<string, { first: number; last: number }>();
+  let fragments = source;
+  for (const [index, message] of source.entries()) {
+    if (message.role !== "assistant") {
+      continue;
+    }
+    const key = responsesAssistantTurnKey(message);
+    const firstIndex = (key ? turns.get(key)?.first : undefined) ?? index;
+    if (key) {
+      turns.set(key, { first: firstIndex, last: index });
+    }
+    const split = terminalPrefixStart(message.content);
+    if (split === message.content.length) {
+      continue;
+    }
+    // Async admission can persist the first fragment before terminal reasoning arrives.
+    // Rebuild provider order on a request-local copy, preserving the saved transcript.
+    const first = fragments[firstIndex];
+    if (first?.role !== "assistant" || (firstIndex === index && split === 0)) {
+      continue;
+    }
+    if (fragments === source) {
+      fragments = source.slice();
+    }
+    const prefix = message.content.slice(split);
+    const rest = message.content.slice(0, split);
+    if (firstIndex !== index) {
+      fragments[index] = { ...message, content: rest };
+    }
+    fragments[firstIndex] = {
+      ...first,
+      content: [...prefix, ...(firstIndex === index ? rest : first.content)],
+    };
   }
   const owners = new Map<string, string>();
   const pending = new Map<number, Context["messages"]>();
   const ordered: Context["messages"] = [];
-  for (const [index, message] of source.entries()) {
+  for (const [index, message] of fragments.entries()) {
     if (message.role === "assistant") {
       const key = responsesAssistantTurnKey(message);
       if (key) {
@@ -170,7 +211,7 @@ function orderResponsesAsyncToolResults(source: Context["messages"]): Context["m
       }
     }
     const owner = message.role === "toolResult" ? owners.get(message.toolCallId) : undefined;
-    const lastIndex = owner ? lastAssistant.get(owner) : undefined;
+    const lastIndex = owner ? turns.get(owner)?.last : undefined;
     if (lastIndex !== undefined && lastIndex > index) {
       const results = pending.get(lastIndex) ?? [];
       results.push(message);
@@ -263,22 +304,6 @@ export function cloneResponsesInputForPayloadHook<T>(value: T): T {
   return copy;
 }
 
-function responsesReplayBlockOrder(blocks: AssistantHistoryMessage["content"]) {
-  let first = blocks.length;
-  while (first > 0) {
-    const block = blocks[first - 1];
-    if (
-      block?.type !== "thinking" ||
-      !("openclawResponsesTerminalPrefix" in block) ||
-      block.openclawResponsesTerminalPrefix !== true
-    ) {
-      break;
-    }
-    first--;
-  }
-  return first === blocks.length ? blocks : [...blocks.slice(first), ...blocks.slice(0, first)];
-}
-
 function convertResponsesMessagesWithStyle(
   model: Model,
   context: Context,
@@ -352,9 +377,7 @@ function convertResponsesMessagesWithStyle(
         });
   // Results are durable when jobs finish, but Responses continuation must replay
   // every output fragment before adding results to that response's input suffix.
-  const transformedMessages = orderResponsesAsyncToolResults(
-    transformMessages(replayPlan.messages),
-  );
+  const transformedMessages = orderResponsesReplayFragments(transformMessages(replayPlan.messages));
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
   const instructionRole = resolveResponsesInstructionRole(model);
   if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
@@ -429,7 +452,7 @@ function convertResponsesMessagesWithStyle(
       let seenReplayableReasoning = false;
       const isDifferentModel =
         msg.model !== model.id && msg.provider === model.provider && msg.api === model.api;
-      for (const block of responsesReplayBlockOrder(msg.content)) {
+      for (const block of msg.content) {
         if (block.type === "thinking") {
           if (recoveryAnchor) {
             continue;
