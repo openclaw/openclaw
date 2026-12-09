@@ -78,6 +78,8 @@ type PendingGrantRecovery = {
   descriptor: PluginControlUiModule;
   client: GatewayBrowserClient;
   generation: number;
+  diagnosticMessage: string;
+  replacedDiagnostics: readonly PluginControlUiDiagnostic[];
   attempts: number;
   retrying: boolean;
 };
@@ -342,14 +344,17 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               sameOrigin &&
               window.isSecureContext &&
               (!bootstrap || bootstrap.pluginAssetsRequireAuth);
-            // A live same-revision gateway owner is already loaded; keep it active across
-            // transient missing-grant refreshes rather than stranding a false error diagnostic.
             if (
               isRecoverableGrantMiss &&
               this.owners.get(descriptor.pluginId)?.descriptor.revision === descriptor.revision
             ) {
               continue;
             }
+            const replacedDiagnostics = isRecoverableGrantMiss
+              ? this.diagnostics.filter(
+                  (entry) => entry.pluginId === descriptor.pluginId && entry.message !== grantError,
+                )
+              : [];
             installed.delete(descriptor.pluginId);
             const error = new Error(grantError);
             this.reportError(descriptor.pluginId, error);
@@ -364,6 +369,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
                 descriptor,
                 client,
                 generation,
+                diagnosticMessage: grantError,
+                replacedDiagnostics,
                 attempts: 0,
                 retrying: false,
               });
@@ -490,6 +497,15 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           if (report?.status === "activated") {
             if (this.pendingGrantRecoveries.get(pluginId) === pending) {
               this.pendingGrantRecoveries.delete(pluginId);
+            }
+            if (
+              this.clearRecoveredGrantDiagnostic(
+                pluginId,
+                pending.diagnosticMessage,
+                pending.replacedDiagnostics,
+              )
+            ) {
+              this.publish();
             }
             await this.reportActivations(pending.client, [report], current);
             return;
@@ -638,7 +654,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (previous) {
         this.disposeOwner(previous);
       }
-      this.clearPluginDiagnostics(descriptor.pluginId);
       this.publish();
       return { pluginId: descriptor.pluginId, revision: descriptor.revision, status: "activated" };
     } catch (error) {
@@ -781,11 +796,29 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     this.publish();
   }
 
-  private clearPluginDiagnostics(pluginId: string): void {
-    const next = this.diagnostics.filter((entry) => entry.pluginId !== pluginId);
-    if (next.length !== this.diagnostics.length) {
-      this.diagnostics = next;
+  private clearRecoveredGrantDiagnostic(
+    pluginId: string,
+    message: string,
+    replacedDiagnostics: readonly PluginControlUiDiagnostic[],
+  ): boolean {
+    const index = this.diagnostics.findIndex(
+      (entry) => entry.pluginId === pluginId && entry.message === message,
+    );
+    if (index === -1) {
+      return false;
     }
+    const next = this.diagnostics.filter((_, entryIndex) => entryIndex !== index);
+    for (const restored of replacedDiagnostics) {
+      if (
+        !next.some(
+          (entry) => entry.pluginId === restored.pluginId && entry.message === restored.message,
+        )
+      ) {
+        next.push(restored);
+      }
+    }
+    this.diagnostics = next.slice(-20);
+    return true;
   }
 
   private publish(): void {

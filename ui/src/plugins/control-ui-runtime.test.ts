@@ -730,6 +730,60 @@ it("recovers after a transient bootstrap fetch failure once a later config refre
   expect(runtime.errors).toEqual([]);
 });
 
+it("preserves same-plugin catalog diagnostics across normal activation and late-grant recovery", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  const retainedBuildDiagnostic = diagnostic(
+    "Control UI assets could not be loaded. Build the plugin and reload its UI.",
+  );
+  let currentGrants: ReturnType<typeof grants> = grants();
+  const fetchMock = vi.fn(async () =>
+    Response.json({
+      basePath: "",
+      pluginControlUiModules: [pluginDescriptor("one", `${assetPath("one")}index.js`)],
+      pluginAssetsRequireAuth: true,
+      pluginFrameGrants: currentGrants,
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list"
+      ? {
+          ...catalog([pluginDescriptor("one", `${assetPath("one")}index.js`)]),
+          diagnostics: [retainedBuildDiagnostic],
+        }
+      : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation("Retained"));
+  });
+
+  const normalConfig = createApplicationConfigCapability({ resourceBasePath: "" });
+  const normalRuntime = runtimeFor(
+    connectedContext(clientFor(request), normalConfig, "", catalogMethods),
+  );
+  normalRuntime.start();
+  await vi.waitFor(() => expect(normalRuntime.registrations("navigation")).toHaveLength(1));
+  expect(normalRuntime.errors).toEqual([retainedBuildDiagnostic]);
+
+  currentGrants = [];
+  const recoveryConfig = createApplicationConfigCapability({ resourceBasePath: "" });
+  const recoveryRuntime = runtimeFor(
+    connectedContext(clientFor(request), recoveryConfig, "", catalogMethods),
+  );
+  recoveryRuntime.start();
+  await vi.waitFor(() =>
+    expect(recoveryRuntime.errors).toEqual([
+      diagnostic("Native plugin asset grant unavailable: review"),
+    ]),
+  );
+
+  currentGrants = grants();
+  await recoveryConfig.refresh();
+
+  await vi.waitFor(() => expect(recoveryRuntime.registrations("navigation")).toHaveLength(1));
+  expect(recoveryRuntime.errors).toEqual([retainedBuildDiagnostic]);
+});
+
 it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
   "reconciles native UI on %s without retiring the unchanged connection",
   async (event) => {
