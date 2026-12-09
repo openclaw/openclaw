@@ -190,9 +190,35 @@ for (const arch of ["x64", "arm64"]) {
     assert.equal(staged.files["standalone/runtime/dist/package.json"], hash(metadata));
     assert.deepEqual(fs.readFileSync(path.join(source, "manifest.json")), before);
     assert.deepEqual(fs.readFileSync(path.join(source, "openclaw")), executable);
+    assert.deepEqual(fs.readFileSync(path.join(source, "runtime/dist/package.json")), metadata);
     assert.equal(fs.existsSync(path.join(work, "package")), false);
   });
 }
+
+test("stages a read-only Linux artifact without starting a build process", (t) => {
+  const { source, work, manifest, metadata } = aotFixture(t);
+  const result = spawnSync(process.execPath, [
+    "--permission", "--allow-fs-read=*", `--allow-fs-write=${fs.realpathSync(work)}`,
+    "--input-type=module", "--eval", `
+      import childProcess from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      for (const method of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
+        childProcess[method] = (command) => {
+          console.error("Unexpected child process:", command);
+          process.exit(1);
+        };
+      }
+      syncBuiltinESMExports();
+      const [moduleURL, work, source] = process.argv.slice(1);
+      const { stageAotRuntime } = await import(moduleURL);
+      await stageAotRuntime(work, { platform: "linux", arch: "x64" }, source, "2026.10.7");
+    `, new URL("./stage-standalone.mjs", import.meta.url).href, fs.realpathSync(work), fs.realpathSync(source),
+  ], { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } });
+  assert.equal(result.status, 0, result.stderr);
+  const staged = JSON.parse(fs.readFileSync(path.join(work, "manifest.json"), "utf8"));
+  assert.deepEqual(staged.runtime.standalone, manifest);
+  assert.deepEqual(fs.readFileSync(path.join(work, "standalone/runtime/dist/package.json")), resourceBytes(metadata));
+});
 
 test("rejects a corrupt executable or sidecar before writing AOT resources", async (t) => {
   const { source, work, executable, manifest } = aotFixture(t);
