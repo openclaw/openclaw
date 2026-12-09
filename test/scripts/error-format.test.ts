@@ -33,6 +33,15 @@ describe("formatErrorMessageWithCauses", () => {
     expect(formatErrorMessageWithCauses(failure)).toBe(messages.slice(0, 8).join("\nCaused by: "));
   });
 
+  it("stops when a nonadjacent error identity repeats", () => {
+    const first = new Error("retry");
+    const second = new Error("retry", { cause: first });
+    first.cause = second;
+    const outer = new Error("outer", { cause: first });
+
+    expect(formatErrorMessageWithCauses(outer)).toBe("outer\nCaused by: retry\nCaused by: retry");
+  });
+
   it("bounds cyclic cause chains", () => {
     const failure = new Error("outer");
     failure.cause = failure;
