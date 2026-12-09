@@ -72,20 +72,6 @@ automatically takes over once the heartbeat is more than 90 seconds old. A
 restart of the same container with its default hostname can take over
 immediately. See [Container restarts and replacements](/gateway/gateway-lock#container-restarts-and-replacements).
 
-## CLI invocations against the Gateway
-
-CLI jobs can be expensive against a busy Gateway, and the cost depends on the command: several commands start plugin runtimes and open their own database connection, while others (for example `config file`) only resolve configuration and exit. Running them inside the Gateway container (`docker compose exec openclaw-gateway openclaw <command>`) and in the one-shot `openclaw-cli` service (`docker compose run --rm openclaw-cli <command>`) both consume the same host CPU and the same state directory, and the Compose file reserves neither CPU nor memory for them, so several overlapping jobs — scheduled status or list polls — can stall Gateway turns and drop channel connections. Avoid overlapping CLI jobs regardless of how they are invoked, and use the Gateway's [HTTP probes](/install/docker#health-checks) for routine health polling instead of repeated CLI calls.
-
-## Stop grace period
-
-A committed stop marks running root sessions and aborts active work promptly instead of letting it drain, then bounds persistence and cleanup to the service manager's stop deadline; the generated managed unit sets `TimeoutStopSec=330`, which covers the Gateway's five-minute cooperative drain plus teardown reserve ([systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines)). Docker's own stop timeout plays that role for a Compose stop, and the defaults are much tighter — 10 s from Docker, or the 90 s many Compose files use: if it expires, Docker kills the container mid-cleanup, the agent database gets no clean-close seal, and the next start repeats the full session validation. Cover the full cleanup budget:
-
-```yaml
-services:
-  openclaw-gateway:
-    stop_grace_period: 340s
-```
-
 Token setup belongs to the [Docker setup flow](/install/docker#containerized-gateway).
 If you need the Control UI token, read `OPENCLAW_GATEWAY_TOKEN` privately from the
 project `.env`. [`config get <path>`](/cli/config) redacts sensitive values; it
@@ -194,6 +180,49 @@ does not reveal the full token.
     The runtime image uses `node:24.22.1-trixie-slim` (Debian 13) and runs `tini` as PID 1 so zombie processes are reaped and signals handled correctly in long-running containers. Node 24 stays aligned with Docker release CI. It publishes OCI base-image annotations including `org.opencontainers.image.base.name` and `org.opencontainers.image.source`. Dependabot refreshes the pinned Node base digest, and each build applies current Debian point-release updates. See [OCI image annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).
   </Accordion>
 </AccordionGroup>
+
+## CLI invocations against the Gateway
+
+CLI cost depends on the command: some commands load plugins and open database
+connections, while lightweight commands such as `config file` do less work.
+Running CLI jobs inside the Gateway container
+(`docker compose exec openclaw-gateway openclaw <command>`) or through the one-shot
+`openclaw-cli` service (`docker compose run --rm openclaw-cli <command>`) still
+competes for the same host resources and shared OpenClaw state. The supplied
+Compose file reserves no CPU or memory for those jobs. Avoid overlapping
+scheduled CLI polls on a busy host; use the Gateway's
+[HTTP probes](/install/docker#health-checks) for routine health checks.
+
+## Stop grace period
+
+The default Gateway shutdown budget is 325 seconds, and generated managed services
+allow 330 seconds before forced stop. An observed shorter supervisor deadline can
+reduce the effective budget. Once shutdown begins, the Gateway attempts to save
+restart markers, cancels active work, and waits for accepted persistence and
+resource cleanup. It does not wait for active model replies to finish.
+
+Give Docker enough time for that cleanup. For a deployment using the default
+budget, add this service setting to your existing Compose configuration:
+
+```yaml
+services:
+  openclaw-gateway:
+    stop_grace_period: 340s
+```
+
+A shorter external deadline can force termination before process cleanup and
+database close complete. Increasing this grace does not override another
+supervisor's shorter deadline. See
+[systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines).
+
+For SQLite-backed agent databases, interrupted cleanup can prevent a clean-close
+seal. Without a reusable seal, an otherwise current-schema database can use
+bounded admission; Gateway startup can defer full verification only with an exact
+read-ready schema and a live background verifier. Required repair, migration, and
+corruption checks still apply. A forced stop does not necessarily trigger a full
+foreground session scan, and this SQLite file-seal policy does not describe
+PostgreSQL-backed agent data. See
+[integrity and recovery](/reference/database-schemas/integrity-and-recovery).
 
 ## Image contents and security scanning
 
