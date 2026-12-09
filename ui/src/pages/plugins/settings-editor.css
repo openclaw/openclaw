@@ -225,6 +225,11 @@ openclaw-plugin-settings-groups {
   color: var(--text);
   background: var(--bg-hover);
 }
+@container (width > 768px) {
+  .plugin-editor__nav a {
+    overflow-wrap: anywhere;
+  }
+}
 .plugin-editor__control .settings-segmented {
   margin-left: auto;
 }
