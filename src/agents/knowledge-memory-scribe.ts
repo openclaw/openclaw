@@ -20,9 +20,9 @@ type ImportProgress = {
   unchanged?: true;
 };
 
+const unassignedLanceDb = "These LanceDB memories have no assigned agent.";
 const lanceDbRecovery = {
-  "migration-required":
-    "These LanceDB memories have no assigned agent. Run openclaw doctor --fix, then restart OpenClaw.",
+  "migration-required": `${unassignedLanceDb} Run openclaw doctor --fix, then restart OpenClaw.`,
   "plugin-required":
     "To import saved memories, make sure the Memory (LanceDB) plugin is installed, up to date, and allowed.",
 };
@@ -297,23 +297,13 @@ export class MemoryScribeWork {
             if (recovery !== "migration-required") {
               return true;
             }
-            const parts = clause
-              .split(/,\s*|\s+(?:and|then)\s+/)
-              .map((part) => part.replace(/^(?:and|then) /, ""));
-            return !parts.every((part) =>
-              [
-                "for lancedb",
-                "lancedb migration required",
-                "lancedb migration is required",
-                "lancedb needs migration",
-                "memories processed",
-                "memories processed but not assigned to an agent",
-                "openclaw doctor --fix",
-                "run openclaw doctor --fix",
-                "restart openclaw",
-                "retry",
-              ].includes(part),
-            );
+            return ![
+              "lancedb migration required",
+              "lancedb migration is required",
+              "lancedb needs migration",
+              "memories processed",
+              "memories processed but not assigned to an agent",
+            ].includes(clause);
           })
           .join(" ");
         return this.report(detail ? `${failure[1]} — ${detail}` : undefined);
@@ -354,6 +344,14 @@ export class MemoryScribeWork {
     const lanceDbIssue = this.lanceDbStatus
       ? {
           ...lanceDbRecovery,
+          "migration-required": /\bopenclaw doctor --fix\b/i.test(failure ?? "")
+            ? [
+                unassignedLanceDb,
+                /\brestart OpenClaw\b/i.test(failure ?? "") ? undefined : "Restart OpenClaw.",
+              ]
+                .filter(Boolean)
+                .join(" ")
+            : lanceDbRecovery["migration-required"],
           failed:
             "Could not read LanceDB memories. Check the Memory (LanceDB) plugin and its database.",
           unavailable: "LanceDB memories were skipped in this conversation.",

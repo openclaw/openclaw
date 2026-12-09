@@ -431,6 +431,7 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
     toolBindings: {
       knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
       knowledge_memory_import_progress: observe,
+      knowledge_memory_import_context_window: 8192,
     },
   });
   const check = { operation: "check" } as const;
@@ -491,6 +492,17 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+  const longText = text.repeat(128);
+  await writeFile(path.join(workspace, file.path), longText);
+  const largeBatch = await f.service.memory_import_progress(
+    {
+      operation: "save",
+      file: { path: file.path },
+      result: { ...result, excerpt: longText },
+    },
+    f.tool,
+  );
+  expect(largeBatch.nextCall).toBeUndefined();
 });
 
 it("keeps a saved decision’s original date and category alongside its explicit event date", async () => {

@@ -6,7 +6,11 @@ import type {
 } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
-import { toolResultFitsBudget, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  resolveToolResultBudget,
+  toolResultFitsBudget,
+  truncateUtf16Safe,
+} from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
@@ -32,7 +36,6 @@ import {
   fitMemoryImportPassage,
   listLanceDbImportSources,
   memoryImportReader,
-  memoryImportResultBudget,
   resolveMemoryImportFile,
   resolveListedMemoryRow,
   selectedMemoryFilePage,
@@ -573,7 +576,10 @@ export function createKnowledgeService(
           { requiredVisibility: "private" },
         );
         const reader = memoryImportReader(tool);
-        const budget = memoryImportResultBudget(reader?.contextWindowTokens);
+        const contextWindow = tool.toolBindings?.knowledge_memory_import_context_window;
+        const budget = resolveToolResultBudget(
+          typeof contextWindow === "number" ? contextWindow : undefined,
+        );
         const output =
           input.operation === "lancedb" && "files" in result
             ? { ...result, files: result.files?.map(({ path }) => ({ path })) }
@@ -622,7 +628,7 @@ export function createKnowledgeService(
               result: request.result,
             },
           };
-          if (toolResultFitsBudget(JSON.stringify(next), budget)) {
+          if (budget && toolResultFitsBudget(JSON.stringify(next), budget)) {
             return next;
           }
         }

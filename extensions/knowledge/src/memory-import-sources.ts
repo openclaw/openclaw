@@ -6,7 +6,7 @@ import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-  resolveToolResultBudget,
+  type ToolResultBudget,
   toolResultFitsBudget,
   truncateUtf8Prefix,
 } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -188,7 +188,6 @@ sha256sum < "$1"
 
 type ImportReader = {
   read(cursor?: string, signal?: AbortSignal, idFilter?: string): Promise<unknown>;
-  contextWindowTokens?: number;
   markSourceResult(result: object): void;
 };
 
@@ -196,8 +195,7 @@ function isImportReader(value: unknown): value is ImportReader {
   return (
     isRecord(value) &&
     typeof value.read === "function" &&
-    typeof value.markSourceResult === "function" &&
-    (value.contextWindowTokens === undefined || typeof value.contextWindowTokens === "number")
+    typeof value.markSourceResult === "function"
   );
 }
 
@@ -245,23 +243,18 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
-export function memoryImportResultBudget(contextWindow: number | undefined) {
-  return (
-    resolveToolResultBudget(contextWindow) ?? {
-      maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-      maxContextChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-    }
-  );
-}
-
 /** Bound both retained evidence and the complete serialized model reply. */
 export function fitMemoryImportPassage(
   text: string,
-  budget: ReturnType<typeof memoryImportResultBudget>,
+  budget: ToolResultBudget | undefined,
   encode: (excerpt: string) => string,
 ) {
+  const available = budget ?? {
+    maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+    maxContextChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  };
   let excerpt = truncateUtf8Prefix(text, REMEMBER_EXCERPT_MAX_BYTES);
-  while (excerpt && !toolResultFitsBudget(encode(excerpt), budget)) {
+  while (excerpt && !toolResultFitsBudget(encode(excerpt), available)) {
     excerpt = truncateUtf8Prefix(excerpt, Math.floor(Buffer.byteLength(excerpt) / 2));
   }
   if (!excerpt) {

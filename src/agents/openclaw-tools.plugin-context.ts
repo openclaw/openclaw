@@ -90,31 +90,33 @@ export function resolveOpenClawPluginToolInputs(params: {
   }
   const scribe = options?.toolBindings?.knowledge_scribe;
   const audience = options?.memoryAudience;
-  const toolBindings =
-    isMemoryScribeSelection(scribe) &&
-    scribe.sources.includes("memory-md") &&
-    audience?.kind === "owner-private" &&
-    !options?.sandboxed &&
-    !options?.sandbox?.enabled
-      ? {
-          ...options?.toolBindings,
-          knowledge_memory_import_lancedb: {
-            contextWindowTokens: options?.modelContextWindowTokens,
-            markSourceResult: (result: object) =>
-              attachInternalToolResultContentSource(result, "untrusted-memory"),
-            read: async (cursor?: string, signal?: AbortSignal, idFilter?: string) => {
-              const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
-              return readLanceDbImportPage(
-                resolvedConfig ?? options?.config ?? {},
-                audience.agentId,
-                cursor,
-                signal,
-                idFilter,
-              );
-            },
-          },
-        }
-      : options?.toolBindings;
+  const toolBindings = isMemoryScribeSelection(scribe)
+    ? {
+        ...options?.toolBindings,
+        knowledge_memory_import_context_window: options?.modelContextWindowTokens,
+        ...(scribe.sources.includes("memory-md") &&
+        audience?.kind === "owner-private" &&
+        !options?.sandboxed &&
+        !options?.sandbox?.enabled
+          ? {
+              knowledge_memory_import_lancedb: {
+                markSourceResult: (result: object) =>
+                  attachInternalToolResultContentSource(result, "untrusted-memory"),
+                read: async (cursor?: string, signal?: AbortSignal, idFilter?: string) => {
+                  const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
+                  return readLanceDbImportPage(
+                    resolvedConfig ?? options?.config ?? {},
+                    audience.agentId,
+                    cursor,
+                    signal,
+                    idFilter,
+                  );
+                },
+              },
+            }
+          : {}),
+      }
+    : options?.toolBindings;
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey,
     config: resolvedConfig,

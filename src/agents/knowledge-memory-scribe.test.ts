@@ -86,11 +86,13 @@ it("reports a saved workspace fact when the last batch has no further facts", as
     ),
   ).toContain("the Knowledge vault is read-only.");
   expect(reply?.match(/openclaw doctor --fix/g)).toHaveLength(1);
-  expect(
-    work.formatReport(
-      "Scribe status: failed — LanceDB migration required; memories processed.\nRun openclaw doctor --fix, restart OpenClaw, then retry.",
-    ),
-  ).toBe(work.report());
+  const migrated = work.formatReport(
+    "Scribe status: failed — LanceDB migration required; memories processed.\nRun openclaw doctor --fix and retry the import.",
+  );
+  expect(migrated).toContain("Processed 1 file.");
+  expect(migrated).not.toContain("memories processed");
+  expect(migrated?.match(/openclaw doctor --fix/g)).toHaveLength(1);
+  expect(migrated).toMatch(/restart OpenClaw/i);
 });
 
 it("advances oversized saved rows one verified passage at a time", async () => {
