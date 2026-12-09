@@ -42,6 +42,7 @@ import {
 import {
   findTranscriptEventInRows,
   readLatestAssistantTextFromDatabase,
+  readTranscriptEventAtSeqInTransaction,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { canRebasePreparedAssistantInTransaction } from "./session-accessor.sqlite-transcript-parent.js";
@@ -70,6 +71,8 @@ import {
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
+
+export { readTranscriptEventAtSeqInTransaction };
 
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;
@@ -267,28 +270,6 @@ export function readTranscriptEventAtSeqSync(
   return readHotSessionTranscriptSnapshot(database, resolved.sessionId, "checkpoint", () => {
     return readTranscriptEventAtSeqInTransaction(database, resolved.sessionId, seq);
   });
-}
-
-/** Reads one raw row within the caller's already validated transcript snapshot. */
-export function readTranscriptEventAtSeqInTransaction(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  seq: number,
-): SessionTranscriptEventRow | undefined {
-  const row = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
-      .where("session_id", "=", sessionId)
-      .where("seq", "=", seq),
-  );
-  return row
-    ? {
-        event: JSON.parse(readTranscriptPayload(row)) as TranscriptEvent,
-        seq: sqliteNumber(row.seq),
-      }
-    : undefined;
 }
 
 /** Select the same fenced rows for synchronous materialization and worker transfer. */

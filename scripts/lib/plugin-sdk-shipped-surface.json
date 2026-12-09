@@ -1,5 +1,5 @@
 {
-  "commit": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
+  "commit": "d2bdde99bd3e4ff2907e70c001901982f83492ce",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -981,6 +981,7 @@
       "BuiltChannelInboundEventContext",
       "BuiltChannelTurnContext",
       "ChannelBotLoopProtectionFacts",
+      "ChannelCommandSource",
       "ChannelFeedbackReflectionResult",
       "ChannelInboundDroppedHistoryOptions",
       "ChannelInboundEnvelopeInput",
@@ -996,6 +997,7 @@
       "ChannelTurnRecordOptions",
       "ClassifyChannelInboundEventParams",
       "CommandFacts",
+      "CommandSourceRange",
       "CommandTurnContext",
       "DEFAULT_CHANNEL_FEEDBACK_REFLECTION_COOLDOWN_MS",
       "DirectDmCommandAuthorizationRuntime",
@@ -1039,6 +1041,7 @@
       "buildMentionRegexes",
       "classifyChannelInboundEvent",
       "createAcceptedChannelDeliveryResult",
+      "createChannelCommandSource",
       "createChannelInboundDebouncer",
       "createChannelInboundEnvelopeBuilder",
       "createChannelInboundEnvelopeBuilderAsync",
@@ -1071,17 +1074,20 @@
       "isGroupThreadRouteExclusive",
       "isNativeCommandTurn",
       "isTextSlashCommandTurn",
+      "joinChannelCommandSources",
       "logInboundDrop",
       "matchesMentionPatterns",
       "matchesMentionWithExplicit",
       "mergeInboundPathRoots",
       "normalizeMentionText",
       "normalizeOutboundLocation",
+      "projectChannelCommandText",
       "readAgentRunTerminalOutcome",
       "recordChannelBotPairLoopAndCheckSuppression",
       "recordChannelFeedbackEvent",
       "recordDroppedChannelInboundHistory",
       "recordDroppedChannelTurnHistory",
+      "replaceChannelCommandSource",
       "resolveChannelInboundRouteEnvelope",
       "resolveEnvelopeFormatOptions",
       "resolveGroupThreadConfig",
@@ -1103,7 +1109,8 @@
       "toHistoryMediaEntries",
       "toInboundMediaFacts",
       "toInboundMediaFactsWithMetadata",
-      "toLocationContext"
+      "toLocationContext",
+      "trimChannelCommandSource"
     ],
     "channel-inbound-debounce": [
       "InboundDebounceCreateParams",
@@ -2182,6 +2189,28 @@
       "resolveDirectoryAllowlistEntries",
       "toDirectoryEntries"
     ],
+    "embedding-native-runtime": [
+      "BedrockEmbeddingFamily",
+      "BedrockEmbeddingSpec",
+      "DEFAULT_GEMINI_EMBEDDING_MODEL",
+      "GEMINI_MAX_INPUT_TOKENS",
+      "GeminiEmbeddingRequest",
+      "buildBedrockEmbeddingBody",
+      "buildCohereEmbeddingBody",
+      "buildGeminiEmbeddingRequest",
+      "isGeminiEmbedding2Model",
+      "isValidGeminiEmbeddingValues",
+      "normalizeGeminiModel",
+      "readBedrockSingleEmbedding",
+      "readCohereEmbeddingBatch",
+      "readGeminiBatchEmbeddings",
+      "readGeminiEmbeddingValues",
+      "resolveBedrockEmbeddingSpec",
+      "resolveGeminiOutputDimensionality",
+      "sanitizeGeminiEmbedding",
+      "stripInferenceProfilePrefix",
+      "voyageEmbeddingRequestFields"
+    ],
     "embedding-provider-runtime-contract": [
       "EmbeddingBatchChunk",
       "EmbeddingBatchOptions",
@@ -2271,7 +2300,8 @@
       "GatewayMethodDispatchError",
       "GatewayMethodDispatchOptions",
       "GatewayMethodDispatchResponse",
-      "dispatchGatewayMethod"
+      "dispatchGatewayMethod",
+      "sendToResolvedSession"
     ],
     "gateway-request-authority": ["GatewayRequestAuthorityV1", "getGatewayRequestAuthorityV1"],
     "gateway-runtime": [
@@ -3212,7 +3242,11 @@
       "resolveDebugProxySettings",
       "resolveEffectiveDebugProxyUrl"
     ],
-    "question-gateway-runtime": ["createQuestionReactionTargetStore", "questionGatewayRuntime"],
+    "question-gateway-runtime": [
+      "ResolveQuestionOverGatewayParamsV2",
+      "createQuestionReactionTargetStore",
+      "questionGatewayRuntime"
+    ],
     "reply-chunking": [
       "ChunkMode",
       "ReplyPayload",
@@ -3232,6 +3266,7 @@
       "dispatchReplyWithDispatcher",
       "finalizeInboundContext",
       "generateConversationLabel",
+      "hasReplyRestartResume",
       "resolveChunkMode"
     ],
     "reply-history": [
@@ -3582,7 +3617,10 @@
       "writeExternalFileWithinRoot"
     ],
     "session-catalog": [
+      "CatalogExportItem",
       "ClaudeCliHistoryLineClassification",
+      "PluginServiceCatalogExports",
+      "PluginServiceExportCatalog",
       "SessionCatalog",
       "SessionCatalogArchiveProviderParams",
       "SessionCatalogCapabilities",
@@ -3600,6 +3638,7 @@
       "SessionCatalogProvider",
       "SessionCatalogPullRequestSummary",
       "SessionCatalogReadProviderParams",
+      "SessionCatalogRouteMethods",
       "SessionCatalogSession",
       "SessionCatalogSourceProfileRelation",
       "SessionCatalogStartTerminalProviderParams",
@@ -3617,6 +3656,9 @@
       "SessionsCatalogListResult",
       "SessionsCatalogReadParams",
       "SessionsCatalogReadResult",
+      "SessionsCatalogResolveResult",
+      "SessionsCatalogRouteParams",
+      "SessionsCatalogRouteResult",
       "SessionsCatalogStartTerminalParams",
       "SessionsCatalogStartTerminalResult",
       "classifyClaudeCliHistoryLine",
@@ -4182,6 +4224,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.5",
+  "release": "v2026.12.6",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }
