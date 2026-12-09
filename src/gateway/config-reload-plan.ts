@@ -1,8 +1,10 @@
+import { listBundledChannelIds } from "../channels/plugins/bundled-ids.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
+import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
@@ -93,6 +95,11 @@ const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set(
   GATEWAY_CONFIG_SELECTION_ENV_KEYS,
 );
 const RESTART_REQUIRED_CONFIG_ENV_PREFIX = "OPENCLAW_";
+const CHANNEL_ENV_VAR_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["GOOGLE_CHAT_SERVICE_ACCOUNT", "googlechat"],
+  ["GOOGLE_CHAT_SERVICE_ACCOUNT_FILE", "googlechat"],
+  ["ZCA_PROFILE", "zalouser"],
+]);
 const SHARED_CHANNEL_PREFIXES = [
   "agents.defaults.mediaMaxMb",
   "channels.defaults",
@@ -312,6 +319,12 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
   { prefixes: ["gateway", "discovery", "database"], kind: "restart" },
 ];
 
+let cachedBundledChannelIds: readonly string[] | undefined;
+function getBundledChannelIds(): readonly string[] {
+  cachedBundledChannelIds ??= listBundledChannelIds();
+  return cachedBundledChannelIds;
+}
+
 let cachedCatalog:
   | {
       registry: ReturnType<typeof getActivePluginRegistry>;
@@ -319,6 +332,9 @@ let cachedCatalog:
       rules: ReloadRule[];
       servicePolicies: { id: string; prefixes: readonly string[] }[];
       refinementPrefixes: string[];
+      channelPluginsById: Map<string, ChannelPlugin>;
+      channelEnvPrefixes: Array<[prefix: string, channelId: string]>;
+      officialExternalChannelEnvVars: ReturnType<typeof listOfficialExternalChannelEnvVars>;
     }
   | undefined;
 
@@ -403,18 +419,44 @@ function getReloadPolicyCatalog() {
   // Narrow config contracts must override broad owner fallbacks. Sort once per
   // registry snapshot so the hot path can retain first-match semantics.
   rules.sort(compareReloadRules);
+  const channelPluginsById = new Map(channelPlugins.map((plugin) => [plugin.id, plugin]));
+  const candidateChannelIds = new Set<string>([
+    ...getBundledChannelIds(),
+    ...channelPlugins.map((plugin) => plugin.id),
+  ]);
+  const channelEnvPrefixes: Array<[prefix: string, channelId: string]> = [
+    ...candidateChannelIds,
+  ].map((channelId) => [`${channelId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()}_`, channelId]);
   cachedCatalog = {
     registry,
     version,
     rules,
     servicePolicies,
     refinementPrefixes: rules.map((rule) => rule.prefix),
+    channelPluginsById,
+    channelEnvPrefixes,
+    officialExternalChannelEnvVars: listOfficialExternalChannelEnvVars(),
   };
   return cachedCatalog;
 }
 
 export function listConfigReloadRefinementPrefixes(): string[] {
   return getReloadPolicyCatalog().refinementPrefixes;
+}
+
+function extractConfigEnvKey(path: string): string | undefined {
+  if (path.startsWith("env.vars.")) {
+    const key = path.slice("env.vars.".length);
+    return key && !key.includes(".") ? key : undefined;
+  }
+  if (path.startsWith("env.")) {
+    const key = path.slice("env.".length);
+    if (key === "vars" || key === "shellEnv" || key.includes(".")) {
+      return undefined;
+    }
+    return key;
+  }
+  return undefined;
 }
 
 function isRestartRequiredConfigEnvKey(key: string): boolean {
@@ -425,26 +467,51 @@ function isRestartRequiredConfigEnvKey(key: string): boolean {
   );
 }
 
-function extractRestartRequiredConfigEnvKey(path: string): string | undefined {
-  if (path.startsWith("env.vars.")) {
-    const key = path.slice("env.vars.".length);
-    return key && !key.includes(".") && isRestartRequiredConfigEnvKey(key) ? key : undefined;
+function matchConfigEnvChannelIds(
+  key: string,
+  catalog: ReturnType<typeof getReloadPolicyCatalog>,
+): string[] {
+  const upper = key.toUpperCase();
+  const matched = new Set<string>();
+  const aliased = CHANNEL_ENV_VAR_ALIASES.get(upper);
+  if (aliased) {
+    matched.add(aliased);
   }
-  if (path.startsWith("env.")) {
-    const key = path.slice("env.".length);
-    if (key === "vars" || key === "shellEnv" || key.includes(".")) {
-      return undefined;
+  for (const [prefix, channelId] of catalog.channelEnvPrefixes) {
+    if (upper.startsWith(prefix)) {
+      matched.add(channelId);
     }
-    return isRestartRequiredConfigEnvKey(key) ? key : undefined;
   }
-  return undefined;
+  for (const { channelId, envVars } of catalog.officialExternalChannelEnvVars) {
+    if (envVars.some((envVar) => envVar.toUpperCase() === upper)) {
+      matched.add(channelId);
+    }
+  }
+  return [...matched];
 }
 
 function matchRule(path: string): ReloadRule | undefined {
-  if (extractRestartRequiredConfigEnvKey(path)) {
-    return { prefix: path, kind: "restart" };
+  const catalog = getReloadPolicyCatalog();
+  const envKey = extractConfigEnvKey(path);
+  if (envKey) {
+    if (isRestartRequiredConfigEnvKey(envKey)) {
+      return { prefix: path, kind: "restart" };
+    }
+    const matchedChannelIds = matchConfigEnvChannelIds(envKey, catalog);
+    if (matchedChannelIds.length > 0) {
+      const matchedPlugins: ChannelPlugin[] = [];
+      for (const channelId of matchedChannelIds) {
+        const plugin = catalog.channelPluginsById.get(channelId);
+        if (!plugin) {
+          // Newly adding or editing an env credential for an unloaded channel still requires a restart.
+          return { prefix: path, kind: "restart" };
+        }
+        matchedPlugins.push(plugin);
+      }
+      return { prefix: path, kind: "hot", channels: matchedPlugins };
+    }
   }
-  return getReloadPolicyCatalog().rules.find(({ prefix }) => matchesReloadPrefix(path, prefix));
+  return catalog.rules.find(({ prefix }) => matchesReloadPrefix(path, prefix));
 }
 
 export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kind"> {

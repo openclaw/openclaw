@@ -333,6 +333,61 @@ describe("Gateway core reload policy", () => {
       hotReasons: ["env.vars.OPENROUTER_API_KEY"],
     });
   });
+
+  it("restarts loaded channels or the gateway when channel-owned env credentials change", () => {
+    // Unloaded channel env credentials still require a Gateway restart.
+    for (const path of [
+      "env.vars.TELEGRAM_BOT_TOKEN",
+      "env.vars.DISCORD_BOT_TOKEN",
+      "env.vars.SLACK_BOT_TOKEN",
+      "env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT",
+      "env.vars.ZCA_PROFILE",
+    ]) {
+      expect(buildGatewayReloadPlan([path])).toMatchObject({
+        restartGateway: true,
+        restartReasons: [path],
+      });
+    }
+
+    // Loaded channels route their implicit env credentials through channel replacement.
+    const registry = createEmptyPluginRegistry();
+    for (const id of ["telegram", "discord", "slack", "googlechat", "zalouser"] as const) {
+      registry.channels.push({
+        pluginId: id,
+        source: "test",
+        plugin: {
+          id,
+          meta: {
+            id,
+            label: id,
+            selectionLabel: id,
+            docsPath: `/channels/${id}`,
+            blurb: id,
+          },
+          capabilities: { chatTypes: ["direct"] },
+          config: {
+            listAccountIds: () => ["default"],
+            resolveAccount: () => ({}),
+          },
+        },
+      });
+    }
+    setActivePluginRegistry(registry);
+
+    for (const [path, channelId] of [
+      ["env.vars.TELEGRAM_BOT_TOKEN", "telegram"],
+      ["env.vars.DISCORD_BOT_TOKEN", "discord"],
+      ["env.vars.SLACK_BOT_TOKEN", "slack"],
+      ["env.vars.SLACK_APP_TOKEN", "slack"],
+      ["env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT", "googlechat"],
+      ["env.vars.ZCA_PROFILE", "zalouser"],
+    ] as const) {
+      const plan = buildGatewayReloadPlan([path]);
+      expect(plan.restartGateway).toBe(false);
+      expect(plan.hotReasons).toEqual([path]);
+      expect([...plan.restartChannels]).toEqual([channelId]);
+    }
+  });
 });
 
 it("hot-applies the publication-reader opt-in without restarting", () => {
