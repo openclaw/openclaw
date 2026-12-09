@@ -262,6 +262,53 @@ it("falls back to manual entry when no discovered row is likely chat", async () 
   expect(result.defaultModel).toBe("fixture/org/manual");
 });
 
+it("ignores another endpoint's saved chat verdicts when offering discovered ids", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(
+    guarded(Response.json({ object: "list", data: [{ id: "qwen" }] })),
+  );
+  const cfg = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: "http://old.invalid/v1",
+          models: [buildCatalogModel("qwen", { inference: { chat: false } })],
+        },
+      },
+    },
+  } satisfies OpenClawConfig;
+  const prompter = discoveryPrompter("qwen", "http://sparky.example.invalid:8000/v1", "key");
+  const result = await configure({ ...fixtureProvider, cfg, prompter });
+
+  expect(vi.mocked(prompter.select).mock.calls[0]?.[0]).toMatchObject({
+    options: [
+      { value: "qwen", label: "qwen" },
+      { value: "", label: "Enter a model ID manually" },
+    ],
+  });
+  expect(result.defaultModel).toBe("fixture/qwen");
+});
+
+it("keeps the saved endpoint's chat verdicts when reconfigured in place", async () => {
+  fetchWithSsrFGuardMock.mockResolvedValueOnce(
+    guarded(Response.json({ object: "list", data: [{ id: "qwen" }] })),
+  );
+  const cfg = {
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: fixtureProvider.defaultBaseUrl,
+          models: [buildCatalogModel("qwen", { inference: { chat: false } })],
+        },
+      },
+    },
+  } satisfies OpenClawConfig;
+  const prompter = prompts(fixtureProvider.defaultBaseUrl, "key", "qwen");
+  const result = await configure({ ...fixtureProvider, cfg, prompter });
+
+  expect(vi.mocked(prompter.select)).not.toHaveBeenCalled();
+  expect(result.defaultModel).toBe("fixture/qwen");
+});
+
 it("manual choice falls back to the text prompt", async () => {
   fetchWithSsrFGuardMock.mockResolvedValueOnce(
     guarded(Response.json({ object: "list", data: [{ id: "qwen" }] })),

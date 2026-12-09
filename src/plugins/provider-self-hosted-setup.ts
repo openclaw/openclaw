@@ -152,6 +152,10 @@ async function discoverSelfHostedModelIds(params: {
   baseUrl: string;
   apiKey: string;
   label: string;
+  /**
+   * Saved provider whose base URL matches the entered endpoint; capability verdicts
+   * belong to the endpoint that authored them.
+   */
   savedProvider: ModelProviderConfig | undefined;
 }): Promise<string[] | undefined> {
   try {
@@ -207,7 +211,7 @@ export async function promptAndConfigureOpenAICompatibleSelfHostedProviderAuth(
     baseUrl,
     apiKey,
     label: params.providerLabel,
-    savedProvider,
+    savedProvider: normalizeBaseUrl(savedProvider?.baseUrl) === baseUrl ? savedProvider : undefined,
   });
   let modelId = "";
   if (discoveredModelIds) {
