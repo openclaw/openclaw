@@ -52,7 +52,12 @@ it("keeps completion receipts and hidden inputs out of the composer queue withou
   ];
   expect(buildPendingInputQueueItems(inputs)).toMatchObject(expected);
   const selected = selectChatInputDisplay([], [], inputs);
-  expect(selected.queuedInputs.map(({ id }) => id)).toEqual(["text", "completion", "attachment"]);
+  expect(selected.queuedInputs.map(({ id }) => id)).toEqual([
+    "text",
+    "completion",
+    "legacy-completion",
+    "attachment",
+  ]);
   expect(buildPendingInputQueueItems(selected.queuedInputs)).toMatchObject(expected);
 });
 

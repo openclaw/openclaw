@@ -293,7 +293,7 @@ it("rejects an unclassified reply from a different physical session", async () =
   const messages = state.chatMessages;
   const open = vi.spyOn(state, "handleOpenSidebar");
   await pane.openReplyMessage(sourceId);
-  expect(state.lastError).toBe("The original message is unavailable.");
+  expect(state.lastError).toBe("Couldn’t open the original message.");
   expect(state.chatMessages).toBe(messages);
   expect(open).not.toHaveBeenCalled();
   expect(request).toHaveBeenCalledOnce();
@@ -470,7 +470,7 @@ it("reports a historical original with no display text as unavailable", async ()
   const open = vi.spyOn(state, "handleOpenSidebar");
   const messages = state.chatMessages;
   await pane.openReplyMessage(sourceId);
-  expect(state.lastError).toBe("The original message is unavailable.");
+  expect(state.lastError).toBe("Couldn’t open the original message.");
   expect(open).not.toHaveBeenCalled();
   expect(state.chatMessages).toBe(messages);
   expect(request).toHaveBeenCalledOnce();
@@ -528,7 +528,7 @@ it.each([{ ok: false, unavailableReason: "not_found" }, undefined])(
     const messages = state.chatMessages;
     const open = vi.spyOn(state, "handleOpenSidebar");
     await pane.openReplyMessage(sourceId);
-    expect(state.lastError).toBe("The original message is unavailable.");
+    expect(state.lastError).toBe("Couldn’t open the original message.");
     expect(open).not.toHaveBeenCalled();
     expect(state.chatMessages).toBe(messages);
     expect(request.mock.calls.map(([method]) => method)).toEqual([

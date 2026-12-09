@@ -15,7 +15,7 @@ beforeEach(() => resetChatThreadState());
 const user = chatMessage.bind(null, "user");
 const assistant = chatMessage.bind(null, "assistant");
 function messageGroups(
-  searchQuery: string,
+  searchQuery: CachedChatItemsProps["searchQuery"],
   messages: unknown[],
   props: Partial<CachedChatItemsProps> = {},
 ) {
@@ -109,12 +109,12 @@ it("finds a session link by the title it displays and keeps its reference search
   const props = { messages: [linked, assistant("Unrelated", 1_001)], searchOpen: true };
   const find = (query: string) =>
     messagesOf(
-      messageGroups({
-        ...props,
-        searchQuery: compileTranscriptSearch(query, (key) =>
+      messageGroups(
+        compileTranscriptSearch(query, (key) =>
           key === "agent:main:design-notes" ? "Design notes" : undefined,
         ),
-      }),
+        props.messages,
+      ),
     );
   expect(find("design notes")).toEqual([linked]);
   expect(find("agent:main:design-notes")).toEqual([linked]);

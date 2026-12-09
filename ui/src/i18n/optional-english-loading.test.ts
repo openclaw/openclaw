@@ -593,10 +593,10 @@ it("keeps update receipts readable before the optional action catalog and preser
       ["updates.run.toast.preparing", "Preparing OpenClaw update…"],
       ["updates.run.toast.processing", "Updating OpenClaw…"],
       ["updates.run.toast.succeeded", "OpenClaw updated"],
-      ["updates.run.toast.failed", "OpenClaw update failed"],
+      ["updates.run.toast.failed", "OpenClaw couldn’t finish the update."],
       ["updates.run.toast.skipped", "OpenClaw update skipped"],
       ["updates.run.toast.rolled-back", "OpenClaw update rolled back"],
-      ["updates.run.toast.details", "View update details"],
+      ["updates.run.toast.reviewOutcome", "Open Settings → Updates to review the result."],
       ["updates.run.phase.requested", "Requested"],
       ["updates.run.phase.staging", "Staging"],
       ["updates.run.phase.validating", "Validating"],
@@ -613,10 +613,15 @@ it("keeps update receipts readable before the optional action catalog and preser
     ] as const;
     await import("../app/update-toast.ts");
     expect(coldCatalog).not.toHaveBeenCalled();
+    expect(manager.t("updates.run.toast.preparing")).toBe("updates.run.toast.preparing");
+    const { registerUpdateToastEnglish } = await import("./locales/en-update-toast.ts");
+    const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
+    registerEnglishCatalog(registerUpdateToastEnglish);
     for (const [key, value] of copy) {
       expect(manager.t(key)).toBe(value);
     }
     expect(manager.t("updates.run.title")).toBe("updates.run.title");
+    expect(manager.t("updates.run.toast.details")).toBe("updates.run.toast.details");
     const run = en.updates.run;
     const toast = run.toast;
     const phase = run.phase;
@@ -626,7 +631,6 @@ it("keeps update receipts readable before the optional action catalog and preser
 
     vi.doUnmock("./locales/en-update-actions.ts");
     const { registerUpdateActionsEnglish } = await import("./locales/en-update-actions.ts");
-    const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
     registerEnglishCatalog(registerUpdateActionsEnglish);
     expect(en.updates).toMatchObject(registerUpdateActionsEnglish.catalog.updates);
     expect(en.updates.run).toBe(run);
@@ -634,6 +638,7 @@ it("keeps update receipts readable before the optional action catalog and preser
     expect(en.updates.run.phase).toBe(phase);
     expect(en.updates.dialog).toBe(dialog);
     expect(manager.t("updates.run.title")).toBe("Update progress");
+    expect(manager.t("updates.run.toast.details")).toBe("View update details");
     for (const [key, value] of copy) {
       expect(manager.t(key)).toBe(
         key === "updates.run.toast.processing" ? "Wird aktualisiert" : value,

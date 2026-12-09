@@ -144,6 +144,7 @@ it.each([true, false])(
     expect(virtualizer.elementsCache.get("initial")).toBe(row);
     if (hasResizeObserver) {
       expect(observedElements.has(row)).toBe(true);
+      row.style.height = "160.5px";
       for (const observer of resizeObservers) {
         observer.emitTarget(row, 800, 160.5);
       }

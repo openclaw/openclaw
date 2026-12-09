@@ -4,7 +4,7 @@ import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "v
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
-import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
+import { nativeMessage, openAIModel } from "./chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
 import { mountChatThread } from "./components/chat-thread.test-support.ts";
 import {
@@ -46,6 +46,7 @@ it("keeps completed-work timing when the retained roster omits the observed conv
       },
       {
         role: "assistant",
+        ...openAIModel,
         runId: "work-run",
         content: "Report reviewed",
         __openclaw: { seq: 3, recordTimestampMs: 181_000 },
@@ -65,6 +66,7 @@ it("keeps completed-work timing when the retained roster omits the observed conv
   pane.state.sessionsResult = context.sessions.presentation.result;
   const layout = pane.render().layout;
   assert(layout, "Expected chat layout");
+  expect(layout.primary.chat.selectedSession).toMatchObject(row);
   const transcript = createTestTranscript();
   const view = mountChatThread({ ...layout.primary.chat, showToolCalls: true }, transcript);
   onTestFinished(() => {
