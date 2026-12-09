@@ -571,3 +571,45 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(decision).toEqual({ outcome: "allow_once" });
   });
 });
+
+describe("runAcpHarnessAttempt Antigravity account verification", () => {
+  it("fails the turn instead of replying with Google's verification notice", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => Promise<void>;
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        await params.onPromptStarted?.();
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "assistant",
+          text: "\n⚠ Verification Required\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onPartialReply = vi.fn();
+    const input = makeInput({ onPartialReply });
+
+    const result = await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+      runAcpHarnessAttempt({
+        input: prepared as AgentHarnessAttemptParamsV2,
+        runtime: makeRuntime(),
+        agent: "antigravity",
+        harnessId: "acp-antigravity",
+        label: "Antigravity",
+        command: ["agy", "acp"],
+        generationSignal: new AbortController().signal,
+      }),
+    );
+
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    const error = (result.terminal as { error: Error }).error;
+    expect(error.message).toContain("HTTP 403");
+    expect(error.message).toContain("validation_url");
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.replayMetadata).toMatchObject({ replaySafe: true });
+  });
+});

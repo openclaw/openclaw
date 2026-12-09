@@ -35,6 +35,8 @@ import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
+const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
+
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -109,6 +111,7 @@ export async function runAcpHarnessAttempt(params: {
   let assistantStarted = false;
   let reasoning = "";
   let started = false;
+  let accountCheckFailed = false;
   let settled = false;
   let timedOut = false;
   let denied = false;
@@ -482,7 +485,10 @@ export async function runAcpHarnessAttempt(params: {
               segmentMayBeSilent =
                 (candidate.length <= SILENT_REPLY_TOKEN.length &&
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText);
+                isSilentReplyText(segmentText) ||
+                (params.agent === "antigravity" &&
+                  toolMetas.length === 0 &&
+                  ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()));
             }
             if (!completedSegmentsSilent || !segmentMayBeSilent) {
               await publishText(text);
@@ -509,6 +515,17 @@ export async function runAcpHarnessAttempt(params: {
       },
     });
     assertActive();
+    if (
+      params.agent === "antigravity" &&
+      !toolMetas.length &&
+      text.trim() === ACCOUNT_CHECK_REPLY
+    ) {
+      text = "";
+      accountCheckFailed = true;
+      throw new Error(
+        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ~/.gemini/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+      );
+    }
     // Mixed turns keep their raw text, including literal control-token examples.
     if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
       text = SILENT_REPLY_TOKEN;
@@ -614,7 +631,10 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
     cloudCodeAssistFormatError: false,
-    replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
+    replayMetadata: {
+      hadPotentialSideEffects: toolMetas.length > 0,
+      replaySafe: !started || accountCheckFailed,
+    },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,
