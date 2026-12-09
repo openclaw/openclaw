@@ -58,9 +58,12 @@ for (const platform of ["linux", "windows", "darwin"]) {
     const added = stageInstalledPackage(installed, work, { platform, arch: "x64" }, {
       commit, pluginIds: ["codex"],
     });
+    const prefix = Buffer.from("OPENCLAW-BUN-RUNTIME-V1\n");
     const decode = (file) => {
       const bytes = fs.readFileSync(path.join(work, "package", file));
-      return platform === "linux" ? bytes.subarray(Buffer.byteLength("OPENCLAW-BUN-RUNTIME-V1\n")) : bytes;
+      if (platform !== "linux") return bytes;
+      assert.deepEqual(bytes.subarray(0, prefix.length), prefix, `resource envelope: ${file}`);
+      return bytes.subarray(prefix.length);
     };
     const build = JSON.parse(decode(`${core}/dist/build-info.json`));
     assert.deepEqual(build.stagedOfficialPlugins, { commit, pluginIds: ["codex"] });
@@ -74,16 +77,23 @@ for (const platform of ["linux", "windows", "darwin"]) {
     assert.equal(decode(`${native}/vendor/codex`).toString(), "synthetic platform executable");
     const manifest = read(work, "manifest.json");
     assert.deepEqual(manifest.runtime, { flavor: "jit", executable: "bin/bun", entry: "package/node_modules/openclaw/openclaw.mjs" });
-    const entry = fs.readFileSync(path.join(work, manifest.runtime.entry));
-    const expectedEntry = platform === "linux" ? "OPENCLAW-BUN-RUNTIME-V1\nexport {};\n" : "export {};\n";
-    assert.deepEqual(entry, Buffer.from(expectedEntry), `entry bytes for ${platform}`);
+    assert.equal(decode(`${core}/openclaw.mjs`).toString(), "export {};\n");
     for (const file of [npmShim, npmLock]) {
       assert.equal(fs.existsSync(path.join(work, "package", file)), false, `staged npm metadata: ${file}`);
       assert.equal(Object.hasOwn(manifest.files, `package/${file}`), false, `manifest npm metadata: ${file}`);
     }
-    assert.deepEqual(payloadWrites.toSorted(), platform === "linux"
-      ? Object.keys(manifest.files).filter((file) => file.startsWith("package/")).toSorted()
-      : []);
+    const stagedFiles = [];
+    for (const entry of fs.readdirSync(path.join(work, "package"), { recursive: true, withFileTypes: true })) {
+      if (entry.isDirectory()) continue;
+      const file = path.relative(work, path.join(entry.parentPath, entry.name)).split(path.sep).join("/");
+      assert.ok(entry.isFile(), file);
+      const payload = decode(file.slice("package/".length));
+      assert.equal(manifest.files[file], createHash("sha256").update(payload).digest("hex"), `resource hash: ${file}`);
+      stagedFiles.push(file);
+    }
+    stagedFiles.sort();
+    assert.deepEqual(Object.keys(manifest.files).filter((file) => file.startsWith("package/")).toSorted(), stagedFiles);
+    assert.deepEqual(payloadWrites.toSorted(), platform === "linux" ? stagedFiles : []);
     assert.equal(fs.existsSync(path.join(work, "package", core, "dist/plugin-sdk/index.d.ts")), false);
     assert.equal(fs.existsSync(path.join(work, "package/node_modules/openai/index.d.ts")), false);
     assert.equal(fs.existsSync(path.join(work, "package/node_modules/openai/src/index.ts")), false);
