@@ -198,7 +198,11 @@ it.each(["web", "llm-context"] as const)("maps and caches %s", async (mode) => {
           age: "380 days ago",
         },
   );
-  const ages = [["Monday", day, "380 days ago", timestamp], ["Monday", day, "380 days ago"], []];
+  const ages = [
+    ["Monday", day, "380 days ago", timestamp],
+    ["Monday", day, "380 days ago", ""],
+    ["Monday", "", "380 days ago", ""],
+  ];
   respond(
     mode === "web"
       ? { web: { results } }

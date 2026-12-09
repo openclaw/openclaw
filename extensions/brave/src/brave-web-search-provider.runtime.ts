@@ -464,7 +464,6 @@ export async function executeBraveSearch(
                 .map((snippet) => wrapWebContent(snippet, "web_search")),
               siteName: resolveSiteName(entry.url) || undefined,
               // Brave's fixed age slots contain timestamp (3), date (1), and relative age (2).
-              // Only the absolute forms belong in published; never infer a date from recency.
               published:
                 data.sources?.[entry.url]?.age?.[3] ||
                 data.sources?.[entry.url]?.age?.[1] ||
