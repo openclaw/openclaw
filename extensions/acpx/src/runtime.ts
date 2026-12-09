@@ -88,7 +88,12 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
 };
 type OpenClawRuntimeTurnInput = Parameters<NonNullable<AcpRuntime["startTurn"]>>[0] &
   Pick<Parameters<BaseAcpxRuntime["startTurn"]>[0], "onPermissionRequest" | "assertActive">;
-type BridgeSession = { sessionKey: string; agentId?: string; native?: boolean };
+type BridgeSession = {
+  sessionKey: string;
+  agentId?: string;
+  native?: boolean;
+  nativeToolsMcpServer?: AcpxMcpServer;
+};
 type OpenClawRuntimeEnsureInput = Parameters<AcpRuntime["ensureSession"]>[0] & {
   agentCommand?: string[];
   bridgeSession?: BridgeSession | null;
@@ -413,8 +418,16 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             if (target === null) {
               return [];
             }
+            const withNativeToolsServer = (list: AcpxMcpServers | undefined): AcpxMcpServers => {
+              const base = list ?? [];
+              const nativeServer = target?.native ? target.nativeToolsMcpServer : undefined;
+              if (!nativeServer) {
+                return base;
+              }
+              return [...base.filter((entry) => entry.name !== nativeServer.name), nativeServer];
+            };
             if (!this.managedToolsMcpBridgeEnabled) {
-              return servers;
+              return withNativeToolsServer(servers);
             }
             if (!target) {
               throw new AcpRuntimeError(
@@ -428,7 +441,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
               !sessionKey ||
               !servers?.length
             ) {
-              return servers;
+              return withNativeToolsServer(servers);
             }
             let changed = false;
             const nextServers = servers.map((server): AcpxMcpServer => {
@@ -459,7 +472,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                   : server.args,
               };
             });
-            return changed ? nextServers : servers;
+            return withNativeToolsServer(changed ? nextServers : servers);
           },
           processLifecycle: {
             onBeforeSpawn: async (launch) => {

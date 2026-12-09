@@ -10,6 +10,8 @@
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.99.1",
     "@agentclientprotocol/codex-acp": "2.3.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "@openclaw/fs-safe": "0.28.2",
     "acpx": "0.21.1",
     "smol-toml": "1.9.1",

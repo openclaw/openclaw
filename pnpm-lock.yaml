@@ -690,6 +690,12 @@ importers:
       '@agentclientprotocol/codex-acp':
         specifier: 2.3.0
         version: 2.3.0
+      '@modelcontextprotocol/node':
+        specifier: 2.1.2
+        version: 2.1.2(@modelcontextprotocol/server@2.4.0)
+      '@modelcontextprotocol/server':
+        specifier: 2.4.0
+        version: 2.4.0
       '@openclaw/fs-safe':
         specifier: 0.28.2
         version: 0.28.2

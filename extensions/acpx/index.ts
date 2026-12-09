@@ -12,6 +12,7 @@ import type { OpenClawPluginApi } from "./runtime-api.js";
 import { ACPX_NATIVE_AGENT_IDS } from "./src/config-schema.js";
 import { createAcpAgentHarness } from "./src/harness.js";
 import { isAcpxNativeAgentEnabled, listAcpxNativeAgents } from "./src/native-agents.js";
+import type { AcpxNativeToolsMcpBridge } from "./src/native-tools-mcp.js";
 import { registerPiSessionCatalog } from "./src/pi-session-catalog-plugin.js";
 import { createLazyAcpRuntimeProxy, type CompleteAcpRuntime } from "./src/runtime-proxy.js";
 
@@ -39,6 +40,29 @@ const plugin = {
     let realService: ReturnType<RealAcpxServiceModule["createAcpxRuntimeService"]> | null = null;
     let startPromise: Promise<CompleteAcpRuntime> | null = null;
     let stopPromise: Promise<void> | null = null;
+    let nativeToolsBridgePromise: Promise<AcpxNativeToolsMcpBridge> | null = null;
+    const getNativeToolsMcpBridge = (): Promise<AcpxNativeToolsMcpBridge> => {
+      nativeToolsBridgePromise ??= import("./src/native-tools-mcp.js").then(
+        ({ AcpxNativeToolsMcpBridge }) => new AcpxNativeToolsMcpBridge({ logger: api.logger }),
+      );
+      return nativeToolsBridgePromise;
+    };
+    const closeNativeToolsMcpBridge = async (): Promise<void> => {
+      const pending = nativeToolsBridgePromise;
+      nativeToolsBridgePromise = null;
+      if (!pending) {
+        return;
+      }
+      const bridge = await pending.catch(() => null);
+      await bridge?.close();
+    };
+    const retireNativeToolsRoute = async (resourceKey: string): Promise<boolean> => {
+      if (!nativeToolsBridgePromise) {
+        return false;
+      }
+      const bridge = await nativeToolsBridgePromise.catch(() => null);
+      return bridge?.retireSessionRoute(resourceKey) ?? false;
+    };
     async function startRealService(
       expectedRevision: number,
       deferredRuntime: CompleteAcpRuntime,
@@ -222,6 +246,7 @@ const plugin = {
         stopPromise = (async () => {
           await startingPromise?.catch(() => undefined);
           try {
+            await closeNativeToolsMcpBridge();
             await realService?.stop?.(serviceContext);
           } finally {
             unregisterOwnedRuntime(stoppingRuntime);
@@ -252,7 +277,19 @@ const plugin = {
           isEnabled: () => isAcpxNativeAgentEnabled(currentConfig()?.nativeAgents, agentId),
           api,
           getRuntime: service.getRuntime,
-          shutdown: () => stopPromise ?? (ctx ? service.stop?.(ctx) : undefined),
+          getNativeToolsMcpBridge,
+          retireNativeToolsRoute,
+          getNativeToolsBridgeOptions: () => {
+            const cfg = currentConfig();
+            return {
+              enabled: cfg?.nativeToolsMcpBridge === true,
+              includeShell: cfg?.nativeToolsMcpBridgeIncludeShell === true,
+            };
+          },
+          shutdown: async () => {
+            await closeNativeToolsMcpBridge();
+            await (stopPromise ?? (ctx ? service.stop?.(ctx) : undefined));
+          },
         }),
       );
       return { id: agentId, name: agent.name, runtimeId: `acp-${agentId}` };

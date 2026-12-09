@@ -57,7 +57,7 @@ describe("acpx package manifest", () => {
     ]);
   });
 
-  it("declares ACPX-written codex-home scratch state as regenerable backup resources", () => {
+  it("declares ACPX-written codex-home scratch and Antigravity session state as regenerable backup resources", () => {
     expect(pluginJson.backupResources).toStrictEqual([
       {
         disposition: "regenerable",
@@ -68,6 +68,11 @@ describe("acpx package manifest", () => {
         disposition: "regenerable",
         scope: "state",
         relativePath: "acpx/codex-home/.tmp/plugins",
+      },
+      {
+        disposition: "regenerable",
+        scope: "state",
+        relativePath: "acpx/antigravity-homes",
       },
     ]);
   });

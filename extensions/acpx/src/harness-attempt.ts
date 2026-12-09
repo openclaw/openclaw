@@ -10,9 +10,11 @@ import {
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
+  buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
   emitAgentEvent,
   formatErrorMessage,
+  isSubagentSessionKey,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -33,7 +35,17 @@ import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
+import {
+  prepareAcpxNativeToolsTurn,
+  supportsAcpxNativeToolsHttpMcp,
+  type AcpxNativeToolsMcpBridge,
+  type NativeToolsMcpLogger,
+  type NativeToolsSessionLease,
+  type PreparedNativeToolsTurn,
+} from "./native-tools-mcp.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+
+const warnedUnsupportedNativeToolsAgents = new Set<string>();
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -43,6 +55,10 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
+  nativeToolsBridge?: AcpxNativeToolsMcpBridge;
+  nativeToolsIncludeShell?: boolean;
+  retireNativeToolsRoute?: (resourceKey: string) => Promise<boolean>;
+  logger?: NativeToolsMcpLogger;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
@@ -114,6 +130,8 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
+  let preparedNativeTools: PreparedNativeToolsTurn | undefined;
+  let nativeToolsLease: NativeToolsSessionLease | undefined;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -155,18 +173,123 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
+    const resourceKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+    let reconnectNativeTools = false;
+    if (
+      params.nativeToolsBridge &&
+      !supportsAcpxNativeToolsHttpMcp(params.agent) &&
+      !warnedUnsupportedNativeToolsAgents.has(params.agent)
+    ) {
+      warnedUnsupportedNativeToolsAgents.add(params.agent);
+      params.logger?.warn?.(
+        `acpx-native-tools-mcp: nativeToolsMcpBridge is enabled but unsupported for agent=${params.agent}`,
+      );
+    }
+    if (params.nativeToolsBridge && supportsAcpxNativeToolsHttpMcp(params.agent)) {
+      preparedNativeTools = await prepareAcpxNativeToolsTurn({
+        input,
+        agentId,
+        sessionKey,
+        signal,
+        assertActive,
+        includeShell: params.nativeToolsIncludeShell,
+        logger: params.logger,
+        onToolMeta: (meta) => {
+          const existing = meta.toolCallId
+            ? toolMetas.find((entry) => entry.toolCallId === meta.toolCallId)
+            : undefined;
+          const record = {
+            toolName: meta.toolName,
+            toolCallId: meta.toolCallId,
+            ...(meta.meta !== undefined ? { meta: meta.meta } : {}),
+            ...(meta.isError !== undefined ? { isError: meta.isError } : {}),
+          };
+          if (existing) {
+            Object.assign(existing, record);
+          } else {
+            toolMetas.push(record);
+          }
+          const event = {
+            stream: "tool" as const,
+            data: {
+              phase: meta.phase,
+              name: meta.toolName,
+              toolCallId: meta.toolCallId,
+              ...(meta.meta !== undefined ? { meta: meta.meta } : {}),
+              ...(meta.isError !== undefined ? { isError: meta.isError } : {}),
+            },
+          };
+          emitAgentEvent({
+            runId: input.runId,
+            sessionKey,
+            sessionId: input.sessionId,
+            ...event,
+          });
+          void Promise.resolve(input.onAgentEvent?.(event)).catch(() => {});
+        },
+      });
+      assertActive();
+      if (preparedNativeTools) {
+        nativeToolsLease = await params.nativeToolsBridge.ensureSessionRoute(resourceKey);
+        reconnectNativeTools =
+          nativeToolsLease.previousCatalogFingerprint !==
+          preparedNativeTools.turn.catalogFingerprint;
+        nativeToolsLease.attachTurn(preparedNativeTools.turn);
+      } else {
+        reconnectNativeTools = params.nativeToolsBridge.retireSessionRoute(resourceKey);
+      }
+    } else if (params.retireNativeToolsRoute && supportsAcpxNativeToolsHttpMcp(params.agent)) {
+      reconnectNativeTools = await params.retireNativeToolsRoute(resourceKey);
+      assertActive();
+    }
+    if (reconnectNativeTools) {
+      const existing = await runtime.findSession({
+        sessionKey: resourceKey,
+        agent: params.agent,
+        agentId,
+      });
+      assertActive();
+      if (existing) {
+        params.logger?.info?.(
+          `acpx-native-tools-mcp: reconnecting persistent session sessionKey=${sessionKey} reason=native-tools-catalog-changed attached=${Boolean(nativeToolsLease)}`,
+        );
+        const reconnectHandle = {
+          ...existing,
+          bridgeSession: {
+            agentId,
+            sessionKey,
+            native: true,
+            ...(nativeToolsLease ? { nativeToolsMcpServer: nativeToolsLease.mcpServer } : {}),
+          },
+        };
+        await runtime.close({
+          handle: reconnectHandle,
+          reason: "native-tools-catalog-changed",
+          discardPersistentState: false,
+        });
+        assertActive();
+      }
+    }
     const target = {
       agentId,
-      sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
+      sessionKey: resourceKey,
       agent: params.agent,
       agentCommand: params.command,
       mode: "persistent" as const,
-      bridgeSession: { agentId, sessionKey, native: true },
+      bridgeSession: {
+        agentId,
+        sessionKey,
+        native: true,
+        ...(nativeToolsLease ? { nativeToolsMcpServer: nativeToolsLease.mcpServer } : {}),
+      },
       cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);
     assertActive();
+    if (nativeToolsLease && preparedNativeTools) {
+      nativeToolsLease.commitCatalog(preparedNativeTools.turn.catalogFingerprint);
+    }
     const status = await runtime.getStatus({ handle });
     assertActive();
     const modelChanged = status.models?.currentModelId !== input.modelId;
@@ -268,12 +391,28 @@ export async function runAcpHarnessAttempt(params: {
           runKind: input.bootstrapContextRunKind,
         })
       : undefined;
+    const visibleReplyGuidance = preparedNativeTools
+      ? buildHarnessVisibleReplyGuidance({
+          sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+          messageToolAvailable: preparedNativeTools.toolNames.includes("message"),
+          currentConversation: {
+            agentSessionKey: sessionKey,
+            currentChannelProvider: input.messageChannel ?? input.messageProvider,
+            currentChannelId: input.currentChannelId,
+            currentMessagingTarget: input.currentMessagingTarget,
+          },
+          requireExplicitMessageTarget:
+            input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
+          messageToolFinalByDefault: input.messageToolFinalByDefault,
+        })
+      : undefined;
     const built = await resolveAgentHarnessBeforePromptBuildResult({
       prompt: input.prompt,
       currentInboundContext: input.currentInboundContext,
       messages,
       developerInstructions: [
         ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+        visibleReplyGuidance,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
@@ -430,7 +569,10 @@ export async function runAcpHarnessAttempt(params: {
       runtime,
       turn,
       eventGate,
-      onBeforePrompt: assertActive,
+      onBeforePrompt: () => {
+        assertActive();
+        preparedNativeTools?.activate();
+      },
       onPromptStarted: () => {
         started = true;
         recorder.markSentToProvider?.();
@@ -562,6 +704,10 @@ export async function runAcpHarnessAttempt(params: {
     failure = error;
   } finally {
     settled = true;
+    if (preparedNativeTools) {
+      nativeToolsLease?.detachTurn(preparedNativeTools.turn);
+      preparedNativeTools.close();
+    }
     clearTimeout(timer);
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
@@ -575,6 +721,7 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
+  const deliveryFacts = preparedNativeTools?.getDeliveryFacts();
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -599,12 +746,24 @@ export async function runAcpHarnessAttempt(params: {
         }
       : {}),
     toolMetas,
-    didSendViaMessagingTool: false,
-    messagingToolSentTexts: [],
-    messagingToolSentMediaUrls: [],
-    messagingToolSentTargets: [],
+    didSendViaMessagingTool: deliveryFacts?.didSendViaMessagingTool ?? false,
+    ...(deliveryFacts?.sourceReplyDelivered ? { sourceReplyDelivered: true as const } : {}),
+    messagingToolSentTexts: deliveryFacts?.messagingToolSentTexts ?? [],
+    messagingToolSentMediaUrls: deliveryFacts?.messagingToolSentMediaUrls ?? [],
+    messagingToolSentTargets: deliveryFacts?.messagingToolSentTargets ?? [],
+    messagingToolSourceReplyPayloads: deliveryFacts?.messagingToolSourceReplyPayloads ?? [],
+    ...(deliveryFacts?.acceptedSessionSpawns.length
+      ? { acceptedSessionSpawns: deliveryFacts.acceptedSessionSpawns }
+      : {}),
+    ...(deliveryFacts?.lastToolError ? { lastToolError: deliveryFacts.lastToolError } : {}),
+    ...(deliveryFacts?.successfulCronAdds
+      ? { successfulCronAdds: deliveryFacts.successfulCronAdds }
+      : {}),
     cloudCodeAssistFormatError: false,
-    replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
+    replayMetadata: {
+      hadPotentialSideEffects: toolMetas.length > 0 || (deliveryFacts?.toolCallCount ?? 0) > 0,
+      replaySafe: !started,
+    },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,

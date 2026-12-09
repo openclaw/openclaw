@@ -6,6 +6,7 @@ import { resolveAcpxPluginConfig } from "./config.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { runNativeCliSignIn } from "./native-cli-sign-in.js";
+import type { AcpxNativeToolsMcpBridge } from "./native-tools-mcp.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
@@ -148,6 +149,9 @@ export function createAcpAgentHarness(params: {
   shutdown: () => Promise<void> | void;
   api: OpenClawPluginApi;
   getRuntime: (context: OpenClawPluginServiceContext) => Promise<CompleteAcpRuntime>;
+  getNativeToolsMcpBridge?: () => Promise<AcpxNativeToolsMcpBridge>;
+  retireNativeToolsRoute?: (resourceKey: string) => Promise<boolean>;
+  getNativeToolsBridgeOptions?: () => { enabled: boolean; includeShell: boolean };
 }): AgentHarnessV2 {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
@@ -185,10 +189,12 @@ export function createAcpAgentHarness(params: {
     input: { agentId: string; sessionId: string; sessionKey: string },
     assertCurrent: () => void,
   ) => {
+    const resourceKey = resource(input.agentId, input.sessionId);
+    await params.retireNativeToolsRoute?.(resourceKey).catch(() => false);
     const runtime = await runtimeFor();
     assertCurrent();
     const handle = await runtime.findSession({
-      sessionKey: resource(input.agentId, input.sessionId),
+      sessionKey: resourceKey,
       agent: params.agent,
       agentId: input.agentId,
     });
@@ -326,6 +332,14 @@ export function createAcpAgentHarness(params: {
       }
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
+      const nativeToolsOptions = params.getNativeToolsBridgeOptions?.() ?? {
+        enabled: false,
+        includeShell: false,
+      };
+      const nativeToolsBridge =
+        nativeToolsOptions.enabled && params.getNativeToolsMcpBridge
+          ? await params.getNativeToolsMcpBridge()
+          : undefined;
       const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
       return await runAcpHarnessAttempt({
         input,
@@ -335,6 +349,10 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        nativeToolsBridge,
+        nativeToolsIncludeShell: nativeToolsOptions.includeShell,
+        retireNativeToolsRoute: params.retireNativeToolsRoute,
+        logger: params.api.logger,
       });
     },
     async reset(input) {
