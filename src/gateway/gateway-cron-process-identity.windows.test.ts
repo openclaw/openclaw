@@ -56,6 +56,7 @@ it.skipIf(process.platform !== "win32")(
           "cron.add",
           {
             name: "Windows process identity proof",
+            agentId: "main",
             enabled: true,
             deleteAfterRun: false,
             schedule: { kind: "at", at: new Date(Date.now() + 2_000).toISOString() },
