@@ -47,6 +47,19 @@ vi.mock("../../../globals.js", () => ({ danger: (s: string) => s, setVerbose: vi
 
 const pluginRegistry = createMockPluginRegistry([]);
 const loadPluginRegistryHandleMock = vi.fn(() => pluginRegistry);
+const releasePluginInspectionMock = vi.fn(async () => {});
+const acquirePluginRegistryForInspectionMock = vi.fn(async () => ({
+  registry: pluginRegistry,
+  release: releasePluginInspectionMock,
+}));
+const resolveMessageChannelSelectionMock = vi.fn(async ({ channel }: { channel: string }) => ({
+  channel,
+  plugin: getChannelPluginMock(channel),
+}));
+// mock-isolation: Parser fixtures select only synthetic channel registrations.
+vi.mock("../../../infra/outbound/channel-selection.js", () => ({
+  resolveMessageChannelSelection: resolveMessageChannelSelectionMock,
+}));
 // mock-isolation: Message helper fixtures use empty config without reading operator state.
 vi.mock("../../../config/config.js", () => ({
   getRuntimeConfig: () => ({}),
@@ -58,7 +71,9 @@ vi.mock("../../../plugins/channel-plugin-ids.js", () => ({
   resolveDiscoverableScopedChannelPluginIds: (params: { channelIds: string[] }) =>
     params.channelIds,
 }));
+// mock-isolation: Parser fixtures exercise the owner order without importing installed plugins.
 vi.mock("../../../plugins/loader.js", () => ({
+  acquirePluginRegistryForInspection: acquirePluginRegistryForInspectionMock,
   loadPluginRegistryHandle: loadPluginRegistryHandleMock,
 }));
 
@@ -271,10 +286,92 @@ describe("message actions through the CLI parser", () => {
     readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
     await runSendAction({ channel: "telegram" });
     expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+    expect(releasePluginInspectionMock).toHaveBeenCalledBefore(messageCommandMock);
     expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ action: "send", channel: "telegram" }),
       expect.anything(),
       expect.anything(),
+    );
+  });
+
+  it("uses the send arguments to classify explicit Gateway delegation", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    const resolveExecutionMode = vi.fn(({ args }: { args: Record<string, unknown> }) =>
+      Array.isArray(args.mediaUrls) ? "gateway" : "local",
+    );
+    getChannelPluginMock.mockReturnValue({ actions: { resolveExecutionMode } });
+    await runSendAction({ channel: "line", media: "./diagram.png" });
+    expect(resolveExecutionMode).toHaveBeenCalledWith({
+      action: "send",
+      args: expect.objectContaining({ mediaUrls: ["./diagram.png"] }),
+    });
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+  });
+
+  it("recognizes a Gateway-owned outbound adapter without an action resolver", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    getChannelPluginMock.mockReturnValue({ outbound: { deliveryMode: "gateway" } });
+    await runSendAction({ channel: "sms" });
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "sms", action: "send" }),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it.each([false, true])(
+    "holds offline custody through explicit-endpoint direct send and shutdown (sendFails=%s)",
+    async (sendFails) => {
+      readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+      registerStopHook();
+      const ownerReleased = vi.fn();
+      stateOwnerMock.mockImplementationOnce(async (options) => {
+        try {
+          return await options.runLocal(offlineOwner);
+        } finally {
+          ownerReleased();
+        }
+      });
+      if (sendFails) {
+        messageCommandMock.mockRejectedValueOnce(new Error("send failed"));
+      }
+      await runSendAction({ channel: "matrix" });
+      expect(resolveMessageChannelSelectionMock).toHaveBeenCalledExactlyOnceWith({
+        cfg: {},
+        channel: "matrix",
+        accountResolution: "read_only",
+        allowBootstrap: false,
+      });
+      expect(releasePluginInspectionMock).toHaveBeenCalledBefore(stateOwnerMock);
+      expect(stateOwnerMock).toHaveBeenCalledBefore(loadPluginRegistryHandleMock);
+      expect(loadPluginRegistryHandleMock).toHaveBeenCalledBefore(messageCommandMock);
+      expect(messageCommandMock).toHaveBeenCalledBefore(runGatewayStopMock);
+      expect(runGatewayStopMock).toHaveBeenCalledBefore(ownerReleased);
+      expect(exitMock).toHaveBeenCalledExactlyOnceWith(sendFails ? 1 : 0);
+    },
+  );
+
+  it("uses the live owner for an explicit-endpoint direct send without command plugin hooks", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    registerStopHook();
+    const requestOwner = vi.fn();
+    stateOwnerMock.mockImplementationOnce(async (options) => {
+      const visit = options.onForeignOwner;
+      assert(typeof visit === "function");
+      return await visit({ ...offlineOwner, requestOwner });
+    });
+    await runSendAction({ channel: "matrix" });
+    expect(releasePluginInspectionMock).toHaveBeenCalledBefore(stateOwnerMock);
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+    expect(runGatewayStopMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "matrix", action: "send" }),
+      expect.anything(),
+      expect.anything(),
+      { config: {}, requestOwner },
     );
   });
 
