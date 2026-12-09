@@ -40,6 +40,8 @@ import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execu
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
+import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
+import { isToolResultError } from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -250,6 +252,21 @@ function* createMessageToolSteps(
       const action = readToolStringParam(params, "action", {
         required: true,
       }) as ChannelMessageActionName;
+      const fileOutput = params.output === "file";
+      if (
+        params.output !== undefined &&
+        (!fileOutput || (action !== "read" && action !== "channel-list"))
+      ) {
+        throw new Error('output must be "file" and is supported only for read and channel-list.');
+      }
+      const outputOwner =
+        resolvedAgentId && options?.sessionId
+          ? { agentId: resolvedAgentId, sessionId: options.sessionId }
+          : undefined;
+      if (fileOutput && !outputOwner) {
+        throw new Error("File output requires an owning agent session.");
+      }
+      delete params.output;
       const {
         authorization: trustedTurnContext,
         currentPromptReaction,
@@ -733,6 +750,18 @@ function* createMessageToolSteps(
             recordPollVote(pollEchoSessionKey, pollVoteEchoRoute, details?.pollVotedOption);
           }
           const response = toolResult ?? jsonResult(result.payload);
+          if (fileOutput && !result.dryRun && !isToolResultError(response)) {
+            const content = JSON.stringify(response.details ?? result.payload);
+            const path = await writePrivateTempFile("message-read", content, {
+              owner: outputOwner,
+              ...(options?.sandboxRoot || options?.sandboxFsBridge
+                ? { sandbox: { root: options.sandboxRoot, bridge: options.sandboxFsBridge } }
+                : {}),
+              assertCurrent: assertCaller,
+              signal,
+            });
+            return jsonResult({ path, bytes: Buffer.byteLength(content) });
+          }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
           return embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(

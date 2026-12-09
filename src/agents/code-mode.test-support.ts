@@ -145,10 +145,17 @@ export function expectOriginalCodeModeMarker(marker: unknown, original: unknown)
     truncated: true,
     guidance: "Output truncated; rerun with narrower args.",
   });
-  const { prefix, omittedBytes } = marker as { prefix: string; omittedBytes: number };
+  const { prefix, omittedBytes, suffix } = marker as {
+    prefix: string;
+    omittedBytes: number;
+    suffix: string;
+  };
   const serialized = JSON.stringify(original);
   expect(serialized.startsWith(prefix), "summary must retain the original JSON prefix").toBe(true);
-  expect(omittedBytes).toBe(Buffer.byteLength(serialized) - Buffer.byteLength(prefix));
+  expect(serialized.endsWith(suffix), "summary must retain the original JSON suffix").toBe(true);
+  expect(omittedBytes).toBe(
+    Buffer.byteLength(serialized) - Buffer.byteLength(prefix) - Buffer.byteLength(suffix),
+  );
   expect(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(prefix))).toBe(prefix);
 }
 
