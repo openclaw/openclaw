@@ -155,7 +155,8 @@ export function renderWikiMarkdown(params: {
   original?: string;
 }): string {
   const frontmatter = renderWikiFrontmatter(params.frontmatter, params.original);
-  return `---\n${frontmatter}\n---\n\n${params.body.trimStart()}`;
+  const body = params.body.replace(/^\s+$|^(?:[ \t]*\r?\n)+/, "");
+  return `---\n${frontmatter}\n---\n\n${body}`;
 }
 
 function extractTitleFromMarkdown(body: string): string | undefined {
