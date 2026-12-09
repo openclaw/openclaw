@@ -33,6 +33,7 @@ import {
   prepareAgentRunUserTurn,
   reconcileAgentRunUserTurnCompletion as reconcileCompletion,
   releasePreparedAgentRunUserTurn as release,
+  releasePreparedAgentRunUserTurnAfterFailure as releaseAfterFailure,
 } from "./agent-run-user-turn.js";
 import { createTestRpcSource, testRpcSourceController } from "./rpc-source.test-support.js";
 
@@ -213,6 +214,82 @@ describe("requester-settle processing survives later user turns", () => {
     const entry = { sessionId, updatedAt: 1 };
     await upsertSessionEntryCore(scope(), entry);
   });
+
+  // An interrupted or unknown-status child produces no display completion, so the
+  // announce handoff arrives with an empty list. It still owes the requester a receipt.
+  it.each(["completed", "stopped", "transient"] as const)(
+    "retains an interrupted child's direct completion receipt across %s",
+    async (outcome) => {
+      const controller = new AbortController();
+      const direct = (abortSignal?: AbortSignal) =>
+        prepare({
+          abortSignal,
+          privateCompletion: undefined,
+          settleWakeReplay: undefined,
+          subagentCompletions: [],
+          inputProvenance: {
+            kind: "inter_session",
+            sourceSessionKey,
+            sourceTool: "subagent_announce",
+          },
+          request: {
+            ...request,
+            internalEvents: [
+              {
+                type: "task_completion",
+                source: "subagent",
+                childSessionKey: sourceSessionKey,
+                announceType: "subagent task",
+                taskLabel: "synthetic child",
+                status: "unknown",
+                statusLabel: "worker outcome unknown",
+                result: "",
+                noVisibleResult: true,
+                replyInstruction: "Report result",
+              },
+            ],
+          },
+        });
+      const original = await direct(controller.signal);
+      if (outcome === "stopped") {
+        controller.abort();
+        await original.recorder!.waitForPendingInputSettlement!();
+        expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "rpc" });
+      }
+      if (outcome === "completed") {
+        await original.recorder!.persistApproved();
+        await complete(original);
+      }
+      if (outcome === "transient") {
+        await releaseAfterFailure(
+          original,
+          new Error("Synthetic pre-consumption failure"),
+          controller.signal,
+        );
+      } else {
+        await release(original);
+      }
+      rotateAgentEventLifecycleGeneration();
+      const replay = await direct();
+      if (outcome === "transient") {
+        expectNoReconciliation(replay);
+        expect(await replay.recorder!.persistApproved()).toMatchObject({ appended: true });
+        await complete(replay);
+      } else {
+        expect(completion(replay)).toMatchObject({
+          reason: outcome === "stopped" ? "cancelled" : outcome,
+        });
+      }
+      await release(replay);
+      const before = await loadTranscriptEvents(scope());
+      const duplicate = await direct();
+      expect(completion(duplicate)).toMatchObject({
+        reason: outcome === "stopped" ? "cancelled" : "completed",
+      });
+      expect(await loadTranscriptEvents(scope())).toEqual(before);
+      await release(duplicate);
+    },
+  );
 
   it.each([false, true])(
     "reconciles prior private input but admits a fresh deliverable continuation (private=%s)",
