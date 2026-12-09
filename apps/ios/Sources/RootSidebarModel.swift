@@ -303,6 +303,7 @@ final class RootSidebarModel {
 
     #if DEBUG
     @ObservationIgnored var testRosterLoad: (@MainActor () async throws -> ChatSessionRosterSnapshot)?
+    @ObservationIgnored private(set) var sectionBuildCount = 0
     #endif
 
     isolated deinit { self.sessionRefreshCoordinator.cancel() }
@@ -316,6 +317,57 @@ final class RootSidebarModel {
         return self.cronJobs.count { job in
             job.enabled && (job.nextrunatms.map { $0 < threshold } ?? false)
         }
+    }
+
+    struct SectionInputs: Equatable {
+        var sessions: [OpenClawChatSessionEntry]
+        var query: String
+        var currentSessionKey: String
+        var mainSessionKey: String
+        var activeAgentID: String?
+        var groups: [OpenClawChatSessionGroup]
+        var rosterIsComplete: Bool
+        var sessionRoutingContract: String?
+        var now: Date
+        var personalPins: IOSSidebarPins?
+    }
+
+    @ObservationIgnored private var sectionProjection: (
+        inputs: SectionInputs,
+        sections: [ChatSessionSidebarModel.Section])?
+
+    func sections(_ inputs: SectionInputs) -> [ChatSessionSidebarModel.Section] {
+        var projectionInputs = inputs
+        let current = inputs.currentSessionKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if inputs.query.isEmpty, current != "main", current != "global",
+           let selected = inputs.sessions.first(where: { $0.key == inputs.currentSessionKey }),
+           ChatSessionSidebarModel.isSessionInActiveAgentScope(
+               key: selected.key, agentID: selected.agentId, activeAgentID: inputs.activeAgentID),
+           !selected.isArchived, !selected.isSnoozed(at: inputs.now),
+           !ChatSessionSidebarModel.isHiddenInternalSession(selected.key),
+           !OpenClawChatSessionListVisibility.isAutomationSession(selected)
+        {
+            projectionInputs.currentSessionKey = ""
+        }
+        if let projection = self.sectionProjection, projection.inputs == projectionInputs {
+            return projection.sections
+        }
+        #if DEBUG
+        self.sectionBuildCount += 1
+        #endif
+        let sections = Self.sections(
+            sessions: inputs.sessions,
+            query: inputs.query,
+            currentSessionKey: inputs.currentSessionKey,
+            mainSessionKey: inputs.mainSessionKey,
+            activeAgentID: inputs.activeAgentID,
+            groups: inputs.groups,
+            rosterIsComplete: inputs.rosterIsComplete,
+            sessionRoutingContract: inputs.sessionRoutingContract,
+            now: inputs.now,
+            personalPins: inputs.personalPins)
+        self.sectionProjection = (projectionInputs, sections)
+        return sections
     }
 
     static func sections(
