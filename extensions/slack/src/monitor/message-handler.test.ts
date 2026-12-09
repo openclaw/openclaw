@@ -524,7 +524,8 @@ describe("createSlackMessageHandler", () => {
     ["mention", "deadline"],
   ])("stops waiting for queued %s preparation on %s", async (stage, mode) => {
     const actions = await import("../actions.js");
-    const reading = createDeferred();
+    const reading = createDeferred<void>();
+    const messageId = `${stage === "read" ? "9901" : "9902"}.${mode === "abort" ? "000001" : "000002"}`;
     const blocked = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
     const mention = createDeferred<{ name?: string }>();
     const ctx = createContext();
@@ -537,7 +538,7 @@ describe("createSlackMessageHandler", () => {
         reading.resolve();
         return blocked.promise;
       }
-      return { messages: [{ ts: "1.200", text: "GREEN <@UCONTEXT>" }], hasMore: false };
+      return { messages: [{ ts: messageId, text: "GREEN <@UCONTEXT>" }], hasMore: false };
     });
     const prepared = {
       ctxPayload: { agentText: "BLUE" },
@@ -546,7 +547,7 @@ describe("createSlackMessageHandler", () => {
     };
     prepareMock.mockResolvedValueOnce(prepared);
     await testHandler({ ctx })(
-      makeMessage("1.200", "BLUE", { channel: "D111", channel_type: "im" }),
+      makeMessage(messageId, "BLUE", { channel: "D111", channel_type: "im" }),
     );
     await runOnFlush();
     const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
@@ -575,7 +576,7 @@ describe("createSlackMessageHandler", () => {
         }),
       );
     } finally {
-      blocked.resolve({ messages: [{ ts: "1.200", text: "GREEN" }], hasMore: false });
+      blocked.resolve({ messages: [{ ts: messageId, text: "GREEN" }], hasMore: false });
       mention.resolve({ name: "Synthetic sender" });
       await pending.catch(() => undefined);
       vi.useRealTimers();
