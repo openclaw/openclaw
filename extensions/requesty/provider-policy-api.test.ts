@@ -8,6 +8,12 @@ describe("Requesty provider policy artifact", () => {
     ["requesty", "deepinfra/moonshotai/Kimi-K2.5", "moonshotai/Kimi-K2.5", true],
     ["requesty", "deepinfra/moonshotai/Kimi-K2.5", "moonshotai/Kimi-K2.5-20260423", true],
     ["requesty", "deepinfra/moonshotai/Kimi-K2.5", "moonshotai/Kimi-K2.5-20260423-preview", false],
+    [
+      "requesty",
+      "deepinfra/moonshotai/Kimi-K2.5",
+      "moonshotai/Kimi-K2.5-2026-04-23-preview",
+      false,
+    ],
     ["requesty", "anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-4-6", true],
     ["requesty", "gpt-5.5", "gpt-5.5-2026-04-23", true],
     ["requesty", "claude-sonnet-4-6", "claude-sonnet-4-6-20260301", true],
