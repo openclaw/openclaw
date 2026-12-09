@@ -1483,9 +1483,9 @@ const startupEnglish = {
       automationPaused: "Paused",
     },
     agentDatabaseWarming: "This agent is still starting. Retry in a moment.",
-    historyRequestTimedOut: "Couldn’t load the conversation in time. Try again.",
+    historyRequestTimedOut: "The request didn’t finish in time. Try again.",
     historySessionChanged:
-      "This session changed before OpenClaw could finish checking for updates. Try again.",
+      "The session changed while OpenClaw was connecting to live updates. Try again.",
     clawhub: {},
     modelAccounts: {
       section: "Account",
@@ -1497,7 +1497,7 @@ const startupEnglish = {
     errorDetails: "Error details",
     errorSummary: "Couldn’t complete this action. Try again.",
     errorReplyTitle: "Couldn’t finish this reply",
-    historyUnavailableTitle: "Couldn’t load this conversation",
+    historyUnavailableTitle: "Couldn’t load the full chat",
     historyUnavailableBody: "Try again to load its messages.",
     recovery: {
       retrying: "Retrying",
