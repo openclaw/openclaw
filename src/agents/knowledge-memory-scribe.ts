@@ -229,7 +229,7 @@ export class MemoryScribeWork {
       if (path === "DREAMS.md") {
         return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "" } })}.`;
       }
-      return `${read} Call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, set file.passage to the empty string and replace items with noDurableFacts explaining why.`;
+      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { ...fileArg, passage: "<exact passage>" }, items: [{ kind: "fact", text: "<fact from that passage>" }] })}. Replace the example with this source’s evidence and items, including facts already known. If it contains no durable facts, set file.passage to the empty string and replace items with noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

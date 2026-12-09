@@ -112,8 +112,8 @@ const publication = (operation: TSchema, reference: TSchema, properties: TProper
 const reference = <P extends TSchema, E extends TSchema, F extends TProperties>(
   path: P,
   passage: E,
-  fields: F,
-) => Type.Object({ path, passage, ...fields }, { additionalProperties: false });
+  members: F,
+) => Type.Object({ path, passage, row: retiredRow, ...members }, { additionalProperties: false });
 const fileQuote = learning.properties.excerpt;
 const checkedQuote = reference(MemoryImportPath, fileQuote, { sha256: hash });
 const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
@@ -131,6 +131,7 @@ export const SelectedMemoryImportProgressInput = Type.Object(
               "Exact supporting workspace quotation, or the displayed #number for a saved database passage.",
           }),
           sha256: Type.Optional(hash),
+          row: retiredRow,
         },
         { additionalProperties: false },
       ),

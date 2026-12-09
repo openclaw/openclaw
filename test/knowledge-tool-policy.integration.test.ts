@@ -103,6 +103,9 @@ it("publishes one source selector for a Memory completion across provider schema
     });
     expect(Check(schema, mixed)).toBe(false);
     expect(Check(schema, { ...workspace, row: mixed.row })).toBe(false);
+    expect(Check(schema, { ...workspace, file: { ...workspace.file, row: mixed.row } })).toBe(
+      false,
+    );
     expect(Check(schema, { ...workspace, file: { path: [file, row], passage: excerpt } })).toBe(
       false,
     );

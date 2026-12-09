@@ -128,9 +128,12 @@ completed path with the same hash is already covered. Leave all originals intact
    `lancedb:<id>` and the displayed passage reference (such as `"#1"`).
    Knowledge copies the verified passage. Keep an explicit event date, or use
    the daily note’s date or the row’s creation time.
-   Use `save` for extra batches from the same passage. Use `complete` for each
-   passage’s final batch to advance. A workspace save without a hash retains
-   facts without a checkpoint. A supplied `nextCall` is ready to send.
+   For a workspace file, use `save` for every batch except the file’s final
+   one, including when another quotation remains. `complete` checkpoints the
+   whole file. For a saved row, use `save` for extra claims in the current
+   passage and `complete` for its last batch to advance to the next passage.
+   A workspace save without a hash retains facts without a checkpoint. Send a
+   supplied `nextCall` only for the file’s final batch.
    For a source with no durable facts, replace `items` with a specific
    `noDurableFacts` reason. Use an empty workspace passage or the displayed
    database passage reference.
