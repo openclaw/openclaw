@@ -94,7 +94,6 @@ const entry = definePluginEntry({
                       const { files, completed, nextCursor, source } = result.details;
                       const rowRequest =
                         isRecord(args[1]) && ("row" in args[1] || args[1].operation === "lancedb");
-                      // Legacy row IDs and cursors can also contain saved text.
                       const hasIds =
                         (Array.isArray(files) && files.length > 0) ||
                         (Array.isArray(completed) && completed.length > 0) ||

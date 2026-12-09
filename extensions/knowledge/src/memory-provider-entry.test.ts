@@ -545,6 +545,7 @@ it("keeps a saved decision’s original date and category alongside its explicit
         range = [start, start + length];
         return action;
       }
+      return undefined;
     },
   };
   const complete = {
@@ -564,7 +565,6 @@ it("keeps a saved decision’s original date and category alongside its explicit
   );
   const page = await f.service.memory_import_progress({ operation: "lancedb" }, f.tool);
   expect(page.files?.[0]).not.toHaveProperty("sha256");
-  // Even an exact quotation cannot turn a saved row into a workspace file.
   expect(
     Check(SelectedMemoryImportProgressInput, {
       operation: "complete",

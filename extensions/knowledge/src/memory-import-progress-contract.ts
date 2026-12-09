@@ -4,7 +4,6 @@ import { RememberInput } from "./remember-contract.js";
 const MemoryImportPath = Type.String({
   pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$",
 });
-// Older tables keep their original string IDs when Doctor assigns their agent.
 const rowPath = Type.String({ pattern: "^lancedb:" });
 const rowFile = Type.Object(
   { path: rowPath, passage: Type.Optional(Type.Integer({ minimum: 1 })) },
@@ -16,8 +15,6 @@ const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String();
 const rememberedItems = RememberInput.properties.items;
-// The Scribe supplies source-specific instructions. Share the writer's constraints
-// without repeating its conversation-tool prose in each import operation.
 const claimItem = rememberedItems.items;
 const fields = claimItem.properties;
 const constraintsOnly = { description: undefined };
@@ -132,7 +129,6 @@ export const SelectedMemoryImportProgressInput = Type.Union([
   save,
   publishRow,
   reviewRow,
-  // Dreaming publishes its inferences before checkpointing the diary.
   Type.Object(
     {
       operation: Type.Literal("complete"),

@@ -13,7 +13,6 @@ type ImportProgress = {
   completed: readonly string[];
   saved?: number;
   nextCursor?: string;
-  /** Input cursor on a LanceDB page receipt. A first page has a null cursor. */
   lanceDbPageCursor?: string | null;
   lanceDbStatus?: "unavailable" | "failed" | "migration-required" | "plugin-required";
   noDurableFacts?: string;
@@ -72,7 +71,6 @@ export class MemoryScribeWork {
     }
   >();
   private workspaceChecked = false;
-  // null starts the scan, a row ID continues it, and undefined means the last page was read.
   private nextLanceDbCursor: string | null | undefined;
   private lanceDbStatus?: ImportProgress["lanceDbStatus"];
 
@@ -276,7 +274,6 @@ export class MemoryScribeWork {
     if (failure) {
       const recovery = this.lanceDbStatus;
       if (recovery === "migration-required" || recovery === "plugin-required") {
-        // Remove only complete reader-specific clauses; a mixed diagnosis can include an independent failure.
         const normalize = (clause: string) =>
           clause
             .replace(/[.!?;]+$/, "")

@@ -42,8 +42,6 @@ function resolveReaderLocation(plugin: PluginManifestRecord, slot: string | null
       selectedId: slot,
     });
     if (!decision.enabled && owner.activationReason === decision.reason) {
-      // The unselected memory slot retired its runtime instance. The installed
-      // inventory still owns this explicitly trusted, separately captured setup read.
       const entry = path.parse(plugin.source);
       const modulePath = resolvePluginRootArtifactPath(entry.dir, ["api" + entry.ext, "api.js"]);
       return modulePath && { modulePath, boundaryRoot: plugin.rootDir, active: false };

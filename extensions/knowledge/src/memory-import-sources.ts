@@ -243,7 +243,6 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
-/** Bound both retained evidence and the complete serialized model reply. */
 export function fitMemoryImportPassage(
   text: string,
   budget: ToolResultBudget | undefined,
@@ -263,7 +262,6 @@ export function fitMemoryImportPassage(
   return excerpt;
 }
 
-/** Checkpoints retain the exact source ID. Only the writer's short display attribution is bounded. */
 export function lanceDbImportAttribution(rowPath: string, category: string, date: string): string {
   const label = (ref: string, kind: string) => `${ref} (${kind}, saved ${date})`;
   const full = label(rowPath, category);
