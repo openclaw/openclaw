@@ -35,17 +35,25 @@ describe("UTF-8 byte truncation", () => {
   ])("bounds encoding work for the $side of a long string", ({ truncate, expected }) => {
     const limit = 4;
     const input = `abc😀${"x".repeat(1_000)}😀xyz`;
-    const encode = vi.spyOn(Buffer, "from");
+    const operations = [
+      vi.spyOn(Buffer, "from"),
+      vi.spyOn(Buffer, "byteLength"),
+      vi.spyOn(TextEncoder.prototype, "encode"),
+    ];
     try {
       const result = truncate(input, limit);
-      const encodedUnits = encode.mock.calls.reduce(
-        (sum, [value]) => sum + (typeof value === "string" ? value.length : 0),
-        0,
+      const inputUnits = operations.map(({ mock }) =>
+        mock.calls.reduce(
+          (sum, [value]) => sum + (typeof value === "string" ? value.length : 0),
+          0,
+        ),
       );
       expect(result).toBe(expected);
-      expect(encodedUnits).toBeLessThanOrEqual(limit + 1);
+      expect(Math.max(...inputUnits)).toBeLessThanOrEqual(limit + 1);
     } finally {
-      encode.mockRestore();
+      for (const operation of operations) {
+        operation.mockRestore();
+      }
     }
   });
 
