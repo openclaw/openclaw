@@ -259,19 +259,11 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               ? "tools.media.image.request"
               : `tools.media.models[${index}].request`;
             const allowedPaths = new Set(
-              Object.entries(request.headers ?? {})
-                .filter(
-                  ([key, value]) =>
-                    typeof value !== "string" &&
-                    !selection?.overriddenHeaders.has(key.toLowerCase()),
-                )
-                .map(([key]) => appendConfigPathSegment(`${prefix}.headers`, key)),
+              Object.keys(request.headers ?? {})
+                .filter((key) => !selection?.overriddenHeaders.has(key.toLowerCase()))
+                .map((key) => appendConfigPathSegment(`${prefix}.headers`, key)),
             );
-            if (
-              selection?.inheritAuth !== false &&
-              request.auth?.mode === "authorization-bearer" &&
-              typeof request.auth.token !== "string"
-            ) {
+            if (selection?.inheritAuth !== false && request.auth?.mode === "authorization-bearer") {
               allowedPaths.add(`${prefix}.auth.token`);
             }
             if (allowedPaths.size === 0) {

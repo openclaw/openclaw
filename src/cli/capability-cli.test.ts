@@ -1070,9 +1070,11 @@ describe("capability cli", () => {
     const request = { headers: { Authorization: ref } };
     const image = {
       baseUrl: "https://default.example",
-      request: separate
-        ? { headers: { Authorization: { ...ref, id: "UNUSED_VISION_HEADER" } } }
-        : request,
+      request: {
+        headers: {
+          Authorization: separate ? { ...ref, id: "UNUSED_VISION_HEADER" } : "$TEST_VISION_HEADER",
+        },
+      },
     };
     const model = {
       provider: "ollama",
