@@ -50,12 +50,17 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           ? ["tools.media.audio.request.headers.*", "tools.media.audio.request.auth.token"]
           : ["tools.media.video.request.headers.*", "tools.media.video.request.auth.token"];
         const targetIds = getModelsCommandSecretTargetIds();
+        // Section request credentials belong to the HTTP provider attempt only. A local CLI
+        // backend never reads them, so resolve them best-effort and let an attempted provider
+        // request fail closed on any ref still left unread.
+        const optionalTargetIds = new Set(mediaSectionTargetIds);
         for (const id of mediaSectionTargetIds) {
           targetIds.add(id);
         }
         const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
           commandName,
           targetIds,
+          optionalTargetIds,
           agent,
           ...(audio ? {} : { surface: "infer video describe" }),
         });
