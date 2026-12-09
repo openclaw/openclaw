@@ -75,10 +75,14 @@ describe("Telegram registered action authority and input contracts", () => {
     };
     resetTelegramMessageCacheForTest();
     setTelegramPluginStateRuntimeForTests();
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+    );
   });
   afterEach(async () => {
     clearTelegramRuntimeForTest();
     resetTelegramMessageCacheForTest();
+    resetPluginRuntimeStateForTest();
     env.restore();
     await state.cleanup();
   });
@@ -524,10 +528,36 @@ describe("Telegram registered action authority and input contracts", () => {
       /cannot be combined/,
     ],
     ["send", { ...sendInput, buttons: nativeButtons }, /native "buttons" is unsupported/],
+    [
+      "edit",
+      { chatId: "123", messageId: 456, copyTextButtons: [{ label: "Copy", text: "value" }] },
+      /supported only for send/,
+    ],
   ] as const)("rejects invalid %s input %j", async (action, params, error) => {
     cfg.channels!.telegram!.actions = { sticker: true };
     await expect(invoke(action, params)).rejects.toThrow(error);
     expect(requests).toEqual([]);
+  });
+
+  it("delivers copy-text buttons through the registered Telegram send action", async () => {
+    const text = "  TOKEN-7319 🦞  ";
+    await expect(
+      invoke("send", {
+        to: "123",
+        message: "Deployment token:",
+        copyTextButtons: [{ label: "Copy token", text }],
+      }),
+    ).resolves.toMatchObject({ details: { ok: true } });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: "sendMessage",
+      fields: {
+        text: "Deployment token:",
+        reply_markup: {
+          inline_keyboard: [[{ text: "Copy token", copy_text: { text } }]],
+        },
+      },
+    });
   });
 
   it("preserves structured missing-topic-name validation", async () => {
