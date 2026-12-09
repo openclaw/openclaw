@@ -17,7 +17,7 @@ import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
-import { prepareSessionCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
@@ -676,7 +676,7 @@ export async function createModelSelectionState(params: {
     // Reply inference and its ladder must use the same runtime-scoped row.
     const row = selectedProfile ? findSelectedCatalogEntry({ ...selection, catalog }) : undefined;
     const preparedModelProfile = selectedProfile
-      ? prepareSessionCandidateModelProfile({
+      ? prepareProvisionalModelProfile({
           sessionEntry,
           config: cfg,
           agentId: params.agentId,

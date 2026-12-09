@@ -1,4 +1,5 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { AgentProfilesError } from "agentprofiles";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
@@ -77,12 +78,23 @@ export function prepareCandidateModelProfile(params: {
   });
 }
 
-export function prepareSessionCandidateModelProfile(
+export function prepareProvisionalModelProfile(
   params: Parameters<typeof prepareCandidateModelProfile>[0] & {
     sessionEntry?: Parameters<typeof resolveSessionPinnedHarnessId>[0];
   },
 ): PreparedCandidateModelProfile | undefined {
-  return resolveSessionPinnedHarnessId(params.sessionEntry)
-    ? undefined
-    : prepareCandidateModelProfile(params);
+  if (resolveSessionPinnedHarnessId(params.sessionEntry)) {
+    return undefined;
+  }
+  try {
+    return prepareCandidateModelProfile(params);
+  } catch (error) {
+    if (
+      error instanceof AgentProfilesError &&
+      error.message === "Explicit profile does not apply"
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
 }

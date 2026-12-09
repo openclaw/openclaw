@@ -36,7 +36,7 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
-import { prepareSessionCandidateModelProfile } from "../model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../model-profile-selection.js";
 import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import {
   resolveConfiguredThinkingDefault,
@@ -455,7 +455,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             providerOverride,
             modelOverride,
           );
-          const preparedModelProfile = prepareSessionCandidateModelProfile({
+          const preparedModelProfile = prepareProvisionalModelProfile({
             sessionEntry: attemptSessionEntry,
             config: cfg,
             agentId: sessionAgentId,

@@ -338,7 +338,7 @@ describe("subagent completion turn with its spawning run's model", () => {
 describe("command selection with configured model facts", () => {
   it("prepares the selected model profile before returning its thinking selection", async () => {
     const fixture = createFixture();
-    const profilePreparation = vi.spyOn(modelProfiles, "prepareSessionCandidateModelProfile");
+    const profilePreparation = vi.spyOn(modelProfiles, "prepareProvisionalModelProfile");
     const thinkingSelection = vi.spyOn(modelThinking, "resolveThinkingSelection");
     const selected = await fixture.unchanged();
     expect(profilePreparation.mock.invocationCallOrder[0]).toBeLessThan(

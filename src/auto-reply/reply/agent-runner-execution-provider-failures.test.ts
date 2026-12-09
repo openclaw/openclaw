@@ -223,7 +223,7 @@ describe("executeAgentTurn: provider failures", () => {
         [fallback, profile(fallback, "medium")],
       ]);
       using _ = vi
-        .spyOn(profileSelection, "prepareSessionCandidateModelProfile")
+        .spyOn(profileSelection, "prepareProvisionalModelProfile")
         .mockImplementation(({ modelId }) =>
           expectDefined(profiles.get(modelId), `prepared profile for ${modelId}`),
         );

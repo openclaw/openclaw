@@ -4,7 +4,7 @@ import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
-import { prepareSessionCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
@@ -281,7 +281,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           provider,
           model,
         );
-        const preparedModelProfile = prepareSessionCandidateModelProfile({
+        const preparedModelProfile = prepareProvisionalModelProfile({
           sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
           config: params.runtimeConfig,
           agentId: candidateRun.agentId,

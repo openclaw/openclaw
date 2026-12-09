@@ -1,5 +1,5 @@
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
-import { prepareSessionCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   scopePreparedModelRuntimeLease,
@@ -134,7 +134,7 @@ async function executePreparedReplyContext(
         model: params.model,
       })
     : findModelInCatalog(params.modelState.allowedModelCatalog, params.provider, params.model);
-  const preparedModelProfile = prepareSessionCandidateModelProfile({
+  const preparedModelProfile = prepareProvisionalModelProfile({
     sessionEntry: params.sessionEntry,
     config: params.cfg,
     agentId: params.agentId,

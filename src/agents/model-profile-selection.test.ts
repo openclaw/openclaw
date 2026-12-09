@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import {
   prepareCandidateModelProfile,
-  prepareSessionCandidateModelProfile,
+  prepareProvisionalModelProfile,
 } from "./model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
 
@@ -215,7 +215,7 @@ describe("candidate model profile preparation", () => {
   });
 });
 
-describe("session candidate model profile preparation", () => {
+describe("provisional model profile preparation", () => {
   const config: OpenClawConfig = {
     agents: { defaults: { modelProfile: "openclaw/openai-gpt-5" } },
   };
@@ -223,7 +223,7 @@ describe("session candidate model profile preparation", () => {
 
   it("defers a pinned native identity without validating its outer route", () => {
     expect(
-      prepareSessionCandidateModelProfile({
+      prepareProvisionalModelProfile({
         ...outer,
         config,
         sessionEntry: { agentHarnessId: "codex", modelSelectionLocked: true },
@@ -239,10 +239,17 @@ describe("session candidate model profile preparation", () => {
       modelSelectionLocked: true,
       pluginOwnerId: "other-owner",
     },
-  ])("keeps validation for an unpinned route: %o", (sessionEntry) => {
-    expect(() => prepareSessionCandidateModelProfile({ ...outer, config, sessionEntry })).toThrow(
-      "Explicit profile does not apply",
-    );
+  ])("defers an inapplicable profile before route selection: %o", (sessionEntry) => {
+    expect(prepareProvisionalModelProfile({ ...outer, config, sessionEntry })).toBeUndefined();
+  });
+
+  it("keeps unknown profile errors before route selection", () => {
+    expect(() =>
+      prepareProvisionalModelProfile({
+        ...selected,
+        config: { agents: { defaults: { modelProfile: "fixture/missing" } } },
+      }),
+    ).toThrow("Unknown profile: fixture/missing");
   });
 
   it("validates the actual native model at its prompt boundary", () => {
