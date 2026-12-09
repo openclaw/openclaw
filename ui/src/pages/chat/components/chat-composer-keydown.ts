@@ -185,7 +185,6 @@ export function createComposerKeyDownHandler({
     const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
       // Holding send is one action, even after the draft clears into the queue.
-      // A recalled prompt still loading would otherwise send the text it replaces.
       if (event.repeat || state.pendingRecallRevision === state.editRevision) {
         event.preventDefault();
         return;
