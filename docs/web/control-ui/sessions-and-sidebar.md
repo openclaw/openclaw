@@ -485,6 +485,13 @@ also shows a dot when Status differs from Active. **Reset** appears at the right
 whenever any visible Filters or Display setting differs from its default. It restores
 all visible panel settings: Active status, automation and system sessions off,
 Custom groups, Last updated sort, When filtering for empty groups, and message previews off.
+When **Group by** is set to **Project**, turn on **Nest custom groups** under
+**Display** to show collapsible custom group headings inside each project. A
+custom group can appear in several projects; each heading shows only that
+project’s chats. Chats without a custom group stay directly under their project.
+This browser remembers the choice (off by default). It does not move chats or
+change the standalone **Custom groups** view.
+
 Last updated is also the initial sort when no valid saved choice exists; an explicit
 saved Created, Last updated, or Owners sort is preserved.
 Reset preserves the owner choice in the title. Display choices never add a filter dot. Tab moves between rows; Left and Right choose within a segmented

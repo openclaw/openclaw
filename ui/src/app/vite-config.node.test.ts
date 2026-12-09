@@ -788,9 +788,7 @@ it("defers page and config-hint translations until their namespace loads", async
   expect(catalog.notificationErrors).toBeUndefined();
   expect(catalog.nativeDeviceEditError).toBeUndefined();
   await loadNamespace("notificationErrors");
-  expect(flattenTranslations(catalog).get("notificationErrors.serviceWorkerTimeout")).toBeTypeOf(
-    "string",
-  );
+  expect(flattenTranslations(catalog).get("notificationErrors.testFailed")).toBeTypeOf("string");
   expect(flattenTranslations(catalog).has("runtimeErrors.nativeTimeout")).toBe(false);
   expect(catalog.nativeDeviceEditError).toBeUndefined();
   await loadNamespace("configHints");

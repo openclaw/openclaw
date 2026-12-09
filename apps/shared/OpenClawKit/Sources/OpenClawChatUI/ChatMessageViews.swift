@@ -197,7 +197,7 @@ extension ChatColumnLayout {
 /// where it is on its way to the Gateway.
 struct ChatUserBubbleAccessories {
     let menu: () -> AnyView
-    let reactions: () -> AnyView
+    let reactions: () -> AnyView?
     var send: ChatUserSendPresentation?
 }
 
@@ -217,29 +217,52 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
     @State private var pill: CGSize = .zero
 
     var body: some View {
-        let reach = self.pill == .zero ? 0
-            : min(self.pill.width - ChatUIConstants.reactionOverlap, max(0, self.column.columnWidth - self.bubbleWidth))
-        let drop = self.pill == .zero ? 0 : ChatUIConstants.userFooterSpacing
-        // Pad the bubble's frame out to the pill so the menu's preview holds all of it, then take the
-        // padding back so the layout stays the bubble's alone.
+        let reactions = self.accessories.reactions()
+        let isReady = reactions != nil && self.bubbleWidth > 0 && self.pill != .zero
+        let reach = isReady
+            ? min(
+                self.pill.width - ChatUIConstants.reactionOverlap,
+                max(0, self.column.columnWidth - self.bubbleWidth)) : 0
+        let drop = isReady ? ChatUIConstants.userFooterSpacing : 0
         let edge: Edge.Set = self.peer == nil ? .leading : .trailing
         self.bubble
-            .onGeometryChange(for: CGFloat.self, of: \.size.width) { self.bubbleWidth = $0 }
+            .background {
+                if reactions != nil {
+                    Color.clear
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { self.bubbleWidth = $0 }
+                        .allowsHitTesting(false)
+                }
+            }
             .padding(edge, reach)
             .padding(.bottom, drop)
             .overlay(alignment: self.peer == nil ? .bottomLeading : .bottomTrailing) {
-                self.accessories.reactions()
-                    .environment(\.openClawReactionPillOnUserBubble, true)
-                    .fixedSize()
-                    .onGeometryChange(for: CGSize.self, of: \.size) { self.pill = $0 }
+                if let reactions {
+                    reactions
+                        .environment(\.openClawReactionPillOnUserBubble, true)
+                        .fixedSize()
+                        .onGeometryChange(for: CGSize.self, of: \.size) { self.pill = $0 }
+                        .opacity(isReady ? 1 : 0)
+                        .allowsHitTesting(isReady)
+                        .accessibilityHidden(!isReady)
+                }
             }
             .contentShape(
                 .contextMenuPreview,
                 ChatBubbleWithReactionsShape(
-                    bubble: self.shape, reach: reach, drop: drop, pill: self.pill, mirrored: self.peer != nil))
+                    bubble: self.shape,
+                    reach: reach,
+                    drop: drop,
+                    pill: isReady ? self.pill : .zero,
+                    mirrored: self.peer != nil))
             .chatActionContextMenu { self.accessories.menu() }
             .padding(edge, -reach)
             .padding(.bottom, -drop)
+            .onChange(of: reactions != nil) { _, hasReactions in
+                if !hasReactions {
+                    self.bubbleWidth = 0
+                    self.pill = .zero
+                }
+            }
     }
 }
 #endif
@@ -330,13 +353,18 @@ extension EnvironmentValues {
 /// through the environment, so a health flip or a source-context refresh updates those leaves and
 /// never changes a row's inputs. Equal per owner: the getters read observable state when a leaf
 /// calls them from its body, so each leaf observes only what it reads.
+typealias ChatImageDisplay = @MainActor @Sendable (
+    String,
+    OpenClawChatImageVariant,
+    @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async -> Bool
+
 struct ChatGatewayResources: Equatable {
     let owner: ObjectIdentifier
     /// Media artifacts and widget resources resolve only over a healthy connection.
     let isResolverReady: @MainActor () -> Bool
     /// The source context while it allows favicon fetches; favicon loads restart when it changes.
     let faviconContext: @MainActor () -> OpenClawChatSourceContext?
-    let loadFavicon: @MainActor @Sendable (String) async -> Data?
+    let loadFavicon: @MainActor @Sendable (String) async -> CGImage?
     let resolveWidgetResource: @MainActor @Sendable (
         String,
         OpenClawChatWidgetResource?) async -> OpenClawChatWidgetResource?
@@ -346,6 +374,8 @@ struct ChatGatewayResources: Equatable {
         OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
+
+    var displayImage: ChatImageDisplay?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
@@ -1055,7 +1085,8 @@ extension ChatMessageBubble {
 
     private func photoStack(_ album: ChatMessagePhotoAlbum) -> some View {
         ChatMessagePhotoStack(album: album)
-            .id(album.pages.map(\.item.artifactId))
+            .id(album.pages.map(\.previewID))
+            .id(self.inlineWidgetScope)
     }
 
     private func sentVideo(in attachments: [OpenClawChatMessageContent], at index: Int) -> OpenClawPendingAttachment? {
@@ -1587,7 +1618,7 @@ struct ChatStreamingAssistantTextBody: View {
         self.inputSnapshot = snapshot
         let location = snapshot.lastProseLocation
         let revealState = location.map {
-            step(state: ChatStreamingRevealState(), newText: snapshot.prose(at: $0).plainText, now: now)
+            step(state: ChatStreamingRevealState(), input: snapshot.prose(at: $0).revealInput, now: now)
         } ?? ChatStreamingRevealState()
         self._snapshot = State(initialValue: snapshot)
         self._revealState = State(initialValue: revealState)
@@ -1658,7 +1689,7 @@ struct ChatStreamingAssistantTextBody: View {
         let nextRevealState = nextLocation.map { location in
             step(
                 state: location == self.revealLocation ? self.revealState : ChatStreamingRevealState(),
-                newText: nextSnapshot.prose(at: location).plainText,
+                input: nextSnapshot.prose(at: location).revealInput,
                 now: now)
         } ?? ChatStreamingRevealState()
 

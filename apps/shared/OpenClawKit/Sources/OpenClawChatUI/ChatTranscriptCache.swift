@@ -134,15 +134,13 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         return await self.loadCachedRows(
             OpenClawChatSessionEntry.self,
             select: """
-            SELECT sessions.payload_json FROM cached_agent_sessions AS sessions
+            SELECT sessions.rowid, CAST(sessions.payload_json AS BLOB) AS payload_json
+            FROM cached_agent_sessions AS sessions
             JOIN cached_session_rosters AS roster USING (gateway_id, agent_id)
             WHERE sessions.gateway_id = ? AND sessions.agent_id = ? AND roster.sidebar_json IS NULL
             ORDER BY sessions.position
             """,
-            discard: """
-            DELETE FROM cached_session_rosters
-            WHERE gateway_id = ? AND agent_id = ?
-            """,
+            discard: "DELETE FROM cached_agent_sessions WHERE rowid = ?",
             arguments: [self.gatewayID, Self.normalizedAgentID(agentID)],
             context: "gateway session cache")
     }
@@ -156,14 +154,11 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         return await self.loadCachedRows(
             OpenClawChatMessage.self,
             select: """
-            SELECT payload_json FROM cached_messages
+            SELECT rowid, CAST(payload_json AS BLOB) AS payload_json FROM cached_messages
             WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
             ORDER BY position
             """,
-            discard: """
-            DELETE FROM cached_transcripts
-            WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-            """,
+            discard: "DELETE FROM cached_messages WHERE rowid = ?",
             arguments: [self.gatewayID, sessionKey, Self.normalizedAgentID(agentID)],
             context: "gateway transcript cache")
     }
@@ -177,26 +172,46 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     {
         do {
             return try await self.databases.cacheQueue.write { db in
-                let arguments = StatementArguments(arguments)
-                let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
-                do {
-                    return try rows.map { row in
-                        let payload: String = row["payload_json"]
-                        return try JSONDecoder().decode(type, from: Data(payload.utf8))
-                    }
-                } catch {
-                    cacheLogger.error(
-                        "\(context, privacy: .public) decode failed: \(error.localizedDescription, privacy: .public)")
-                    // Failed decoding and exact-partition cleanup share the read's transaction.
-                    try db.execute(sql: discard, arguments: arguments)
-                    return []
-                }
+                try Self.readCachedRows(
+                    type,
+                    in: db,
+                    select: select,
+                    discard: discard,
+                    arguments: StatementArguments(arguments),
+                    context: context)
             }
+        } catch is CancellationError {
+            return []
         } catch {
             cacheLogger
                 .error("\(context, privacy: .public) read failed: \(error.localizedDescription, privacy: .public)")
             return []
         }
+    }
+
+    static func readCachedRows<Value: Decodable>(
+        _ type: Value.Type,
+        in db: Database,
+        select: String,
+        discard: String,
+        arguments: StatementArguments,
+        context: String) throws -> [Value]
+    {
+        let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
+        let decoder = JSONDecoder()
+        var discarded = 0
+        let decoded: [Value] = try rows.compactMap { row in
+            let payload: Data = row["payload_json"]
+            if let value = try? decoder.decode(type, from: payload) { return value }
+            let rowID: Int64 = row["rowid"]
+            try db.execute(sql: discard, arguments: [rowID])
+            discarded += 1
+            return nil
+        }
+        if discarded > 0 {
+            cacheLogger.error("\(context, privacy: .public) discarded \(discarded, privacy: .public) malformed rows")
+        }
+        return decoded
     }
 
     public func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
