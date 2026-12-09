@@ -5,6 +5,7 @@ export const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED
 export type SessionWorkStartChangedReason =
   | "session_replaced"
   | "session_row_missing"
+  | "retained_session_changed"
   | "store_incarnation_changed"
   | "operation_changed"
   | "lifecycle_claim_lost"

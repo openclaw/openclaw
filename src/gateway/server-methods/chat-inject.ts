@@ -7,10 +7,7 @@ import {
   type HumanMention,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
-import {
-  loadSessionEntry,
-  type SessionTranscriptTurnPersistOptions,
-} from "../../config/sessions/session-accessor.js";
+import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
@@ -139,11 +136,7 @@ export async function injectGatewayAssistantMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
-          const liveEntry = loadSessionEntry({ agentId, sessionKey });
-          throw createSessionChangeRejection(
-            sessionKey,
-            liveEntry ? "session_replaced" : "session_row_missing",
-          );
+          throw createSessionChangeRejection(sessionKey, "retained_session_changed");
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry
