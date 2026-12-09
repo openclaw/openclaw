@@ -631,8 +631,14 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                             ref={scroll.createContentRef()}
                             class="sidebar-session-content"
                             hidden={Boolean(this.contextualSidebar)}
+                            aria-busy={this.sessionOwnerFilterPending ? "true" : undefined}
                           >
-                            <Sessions />
+                            <Show
+                              when={!this.sessionOwnerFilterPending}
+                              fallback={<SidebarReady />}
+                            >
+                              <Sessions />
+                            </Show>
                           </div>
                           {this.contextualSidebar?.render(
                             this.contextualSidebar.data,

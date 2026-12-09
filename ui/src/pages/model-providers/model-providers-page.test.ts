@@ -532,6 +532,38 @@ describe("ModelProvidersPage agent scope", () => {
     }
   });
 
+  it.each([
+    ["format", "Model, request, or response issue"],
+    ["unknown", "Access check failed"],
+  ] as const)("shows %s as an inconclusive saved-key check", async (status, label) => {
+    const { context, request } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params?: { profileId?: string }) => {
+      if (method === "models.authStatus") {
+        return createApiKeyProviderData().authStatus;
+      }
+      if (method === "models.authSetApiKey") {
+        return { provider: "openai", profileId: "openai:key" };
+      }
+      if (method === "models.probe" && params?.profileId === "openai:key") {
+        return { provider: "openai", status, results: [{ label: "Saved profile", status }] };
+      }
+      return originalRequest(method);
+    });
+    await saveKey(page, "synthetic-replacement");
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("warning"));
+
+    const row = await expandProvider(page, "openai");
+    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
+    expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+    expect(row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent).toBe(
+      label,
+    );
+    expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
+  });
+
   it("keeps saved-key warnings after providers failure", async () => {
     const { context, runtimeConfig, request } = createHarness("main");
     const page = appendPage(context);
@@ -938,7 +970,7 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForProviders(page);
     request.mockClear();
 
-    page.view.props.onProbe("openai", ["openai"]);
+    page.view.props.onProbe("openai", "OpenAI", ["openai"]);
 
     await waitForSolid(() =>
       expect(request).toHaveBeenCalledWith("models.probe", {
@@ -949,25 +981,54 @@ describe("ModelProvidersPage agent scope", () => {
   });
 
   it("replaces a successful check when the next check request fails", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
     const { context, request } = createHarness("main");
-    const page = appendPage(context);
-    await waitForProviders(page);
-    page.view.props.onProbe("openai", ["openai"]);
-    await waitForSolid(() => expect(page.view.props.probeResults.openai?.status).toBe("ok"));
     const originalRequest = request.getMockImplementation()!;
+    let failProbe = false;
     request.mockImplementation(async (method) => {
-      if (method === "models.probe") {
+      if (method === "models.list") {
+        return {
+          models: [],
+          providerPresentations: { openai: { providerName: "Studio Models" } },
+        };
+      }
+      if (method === "models.probe" && failProbe) {
         throw new Error("Connection interrupted");
       }
       return originalRequest(method);
     });
-    page.view.props.onProbe("openai", ["openai"]);
+    const page = appendPage(context);
+    await waitForProviders(page);
+    publishRouteData(page, createApiKeyProviderData());
+    const row = await expandProvider(page, "openai");
+    await waitForSolid(() =>
+      expect(row.querySelector(".provider-row__name")?.textContent).toBe("Studio Models"),
+    );
+    const testAccess = () =>
+      Array.from(row.querySelectorAll("button")).find(
+        (button) => button.textContent === "Test access",
+      )!;
+    testAccess().click();
+    await waitForSolid(() => expect(page.view.props.probeResults.openai?.status).toBe("ok"));
+    failProbe = true;
+    testAccess().click();
     await waitForSolid(() => expect(page.view.props.busy["probe:openai"]).toBeUndefined());
     expect(page.view.props.probeResults.openai).toMatchObject({
       status: "unknown",
       error: expect.stringContaining("Connection interrupted"),
       results: [],
     });
+    await waitForSolid(() =>
+      expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
+        "Could not verify access to Studio Models.",
+      ),
+    );
+    expect(toast.querySelector("details")).toBeNull();
+    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
+      "Access check failed",
+    );
+    expect(row.textContent).not.toContain("Connection interrupted");
+    expect(row.textContent).not.toContain("Could not verify access to Studio Models.");
   });
 
   it("stops queued provider probes after switching away from and back to the selected agent", async () => {
@@ -978,7 +1039,7 @@ describe("ModelProvidersPage agent scope", () => {
     const firstProbe = deferred<ModelsProbeResult>();
     request.mockImplementationOnce(() => firstProbe.promise);
 
-    page.view.props.onProbe("anthropic", ["anthropic", "claude-cli"]);
+    page.view.props.onProbe("anthropic", "Anthropic", ["anthropic", "claude-cli"]);
     await vi.waitFor(() =>
       expect(request).toHaveBeenCalledWith("models.probe", {
         provider: "anthropic",

@@ -162,7 +162,9 @@ it.each([
     expect(permissionGestures.map((event) => event?.type)).toEqual(["click"]);
     expect(enable).not.toHaveBeenCalled();
     await first;
-    expect(enable.mock.calls).toEqual(surface === "web" ? [[{ kind: "enable" }]] : []);
+    expect(enable.mock.calls).toEqual(
+      surface === "web" ? [[{ kind: "enable", origin: "composer" }]] : [],
+    );
 
     flow.setMessage("Start another conversation");
     await submitFromClick(flow, background);

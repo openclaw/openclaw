@@ -592,7 +592,7 @@ struct RootSidebar: View {
         let isSelected = session.key == rowPass.selectedSessionKey
         return HStack(spacing: 0) {
             RootSidebarSessionButton(
-                node: node,
+                session: session,
                 isSelected: isSelected,
                 mainSessionKey: rowPass.mainSessionKey,
                 categories: rowPass.categories,
