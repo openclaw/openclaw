@@ -721,7 +721,7 @@ it("reports discarded large-prefix capacity after a local reply arrives during t
   expect(state.chatMessages).toBe(before);
   expect(state.chatHistoryPagination).toBe(coverage);
   expect(pane.stagedHistory.page).toBeNull();
-  expect(pane.history.olderError).toContain("loaded messages");
+  expect(pane.history.olderError?.message).toContain("loaded messages");
 });
 
 it("keeps a fitting small prefix and prefetches from its edge after discarding later broad overflow", async () => {
@@ -805,7 +805,7 @@ it.each(
     await expect(
       direction === "older" ? pane.loadOlderMessages() : pane.loadNewerMessages(),
     ).resolves.toBe(false);
-    expect(direction === "older" ? pane.history.olderError : state.lastError).toBe(
+    expect(direction === "older" ? pane.history.olderError?.message : state.lastError).toBe(
       t("chat.messages.originalUnavailable"),
     );
     expect(state.chatMessages).toBe(messages);

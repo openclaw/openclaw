@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { onTestFinished, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { resetChatThreadState } from "../chat-thread.ts";
 import { resetThreadPresentation, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
@@ -246,6 +246,7 @@ export function clampedMeasurements() {
   const dispose = mount();
   onTestFinished(() => {
     dispose();
+    expect(state.readNativeOffset).toBeNull();
     resetTranscriptTestDom();
   });
   update();

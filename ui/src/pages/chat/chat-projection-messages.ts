@@ -6,10 +6,10 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import {
-  readPairingQrContent,
-  removePairingQrContent,
-  retainPairingQrEntries,
-} from "../../lib/chat/pairing-qr.ts";
+  hasPrivateChatDisplay,
+  removePrivateChatDisplay,
+  retainPrivateChatEntries,
+} from "../../lib/chat/private-command-display.ts";
 import { chatProjectionScopeChanged } from "./chat-projection-scope.ts";
 
 export function projectionMessageEntries(
@@ -30,7 +30,7 @@ export function projectionMessageEntries(
   );
 }
 
-export function retainsPairingQrScope(
+export function retainsPrivateDisplayScope(
   previous: SessionProjectionScope,
   next: SessionProjectionScope,
 ) {
@@ -47,7 +47,7 @@ export function enrichChatProjectionEntries(
   previous: readonly SessionProjectionEntry[],
   incoming: readonly SessionProjectionEntry[],
 ) {
-  const entries = retainPairingQrEntries(previous, incoming);
+  const entries = retainPrivateChatEntries(previous, incoming);
   if (entries === incoming) {
     return undefined;
   }
@@ -64,15 +64,15 @@ export function enrichChatProjectionEntries(
   return { entries, messages, changedSources };
 }
 
-/** Preserve admitted pairing media before tentative cost and wire-certificate checks. */
+/** Preserve admitted private display before tentative cost and wire-certificate checks. */
 export function prepareChatProjectionMessages(
   current: SessionProjectionState,
   messages: readonly unknown[],
   scope: SessionProjectionScope,
 ) {
   if (
-    retainsPairingQrScope(current.scope, scope) &&
-    current.entries.some((entry) => readPairingQrContent(entry.message).length)
+    retainsPrivateDisplayScope(current.scope, scope) &&
+    current.entries.some((entry) => hasPrivateChatDisplay(entry.message))
   ) {
     const entries = projectionMessageEntries(current, messages);
     const enriched = enrichChatProjectionEntries(current.entries, entries);
@@ -84,16 +84,16 @@ export function prepareChatProjectionMessages(
   return { messages, changedSources: new Set<string>() };
 }
 
-/** Retire media from displayed entries and retained run receipts together. */
-export function retireChatProjectionPairingQr(projection: SessionProjectionState) {
+/** Retire private display from displayed entries and retained run receipts together. */
+export function retireChatProjectionPrivateDisplay(projection: SessionProjectionState) {
   const retireEntry = (entry: SessionProjectionEntry): SessionProjectionEntry => {
-    const message = removePairingQrContent(entry.message);
+    const message = removePrivateChatDisplay(entry.message);
     return message === entry.message ? entry : { ...entry, message };
   };
   const entries = projection.entries.map(retireEntry);
   const runs = Object.fromEntries(
     Object.entries(projection.runs).map(([runId, run]) => {
-      const message = removePairingQrContent(run.message);
+      const message = removePrivateChatDisplay(run.message);
       const terminal = run.inferredSnapshotTerminal;
       const entry = terminal ? retireEntry(terminal.entry) : undefined;
       return [

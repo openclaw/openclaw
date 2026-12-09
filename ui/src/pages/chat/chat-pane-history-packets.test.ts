@@ -127,7 +127,7 @@ it("publishes a valid packet prefix while exposing a later foreground failure", 
   const { pane, state } = createStagedPrefetchPane(request);
   await expect(pane.loadOlderMessages()).resolves.toBe(true);
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([5, 6, 7, 8]);
-  expect(pane.history.olderError).toContain("second packet failed");
+  expect(pane.history.olderError?.message).toContain("second packet failed");
   expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older-4" });
   expect(request).toHaveBeenCalledTimes(2);
 });
@@ -214,7 +214,7 @@ it("revalidates the reader bridge before admission and stages its earliest unadm
   await expect(loading).resolves.toBe(false);
   expect(state.chatMessages).toBe(before);
   expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older-240" });
-  expect(pane.history.olderError).toContain("loaded messages");
+  expect(pane.history.olderError?.message).toContain("loaded messages");
   moveReader(241);
   await expect(pane.loadOlderMessages()).resolves.toBe(true);
   expect(request.mock.calls.filter(([, params]) => params.cursor === "older-160")).toHaveLength(2);
@@ -384,7 +384,7 @@ it.each(
     expect(published).not.toHaveBeenCalled();
     expect(pane.stagedHistory.page).toBeNull();
     if (change === "cursor" || change === "projection") {
-      expect(pane.history.olderError).toBe("History refreshed before this page loaded. Try again.");
+      expect(pane.history.olderError?.message).toBe("Loading earlier messages was interrupted.");
       expect(pending()).toBe(change === "cursor");
     } else {
       expect(pane.history.olderError).toBeNull();
@@ -809,7 +809,7 @@ it.each([
     expect(state.chatMessages).toBe(before);
     expect(state.chatHistoryPagination).toBe(coverage);
     expect(published).not.toHaveBeenCalled();
-    expect(direction === "older" ? pane.history.olderError : state.lastError).toContain(
+    expect(direction === "older" ? pane.history.olderError?.message : state.lastError).toContain(
       "loaded messages",
     );
     expect(pane.stagedHistory.page?.result.messages).toEqual(c);
@@ -1054,7 +1054,7 @@ it.each(
     await expect(
       direction === "older" ? pane.loadOlderMessages() : pane.loadNewerMessages(),
     ).resolves.toBe(false);
-    expect(direction === "older" ? pane.history.olderError : state.lastError).toBe(
+    expect(direction === "older" ? pane.history.olderError?.message : state.lastError).toBe(
       t("chat.messages.originalUnavailable"),
     );
     expect(state.chatMessages).toBe(messages);

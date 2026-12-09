@@ -47,7 +47,7 @@ it("reports a cold module failure for both paging directions without issuing his
       cause: new Error("Paging module unavailable"),
     });
     expect(wireRequest).not.toHaveBeenCalled();
-    expect(older.pane.history.olderError).toContain("Paging module unavailable");
+    expect(older.pane.history.olderError?.message).toContain("Paging module unavailable");
     expect(older.pane.historyAutoLoadBlocked).toBe(true);
     expect(older.pane.history.loadingOlder).toBe(false);
     expect(newer.state.lastError).toContain("Paging module unavailable");

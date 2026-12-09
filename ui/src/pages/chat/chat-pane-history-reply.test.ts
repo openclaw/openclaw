@@ -362,7 +362,7 @@ it("makes a reply lookup superseded by same-session history visibly retryable", 
   await loadChatHistory(state, { deferBranches: true, supersedeInFlight: true });
   deferred.resolve(page([]));
   await navigation;
-  expect(state.lastError).toBe("History refreshed before this page loaded. Try again.");
+  expect(state.lastError).toBe("Loading earlier messages was interrupted.");
 });
 
 it.each([true, false])(

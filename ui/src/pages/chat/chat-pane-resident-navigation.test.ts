@@ -316,8 +316,8 @@ it.each(["older", "newer"] as const)(
         ? state.chatHistoryPagination.hasMore && state.chatHistoryPagination.olderCursor
         : state.chatHistoryPagination.newerCursor,
     ).toBe(cursor);
-    expect(direction === "older" ? pane.history.olderError : state.lastError).toBe(
-      "History refreshed before this page loaded. Try again.",
+    expect(direction === "older" ? pane.history.olderError?.message : state.lastError).toBe(
+      "Loading earlier messages was interrupted.",
     );
     const retry = requests.length;
     expect(await loadPage()).toBe(true);

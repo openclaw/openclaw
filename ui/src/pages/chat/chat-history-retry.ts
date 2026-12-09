@@ -16,6 +16,28 @@ import { isGatewaySessionTargetChangedError } from "../../lib/gateway-errors.ts"
 
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
+/** An admitted read was superseded; the reader can retry the same selection. */
+export class ChatHistoryInterruptedError extends Error {
+  constructor() {
+    super(t("chat.thread.earlierInterrupted"));
+    this.name = "ChatHistoryInterruptedError";
+  }
+}
+
+export function describeChatHistoryLoadFailure(error: unknown): {
+  message: string;
+  retryMessage: boolean;
+} {
+  return {
+    message: formatChatHistoryLoadError(error),
+    // Manual selection recovery is distinct from the transport's automatic retry policy.
+    retryMessage:
+      error instanceof ChatHistoryInterruptedError ||
+      isRetryableChatReadError(error, "chat.history") ||
+      (error instanceof GatewayRequestError && error.gatewayCode === "UNAVAILABLE"),
+  };
+}
+
 type RetryableChatReadError = GatewayRequestError | GatewayProtocolRequestTimeoutError;
 
 /** One deadline and retry policy for tail, older-page, and speculative history reads. */

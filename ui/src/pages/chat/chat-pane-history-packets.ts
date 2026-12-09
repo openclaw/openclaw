@@ -1,12 +1,15 @@
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
-import { t } from "../../i18n/index.ts";
 import {
   createChatHistoryPageRead,
   loadChatHistoryPageRuntime,
   readChatHistoryPageRuntime,
   isStagedOlderHistoryPageCurrent,
 } from "./chat-history-request.ts";
-import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
+import {
+  ChatHistoryInterruptedError,
+  describeChatHistoryLoadFailure,
+  formatChatHistoryLoadError,
+} from "./chat-history-retry.ts";
 import type {
   ChatHistoryPacketOperation,
   ChatHistoryPacketOwner,
@@ -93,11 +96,7 @@ export abstract class ChatPaneHistoryPackets extends ChatPaneSnapshotHydration {
           return true;
         }
         // A refresh retires this private chain, not the current reader intent.
-        this.recordHistoryPacketFailure(
-          state,
-          direction,
-          new Error(t("chat.thread.earlierInterrupted")),
-        );
+        this.recordHistoryPacketFailure(state, direction, new ChatHistoryInterruptedError());
         return false;
       },
     };
@@ -134,7 +133,7 @@ export abstract class ChatPaneHistoryPackets extends ChatPaneSnapshotHydration {
       state.lastError = formatChatHistoryLoadError(error);
       return;
     }
-    this.history.olderError = formatChatHistoryLoadError(error);
+    this.history.olderError = describeChatHistoryLoadFailure(error);
     this.historyAutoLoadBlocked = true;
   }
 }

@@ -33,7 +33,7 @@ import {
   chatHistoryPageSelector,
   type StagedOlderHistoryPage,
 } from "./chat-history-request.ts";
-import { retryChatHistoryRead } from "./chat-history-retry.ts";
+import { ChatHistoryInterruptedError, retryChatHistoryRead } from "./chat-history-retry.ts";
 import {
   attachHistoryActivity,
   type ChatHistoryResult,
@@ -109,7 +109,7 @@ export async function restoreChatHistoryBookmark({
     return signal.aborted ? undefined : false;
   }
   if (!result) {
-    throw new Error(t("chat.thread.earlierInterrupted"));
+    throw new ChatHistoryInterruptedError();
   }
   if (requiresChatHistoryReload(result, bookmark.sessionId)) {
     await reloadChatHistoryWindow(state);
@@ -144,7 +144,7 @@ export function reopenChatHistoryBoundary(
     direction,
   );
   if (nativeHistoryMessageSourceIdentity(held) !== boundary) {
-    throw new Error(t("chat.thread.earlierInterrupted"));
+    throw new ChatHistoryInterruptedError();
   }
   const previous = state.chatHistoryPagination;
   // Reopening advances the traversal edge without changing the held wire packet.
@@ -433,7 +433,7 @@ export async function loadPreparedChatHistoryPackets(
         return false;
       }
       if (!result) {
-        throw new Error(t("chat.thread.earlierInterrupted"));
+        throw new ChatHistoryInterruptedError();
       }
       smallOnly ||= result.smallOnly === true;
       if (!requiresChatHistoryReload(result, sessionId)) {
