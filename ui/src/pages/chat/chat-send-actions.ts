@@ -80,11 +80,11 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     host.currentSessionId === currentSessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
   try {
-    const { steerQueuedChatMessage } = await retryControlUiImport(
+    const { steerQueuedChatMessage: steer } = await retryControlUiImport(
       () => import("./chat-pending-inputs.runtime.ts"),
     );
     if (current()) {
-      await steerQueuedChatMessage(host, id);
+      await steer(host, id);
     }
   } catch (error) {
     if (current()) {
