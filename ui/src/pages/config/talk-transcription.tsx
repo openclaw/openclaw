@@ -394,11 +394,10 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
     const { entries, preferredModel } = selection();
     const values = [
       { value: AUTOMATIC, label: t("talkPage.transcription.automatic") },
-      ...entries.map((entry) => ({
-        value: `${entry.provider}/${entry.model}`,
-        label: entry.model,
-        provider: entry.provider,
-      })),
+      ...entries.map(({ provider, model }) => {
+        const value = `${provider}/${model}`;
+        return { value, label: value, provider };
+      }),
     ];
     if (preferredModel && !values.some((option) => option.value === preferredModel)) {
       values.push({ value: preferredModel, label: preferredModel });

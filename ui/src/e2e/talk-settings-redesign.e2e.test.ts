@@ -276,6 +276,52 @@ suite.define(() => {
     }
   }
 
+  it("distinguishes identically named speech-to-text models by their exact provider references", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const { config, scenario } = fixture("transcription");
+        const model = "shared-family/transcription-violet";
+        const first = `openai/${model}`;
+        const second = `groq/${model}`;
+        const models = ["openai", "groq"].map((provider) => ({
+          provider,
+          model,
+          capabilities: ["audio"],
+        }));
+        const withPreference = (preferredModel: string) => ({
+          ...config,
+          tools: { media: { models, audio: { preferredModel } } },
+        });
+        const gateway = await installMockGateway(page, {
+          ...scenario,
+          methodResponses: {
+            ...scenario.methodResponses,
+            "config.get": configSnapshot(withPreference(first), "talk-before", true),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/talk");
+        const picker = page.locator('[id="tools.media.audio.preferredModel"]');
+        await picker
+          .getByRole("button", { name: `Speech-to-text model: ${first}`, exact: true })
+          .tap();
+        await picker.getByRole("option", { name: first, exact: true }).waitFor();
+        await gateway.deferNext("config.set");
+        await picker.getByRole("option", { name: second, exact: true }).tap();
+        const { params } = await gateway.waitForRequest("config.set");
+        expect(params).toMatchObject({ baseHash: "talk-before", raw: expect.any(String) });
+        expect(JSON.parse((params as { raw: string }).raw)).toEqual(withPreference(second));
+        await gateway.resolveDeferred("config.set", {
+          ok: true,
+          ...configSnapshot(withPreference(second), "talk-after", true),
+        });
+        await picker
+          .getByRole("button", { name: `Speech-to-text model: ${second}`, exact: true })
+          .waitFor();
+      },
+    );
+  });
+
   it.each(["loading", "failed", "unavailable"] as const)(
     "shows %s catalog readiness in the Conversation mode card",
     async (state) => {
