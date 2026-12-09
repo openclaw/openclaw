@@ -314,7 +314,6 @@ export function createGatewayPortalService(params: {
   httpBindHosts: readonly string[];
   tlsOptions?: TlsOptions;
   httpServers: HttpServer[];
-  /** Current ingress identity headers; authentication policy can reload without restarting portals. */
   getGatewayIdentityHeaders?: () => readonly string[];
   ingress?: GatewayPortalIngressConfig;
   managedTailscale?: boolean;
