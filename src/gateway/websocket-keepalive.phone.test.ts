@@ -2,32 +2,43 @@ import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import { startWebSocketKeepalive } from "./websocket-keepalive.js";
 
-it("keeps a browser operator alive through the 10:36:59 phone silence", () => {
-  vi.useFakeTimers();
-  const socket = Object.assign(new EventEmitter(), {
-    readyState: 1,
-    bufferedAmount: 0,
-    ping: (_data?: Buffer, _mask?: undefined, callback?: (error?: Error) => void) => callback?.(),
-    terminate: vi.fn(),
-  });
-  const missed = vi.fn();
-  const stop = startWebSocketKeepalive(socket, missed, undefined, { controlUiOperator: true });
-  try {
-    vi.advanceTimersByTime(25_000 + 175);
-    socket.emit("pong");
-    vi.advanceTimersByTime(2_079);
-    socket.emit("message");
-    // At t=100s: last pong is 74,825ms old, last message is 72,746ms old.
-    vi.advanceTimersByTime(72_746);
-    // Model a complete inbound message just after the observed cut, not observed recovery.
-    vi.advanceTimersByTime(1);
-    socket.emit("message");
-    expect(missed).not.toHaveBeenCalled();
-  } finally {
-    stop();
-    vi.useRealTimers();
-  }
-});
+it.each(["matching pong", "mismatched pong", "message and ping"] as const)(
+  "only a matching pong satisfies a browser heartbeat: %s",
+  (inbound) => {
+    vi.useFakeTimers();
+    let sent: Buffer | undefined;
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      bufferedAmount: 0,
+      ping: (data?: Buffer, _mask?: undefined, callback?: (error?: Error) => void) => {
+        sent = data;
+        callback?.();
+      },
+      terminate: vi.fn(),
+    });
+    const missed = vi.fn();
+    const stop = startWebSocketKeepalive(socket, missed, undefined, { controlUiOperator: true });
+    try {
+      vi.advanceTimersByTime(100_000);
+      expect(sent).toBeDefined();
+      if (inbound === "matching pong") {
+        socket.emit("pong", sent);
+      } else if (inbound === "mismatched pong") {
+        socket.emit("pong", Buffer.from([0, 0, 0, 0]));
+      } else {
+        socket.emit("message");
+        socket.emit("ping");
+      }
+      vi.advanceTimersByTime(4_999);
+      expect(missed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(missed).toHaveBeenCalledTimes(inbound === "matching pong" ? 0 : 1);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each([
   { browser: true, flushAfter: 24_999, deadline: 129_999 },

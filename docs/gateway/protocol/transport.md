@@ -307,10 +307,11 @@ gets a full 25-second pong window; unrelated incoming messages do not extend tha
 window. The periodic check closes expired connections and releases their owners.
 
 Authenticated operator sockets from the regular browser Control UI have one
-exception: they get a 50-second liveness deadline after the ping write
-completes. The Gateway uses a one-shot timer instead of waiting for the next
-periodic check. An inbound message, ping, or pong satisfies the check and
-cancels the timer. This exception does not apply to Browser Copilot.
+exception: the Gateway gives the ping write 25 seconds to complete, then starts
+a one-shot pong timer. The pong window starts at 80 seconds and increases by
+four times the smoothed ping round-trip time, capped at 100 seconds. Only a
+pong echoing the outstanding ping payload satisfies the check. This exception
+does not apply to Browser Copilot.
 
 Transport inactivity is not an independent write-only deadline: a peer sending
 traffic can keep a queued write alive. Existing slow-consumer buffer limits still

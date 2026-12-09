@@ -13,11 +13,7 @@ import {
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { invalidateChatBranches, loadChatBranches } from "./chat-history-branches.ts";
-import {
-  holdReconnectPublication,
-  getChatHistoryLoadState,
-  hasReconnectHistoryGap,
-} from "./chat-history-state.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory, scheduleChatEventHistory } from "./chat-history.ts";
 import {
   dispatchChatLiveEvent,
@@ -410,21 +406,7 @@ export function handlePageGatewayEvent(
   event: GatewayEventFrame,
   isPresented: ChatPanePresentation = () => true,
   sessionResult: SessionChangedRowResult = { applied: false },
-  replayedAfterGap = false,
 ): void {
-  if (
-    (isChatLiveEvent(event) || event.event === "session.message") &&
-    hasReconnectHistoryGap(state)
-  ) {
-    holdReconnectPublication(state, () =>
-      handlePageGatewayEvent(state, event, isPresented, sessionResult, true),
-    );
-    const load = getChatHistoryLoadState(state);
-    if (load.phase !== "in-flight" && (load.phase !== "failed" || load.retryable)) {
-      void loadChatHistory(state, { deferBranches: true });
-    }
-    return;
-  }
   if (isChatLiveEvent(event)) {
     dispatchChatLiveEvent(state, event, isPresented);
     return;
@@ -446,13 +428,7 @@ export function handlePageGatewayEvent(
           event.event === "session.message"
             ? handleSessionMessageEvent
             : handleSessionsChangedEvent;
-        const scopedChange = handle(
-          state,
-          event.payload,
-          isPresented,
-          sessionResult,
-          replayedAfterGap ? undefined : event.seq,
-        );
+        const scopedChange = handle(state, event.payload, isPresented, sessionResult, event.seq);
         void resumeStoredChatOutboxes(state, event);
         if (scopedChange) {
           chatRunPresentation(state).publish("animation-frame");

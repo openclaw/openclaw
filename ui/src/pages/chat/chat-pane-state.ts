@@ -134,7 +134,6 @@ export function createChatPaneSendActions(
     modelRequiredReason?: string | null;
     continueSession?: () => ReturnType<ChatProps["onSend"]>;
     addSuggestion?: () => ReturnType<ChatProps["onSend"]>;
-    sendPlainOverHttp?: () => Promise<boolean>;
   },
 ): Pick<ChatProps, "onSend" | "onPermissionRetry"> {
   return {
@@ -155,13 +154,6 @@ export function createChatPaneSendActions(
       }
       if (options.addSuggestion) {
         return options.addSuggestion();
-      }
-      if (!followUpModeOverride && options.sendPlainOverHttp) {
-        return options
-          .sendPlainOverHttp()
-          .then((handled) =>
-            handled ? true : state.handleSendChat(undefined, undefined, submissionAction),
-          );
       }
       return state.handleSendChat(
         undefined,

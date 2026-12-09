@@ -109,7 +109,7 @@ describe("shared chat history transient recovery", () => {
     const pending = readHistory(client, "slow-tail");
     void pending.catch(() => {});
     const id = historyReads()[0]!.id;
-    await vi.advanceTimersByTimeAsync(25_501);
+    await vi.advanceTimersByTimeAsync(30_501);
     expect(historyReads()).toHaveLength(1);
     reply(id, []);
     await pending;
@@ -268,11 +268,14 @@ describe("shared chat history transient recovery", () => {
   });
 
   it("retries a shared history read after its response deadline", async () => {
-    const { client, reads, reply } = await connectHistoryClient();
+    const { client, socket, reads, reply } = await connectHistoryClient();
     const first = readHistory(client, "real-wire");
     const joined = readHistory(client, "real-wire");
+    void Promise.all([first, joined]).catch(() => {});
     const historyReads = () => reads().filter((frame) => frame.method === "chat.history");
-    await vi.advanceTimersByTimeAsync(25_499);
+    await vi.advanceTimersByTimeAsync(29_000);
+    socket.emitMessage({ type: "event", event: "tick", payload: {} });
+    await vi.advanceTimersByTimeAsync(1_499);
     expect(historyReads()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     const [expired, retry] = historyReads();

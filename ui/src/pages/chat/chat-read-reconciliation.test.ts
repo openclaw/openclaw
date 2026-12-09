@@ -8,13 +8,16 @@ import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { hasReconnectHistoryGap, setChatHistoryLoad } from "./chat-history-state.ts";
 import { loadChatHistory, scheduleChatEventHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
+import { createChatPaneSendActions } from "./chat-pane-state.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
+import { handlePageGatewayEvent as dispatchPageEvent } from "./chat-state-events.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 
 const selected = "agent:main:selected";
@@ -427,3 +430,56 @@ it.each([
     mode === "clean" || mode === "settled" ? 0 : 1,
   );
 });
+
+it("hands an idle connected composer send directly to normal delivery", () => {
+  const handleSendChat = vi.fn(() => Promise.resolve(true));
+  const actions = createChatPaneSendActions(
+    { chatMessage: "Ping", chatAttachments: [], handleSendChat },
+    { canSend: true },
+  );
+  void actions.onSend?.();
+  expect(handleSendChat).toHaveBeenCalledExactlyOnceWith(undefined, undefined, undefined);
+});
+
+it.each(["chat", "session.message"])(
+  "renders live %s before reconnect history commits",
+  async (event) => {
+    const history = createDeferred<ChatHistoryResult>();
+    const host = pageHost(
+      makeChatHost({
+        sessionKey: selected,
+        requestHandlers: { "chat.history": () => history.promise },
+      }),
+    );
+    onTestFinished(() => host.sessions.dispose());
+    host.currentSessionId = "retained-session";
+    setChatHistoryLoad(host, {
+      phase: "committed",
+      client: host.client!,
+      sessions: host.sessions,
+      connectionEpoch: host.connectionEpoch,
+      sessionKey: selected,
+      requestAgentId: "main",
+      sessionId: host.currentSessionId,
+    });
+    host.connectionEpoch++;
+    expect(hasReconnectHistoryGap(host)).toBe(true);
+    host.chatRunId = "current-run";
+    dispatchPageEvent(host, {
+      type: "event",
+      event,
+      seq: 1,
+      payload: {
+        sessionKey: selected,
+        runId: "current-run",
+        state: "final",
+        hasActiveRun: true,
+        messageId: "reply",
+        messageSeq: 1,
+        message: { role: "assistant", content: "Pong" },
+      },
+    });
+    await vi.waitFor(() => expect(JSON.stringify(host.chatMessages)).toContain("Pong"));
+    expect(hasReconnectHistoryGap(host)).toBe(true);
+  },
+);

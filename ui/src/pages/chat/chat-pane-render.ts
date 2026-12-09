@@ -523,8 +523,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         })
         .finally(unsubscribe);
     };
-    const openingCompose = async (requireHttp = false) => {
-      if (!ownsOpening()) {
+    const openingCompose = async () => {
+      if (!ownsOpening() || state.connected || gateway.snapshot.client?.connected) {
         return false;
       }
       const message = state.chatMessage;
@@ -536,9 +536,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         state.chatReplyTarget ||
         state.chatGoalDraftMode
       ) {
-        if (!requireHttp) {
-          reportOpeningFeedback(openingKey, t("chat.openingOutbox.plainText"));
-        }
+        reportOpeningFeedback(openingKey, t("chat.openingOutbox.plainText"));
         return false;
       }
       const persistence = this.chatState.composerPersistence;
@@ -546,13 +544,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       try {
         const binding =
           this.openingBindings.get(openingKey) ?? (await readOpeningBinding(openingKey));
-        if (!ownsOpening() || revision !== persistence.draftRevision) {
+        if (
+          !ownsOpening() ||
+          state.connected ||
+          gateway.snapshot.client?.connected ||
+          revision !== persistence.draftRevision
+        ) {
           return false;
         }
         const canSendOverHttp = () => {
           const snapshot = gateway.snapshot;
           return Boolean(
             ownsOpening() &&
+            !state.connected &&
+            !snapshot.client?.connected &&
             binding?.http &&
             !snapshot.lastErrorCode &&
             (!snapshot.hello || snapshot.hello.auth?.recoveryScope === binding.account) &&
@@ -561,9 +566,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
             resolveChatAgentId(state) === binding.agentId,
           );
         };
-        if (requireHttp && !canSendOverHttp()) {
-          return false;
-        }
         const stage = () => stageOpeningEntry(openingKey, message, binding);
         let staged: boolean;
         if (canSendOverHttp() && navigator.locks) {
@@ -592,14 +594,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           ).finally(() => committed.resolve(false));
           staged = await committed.promise;
         } else {
-          if (requireHttp) {
-            return false;
-          }
           staged = await stage();
         }
         if (!staged) {
           reportOpeningFeedback(openingKey, t("chat.openingOutbox.occupied"));
-          return requireHttp;
+          return false;
         }
       } catch {
         reportOpeningFeedback(openingKey, t("chat.openingOutbox.storageFailed"));
@@ -760,16 +759,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
             ? () => openingCompose()
             : catalogKey
               ? () => this.continueCatalogSession(catalogKey)
-              : undefined,
-          sendPlainOverHttp:
-            nativeConversation &&
-            !coldCompose &&
-            !isIncognitoSessionKey(state.sessionKey) &&
-            !state.chatRunId &&
-            !state.chatSending &&
-            !state.chatQueue.length &&
-            !hasAbortableSessionRun(state)
-              ? () => openingCompose(true)
               : undefined,
           addSuggestion: suggestionViewer ? () => this.addCurrentSessionSuggestion() : undefined,
         }),

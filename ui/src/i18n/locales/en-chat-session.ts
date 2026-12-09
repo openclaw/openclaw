@@ -7,7 +7,6 @@ import { en } from "./en.ts";
 const enChatSession = {
   chat: {
     openingOutbox: {
-      checking: "Checking pending message…",
       uncertain: "Message still queued. Delivery could not be confirmed.",
       pending: "Message queued. Waiting for the connection.",
       review: "Message not sent automatically. Review the conversation before retrying.",

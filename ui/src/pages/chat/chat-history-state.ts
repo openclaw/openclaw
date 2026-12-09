@@ -85,7 +85,6 @@ type ChatHistoryPaneRequests = {
   // cursor reset. Keep that fact only for the connection and selected session.
   windowReset?: { isCurrent: () => boolean };
   rejectedDelta?: { cursor: string; current: () => boolean };
-  heldLive?: { current: () => boolean; publish: (() => void)[] };
   historyVersion: number;
   branchVersion: number;
   branchQuery: ChatBranchesQueryReceipt | undefined;
@@ -306,22 +305,6 @@ function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
     : undefined;
 }
 
-export function holdReconnectPublication(state: ChatState, publish: () => void): void {
-  const requests = chatHistoryRequests(state);
-  const { client, sessions, connectionEpoch, sessionKey, currentSessionId } = state;
-  const agentId = resolveUiSelectedSessionAgentId(state);
-  const current = () =>
-    state.connected &&
-    state.client === client &&
-    state.sessions === sessions &&
-    state.connectionEpoch === connectionEpoch &&
-    state.sessionKey === sessionKey &&
-    state.currentSessionId === currentSessionId &&
-    resolveUiSelectedSessionAgentId(state) === agentId;
-  if (!requests.heldLive?.current()) requests.heldLive = { current, publish: [] };
-  requests.heldLive.publish.push(publish);
-}
-
 export function hasReconnectHistoryGap(state: ChatState): boolean {
   const last = chatHistoryRequests(state).acceptedHistory;
   return Boolean(
@@ -378,7 +361,6 @@ export function canSendFromAcceptedHistory(state: ChatState): boolean {
     !load.refresh?.startup &&
     !load.refresh?.fullPage &&
     !requests.windowReset?.isCurrent() &&
-    !requests.heldLive?.current() &&
     getAcceptedChatHistorySession(state),
   );
 }
@@ -457,7 +439,6 @@ export function resetChatHistoryProjection(
   delete requests.compactOpeningSessionKey;
   delete requests.windowReset;
   // Keep the presentation accessor installed when clearing accepted history.
-  delete requests.heldLive;
   requests.acceptedHistory = undefined;
   setChatHistoryLoad(state, { phase: "idle" });
   state.chatLoading = false;

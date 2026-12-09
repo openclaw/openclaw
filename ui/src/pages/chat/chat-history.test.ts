@@ -13,7 +13,6 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { holdReconnectPublication } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
   activeHistory as emptyActiveHistory,
@@ -1067,7 +1066,7 @@ it.each([true, false])(
   },
 );
 
-it("repairs six missed rows before publishing a later live row after a reconnect timeout", async () => {
+it("repairs six missed rows without overwriting a later live row after a reconnect timeout", async () => {
   const row = (seq: number) =>
     message("assistant", String(seq), {
       id: String(seq),
@@ -1101,10 +1100,8 @@ it("repairs six missed rows before publishing a later live row after a reconnect
   state.connectionEpoch++;
   const catchup = loadChatHistory(state, { deferBranches: true });
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
-  const publish = vi.fn(() => publishLive(state, row(9)));
-  holdReconnectPublication(state, publish);
-  expect(publish).not.toHaveBeenCalled();
-  expect(state.chatMessages).toEqual(page(1, 2, 2).messages);
+  publishLive(state, row(9));
+  expect(state.chatMessages).toEqual([...page(1, 2, 2).messages, row(9)]);
   edge.resolve(page(1, 5, 8) as ChatHistoryResult);
   await catchup;
   expect(state.chatMessages.map((m) => (m as ReturnType<typeof row>).content)).toEqual(

@@ -74,20 +74,22 @@ export function startWebSocketKeepalive(
   };
   const onInbound = () => {
     lastInboundAt = performance.now();
-    clearHeartbeat();
   };
   const onPong = (data?: Buffer) => {
     const attempt = awaitingPong;
-    if (attempt?.payload && data?.equals(attempt.payload) && attempt.flushedAt !== undefined) {
+    if (options?.controlUiOperator) {
+      lastInboundAt = performance.now();
+    }
+    if (attempt?.payload && !data?.equals(attempt.payload)) {
+      return;
+    }
+    if (attempt?.flushedAt !== undefined) {
       const rtt = performance.now() - attempt.flushedAt;
       smoothedRttMs = smoothedRttMs === undefined ? rtt : 0.75 * smoothedRttMs + 0.25 * rtt;
     }
     clearHeartbeat();
     if (onMissedPong) {
       lastPongAt = performance.now();
-      if (options?.controlUiOperator) {
-        lastInboundAt = lastPongAt;
-      }
     }
   };
   const stop = () => {
@@ -117,9 +119,8 @@ export function startWebSocketKeepalive(
     // Their existing control connection and stream owner still govern revocation.
     if (awaitingPong && onMissedPong) {
       // A queued write is governed by transport inactivity, which accounts for
-      // partial write progress. Incoming traffic also proves transport liveness;
-      // slow-consumer volume limits remain owned by the Gateway send paths.
-      // Other peers still require a pong after a flushed ping.
+      // partial write progress, or an absolute deadline for Control UI peers.
+      // Inbound traffic does not satisfy the outstanding ping.
       if (
         writeTimeoutActive ||
         absoluteWriteTimer !== undefined ||
@@ -162,7 +163,7 @@ export function startWebSocketKeepalive(
               clearWriteTimeout();
               if (!error) {
                 // Allow loss recovery on browser links, bounded even on slow paths.
-                // Any subsequent inbound message, ping, or pong clears the wait.
+                // Only the pong echoing this ping clears the Control UI wait.
                 if (options?.controlUiOperator) {
                   attempt.flushedAt = performance.now();
                   const graceMs = Math.min(

@@ -1,6 +1,6 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
-  openControlUiDatabase,
+  openOpeningOutboxDatabase,
   requestResult,
   transactionComplete,
 } from "../../lib/chat/control-ui-database.runtime.ts";
@@ -86,7 +86,7 @@ async function update(
   key: string,
   change: (row: OpeningEntry | undefined) => OpeningEntry | null | undefined,
 ): Promise<boolean> {
-  const db = await openControlUiDatabase();
+  const db = await openOpeningOutboxDatabase();
   const tx = db.transaction(STORE, "readwrite");
   const complete = transactionComplete(tx);
   const store = tx.objectStore(STORE);
@@ -115,12 +115,12 @@ async function update(
 }
 
 export async function readOpeningEntry(key: string): Promise<OpeningEntry | undefined> {
-  const db = await openControlUiDatabase();
+  const db = await openOpeningOutboxDatabase();
   return requestResult(db.transaction(STORE).objectStore(STORE).get(key));
 }
 
 export async function rememberOpeningBinding(key: string, binding: OpeningBinding) {
-  const db = await openControlUiDatabase();
+  const db = await openOpeningOutboxDatabase();
   const tx = db.transaction("openingBindings", "readwrite");
   const complete = transactionComplete(tx);
   tx.objectStore("openingBindings").put({ key, binding });
@@ -128,7 +128,7 @@ export async function rememberOpeningBinding(key: string, binding: OpeningBindin
 }
 
 export async function readOpeningBinding(key: string): Promise<OpeningBinding | undefined> {
-  const db = await openControlUiDatabase();
+  const db = await openOpeningOutboxDatabase();
   const row = await requestResult<{ binding: OpeningBinding } | undefined>(
     db.transaction("openingBindings").objectStore("openingBindings").get(key),
   );

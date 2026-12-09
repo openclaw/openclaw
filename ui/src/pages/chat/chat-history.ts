@@ -317,13 +317,6 @@ export async function loadChatHistory(
           // A read begun during creation cannot prove that its provisional key expired.
           sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
         });
-        const held = requests.heldLive;
-        delete requests.heldLive;
-        if (held?.current()) {
-          for (const publish of held.publish) {
-            if (held.current()) publish();
-          }
-        }
       } else if (targetIsCurrent() && !connectionIsCurrent()) {
         setChatHistoryLoad(state, {
           phase: "pending-connection",

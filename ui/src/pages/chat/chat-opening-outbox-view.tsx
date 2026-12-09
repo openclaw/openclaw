@@ -91,13 +91,11 @@ export function OpeningOutboxView(props: { outbox: OpeningOutboxViewProps }) {
         {(entry) => (
           <div class="session-chat__queue">
             <span role="status">
-              {busy()
-                ? t("chat.openingOutbox.checking")
-                : error()
-                  ? t("chat.openingOutbox.uncertain")
-                  : entry().state === "pending"
-                    ? t("chat.openingOutbox.pending")
-                    : t("chat.openingOutbox.review")}
+              {error()
+                ? t("chat.openingOutbox.uncertain")
+                : entry().state === "pending"
+                  ? t("chat.openingOutbox.pending")
+                  : t("chat.openingOutbox.review")}
             </span>
             <Show
               when={
