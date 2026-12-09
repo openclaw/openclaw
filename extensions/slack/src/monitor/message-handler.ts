@@ -343,7 +343,7 @@ export function createSlackMessageHandler(params: {
                 // Commit at adoption (durable turn ownership), release on abandonment;
                 // deferred turns hand settlement to the reply lane with the claim held.
                 const renderMessageBody = prepared.renderMessageBody;
-                let queuedPrimaryText = resolveSlackMessageText(syntheticMessage);
+                let queuedPrimaryText = resolveSlackMessageText(syntheticMessage) ?? "";
                 let queuedBody = prepared.ctxPayload.agentText;
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
@@ -387,12 +387,13 @@ export function createSlackMessageHandler(params: {
                               attachments: undefined,
                             });
                           }
-                          const latest = resolveSlackMessageText({
-                            ...syntheticMessage,
-                            text: combineText(messages),
-                            blocks: undefined,
-                            attachments: undefined,
-                          });
+                          const latest =
+                            resolveSlackMessageText({
+                              ...syntheticMessage,
+                              text: combineText(messages),
+                              blocks: undefined,
+                              attachments: undefined,
+                            }) ?? "";
                           if (latest === queuedPrimaryText) {
                             return undefined;
                           }
@@ -407,6 +408,9 @@ export function createSlackMessageHandler(params: {
                             await renderSlackMessageText(latest, resolveUserName)
                           ).replace(/\r\n?/g, "\n");
                           const originalBody = queuedBody;
+                          if (!originalBody) {
+                            throw new Error("Slack queued message has no prepared body");
+                          }
                           const updatedBody = (
                             await renderMessageBody(latest, input.abortSignal)
                           ).replace(/\r\n?/g, "\n");

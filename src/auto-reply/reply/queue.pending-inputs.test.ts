@@ -309,7 +309,7 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it("refreshes queued text before canonical input admission", async () => {
+  it("refreshes queued text before canonical input admission", async ({ signal }) => {
     const { createFollowupRunner } = await import("./followup-runner.js");
     const text = "BLUE\n[retained attachment]";
     const recorder = createUserTurnTranscriptRecorder({
@@ -336,21 +336,26 @@ describe("followup queue durable input consumption", () => {
     );
     const inputs: string[] = [];
     vi.mocked(executeAgentTurn).mockImplementation(async (params) => {
-      inputs.push(params.turn.commandBody);
+      inputs.push(params.commandBody);
       const message = await params.followupRun.userTurnTranscriptRecorder?.resolveMessage();
       assert(message, "runtime user message missing");
       await appendTranscriptMessage(scope(), { message });
       return { runId: "edited-run", outcome: { kind: "rejected", payload: { text: "done" } } };
     });
     enqueue(run);
-    await drain(
-      createFollowupRunner({
-        storePath: fixture.storePath(),
-        sessionKey,
-        typingMode: "never",
-        defaultModel: "gpt-test",
-      }),
-    );
+    const runFollowup = createFollowupRunner({
+      storePath: fixture.storePath(),
+      sessionKey,
+      typingMode: "never",
+      defaultModel: "gpt-test",
+    });
+    const completed = createDeferred<void>();
+    scheduleFollowupDrain(sessionKey, (queued) => {
+      const execution = runFollowup(queued);
+      void execution.then(completed.resolve, completed.reject);
+      return execution;
+    });
+    await withinTest(completed.promise, signal);
     expect(inputs).toEqual(["GREEN\n[retained attachment]"]);
     expect(await loadMessages()).toMatchObject([
       {
