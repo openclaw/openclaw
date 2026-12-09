@@ -431,7 +431,11 @@ Turning `agents.defaults.compaction.idle` off discards a summary already held.
 Idle summaries also follow the same off switches as compaction before
 requests: `agents.defaults.promptCacheKeepWarm: false`,
 `agents.defaults.compaction.enabled: false`, or a selected
-[context engine](/concepts/context-engine) turns them off.
+[context engine](/concepts/context-engine) turns them off. Direct chats skip
+idle summaries while a memory plugin with its own provider (such as Knowledge)
+holds the memory slot, because a background flush cannot save to the owner's
+private memory; those sessions keep the prewarm series and their normal
+threshold flush.
 
 ## Primary knobs
 

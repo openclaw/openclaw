@@ -24,6 +24,7 @@ import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
@@ -148,7 +149,6 @@ export function resolvePromptCacheKeepWarmMaxPings(
     return UNPRICED_PINGS;
   }
   // The 1h write tier costs 2x input, as usage pricing charges it.
-  // A catalog without a write price records 0; a write never costs less than input.
   const write = ttlMs >= MAX_WARM_TTL_MS ? 2 * input : Math.max(cost?.cacheWrite ?? 0, input);
   // The epsilon keeps decimal prices such as 4.8 / 0.4 from flooring to 11.
   const pings = Math.floor((write - read) / (2 * read) + 1e-9);
@@ -264,7 +264,8 @@ async function readPlan(
   const idleEnabled =
     cfg.agents?.defaults?.compaction?.idle !== false &&
     cfg.agents?.defaults?.compaction?.enabled !== false &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"));
+    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
+    !(entry.chatType === "direct" && getMemoryProviderRuntime());
   const held = state.held.get(candidateKey(candidate.agentId, candidate.sessionKey));
   if (
     held &&
@@ -574,11 +575,6 @@ async function summarizeIdleSession(params: {
   };
 }
 
-/**
- * The pre-compaction memory flush, run right after the idle summary while the cache is still
- * warm: the session compacts at its next cold request, before any threshold flush would run.
- * It is ordinary session maintenance, so a returning turn preempts it.
- */
 async function scheduleIdleMemoryFlush(
   cfg: OpenClawConfig,
   candidate: Candidate,

@@ -418,7 +418,6 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    // A warm return discards the idle summary; the threshold flush of this cycle still runs then.
     return params.compactionPending
       ? { sessionEntry: entry, outcome: "completed" }
       : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);

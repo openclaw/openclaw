@@ -397,7 +397,6 @@ describe("runMemoryFlushIfNeeded", () => {
       });
       expect(result.outcome).toBe(pending ? "completed" : "skipped");
       expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(pending ? 1 : 0);
-      // A warm return discards the summary, so the threshold flush of this cycle still runs.
       expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
     },
   );

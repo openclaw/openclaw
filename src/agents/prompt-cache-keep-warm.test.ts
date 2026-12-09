@@ -6,6 +6,7 @@ import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/ses
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import * as hostMemory from "../infra/host-memory.js";
+import * as memoryState from "../plugins/memory-state.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import {
@@ -226,6 +227,7 @@ describe("keep-warm eligibility", () => {
     automation?: true;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
+    direct?: true;
   }) {
     const scope = {
       agentId: "main",
@@ -242,6 +244,7 @@ describe("keep-warm eligibility", () => {
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
       ...(params.agentRuntimeOverride ? { agentRuntimeOverride: params.agentRuntimeOverride } : {}),
       ...(params.fastMode ? { fastMode: params.fastMode } : {}),
+      ...(params.direct ? { chatType: "direct" as const } : {}),
       ...(params.pings
         ? {
             promptCacheKeepWarm: {
@@ -395,6 +398,21 @@ describe("keep-warm eligibility", () => {
       slot: "none",
     },
     { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
+    {
+      name: "a direct chat with a native memory provider",
+      promptTokens: 160_000,
+      pings: 2,
+      nativeMemory: true,
+      slot: "ping",
+    },
+    {
+      name: "a group chat with a native memory provider",
+      promptTokens: 160_000,
+      pings: 2,
+      nativeMemory: true,
+      group: true,
+      slot: "summary",
+    },
     // Turned off, keep-warm sends today's prewarm series and keeps the interactive gate.
     {
       name: "idle compaction off",
@@ -502,7 +520,11 @@ describe("keep-warm eligibility", () => {
           replyTimestamp: replyTs,
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
+          ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
         });
+        if ("nativeMemory" in row) {
+          vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
+        }
         if ("heldBefore" in row) {
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
@@ -700,8 +722,6 @@ describe("keep-warm eligibility", () => {
               ? lateAt
               : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
           );
-          // The memory flush follows the summary while the cache is warm; new input that
-          // arrived during generation runs its own turn instead.
           if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
