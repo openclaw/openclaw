@@ -41,7 +41,7 @@ function numberOf(row: unknown, column: string): number {
   return value;
 }
 
-async function overviewTotals() {
+async function overviewReply() {
   const config = getRuntimeConfig();
   const projection = await sessionRows.ready();
   const [ok, payload, error] = usageReply(
@@ -58,7 +58,11 @@ async function overviewTotals() {
     ),
   );
   expect(ok, JSON.stringify(error)).toBe(true);
-  return (payload as SessionsUsageResult).totals;
+  return payload as SessionsUsageResult;
+}
+
+async function overviewTotals() {
+  return (await overviewReply()).totals;
 }
 
 type Scenario = {
@@ -225,6 +229,8 @@ it("recounts a rewritten transcript once", async () => {
     await turn(200);
     dropLastEvents(1);
     await turn(40);
+    // The stored rows still hold the dropped turn: the reply must not read fresh.
+    expect((await overviewReply()).cacheStatus?.status).not.toBe("fresh");
     await quiesce();
     expect((await overviewTotals()).totalTokens).toBe(expected());
     expect(expected()).toBe(140);

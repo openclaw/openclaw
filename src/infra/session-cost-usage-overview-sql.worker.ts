@@ -611,18 +611,22 @@ filt AS MATERIALIZED (
 -- session_usage_sources has no session_id index, and a session's source may be keyed by its
 -- SQLite transcript or by an archive file; a materialized copy gets an automatic index.
 srcs AS MATERIALIZED (
-  SELECT session_id, source_id, scanned_at, ${countedRules("session_usage_sources")} AS counted
+  SELECT session_id, source_id, scanned_at, checkpoint_generation,
+    ${countedRules("session_usage_sources")} AS counted
   FROM session_usage_sources WHERE session_id IS NOT NULL
 ),
 -- Every source of this build's counting rules counts with its stored rows, whatever its
 -- refresh state: appends add to them in their transaction, and the refresh repairs a broken
--- chain from its tail. State 2: no such rows yet, nothing to count.
+-- chain from its tail. State 1: the transcript was rewritten since the rows were counted, so
+-- they count and the refresh recounts them. State 2: no such rows yet, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT s.counted THEN 2 ELSE 0 END AS state,
+    CASE WHEN s.source_id IS NULL OR NOT s.counted THEN 2
+      WHEN s.checkpoint_generation IS NOT rw.generation THEN 1 ELSE 0 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx
   FROM attr a CROSS JOIN session_windows w ON w.session_id = a.session_id
   LEFT JOIN srcs s ON s.session_id = w.session_id
+  LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
   UNION ALL
   SELECT k.row_id, s.session_id, NULL, k.source_id, 0, coalesce(s.scanned_at, 0), NULL
   FROM kmem k JOIN session_usage_sources s ON s.source_id = k.source_id

@@ -103,7 +103,8 @@ function isUsageCostRefreshQueued(databasePath: string): boolean {
 
 /**
  * Transcripts this database's usage refresh still owes rows for; a full refresh counts once.
- * Coalesced append publications are left out: the append transaction already counted them.
+ * Coalesced append publications are left out (the append transaction already counted them),
+ * unless a reader since asked for the file (its pending entry is then immediate).
  */
 function usageCostRefreshQueueSize(databasePath: string): number {
   const files = new Set<string>();
@@ -114,10 +115,16 @@ function usageCostRefreshQueueSize(databasePath: string): number {
       continue;
     }
     full ||= state.fullRefreshRequested || state.runningSessionFiles === "all";
-    const running = state.runningSessionFiles === "all" ? [] : state.runningSessionFiles;
-    for (const file of [...state.pendingSessionFiles.keys(), ...running]) {
-      if (!state.dirtySessionFiles.has(file)) {
+    for (const [file, pending] of state.pendingSessionFiles) {
+      if (pending === null || !state.dirtySessionFiles.has(file)) {
         files.add(file);
+      }
+    }
+    if (state.runningSessionFiles !== "all") {
+      for (const file of state.runningSessionFiles) {
+        if (!state.dirtySessionFiles.has(file)) {
+          files.add(file);
+        }
       }
     }
   }
