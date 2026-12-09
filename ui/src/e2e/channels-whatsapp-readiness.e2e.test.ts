@@ -144,7 +144,6 @@ suite.define(() => {
         await page.keyboard.press("Tab");
         const setup = page.getByRole("button", { name: "Set up WhatsApp", exact: true });
         await expect.poll(() => setup.evaluate((el) => el === document.activeElement)).toBe(true);
-        await available.click();
         await gateway.setMethodResponse("channels.status", {
           ...result(true),
           channels: {
@@ -157,8 +156,12 @@ suite.define(() => {
           },
         });
         const delayed = await gateway.deferNext("channels.status");
-        await detail.locator(".channels-detail__check").click();
+        // An unconfigured channel has no detail probe: refresh the inventory, then
+        // open and dismiss its details while the original row is still available.
+        await page.locator(".channels-refresh").first().click();
         await gateway.waitForRequest("channels.status", { after: delayed });
+        await available.click();
+        await detail.waitFor();
         await page.keyboard.press("Escape");
         await expect
           .poll(() => available.evaluate((el) => el === document.activeElement))
