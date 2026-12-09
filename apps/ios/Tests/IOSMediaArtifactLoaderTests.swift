@@ -521,6 +521,97 @@ struct IOSMediaArtifactLoaderTests {
 
 @MainActor
 final class TranscriptImageDownloadTests: XCTestCase {
+    func testFileDownloadRevalidatesScopedBytesAndDoesNotExportDeniedCopy() async throws {
+        let id = "artifact_managed_media_document"
+        let config = IOSMediaArtifactLoaderTests.config()
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = OpenClawChatMediaCache(directoryURL: root)
+        let gateway = GatewayNodeSession()
+        let socket = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, index in
+                guard index > 0 else { return }
+                let bytes: Data = switch message {
+                case let .data(v): v
+                case let .string(v): Data(v.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                XCTAssertEqual(frame["method"] as? String, "artifacts.download")
+                let requestID = try XCTUnwrap(frame["id"] as? String)
+                let payload: [String: Any] = [
+                    "artifact": [
+                        "id": id,
+                        "type": "media",
+                        "title": "Attachment",
+                        "mimeType": "application/pdf",
+                        "download": ["mode": "url"],
+                    ],
+                    "url": "/api/chat/media/outgoing/main/11111111-1111-4111-8111-111111111111/full?mediaTicket=sample",
+                ]
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": requestID, "ok": true, "payload": payload,
+                ])))
+            }, receiveHook: { socket, index in
+                index == 0 ? .data(GatewayWebSocketTestSupport.connectChallengeData()) : .data(
+                    GatewayWebSocketTestSupport.connectOkData(
+                        id: socket.snapshotConnectRequestID() ?? "connect",
+                        methods: ["artifacts.download"]))
+            })
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = config.effectiveStableID
+        try await gateway.connect(
+            url: config.url,
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: socket),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let pdf = Data("%PDF-fixture".utf8)
+        for status in [200, 304, 403] {
+            let loader = IOSMediaArtifactLoader(connectionProvider: {
+                .init(config: config, gatewayID: config.effectiveStableID, customHeaders: [:])
+            }, requestFactory: { _, _ in
+                { request in
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), status == 200 ? nil : "v1")
+                    let http = try XCTUnwrap(HTTPURLResponse(
+                        url: XCTUnwrap(request.url),
+                        statusCode: status,
+                        httpVersion: nil,
+                        headerFields: [
+                            "Content-Type": "application/pdf",
+                            "ETag": "v1",
+                        ]))
+                    return (status == 200 ? pdf : Data(), http)
+                }
+            })
+            let transport = IOSGatewayChatTransport(
+                gateway: gateway,
+                mediaArtifactLoader: loader,
+                imageCacheProvider: { (cache, config.effectiveStableID, "binding")
+                })
+            do {
+                let result = try await transport.loadMediaArtifact(
+                    sessionKey: "main",
+                    artifactId: id,
+                    kind: .file,
+                    playback: nil)
+                guard case let .data(file) = result else { return XCTFail("Expected downloaded PDF") }
+                XCTAssertNotEqual(status, 403)
+                XCTAssertEqual(file.data, pdf)
+            } catch let error as IOSMediaArtifactLoader.LoadError {
+                XCTAssertEqual(status, 403)
+                XCTAssertEqual(error, .requestFailed(statusCode: 403))
+            }
+        }
+        await gateway.disconnect()
+        let stored = try await cache.byteCount()
+        XCTAssertEqual(stored, Int64(pdf.count))
+    }
+
     func testOriginalRevalidationUsesItsOwnValidator() async throws {
         let config = IOSMediaArtifactLoaderTests.config()
         let result = ArtifactsDownloadResult(

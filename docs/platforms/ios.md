@@ -24,7 +24,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Exposes node capabilities: Screen snapshot, Camera capture, Location, Talk mode, Voice wake, and opt-in Health summaries.
 - Receives `node.invoke` commands and reports node status events.
 - Browses the selected agent's workspace read-only from the Agents surface (Files): directory drill-down, syntax-highlighted text previews, image previews, and share-sheet export. No write operations; previews are size-capped by the Gateway.
-- Keeps a read-only offline cache of recent chat sessions and transcripts per paired Gateway. On cold launch, the last known transcript opens immediately, and the sidebar shows the last confirmed list for the same Gateway, agent, and account: up to 50 recent sessions plus any older pinned sessions. Pins keep the Gateway's saved order. The app refreshes when the Gateway responds, and recent chats stay browsable while disconnected. **Clear Cache**, **Forget**, and **Reset Onboarding** remove the corresponding cached sessions, transcripts, and pin order.
+- Keeps a read-only offline cache of recent chat sessions and transcripts per paired Gateway. On cold launch, the last known transcript opens immediately, and the sidebar shows the last confirmed list for the same Gateway, agent, and account: up to 50 recent sessions plus any older pinned sessions. Pins keep the Gateway's saved order. The app refreshes when the Gateway responds, and recent chats stay browsable while disconnected. **Forget** and **Reset Onboarding** remove the corresponding cached sessions, transcripts, and pin order. Clearing downloaded media does not.
 - Queues text messages sent while disconnected in a durable per-gateway outbox (up to 50): queued bubbles show in the transcript, flush in order on reconnect without duplicating sends on retries, remain durable until the Gateway confirms delivery or cancellation, retry with backoff before surfacing a retry/delete action, and expire instead of sending after 48 hours offline; reset/forget clears the queue with the cache.
 - If the connection drops while a message in the outbox is sending, the app can try once more after reconnecting. It uses the same message ID and attachments so the Gateway can recognize a message it already received. This automatic retry requires a Gateway that saves chat input before acknowledging it, and a message less than five minutes old. If delivery is still uncertain, the message shows **May not have sent** and offers **Try again**.
 - Long-press a queued or **Not sent** message and choose **Edit** to move its text and attachments back into the composer, below anything you already typed. Edit is unavailable while the message is sending or confirming, or when delivery is unknown, because the Gateway may already have it. If the Gateway rejects a message on its final attempt, or it expires before it was ever sent, and chat history loaded afterward on the same connection does not contain it, the message returns to an empty, visible composer automatically with a **Not sent: … Your message is back in the composer.** note; otherwise it stays **Not sent** with Edit.
@@ -98,9 +98,11 @@ are available without a Dashboard connection. To choose which pages to pin,
 open **Sidebar** in Settings or tap the edit button next to **Pages** in the
 sidebar.
 
-**Storage** shows the size of the local chat cache. **Clear Cache** removes
-saved copies of conversations and downloaded chat images from this device
-without deleting messages on the Gateway or clearing local drafts.
+**Storage** shows the size of downloaded chat media. **Clear** removes
+those local copies, not conversations, sessions, drafts, or queued messages and
+their attachments. Downloaded photos and files share a 128 MiB budget in
+`Library/Caches`. The least recently used copies are removed first; iOS can also
+reclaim them. Open the attachment while connected to download it again.
 
 **Advanced** opens the Dashboard settings when the current connection has
 full access (`operator.admin`). In the **OpenClaw** section, tap the Gateway

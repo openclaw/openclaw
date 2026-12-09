@@ -3668,7 +3668,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel.setScenePhase(.active)
         #expect(databases.hasPendingGatewayRemoval(gatewayID: keptID))
         #expect(databases.hasPendingGatewayRemoval(gatewayID: forgottenID))
-        _ = try await appModel.localChatCacheUsage()
+        _ = try await appModel.localMediaCacheBytes()
 
         #expect(!databases.hasPendingGatewayRemoval(gatewayID: keptID))
         #expect(!databases.hasPendingGatewayRemoval(gatewayID: forgottenID))

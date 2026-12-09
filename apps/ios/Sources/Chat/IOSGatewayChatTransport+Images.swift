@@ -12,7 +12,7 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
     {
         let target = self.sessionTarget(for: sessionKey)
         let context = await self.imageCacheProvider?()
-        func key(_ variant: OpenClawChatImageVariant) -> OpenClawChatImageKey? {
+        func key(_ variant: OpenClawChatImageVariant) -> OpenClawChatMediaCacheKey? {
             context.map { .init(
                 gatewayID: $0.gatewayID,
                 credentialBinding: $0.binding,
@@ -24,9 +24,9 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
         var cached: OpenClawChatMediaData?
         var cachedVariant = variant
         if let context, let primary = key(variant) {
-            cached = try? await context.databases.cachedImage(primary)
+            cached = try? await context.cache.cachedMedia(primary)
             if cached == nil, variant == .intermediate, let original = key(.original) {
-                cached = try? await context.databases.cachedImage(original)
+                cached = try? await context.cache.cachedMedia(original)
                 cachedVariant = .original
             }
         }
@@ -50,13 +50,13 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
             guard !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
             let current = await self.imageCacheProvider?()
             guard current?.gatewayID == context?.gatewayID, current?.binding == context?.binding,
-                  current?.databases === context?.databases else { return }
+                  current?.cache === context?.cache else { return }
             let differs = cached?.data != media.data
             let replacing = cached != nil && cachedVariant == actualVariant && differs
             if let context, let key = key(actualVariant),
                cachedVariant != actualVariant || cached?.etag != media.etag || differs
             {
-                try? await context.databases.storeImage(media, for: key, replacing: replacing)
+                try? await context.cache.storeMedia(media, for: key, replacing: replacing)
             }
             if !Task.isCancelled, differs { await receive(.image(media, replacing: replacing)) }
         } catch is CancellationError {
@@ -68,7 +68,7 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
             let rpcMissing = (error as? GatewayResponseError)?.details["type"]?.stringValue == "artifact_not_found"
             let missingOriginal = (error as? IOSMediaArtifactLoader.LoadError) == .requestFailed(statusCode: 404)
             if rpcMissing || missingOriginal {
-                if let key = key(variant) { try? await context?.databases.removeImages(for: key) }
+                if let key = key(variant) { try? await context?.cache.removeImages(for: key) }
                 await receive(.removed)
             } else if cached == nil { await receive(.unavailable) }
         }

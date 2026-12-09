@@ -38,12 +38,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
-    let imageMemory: NSCache<NSNumber, ChatImageMemoryEntry> = {
-        let cache = NSCache<NSNumber, ChatImageMemoryEntry>()
-        cache.totalCostLimit = 16 * 1024 * 1024
-        return cache
-    }()
-
+    public let mediaCache: OpenClawChatMediaCache?
     let stateQueue: DatabaseQueue
     let outboxChangeHub = OutboxChangeHub()
     let composerDraftWrites = ComposerDraftWriteChain()
@@ -52,10 +47,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public init(
         directoryURL: URL,
+        mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
         registeredGatewayIDs: [String]? = nil) throws
     {
         self.directoryURL = directoryURL
+        self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
@@ -86,7 +83,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.inTransaction {
                 // The two child tables cascade from these roster/transcript owners.
                 try db.execute(sql: """
-                DELETE FROM cached_images;
                 DELETE FROM cached_sessions;
                 DELETE FROM cached_session_rosters;
                 DELETE FROM cached_transcripts;
@@ -95,7 +91,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 """)
                 return .commit
             }
-            self.imageMemory.removeAllObjects()
             // Deletion committed even if a full disk prevents compaction.
             do {
                 try db.execute(sql: "VACUUM")
@@ -114,7 +109,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             OR EXISTS (SELECT 1 FROM cached_agent_sessions)
             OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
             OR EXISTS (SELECT 1 FROM cached_settings_accounts)
-            OR EXISTS (SELECT 1 FROM cached_images)
         """) ?? false
         let filename = Self.gatewayCacheFilename
         let bytes = try [filename, filename + "-wal", filename + "-shm"].reduce(into: Int64(0)) { total, name in
@@ -264,8 +258,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.execute(
                 sql: "DELETE FROM cached_session_rosters WHERE gateway_id = ?",
                 arguments: [gatewayID])
-            self.imageMemory.removeAllObjects()
-            try db.execute(sql: "DELETE FROM cached_images WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_sessions WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_transcripts WHERE gateway_id = ?", arguments: [gatewayID])
             try db.execute(
@@ -273,6 +265,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
+        try self.mediaCache?.remove(gatewayID: gatewayID)
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
         // pre-delete frames while preserving every other gateway's rows.
@@ -425,6 +418,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// files. Gateway-scoped deletion keeps the shared handles open.
     public func close() throws {
         self.outboxChangeHub.finish()
+        try self.mediaCache?.close()
         try self.cacheQueue.close()
         try self.stateQueue.close()
     }
@@ -561,13 +555,6 @@ extension OpenClawClientDatabases {
                 id INTEGER NOT NULL PRIMARY KEY CHECK(id = 1),
                 format_version INTEGER NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS cached_images(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                gateway_id TEXT NOT NULL, scope TEXT NOT NULL, artifact_id TEXT NOT NULL, variant INTEGER NOT NULL,
-                bytes BLOB NOT NULL, mime TEXT NOT NULL, etag TEXT, last_used INTEGER NOT NULL,
-                UNIQUE(gateway_id, scope, artifact_id, variant)
-            );
-            CREATE INDEX IF NOT EXISTS cached_images_recency ON cached_images(last_used);
             CREATE TABLE IF NOT EXISTS cached_settings_accounts(
                 gateway_id TEXT PRIMARY KEY NOT NULL,
                 credential_binding TEXT NOT NULL,
