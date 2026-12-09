@@ -249,14 +249,25 @@ describe.skipIf(!fixturePath && !fixtureDigest)("Reef v1 authentic durable recov
   it("V1-06 imports authentic durable state and retains it across physical close/reopen", async () => {
     await migrate();
     await expectPreserved();
-    const { runtime, stores } = await expectPreserved();
+    const { stores: importedStores } = await expectPreserved();
     const interrupted = expected.interruptedReplay;
+    const differentEnvelopeHash =
+      (interrupted.envelopeHash.startsWith("0") ? "1" : "0") + interrupted.envelopeHash.slice(1);
+    expect(await importedStores.replay.claim(interrupted.peer, interrupted.id, differentEnvelopeHash)).toBe(
+      "mismatch",
+    );
+    await reopen();
+    const { runtime, stores } = await expectPreserved();
+    expect(await stores.replay.claim(interrupted.peer, interrupted.id, differentEnvelopeHash)).toBe("mismatch");
     expect(await stores.replay.claim(interrupted.peer, interrupted.id, interrupted.envelopeHash)).toBe("new");
     await stores.replay.release(interrupted.peer, interrupted.id);
     const cursor = new ReefInboxCursorStore(runtime, expected.binding);
     await cursor.advance(17);
     await reopen();
-    await expectPreserved();
+    const { stores: reopenedStores } = await expectPreserved();
+    expect(await reopenedStores.replay.claim(interrupted.peer, interrupted.id, differentEnvelopeHash)).toBe(
+      "mismatch",
+    );
     expect(await new ReefInboxCursorStore(createRuntime(stateDir), expected.binding).load()).toBe(17);
     await migrate();
     await expectPreserved();
