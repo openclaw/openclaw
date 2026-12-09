@@ -44,6 +44,7 @@ function readingPosition(offset: number, presented = () => true) {
       pending: false,
       rowIndexes: new Map(rows.map((_, index) => [String(index), index])),
     },
+    searchReturn: { firstMessageKey: undefined },
     headerHeight: 0,
     scrollElement: viewport,
     contentElement: content,

@@ -18,6 +18,7 @@ type ReadingPositionHost = {
     readonly pending: boolean;
     readonly rowIndexes: ReadonlyMap<string, number>;
   };
+  readonly searchReturn: { readonly firstMessageKey: string | undefined };
   readonly headerHeight: number;
   readonly scrollElement: HTMLDivElement | null;
   readonly contentElement: HTMLDivElement | null;
@@ -30,6 +31,7 @@ type Anchor = {
   nextKey: string | null;
   rowKey: string | null;
   index: number | undefined;
+  firstMessageKey: string | undefined;
   messageOffset: number;
   nextOffset: number;
   rowOffset: number;
@@ -132,7 +134,7 @@ export class TranscriptReadingPosition {
       (anchor &&
         element &&
         this.ownsReader &&
-        this.logicalOffset(element) - anchor.logical < element.clientHeight);
+        Math.abs(this.logicalOffset(element) - anchor.logical) < 2 * element.clientHeight);
     return extractTranscriptRange(range, indexes, [
       this.focusedRowKey,
       current ? anchor.rowKey : null,
@@ -243,6 +245,7 @@ export class TranscriptReadingPosition {
       nextKey: null,
       rowKey,
       index: undefined,
+      firstMessageKey: undefined,
       messageOffset: 0,
       nextOffset: 0,
       rowOffset: 0,
@@ -277,6 +280,7 @@ export class TranscriptReadingPosition {
       nextOffset: next ? next.getBoundingClientRect().top - top : 0,
       rowKey: row.dataset.virtualRowKey ?? null,
       index: this.host.initialRange.rowIndexes.get(row.dataset.virtualRowKey ?? ""),
+      firstMessageKey: this.host.searchReturn.firstMessageKey,
       messageOffset: bubble ? top - bubble.getBoundingClientRect().top : 0,
       rowOffset: top - row.getBoundingClientRect().top,
       top: top - edge,
@@ -368,7 +372,8 @@ export class TranscriptReadingPosition {
       element.scrollTop === 0 &&
       !this.columnShift &&
       anchor.index !== undefined &&
-      anchor.index === this.host.initialRange.rowIndexes.get(anchor.rowKey ?? "")
+      anchor.index === this.host.initialRange.rowIndexes.get(anchor.rowKey ?? "") &&
+      anchor.firstMessageKey === this.host.searchReturn.firstMessageKey
     ) {
       this.capture();
       return;
@@ -384,7 +389,7 @@ export class TranscriptReadingPosition {
     }
     const applied = this.logicalOffset(element) - logical;
     anchor.logical += applied;
-    if (Math.abs(drift - applied) >= 0.5) {
+    if (Math.abs(drift - applied) >= 1) {
       this.capture();
     }
   };

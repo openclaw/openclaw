@@ -11,7 +11,7 @@ export class TranscriptSearchReturn {
   #searchReturn: ReaderPlace | string | typeof searchEnd | null = null;
   #searchPlacement: "reader" | "end" | null = null;
   tablePans?: SearchTablePans;
-  private firstMessageKey: string | undefined;
+  firstMessageKey: string | undefined;
   #source?: TranscriptProjectionSource;
   private firstSourceMessage: unknown;
 
