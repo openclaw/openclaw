@@ -66,6 +66,7 @@ import {
   captureCronCreatorSession,
   captureCronPromptInference,
   normalizeCronUpdateRequest,
+  prepareCronModelSelectionGuard,
 } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -196,6 +197,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
     let inference: Awaited<ReturnType<typeof captureCronUpdatedInferenceBinding>>;
+    let assertPersonalModelSelectionCurrent: (() => void) | undefined;
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
@@ -352,6 +354,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             })
           : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
       }
+      assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
+        { client, context, signal },
+        patch.payload,
+      );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();
@@ -369,6 +375,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           targetAccess?.assertCurrent();
           capture?.assertCurrent();
           inference?.assertInferenceSelectionCurrent();
+          assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
         hasCurrentClientAuthority,

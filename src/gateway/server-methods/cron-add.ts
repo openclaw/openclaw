@@ -40,6 +40,7 @@ import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
+  prepareCronModelSelectionGuard,
   assertValidCronSessionTarget,
 } from "./cron-input-validation.js";
 import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
@@ -157,16 +158,22 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
   let namingAuthority: AdmittedRunOperatorAuthority | undefined;
+  let assertPersonalModelSelectionCurrent: (() => void) | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
     assertMutationCurrent?.();
     capture?.assertCurrent();
     creatorOptions?.assertInferenceSelectionCurrent?.();
+    assertPersonalModelSelectionCurrent?.();
     assertCronModelJobAllowed(client, cfg, jobCreate);
     creator.assertCurrent();
     execPolicy?.assertCurrentSource?.();
   };
   try {
+    assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
+      { client, context, signal },
+      jobCreate.payload,
+    );
     // Consume once, then retain the result and its current-authority guard through commit.
     const runtimeAuthority = capture?.captureRuntimeAuthority();
     capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };

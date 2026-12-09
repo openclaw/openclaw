@@ -7,6 +7,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -270,9 +271,9 @@ export function activateGatewayAgentDatabaseStartup(params: {
           throw new Error(`Agent ${agentId} model preparation is no longer configured`);
         }
         if (!getPreparedModelRuntimeSnapshot(preparedInput)) {
-          const replacement = getPendingPreparedModelRuntimeReplacement();
+          const replacement = getPendingPreparedModelRuntimeReplacement(preparedInput);
           if (replacement) {
-            await replacement;
+            await racePromiseWithAbortSignal(replacement, signal);
             throw new AgentDatabaseStartupSupersededError(agentId, "startup");
           }
           throw new Error(`Agent ${agentId} model preparation has not published`);
