@@ -735,6 +735,44 @@ describe("executeSlashCommand directives", () => {
     }
   });
 
+  it("stops waiting and renders the partial card when newer input is queued", async () => {
+    vi.useFakeTimers();
+    try {
+      let queued = false;
+      const request = usageCostRequest(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => true, hasQueuedInput: () => queued },
+      );
+      // The first read lands and the retry wait begins; then the user sends a message.
+      await vi.advanceTimersByTimeAsync(250);
+      queued = true;
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBeUndefined();
+      expect(
+        result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
+      ).toBe(true);
+      // The queued message is not held for the retry budget: no retry reads happened.
+      const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+      expect(usageCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sets the usage footer mode through the session owner", async () => {
     const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
     expect(await runCommand(request, "usage", "tokens")).toEqual({

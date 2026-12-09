@@ -71,6 +71,8 @@ type SlashCommandContext = {
   sessionAccessSnapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase">;
   readSessionAccessSnapshot?: () => Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase">;
   isCurrent?: () => boolean;
+  /** True while another input waits behind this command in the chat queue. */
+  hasQueuedInput?: () => boolean;
   runRequest?: { runId: string; signal: AbortSignal };
   chatModelCatalog?: ModelCatalogEntry[];
   defaultAgentId?: string;
@@ -566,14 +568,21 @@ function requestUsageCostReads(
   ]);
 }
 
-/** Sleeps in short slices so a cancelled command stops retrying promptly. */
+/**
+ * Sleeps in short slices so a cancelled command stops retrying promptly. Local commands
+ * hold the chat queue, so a newer input also ends the wait: the card renders as-is.
+ */
 async function waitForUsageCostRetry(
   context: SlashCommandContext,
   waitMs: number,
 ): Promise<boolean> {
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
-    if (context.runRequest?.signal.aborted || context.isCurrent?.() === false) {
+    if (
+      context.runRequest?.signal.aborted ||
+      context.isCurrent?.() === false ||
+      context.hasQueuedInput?.() === true
+    ) {
       return false;
     }
     await new Promise((resolve) => {
@@ -611,7 +620,7 @@ async function executeUsageCost(
         USAGE_COST_CACHE_RETRY_BASE_MS * 2 ** (attempt - 1),
       );
       if (!waited) {
-        break; // Cancelled mid-wait; the assert below surfaces the cancelled state.
+        break; // Cancelled (the assert below surfaces it) or a newer input is waiting.
       }
       assertCurrentSlashCommand(context);
       try {
