@@ -34,7 +34,7 @@ import "./chat-processes-panel.css";
 export type ChatProcessesPanelProps = SessionPanelProps & {
   mobile: boolean;
   showRequest?: () => ChatProcessShowRequest | undefined;
-  onBackToDetails?: () => void;
+  onBackToDetails?: (instanceId: string, source: HTMLButtonElement) => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
 export type ChatProcessesPanel = SolidBridgeElement<ChatProcessesPanelProps>;
@@ -424,15 +424,16 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                           : "chat.processesPanel.back",
                       )
                 }
-                onClick={() => {
+                onClick={(event) => {
                   savePosition();
+                  const instanceId = selected();
                   const fromDetails = navigation.fromDetails;
                   setNavigation((draft) => {
                     draft.selected = null;
                     draft.fromDetails = false;
                   });
-                  if (fromDetails) {
-                    props.onBackToDetails?.();
+                  if (fromDetails && instanceId) {
+                    props.onBackToDetails?.(instanceId, event.currentTarget);
                     return;
                   }
                   onSettled(() => {
