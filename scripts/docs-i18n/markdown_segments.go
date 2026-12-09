@@ -278,7 +278,6 @@ type markdownLiteralFenceState struct {
 	containerIndent int
 }
 
-// consumeLine reports literal content, excluding opening and closing fence lines.
 func (state *markdownLiteralFenceState) consumeLine(line string) bool {
 	if state.delimiter != "" && continuesMarkdownLiteralFenceContainer(line, *state) {
 		if !isMarkdownLiteralFenceClosing(line, *state) {

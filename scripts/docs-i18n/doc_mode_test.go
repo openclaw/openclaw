@@ -1822,6 +1822,33 @@ func TestValidateDocChunkTranslationRejectsReorderedFencedPlaceholders(t *testin
 	}
 }
 
+func TestMarkdownLiteralFenceReportsOnlyContentLines(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{"> ~~~~text <sender>", "> <sender>", "> ~~~", "> ~~~~~", "Outside <sender>."}
+	var fence markdownLiteralFenceState
+	var content []string
+	for _, line := range lines {
+		if fence.consumeLine(line) {
+			content = append(content, line)
+		}
+	}
+	if want := []string{"> <sender>", "> ~~~"}; !slices.Equal(content, want) {
+		t.Errorf("fenced content = %q, want %q", content, want)
+	}
+
+	body := strings.Join(lines, "\n")
+	state := NewPlaceholderState(body)
+	masked := maskMarkdownFencedLiterals(body, state)
+	if len(state.placeholders) != 1 || state.mapping[state.placeholders[0]] != "<sender>" {
+		t.Fatalf("unexpected literal placeholders: %v", state.mapping)
+	}
+	lines[1] = "> " + state.placeholders[0]
+	if want := strings.Join(lines, "\n"); masked != want {
+		t.Errorf("masked Markdown = %q, want %q", masked, want)
+	}
+}
+
 func TestValidateDocChunkTranslationStopsFencedLiteralsAtContainerBoundary(t *testing.T) {
 	t.Parallel()
 
