@@ -77,11 +77,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   const { sameView } = captureChatHistoryView(host);
   const current = () => sameView() && host.currentSessionId === currentSessionId;
   await retryControlUiImport(() => import("./chat-pending-inputs.runtime.ts")).then(
-    (runtime) => {
-      if (current()) {
-        return runtime.steerQueuedChatMessage(host, id, current);
-      }
-    },
+    (runtime) => (current() ? runtime.steerQueuedChatMessage(host, id, current) : undefined),
     () => {
       if (current()) {
         setChatError(host, t("chat.queue.steerLoadFailed"));
