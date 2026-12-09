@@ -63,6 +63,10 @@ export function captureSqliteSchemaFacts(
   validateUserVersion?: (userVersion: number) => void,
 ): SqliteSchemaFacts {
   const retainedTextEncoding = getSqliteDatabaseAdmission(database, textEncodingAdmission);
+  if (validateUserVersion && !database.isTransaction) {
+    const header = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
+    validateUserVersion(Number(header?.user_version ?? 0));
+  }
   const captured = runSqliteSchemaReadSnapshotSync(database, (pinnedSchemaVersion) => {
     const schemaVersion = pinnedSchemaVersion ?? readSqliteSnapshotSchemaVersion(database);
     const version = executeWithCachedStatement(database, "PRAGMA user_version", [], (s) => s.get());
