@@ -84,9 +84,10 @@ const enLogin = {
       },
       profileUnavailable: {
         title: "Couldn’t verify your account",
-        summary: "Couldn’t verify your account. Try again shortly.",
-        stepRetry: "Retry shortly.",
-        stepAdmin: "If this continues, ask an admin to check your account access.",
+        summary: "OpenClaw can’t connect this browser until it verifies your account.",
+        stepRetry: "Wait a moment, then choose Connect.",
+        stepAdmin:
+          "If you still can’t connect, ask a Gateway admin to check what’s blocking account verification.",
       },
       verifiedUserRequired: {
         title: "Verified identity required",
