@@ -249,7 +249,7 @@ export function recoverCronJobInDatabase(
     deleteCronJobRowInDatabase(database.db, storeKey, job.id);
     return { removed: true, skipStartupCatchup: true };
   }
-  restoreCompletedCronDeliveryInDatabase(database, storeKey, job, runningAtMs);
+  restoreCompletedCronDeliveryInDatabase(database, job, runningAtMs, receiptId);
   updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
   return {
     ...(interrupted ? { interrupted } : {}),

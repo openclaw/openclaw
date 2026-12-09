@@ -89,8 +89,14 @@ export function inspectDeliveryQueueReceiptInDatabase(
       const status = selectDeliveryQueueEntryOwners(database, [input.queueName], [input.id])
         .get(input.id)
         ?.get(input.queueName)?.status;
+      const cronRunReceiptId =
+        status === "completed"
+          ? loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "all")
+              ?.cronRunReceiptId
+          : undefined;
       return {
         status,
+        ...(typeof cronRunReceiptId === "string" ? { cronRunReceiptId } : {}),
         pendingEntry:
           input.includePending && status === "pending"
             ? loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "pending")
@@ -238,18 +244,17 @@ export function completeLoadedDeliveryQueueEntryInDatabase(
   id: string,
   current: DeliveryQueueEntryState | null,
   now = Date.now(),
+  cronRunReceiptId?: string,
 ): void {
   const requestedRetention = current?.completionRetention;
   const retention = parseDeliveryQueueCompletionRetention(requestedRetention, id);
   if (requestedRetention && !retention) {
     throw new Error(`Invalid bounded delivery completion retention: ${queueName}/${id}`);
   }
-  const tombstone = projectDeliveryQueueTerminalEntry(
-    { id, retryCount: 0 },
-    now,
-    "completed",
-    retention,
-  );
+  const tombstone = {
+    ...projectDeliveryQueueTerminalEntry({ id, retryCount: 0 }, now, "completed", retention),
+    ...(cronRunReceiptId ? { cronRunReceiptId } : {}),
+  };
   const completed = upsertDeliveryQueueEntryInDatabase(
     {
       queueName,

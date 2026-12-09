@@ -94,6 +94,7 @@ export type DeliveryQueueEntryState = {
   /** Durable delivery-call count reserved before invoking the provider path. */
   attemptCount?: number;
   completionRetention?: DeliveryQueueCompletionRetention;
+  cronRunReceiptId?: string;
   /** Failure-only ownership fence; successful acknowledgement ignores this field. */
   retainOnFailure?: true;
   acknowledgedAt?: number;

@@ -271,8 +271,9 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
   onDeliveryIntent?: (intent: OutboundDeliveryIntent) => void;
 };
 
-/** Private owner facts excluded from SDK delivery parameters and stored payloads. */
+/** Private owner facts excluded from SDK delivery parameters. */
 export type InternalDeliverOutboundPayloadsParams = DeliverOutboundPayloadsParams & {
+  cronRunReceiptId?: string;
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;

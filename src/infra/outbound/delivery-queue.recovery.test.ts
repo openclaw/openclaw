@@ -10,6 +10,9 @@ import {
   markConversationDeliverySuppressed,
 } from "../../config/sessions/conversation-delivery-store.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { cronTestJob } from "../../cron/service.fixture-builders.test-support.js";
+import { saveCronStore } from "../../cron/store.js";
+import { claimCronRunReceiptForTest } from "../../cron/store/run-receipt-store.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -740,10 +743,24 @@ describe("delivery-queue recovery", () => {
   it.each([1, 2])(
     "reconciles an unknown stable send without overstating its %i source payloads",
     async (sourcePayloadCount) => {
+      const stateDir = process.env.OPENCLAW_STATE_DIR;
+      const now = Date.now();
+      vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir());
       vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-08-02T10:00:00.000Z"));
+      vi.setSystemTime(now);
       try {
         const id = "cron-direct-delivery:v1:restart-before-producer-lease-expiry";
+        const startedAt = Date.now();
+        const storePath = path.join(tmpDir(), "cron", "jobs.json");
+        const job = cronTestJob({
+          id: "reconciled",
+          agentId: "main",
+          enabled: false,
+          delivery: { mode: "announce", channel: "demo-channel-a", to: "+1" },
+          state: { runningAtMs: startedAt },
+        });
+        await saveCronStore(storePath, { version: 1, jobs: [job] });
+        const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
         const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "accepted" }]);
         if (sourcePayloadCount === 2) {
           preparedBatch.sourcePayloadCount = 2;
@@ -756,7 +773,12 @@ describe("delivery-queue recovery", () => {
         const originalClaimId = await enqueueClaimed(id, {
           completionRetention: COMPLETION_RETENTION,
           requiresProducerClaim: true,
-          transcriptProvenance: { kind: "cron", jobId: "reconciled", runId: "cron:reconciled:1" },
+          transcriptProvenance: {
+            kind: "cron",
+            jobId: job.id,
+            runId: `cron:${job.id}:${startedAt}`,
+          },
+          cronRunReceiptId: handle.receiptId,
           preparedBatch,
         });
         await markDeliveryPlatformOutcomeUnknown(id, tmpDir(), originalClaimId);
@@ -780,12 +802,14 @@ describe("delivery-queue recovery", () => {
         expect(secondRun.result).toMatchObject({ recovered: 1, failed: 0 });
         expect(reconcileUnknownSend).toHaveBeenCalledOnce();
         expect(deliver).not.toHaveBeenCalled();
-        expect(readOutboundQueueStatus(tmpDir(), id)).toBe(
-          sourcePayloadCount === 1 ? "completed" : "failed",
+        expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
+        expect(readQueuedEntry(tmpDir(), id).cronRunReceiptId).toBe(
+          sourcePayloadCount === 1 ? handle.receiptId : undefined,
         );
         expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
       } finally {
         vi.useRealTimers();
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       }
     },
   );

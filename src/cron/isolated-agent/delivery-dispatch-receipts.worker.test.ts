@@ -8,7 +8,7 @@ import { seedDeliveryQueueEntry } from "../../infra/delivery-queue-sqlite.test-s
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../../infra/outbound/delivery-queue-namespaces.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import {
-  isCompletedDirectCronDelivery,
+  readDirectCronDeliveryReceipt,
   waitForCompletedDirectCronDelivery,
 } from "./delivery-dispatch-policy.js";
 
@@ -27,6 +27,7 @@ it.each([OUTBOUND_DELIVERY_QUEUE_NAME, "outbound-session-generation-v1"])(
     const retention = { idPrefix: "cron-receipt:", maxAgeMs: 60_000, maxEntries: 10 };
     for (const [name, status, enqueuedAt, recoveryState] of [
       ["completed", "completed", now, "completed_bounded"],
+      ["confirmed", "completed", now, "completed_bounded"],
       ["expired", "completed", now - 120_000, "completed_bounded"],
       ["abandoned", "pending", now, "send_attempt_started"],
     ] as const) {
@@ -36,6 +37,7 @@ it.each([OUTBOUND_DELIVERY_QUEUE_NAME, "outbound-session-generation-v1"])(
         status,
         entry: {
           id: `${retention.idPrefix}${name}`,
+          ...(name === "confirmed" ? { cronRunReceiptId: "native-receipt" } : {}),
           enqueuedAt,
           retryCount: 0,
           recoveryState,
@@ -46,17 +48,27 @@ it.each([OUTBOUND_DELIVERY_QUEUE_NAME, "outbound-session-generation-v1"])(
     }
     const observer = observeParentSqlite();
     try {
-      expect(await isCompletedDirectCronDelivery("cron-receipt:completed", queueName)).toBe(true);
-      expect(await isCompletedDirectCronDelivery("cron-receipt:expired", queueName)).toBe(false);
+      const completed = await readDirectCronDeliveryReceipt("cron-receipt:completed", queueName);
+      expect(completed.status).toBe("completed");
+      expect(completed.cronRunReceiptId).toBeUndefined();
+      expect(
+        await readDirectCronDeliveryReceipt("cron-receipt:confirmed", queueName),
+      ).toMatchObject({
+        status: "completed",
+        cronRunReceiptId: "native-receipt",
+      });
+      expect(
+        (await readDirectCronDeliveryReceipt("cron-receipt:expired", queueName)).status,
+      ).toBeUndefined();
       expect(
         await waitForCompletedDirectCronDelivery({ id: "cron-receipt:completed", queueName }),
-      ).toBe(true);
+      ).toMatchObject({ status: "completed" });
       expect(
         await waitForCompletedDirectCronDelivery({ id: "cron-receipt:abandoned", queueName }),
-      ).toBe(false);
+      ).toBeUndefined();
       expect(
         await waitForCompletedDirectCronDelivery({ id: "cron-receipt:missing", queueName }),
-      ).toBe(false);
+      ).toBeUndefined();
       expect(observer.counts).toEqual(emptySqliteCounts());
     } finally {
       observer.restore();

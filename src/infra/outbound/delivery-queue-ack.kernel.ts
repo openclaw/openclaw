@@ -124,32 +124,26 @@ export function ackDeliveryInDatabase(
         preparedOutboundPayloads(current.preparedBatch),
         stateDir,
       );
-      if (
-        current.transcriptProvenance?.kind === "cron" &&
-        current.completionRetention &&
-        options?.confirmedDelivery !== true &&
-        options?.suppressCompletionReceipt !== true
-      ) {
-        terminalizePendingDeliveryQueueEntryInDatabase(
+      const cronRunReceiptId =
+        hasExpectedClaim &&
+        options?.confirmedDelivery === true &&
+        options.suppressCompletionReceipt !== true
+          ? current.cronRunReceiptId
+          : undefined;
+      if (current.completionRetention && options?.suppressCompletionReceipt !== true) {
+        completeLoadedDeliveryQueueEntryInDatabase(
           database,
-          prepareDeliveryQueueTerminalEntry({
-            queueName,
-            id,
-            entry: current,
-            expectedStatus: "pending",
-          }),
+          queueName,
+          id,
+          current,
+          Date.now(),
+          cronRunReceiptId,
         );
-      } else if (current.completionRetention && options?.suppressCompletionReceipt !== true) {
-        completeLoadedDeliveryQueueEntryInDatabase(database, queueName, id, current);
       } else {
         deleteDeliveryQueueEntryInDatabase(database, queueName, id);
       }
-      if (
-        options?.confirmedDelivery === true &&
-        options.suppressCompletionReceipt !== true &&
-        current.transcriptProvenance?.kind === "cron"
-      ) {
-        cronStoreKey = settleCronDeliveryInDatabase(database.db, current.transcriptProvenance);
+      if (cronRunReceiptId) {
+        cronStoreKey = settleCronDeliveryInDatabase(database.db, cronRunReceiptId);
       }
     },
   );

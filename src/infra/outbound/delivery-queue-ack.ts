@@ -1,4 +1,5 @@
 // Settles exact outbound custody before releasing its queue-owned media.
+import { DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../../cron/run-id.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
@@ -64,7 +65,11 @@ export async function ackDelivery(
     type: "deliveryQueue.ack",
     input: { id, stateDir, options: capturedOptions },
   }).catch(async (error: unknown) => {
-    if (capturedOptions?.confirmedDelivery) {
+    if (
+      capturedOptions?.confirmedDelivery &&
+      "expectedPlatformSendAttemptId" in capturedOptions &&
+      id.startsWith(DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix)
+    ) {
       const { noteCronJobsStoreCommit } = await import("../../cron/store.js");
       noteCronJobsStoreCommit();
     }

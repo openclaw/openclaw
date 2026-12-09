@@ -27,7 +27,17 @@ vi.mock("../logging/subsystem.js", () => ({
 }));
 // mock-isolation: Confirm transport success without queue custody or a network channel.
 vi.mock("../channels/message/runtime.js", () => ({
-  sendDurableMessageBatchCore: vi.fn(async () => ({ status: "sent" })),
+  sendDurableMessageBatchCore: vi.fn(async () => ({
+    status: "sent",
+    results: [{ channel: "fallbackchat", messageId: "report" }],
+    payloadOutcomes: [
+      {
+        index: 0,
+        status: "sent",
+        results: [{ channel: "fallbackchat", messageId: "report" }],
+      },
+    ],
+  })),
   durableMessageBatchMayHaveReachedRecipient: () => true,
 }));
 // mock-isolation: Announcement identity must not read an agent workspace.

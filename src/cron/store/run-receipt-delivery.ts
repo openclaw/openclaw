@@ -4,40 +4,15 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-
 import { OUTBOUND_EXECUTABLE_QUEUE_NAMES } from "../../infra/outbound/delivery-queue-namespaces.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
-import { DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../isolated-agent/delivery-dispatch-policy.js";
-import { createCronExecutionId } from "../run-id.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import type { CronJob } from "../types.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import type { CronRunReceiptHandle } from "./run-receipt.types.js";
 
-function findCronDeliveryReceiptInDatabase(
-  database: EngineConnection,
-  locator: { jobId: string; runId: string },
-) {
-  const startedAt = Number(locator.runId.slice(`cron:${locator.jobId}:`.length));
-  if (
-    !Number.isSafeInteger(startedAt) ||
-    locator.runId !== createCronExecutionId(locator.jobId, startedAt)
-  ) {
-    return undefined;
-  }
-  const receipts = executeSqliteQuerySync(
-    database,
-    getNodeSqliteKysely<CronRunReceiptDatabase>(database)
-      .selectFrom("cron_run_receipts")
-      .select(["store_key", "job_id", "started_at_ms"])
-      .where("job_id", "=", locator.jobId)
-      .where("started_at_ms", "=", startedAt)
-      .limit(2),
-  ).rows;
-  return receipts.length === 1 ? receipts[0] : undefined;
-}
-
 function applyConfirmedCronDelivery(job: CronJob, startedAtMs: number): boolean {
   if (
     job.state.lastRunAtMs !== startedAtMs ||
-    (job.state.runningAtMs !== undefined && job.state.runningAtMs !== startedAtMs) ||
     (job.state.lastDelivered === true &&
       job.state.lastDeliveryStatus === "delivered" &&
       job.state.lastDeliveryError === undefined)
@@ -52,9 +27,15 @@ function applyConfirmedCronDelivery(job: CronJob, startedAtMs: number): boolean 
 
 export function settleCronDeliveryInDatabase(
   database: EngineConnection,
-  locator: { jobId: string; runId: string },
+  cronRunReceiptId: string,
 ): string | undefined {
-  const receipt = findCronDeliveryReceiptInDatabase(database, locator);
+  const receipt = executeSqliteQuerySync(
+    database,
+    getNodeSqliteKysely<CronRunReceiptDatabase>(database)
+      .selectFrom("cron_run_receipts")
+      .select(["store_key", "job_id", "started_at_ms"])
+      .where("receipt_id", "=", cronRunReceiptId),
+  ).rows[0];
   if (!receipt) {
     return undefined;
   }
@@ -69,15 +50,14 @@ export function settleCronDeliveryInDatabase(
 
 export function restoreCompletedCronDeliveryInDatabase(
   database: OpenClawStateDatabase,
-  storeKey: string,
   job: CronJob,
   startedAtMs: number,
+  expectedReceiptId: string | undefined,
 ): void {
-  const runId = createCronExecutionId(job.id, startedAtMs);
-  const receipt = findCronDeliveryReceiptInDatabase(database.db, { jobId: job.id, runId });
-  if (receipt?.store_key !== storeKey) {
+  if (!expectedReceiptId) {
     return;
   }
+  const runId = createCronExecutionId(job.id, startedAtMs);
   const prefix = `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${runId}`;
   const candidates = executeSqliteQuerySync(
     database.db,
@@ -90,14 +70,14 @@ export function restoreCompletedCronDeliveryInDatabase(
       .where("status", "=", "completed"),
   ).rows;
   if (
-    candidates.some(
-      ({ queue_name, id }) =>
-        inspectDeliveryQueueReceiptInDatabase(database, {
-          queueName: queue_name,
-          id,
-          includePending: false,
-        }).status === "completed",
-    )
+    candidates.some(({ queue_name, id }) => {
+      const receipt = inspectDeliveryQueueReceiptInDatabase(database, {
+        queueName: queue_name,
+        id,
+        includePending: false,
+      });
+      return receipt.status === "completed" && receipt.cronRunReceiptId === expectedReceiptId;
+    })
   ) {
     applyConfirmedCronDelivery(job, startedAtMs);
   }

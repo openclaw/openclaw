@@ -46,7 +46,7 @@ describe("stageAndEnqueueOutboundDelivery", () => {
     storage.loadPendingDelivery.mockResolvedValue(null);
   });
 
-  it("restores first custody including absence of a generation binding", () => {
+  it("restores first custody including absent generation and cron receipt bindings", () => {
     const params = {
       cfg: {},
       channel: "matrix" as const,
@@ -66,18 +66,27 @@ describe("stageAndEnqueueOutboundDelivery", () => {
       sessionKey: "agent:main:test",
     });
     expect(
-      restoreQueuedDeliveryCustody({ ...params, sessionGeneration: generation }, entry),
+      restoreQueuedDeliveryCustody(
+        { ...params, sessionGeneration: generation, cronRunReceiptId: "new-caller" },
+        entry,
+      ),
     ).toMatchObject({
       to: entry.to,
       payloads,
       sessionGeneration: undefined,
+      cronRunReceiptId: undefined,
     });
     expect(
-      restoreQueuedDeliveryCustody(params, { ...entry, sessionGeneration: generation }),
+      restoreQueuedDeliveryCustody(params, {
+        ...entry,
+        sessionGeneration: generation,
+        cronRunReceiptId: "original-owner",
+      }),
     ).toMatchObject({
       to: entry.to,
       payloads,
       sessionGeneration: generation,
+      cronRunReceiptId: "original-owner",
     });
   });
 

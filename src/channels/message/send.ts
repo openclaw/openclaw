@@ -274,6 +274,7 @@ async function withMessageSendContext<T>(
           // Public SDK callers cannot select a private conversation storage target.
           conversationDeliveryTarget,
           sessionGeneration: undefined,
+          cronRunReceiptId: undefined,
           payloads: rendered.payloads,
           renderedBatchPlan: rendered.plan,
           queuePolicy,
@@ -369,12 +370,13 @@ export async function sendDurableMessageBatchCore(
   queueContext?: DeliveryQueueStateContext,
   sessionGeneration?: ChatRef,
   admittedReasoning?: true,
+  cronRunReceiptId?: string,
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(
     params,
     (delivery) =>
       deliverOutboundPayloadsInternal(
-        { ...delivery, sessionGeneration },
+        { ...delivery, sessionGeneration, cronRunReceiptId },
         queueContext,
         admittedReasoning,
       ),
