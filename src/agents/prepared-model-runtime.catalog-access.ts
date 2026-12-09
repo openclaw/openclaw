@@ -562,8 +562,6 @@ export function createPersistentModelCatalogAccess(
       setCatalogAuth(inventory.catalog, auth);
       const change = publishCatalog({ ...published, inventory }, "native");
       notifyPreparedModelCatalogPublication(change);
-      // Discovery skips a signed-out CLI provider, so this generation may hold none of its
-      // rows. Relist only the newly signed-in providers, once per sign-in.
       if (signedIn.length) {
         void acquireCatalog({ providerIds: [...signedIn], refresh: true }, "expiry").catch(
           () => undefined,

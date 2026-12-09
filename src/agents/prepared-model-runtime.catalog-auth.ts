@@ -517,10 +517,7 @@ export async function loadScopedModelCatalogAuth(
   return { authStore, authModes: Object.freeze(authModes) };
 }
 
-/**
- * Rechecks CLI backend logins on demand and publishes only a changed result, naming the
- * providers that went from no usable login to signed in.
- */
+/** Rechecks CLI backend logins on demand and publishes only a changed result. */
 export function createNativeLoginRecheck(
   owner: PreparedModelCatalogAuthOwner,
   eligibleProviders: readonly string[],

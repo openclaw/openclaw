@@ -768,8 +768,6 @@ describe("legacy provider catalog retention", () => {
   });
 
   it("relists a CLI provider once when it signs in after a signed-out acquisition", async () => {
-    // Claude CLI shape: signed-out discovery returns no rows, and the login recheck later
-    // publishes only the sign-in. Nothing else marks the provider as changed.
     const nativeCli = { provider: "native-cli", id: "cli-model", name: "CLI" };
     const login = {
       type: "api_key",
@@ -787,7 +785,6 @@ describe("legacy provider catalog retention", () => {
           { provider: "native-cli", status: "ready", listedModelIds: [nativeCli.id] },
         ],
       });
-      // The worker probes native login itself, so its auth reflects the sign-in.
       setPreparedModelFullCatalogAuth(discovered, {
         providerAuthLabels: new Map(),
         authStore: { version: 1, profiles: {} },
@@ -827,14 +824,12 @@ describe("legacy provider catalog retention", () => {
 
       signedIn = true;
       await owner.recheckNativeLogin!({ force: true });
-      // The sign-in publication itself starts the scoped relist.
       expect(worker).toHaveBeenCalledExactlyOnceWith(["native-cli"]);
       await relisted.promise;
       expect(owner.readFullModelCatalog!()?.entries).toContainEqual(
         expect.objectContaining(nativeCli),
       );
 
-      // An unchanged login publishes nothing and starts no further discovery.
       await owner.recheckNativeLogin!({ force: true });
       expect(worker).toHaveBeenCalledOnce();
     } finally {
