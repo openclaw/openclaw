@@ -246,6 +246,9 @@ export function classifyFailoverSignalCore(
   if (resolveExecutionApprovalFailureMessage(signal.message)) {
     return null;
   }
+  if (signal.errorType === "usage_limit_reached") {
+    return { kind: "reason", reason: "rate_limit", sameModelRetry: false };
+  }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const messageClassification = signal.message
