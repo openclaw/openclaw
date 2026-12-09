@@ -428,13 +428,10 @@ checkout_git_openclaw_ref() {
         return 0
     fi
 
-    # Detach branches owned by another worktree instead of moving its ref.
-    # Main still selects the local branch before the optional remote rebase.
-    if [[ "$(git -C "$repo_dir" symbolic-ref --quiet HEAD || true)" != "refs/heads/$ref" ]]; then
-        branch_worktree="$(git -C "$repo_dir" branch --list "$ref" --format='%(worktreepath)')"
-    fi
-
     if [[ "$ref" == "main" ]]; then
+        if [[ "$(git -C "$repo_dir" symbolic-ref --quiet HEAD || true)" != "refs/heads/main" ]]; then
+            branch_worktree="$(git -C "$repo_dir" branch --list main --format='%(worktreepath)')"
+        fi
         installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
         local checkout_args=(main)
         [[ -z "$branch_worktree" ]] || checkout_args=(--detach refs/heads/main)
@@ -470,9 +467,7 @@ checkout_git_openclaw_ref() {
         if remote_refs="$(probe_git_remote_ref "$repo_dir" "refs/${namespace}/${ref}")"; then
             if [[ "$namespace" == "heads" ]]; then
                 installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/${ref}:refs/remotes/origin/${ref}"
-                local checkout_args=(-B "$ref")
-                [[ -z "$branch_worktree" ]] || checkout_args=(--detach)
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout "${checkout_args[@]}" "origin/$ref"
+                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/remotes/origin/$ref"
                 GIT_REF_KIND="moving"
             else
                 local tag_depth="" tag_commit=""

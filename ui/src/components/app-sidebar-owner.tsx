@@ -10,6 +10,7 @@ import {
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { createSidebarNarrationLoader } from "./app-sidebar-narration-loader.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
 import { SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
@@ -62,6 +63,9 @@ const SidebarAgentRoster = lazy(() => import("./sidebar-agent-roster.tsx"), {
 });
 const SidebarAutomations = lazy(() => import("./app-sidebar-automations.tsx"), {
   export: "SidebarAutomations",
+});
+const SidebarPortals = lazy(() => import("./app-sidebar-portals.tsx"), {
+  export: "SidebarPortals",
 });
 const SidebarCustomize = lazy(() => import("./app-sidebar-customize.tsx"), {
   export: "SidebarCustomize",
@@ -135,7 +139,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
-    this.sessionOrganizer.collapsedSessionSections = new Set(model.collapsedSections);
+    this.sessionOrganizer.collapsedSessionSections = new Set([
+      ...model.collapsedSections,
+      ...[...this.collapsedSessionSections].filter((id) => id.startsWith("project-category:")),
+    ]);
     const rows = [...model.pinnedSessions, ...model.sections.flatMap((section) => section.rows)];
     for (const row of rows) {
       rows.push(...row.children);
@@ -329,6 +336,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
           this.sessionOrganizer.collapsedSessionSections.has(section.id)
         ) {
           this.sessionOrganizer.toggleSection(section.id);
+        }
+        if (this.sessionsNestProjectGroups && section.project && row.category?.trim()) {
+          const id = projectSessionGroupId(section.project.path, row.category.trim());
+          if (disclosure.revealOnce("section:" + id) && this.collapsedSessionSections.has(id)) {
+            this.sessionOrganizer.toggleSection(id);
+          }
         }
         return;
       }
@@ -652,6 +665,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                         <SidebarViewBoundary>
                           <SidebarReady />
                           <SidebarAutomations host={this} />
+                        </SidebarViewBoundary>
+                      </Match>
+                      <Match when={this.navigationView === "portals"}>
+                        <SidebarViewBoundary>
+                          <SidebarReady />
+                          <SidebarPortals host={this} />
                         </SidebarViewBoundary>
                       </Match>
                       <Match when={this.navigationView === "customize"}>

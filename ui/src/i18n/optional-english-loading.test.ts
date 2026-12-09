@@ -300,6 +300,16 @@ it.each([
     "Continue in terminal",
     () => import("../pages/chat/components/continue-in-terminal-dialog.tsx"),
   ],
+  [
+    "chat.sessionHeader.continueInTerminal.disconnected",
+    "Reconnect to continue in a terminal.",
+    () => import("../pages/chat/components/chat-header-session-menu-content.tsx"),
+  ],
+  [
+    "chat.sessionHeader.versionsEmptyTitle",
+    "No earlier versions yet.",
+    () => import("../pages/chat/components/chat-session-versions-mobile.tsx"),
+  ],
 ] as const)("loads cold owner copy only with its consumer: %s", async (key, copy, load) => {
   const { en, manager } = await loadI18n({ common: { health: "Gesundheit" } });
   const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
@@ -314,7 +324,10 @@ it.each([
   await load();
 
   expect(manager.t(key)).toBe(copy);
-  if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
+  if (key.startsWith("chat.sessionHeader.continueInTerminal.disconnected")) {
+    // The header menu also owns its sharing submenu.
+    expect(manager.t("chat.sessionSharing.copyPublicLink")).toBe("Copy public link");
+  } else if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
     expect(manager.t("chat.sessionDetails.contextProject")).toBe(
       "chat.sessionDetails.contextProject",
     );

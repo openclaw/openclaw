@@ -495,8 +495,8 @@ describe("ModelProvidersPage agent scope", () => {
 
   it.each([
     ["billing", "Check the provider’s billing or quota"],
-    ["auth", "Enter a different one."],
-  ] as const)("keeps saved-key recovery specific to %s", async (status, guidance) => {
+    ["auth", "The provider didn’t accept this key. Enter a different one."],
+  ] as const)("keeps saved-key feedback specific to %s", async (status, feedback) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
@@ -516,7 +516,7 @@ describe("ModelProvidersPage agent scope", () => {
     await saveKey(page, "synthetic-replacement");
     await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("error"));
     const message = page.view.props.messages.openai?.text;
-    expect(message).toContain(guidance);
+    expect(message).toContain(feedback);
     expect(page.view.props.probeResults.openai?.status).toBe(status);
     if (status === "billing") {
       expect(message).toContain("API key saved");
@@ -526,10 +526,42 @@ describe("ModelProvidersPage agent scope", () => {
       const row = await expandProvider(page, "openai");
       expect(
         row.querySelector(".model-providers__inline-form")?.nextElementSibling?.textContent,
-      ).toContain(guidance);
+      ).toBe(feedback);
       expect(row.textContent).not.toMatch(/Authentication failed|Provider diagnostic/u);
       expect(row.querySelector(".model-providers__probe")).toBeNull();
     }
+  });
+
+  it.each([
+    ["format", "Model, request, or response issue"],
+    ["unknown", "Access check failed"],
+  ] as const)("shows %s as an inconclusive saved-key check", async (status, label) => {
+    const { context, request } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params?: { profileId?: string }) => {
+      if (method === "models.authStatus") {
+        return createApiKeyProviderData().authStatus;
+      }
+      if (method === "models.authSetApiKey") {
+        return { provider: "openai", profileId: "openai:key" };
+      }
+      if (method === "models.probe" && params?.profileId === "openai:key") {
+        return { provider: "openai", status, results: [{ label: "Saved profile", status }] };
+      }
+      return originalRequest(method);
+    });
+    await saveKey(page, "synthetic-replacement");
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("warning"));
+
+    const row = await expandProvider(page, "openai");
+    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
+    expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+    expect(row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent).toBe(
+      label,
+    );
+    expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
   });
 
   it("keeps saved-key warnings after providers failure", async () => {
@@ -992,7 +1024,9 @@ describe("ModelProvidersPage agent scope", () => {
       ),
     );
     expect(toast.querySelector("details")).toBeNull();
-    expect(row.textContent).toContain("Access failed");
+    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
+      "Access check failed",
+    );
     expect(row.textContent).not.toContain("Connection interrupted");
     expect(row.textContent).not.toContain("Could not verify access to Studio Models.");
   });

@@ -145,6 +145,7 @@ function createProfileContext(
         // works, so only that already-open session may resolve the tab; never reconnect here.
         if (
           targetId !== undefined &&
+          !capabilities.usesChromeMcp &&
           !(await rawAvailability.isReachable(undefined, { signal })) &&
           !(
             externallyManagedCdp &&
