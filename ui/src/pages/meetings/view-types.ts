@@ -38,7 +38,7 @@ export type TranscriptsViewProps = {
   exporting: boolean;
   exportCompletion: Promise<void> | null;
   exportRead: () => boolean;
-  onNavigate: (patch: Record<string, string | null>) => void;
+  onNavigate: (patch: Record<string, string | null>, originRow?: HTMLAnchorElement) => void;
   onOpenCaptureSettings: () => void;
   onRefresh: () => void;
   onReaderRetry: () => void;
