@@ -119,7 +119,7 @@ it.each([
 });
 
 it.each([
-  [{ startTime: 4, endTime: 9 }, 2, 15],
+  [{ startTime: 27, endTime: 32 }, 2, 15],
   [{ startTime: 9, endTime: 9 }, 2, 10],
   [{ startTime: 9, endTime: 4 }, 2, 10],
   [{ startTime: 4 }, 1, 10],
