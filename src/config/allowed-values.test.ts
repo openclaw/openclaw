@@ -1,4 +1,3 @@
-// Verifies allowed-value metadata for config docs and validation.
 import { describe, expect, it } from "vitest";
 import { summarizeAllowedValues } from "./allowed-values.js";
 
@@ -31,6 +30,18 @@ describe("summarizeAllowedValues", () => {
       formatted: `"${prefix}... (+6 chars)"`,
       hiddenCount: 0,
       values: [value],
+    });
+  });
+
+  it.each([
+    ["bigint", 23n, "23"],
+    ["symbol", Symbol("auto"), "Symbol(auto)"],
+    ["custom toJSON", { toJSON: () => "json", toString: () => "text" }, '"json"'],
+  ] as const)("renders %s allowed values", (_name, value, label) => {
+    expect(summarizeAllowedValues([value])).toStrictEqual({
+      values: [label],
+      hiddenCount: 0,
+      formatted: label,
     });
   });
 
