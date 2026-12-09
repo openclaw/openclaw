@@ -1,9 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   prepareSqliteQuerySync,
-  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptMessageAppendOptions } from "./session-accessor.sqlite-contract.js";
@@ -14,6 +12,7 @@ import {
   readTranscriptIdentityByEventId,
 } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
@@ -61,55 +60,6 @@ export function createTranscriptIdentityInserter(
     }
   };
   return Object.assign((row: TranscriptIdentityInsertRow) => batch([row]), { batch });
-}
-
-/** Prepared arrays can resolve all conflicts before their synchronous append loop. */
-export function readTranscriptAppendIdentities(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  eventIds: readonly string[],
-  keys: readonly string[],
-) {
-  const actor = readSessionActorTransactionState(database, { sessionId });
-  if (actor?.transcript.complete) {
-    const selected = new Map(
-      eventIds.flatMap((eventId) => {
-        const row = actor.transcript.identities.get(eventId);
-        return row ? [[eventId, row] as const] : [];
-      }),
-    );
-    const remainingKeys = new Set(keys);
-    if (remainingKeys.size > 0) {
-      for (const row of actor.transcript.identities.values()) {
-        if (
-          row.message_idempotency_key !== null &&
-          remainingKeys.delete(row.message_idempotency_key)
-        ) {
-          selected.set(row.event_id, row);
-          if (remainingKeys.size === 0) {
-            break;
-          }
-        }
-      }
-    }
-    return [...selected.values()];
-  }
-  return executeSqliteQuerySync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_event_identities")
-      .select(["event_id", "seq", "message_idempotency_key"])
-      .where("session_id", "=", sessionId)
-      .where((eb) => {
-        const keyMatch =
-          keys.length === 0
-            ? eb.lit(false)
-            : eb("message_idempotency_key", "in", keys.length <= 64 ? keys : sqliteStringSet(keys));
-        return eventIds.length > 0
-          ? eb.or([eb("event_id", "in", sqliteStringSet(eventIds)), keyMatch])
-          : keyMatch;
-      }),
-  ).rows;
 }
 
 /** Each host receipt can own several independently accepted process observations. */

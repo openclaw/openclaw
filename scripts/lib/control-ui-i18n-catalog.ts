@@ -74,6 +74,7 @@ import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
+import { registerNativeGatewayEnglish } from "../../ui/src/i18n/locales/en-native-gateway.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
 import { registerNativeRuntimeRecoveryEnglish } from "../../ui/src/i18n/locales/en-native-runtime-recovery.ts";
 import { registerNewSessionSetupEnglish } from "../../ui/src/i18n/locales/en-new-session-setup.ts";
@@ -143,6 +144,7 @@ const sourceFiles = [
   "en-native-link-menu.ts",
   "en-worker-capacity.ts",
   "en.ts",
+  "en-native-gateway.ts",
   "en-local-errors.ts",
   "en-permission-errors.ts",
   "en-route-subtitles.ts",
@@ -254,6 +256,7 @@ const sourceFiles = [
   "en-systems.ts",
   "en-update-actions.ts",
   "en-update-history.ts",
+  "en-update-toast.ts",
   "en-tool-diagnostics.ts",
   "en-transcripts.ts",
   "en-usage.ts",
@@ -526,6 +529,16 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       sessionHeader.activeBranch = coldHeader.activeBranch;
     }
   }
+  const modelControls: TranslationMap = {};
+  // Settings-only help retains its original translation-memory order.
+  for (const [key, value] of Object.entries(
+    registerModelControlsEnglish.catalog.chat.modelControls,
+  )) {
+    modelControls[key] = value;
+    if (key === "decisionUnavailable") {
+      Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
+    }
+  }
   const toolCards: TranslationMap = {};
   const toolContent = registerChatToolContentEnglish.catalog.chat.toolCards;
   // Deferred widget leaves retain their original translation-memory positions.
@@ -743,6 +756,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerAppsEnglish.catalog,
     registerLogbookEnglish.catalog,
     registerPermissionErrorsEnglish.catalog,
+    registerNativeGatewayEnglish.catalog,
     registerLocalErrorsEnglish.catalog,
     registerLogsEnglish.catalog,
     registerApprovalsEnglish.catalog,
@@ -792,6 +806,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerModelControlsEnglish.catalog.chat,
+        modelControls,
         nativeRuntimeRecovery: mergeControlUiTranslationMaps(
           registerModelControlsEnglish.catalog.chat.nativeRuntimeRecovery,
           registerNativeRuntimeRecoveryEnglish.catalog.chat.nativeRuntimeRecovery,

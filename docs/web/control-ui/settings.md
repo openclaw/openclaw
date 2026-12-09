@@ -485,6 +485,8 @@ version and restart the Gateway.
 Update notices in **Notifications** and the account menu appear only for the
 `stable` and `beta` channels. The `dev` channel can still check and start updates
 here manually, and active update progress and recovery messages remain visible.
+Update toasts show the outcome and any recovery guidance. Open **Settings → Updates**
+for the full report.
 Expand a recorded update in **Notifications → System** and choose **View update details**
 to open its report without starting another update.
 
@@ -913,6 +915,8 @@ when those filters are active. Provider, account, and agent IDs match
 exactly. Date filters use UTC session start times, with an inclusive lower bound
 and exclusive upper bound. **Next page** continues the ordered results;
 **First page**, a filter change, or **Refresh** starts a new pagination pass.
+When results span multiple pages, returning from a meeting you opened after
+scrolling takes you back to that meeting if it is still on the same page.
 The reader opens **Summary** for both active and completed meetings. Select
 **Transcript** to read timestamped speech. An explicitly selected tab stays selected,
 including when capture ends. A URL with a transcript search and no explicit tab

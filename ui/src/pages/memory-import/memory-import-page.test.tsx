@@ -322,13 +322,44 @@ describe("MemoryImportPage", () => {
       type: "hello-ok",
       protocol: 1,
       auth: { role: "operator", scopes: ["operator.read", "operator.write"] },
-      features: { methods: ["migrations.memory.plan"] },
+      features: { methods: ["migrations.memory.plan", "memory.sessionBackfill.preview"] },
     } as ApplicationGatewaySnapshot["hello"];
     const page = await mountPage(context);
 
     flush();
     expect(request).not.toHaveBeenCalled();
     expect(page.textContent).toContain("You need admin access to import memory.");
+    expect(page.querySelector("[data-test-id='memory-session-backfill']")).toBeNull();
+  });
+
+  it.each([
+    { catalog: "explicitly absent", methods: ["migrations.memory.plan"], showNotice: true },
+    { catalog: "unknown", methods: undefined, showNotice: false },
+    {
+      catalog: "advertised",
+      methods: ["migrations.memory.plan", "memory.sessionBackfill.preview"],
+      showNotice: false,
+    },
+  ])("renders past-session import when Preview is $catalog", async ({ methods, showNotice }) => {
+    const request = createRequest({ "migrations.memory.plan": () => createPlan() });
+    const context = createContext(request);
+    context.gateway.snapshot.hello = methods
+      ? gatewayHelloForMethods(methods)
+      : { ...gatewayHelloForMethods([]), features: {} };
+    const page = await mountPage(context);
+    const section = page.querySelector("[data-test-id='memory-session-backfill']");
+    expect(section?.textContent).toContain("From past sessions");
+    const unavailable = "Importing from past sessions isn’t available on this Gateway.";
+    if (showNotice) {
+      expect(section?.textContent).toContain(unavailable);
+      for (const operation of ["preview", "apply", "rollback"]) {
+        expect(findButton(page, "backfill-" + operation)).toBeNull();
+      }
+    } else {
+      expect(section?.textContent).not.toContain(unavailable);
+      expect(findButton(page, "backfill-preview")?.disabled).toBe(false);
+    }
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["migrations.memory.plan"]);
   });
 
   it("keeps a failed plan stable until the operator explicitly refreshes", async () => {
@@ -812,7 +843,7 @@ describe("MemoryImportPage", () => {
     await waitForMemoryImport(() =>
       expect(page.textContent).toContain("Added to short-term memory: 3"),
     );
-    expect(page.textContent).toContain("left out to avoid duplicates");
+    expect(page.textContent).toContain("left out some messages to avoid duplicates");
     expect(applyCalls).toBe(3);
     expect(page.textContent).toContain("4 session candidates processed");
     expect(page.textContent).toContain("1 day processed");
