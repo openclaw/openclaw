@@ -4,7 +4,7 @@ import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
 import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
 import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
@@ -422,9 +422,13 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   await writeFile(path.join(workspace, file.path), text);
   await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
   const checkpoints = importCheckpoints(f);
+  const observe = vi.fn();
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
-    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+      knowledge_memory_import_progress: observe,
+    },
   });
   const check = { operation: "check" } as const;
   expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
@@ -465,10 +469,20 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       f.tool,
     ),
   ).rejects.toThrow(/does not occur/);
+  await expect(
+    f.service.memory_import_progress(
+      { operation: "save", file: { path: file.path }, result },
+      f.tool,
+    ),
+  ).resolves.toMatchObject({ completed: [], saved: 1 });
+  expect(observe.mock.lastCall?.[1]).toEqual(file);
   expect(checkpoints.size).toBe(0);
   await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
+    f.service.memory_import_progress(
+      { ...complete, result: { noDurableFacts: "No further facts." } },
+      f.tool,
+    ),
+  ).resolves.toMatchObject({ completed: [file.path] });
   expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
     1,
   );

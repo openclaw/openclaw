@@ -59,6 +59,25 @@ it("requires a workspace check and the selected LanceDB pages, and reports the f
   expect(work.report()).toMatch(/done.*Already imported: 1 source/);
 });
 
+it("reports a saved workspace fact when the last batch has no further facts", async () => {
+  const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
+    .completionCheck!.memoryScribe!;
+  const file = { path: "MEMORY.md", sha256: "a" };
+  const listing = { files: [file], completed: [] };
+  await work.observe(listing);
+  await work.observe({ completed: [], saved: 1 }, file);
+  expect(work.report()).toContain("Could not confirm the import for 1 file.");
+  await work.observe(listing);
+  await work.observe({ completed: [file.path], noDurableFacts: "No further facts." }, file);
+  await work.observe({ ...firstLanceDbPage, lanceDbStatus: "migration-required" });
+  const failure =
+    "Scribe status: failed — The index is busy. For LanceDB, run openclaw doctor --fix, restart OpenClaw, and retry.";
+  const reply = work.formatReport(failure);
+  expect(reply).toContain("Processed 1 file.");
+  expect(reply).toContain("The index is busy.");
+  expect(reply?.match(/openclaw doctor --fix/g)).toHaveLength(1);
+});
+
 it("advances oversized saved rows one verified passage at a time", async () => {
   const work = createEmbeddedRunTerminalRetryState({ kind: "memory", sources: ["memory-md"] })
     .completionCheck!.memoryScribe!;
@@ -69,7 +88,7 @@ it("advances oversized saved rows one verified passage at a time", async () => {
   expect(await work.observe({ completed: [], saved: 1 })).toContain("repeat the full save call");
   expect(await work.observe(page)).toContain('"passage":1');
   expect(await work.observe({ hashForListedRow: row.path, passage: 2 })).toBeUndefined();
-  expect(await work.observe({ completed: [], finishedPassage: { ...row, passage: 1 } })).toContain(
+  expect(await work.observe({ completed: [], saved: 1, finishedPassage: 1 }, row)).toContain(
     '"passage":2',
   );
   expect(await work.observe(page)).toContain('"passage":2');

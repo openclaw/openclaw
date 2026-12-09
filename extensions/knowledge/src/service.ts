@@ -395,11 +395,11 @@ export function createKnowledgeService(
             : request;
         const passage =
           "row" in request && typeof request.row === "object" ? (request.row.passage ?? 1) : 1;
-        let finishedPassage: { path: string; sha256: string; passage: number } | undefined;
+        let finishedPassage: number | undefined;
         const reference = "file" in input ? input.file : undefined;
         const sourcePath = typeof reference === "string" ? reference : reference?.path;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        let completedFile: { path: string; sha256: string } | undefined;
+        let observedFile: CheckedMemorySource | undefined;
         const decision = "result" in input ? input.result : undefined;
         const learning = decision && "items" in decision ? decision : undefined;
         const reviewReason =
@@ -436,13 +436,10 @@ export function createKnowledgeService(
             const listedRow = sourcePath?.startsWith("lancedb:")
               ? await resolveListedMemoryRow(sourcePath, passage, observe)
               : undefined;
-            const sourceFile: { path: string; sha256?: string } | undefined =
+            const sourceFile: CheckedMemorySource | undefined =
               listedRow ?? (typeof reference === "object" ? reference : undefined);
-            if (input.operation === "complete") {
-              completedFile =
-                listedRow ??
-                (typeof input.file === "object" && "sha256" in input.file ? input.file : undefined);
-            }
+            observedFile = sourceFile;
+            const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
             let row: LanceDbMemorySource | undefined;
             if (sourceFile && decision) {
               if (
@@ -453,21 +450,22 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              row = await verifyMemoryImportSource(
+              const verified = await verifyMemoryImportSource(
                 tool,
                 sourceFile,
                 learning?.excerpt,
                 context.signal,
               );
+              observedFile = verified.file;
+              row = verified.row;
             }
             const passages = row && lanceDbRowPassages(row.text);
             const excerpt = passages ? passages[passage - 1] : learning?.excerpt;
             if (passages && excerpt === undefined) {
               throw new Error("Use a listed passage from this saved memory.");
             }
-            if (passages && completedFile && passage < passages.length) {
-              finishedPassage = { ...completedFile, passage };
-              completedFile = undefined;
+            if (passages && checkpointHash && passage < passages.length) {
+              finishedPassage = passage;
             }
             const publication =
               learning && excerpt !== undefined ? { excerpt, items: learning.items } : undefined;
@@ -528,14 +526,14 @@ export function createKnowledgeService(
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
-                if (!completedFile) {
+                if (!checkpointHash || finishedPassage) {
                   return {
                     completed: [],
                     ...counts,
                     ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                   };
                 }
-                await progress.register(sourceKey, completedFile.sha256);
+                await progress.register(sourceKey, checkpointHash);
                 return {
                   completed: [path],
                   ...counts,
@@ -584,8 +582,7 @@ export function createKnowledgeService(
               : finishedPassage
                 ? { ...result, finishedPassage }
                 : result,
-            completedFile ??
-              ("unchanged" in result && result.unchanged ? finishedPassage : undefined),
+            observedFile,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );

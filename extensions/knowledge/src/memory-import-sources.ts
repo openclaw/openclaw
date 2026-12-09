@@ -271,7 +271,7 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return undefined;
+    return { file, row: undefined };
   }
   let row: LanceDbMemorySource | undefined;
   if (fromLanceDb) {
@@ -293,5 +293,5 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== found.sha256) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
-  return row;
+  return { file: found, row };
 }
