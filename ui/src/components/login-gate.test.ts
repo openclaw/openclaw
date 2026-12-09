@@ -359,13 +359,35 @@ describe("login gate failure recovery", () => {
     expect(checkNow.textContent?.trim()).toBe("Connect");
   });
 
+  it("offers a connection retry without claiming approval after the request expires", async () => {
+    const element = await mountFailure("pairing expired", Codes.PAIRING_EXPIRED);
+    expectText(element, "failure-summary").toBe(
+      "Couldn’t connect because this browser’s access request expired. Choose Request again to try connecting.",
+    );
+    expectText(element, "connect", true).toBe("Request again");
+  });
+
+  it("limits the Dashboard handoff guidance to intended administrator access", async () => {
+    const element = await mountFailure(
+      "pairing required (requestId: req-123)",
+      Codes.PAIRING_REQUIRED,
+    );
+    const handoff = Array.from(part(element, "failure-steps").querySelectorAll("li")).find((step) =>
+      step.textContent?.includes("openclaw dashboard"),
+    );
+    expect(handoff?.textContent).toBe(
+      "If you manage this Gateway and intend to give this browser admin access, run openclaw dashboard on the computer running OpenClaw. Open the one-time link in this browser.",
+    );
+  });
+
   // OCF-495: the Gateway reports a revoked approved role as "role-upgrade".
   it.each([
     {
       requested: ["operator.read", "operator.write"],
       approvedRoles: ["operator"],
       title: "Approve this browser again",
-      summary: "operator access is no longer active",
+      summary:
+        "This browser’s operator access to 127.0.0.1:18789 isn’t active. The request doesn’t add access. Have someone with device approval access approve it on the computer running OpenClaw.",
     },
     {
       requested: ["operator.read", "operator.admin"],
@@ -401,14 +423,12 @@ describe("login gate failure recovery", () => {
     expect(element.textContent).toContain(pairing.summary);
   });
 
-  function expectProfileExample(element: HTMLElement, command: string) {
+  function expectProfileExample(element: HTMLElement, instruction: string) {
     const steps = part(element, "failure-steps");
     const example = Array.from(steps.querySelectorAll("li")).find((step) =>
       step.textContent?.includes("--profile"),
     );
-    expect(example?.textContent).toContain(
-      `Example for the work profile: openclaw --profile work ${command}`,
-    );
+    expect(example?.textContent).toBe(instruction);
     expect(example?.querySelector('button, [role="button"]')).toBeNull();
   }
 
@@ -421,7 +441,10 @@ describe("login gate failure recovery", () => {
         (node) => node.textContent,
       );
       expect(commands).toContain("openclaw gateway auth-token --show");
-      expectProfileExample(element, "gateway auth-token --show");
+      expectProfileExample(
+        element,
+        "Example for the work profile: openclaw --profile work gateway auth-token --show",
+      );
     },
   );
 
@@ -433,7 +456,10 @@ describe("login gate failure recovery", () => {
 
     expectText(safe, "failure-title").toBe("Approve the new access level");
     expectText(safe, "command--hero code", true).toBe("openclaw devices approve req-123");
-    expectProfileExample(safe, "devices approve req-123");
+    expectProfileExample(
+      safe,
+      "If the Gateway uses a named profile, use that profile. For example: openclaw --profile work devices approve req-123",
+    );
     expect(safe.querySelectorAll(".login-gate__failure-steps li")).toHaveLength(3);
     safe.remove();
 
@@ -443,7 +469,10 @@ describe("login gate failure recovery", () => {
     );
 
     expectText(unsafe, "command--hero code", true).toBe("openclaw devices approve --latest");
-    expectProfileExample(unsafe, "devices approve --latest");
+    expectProfileExample(
+      unsafe,
+      "If the Gateway uses a named profile, use that profile. For example: openclaw --profile work devices approve --latest",
+    );
     expectText(unsafe, "failure-steps").toContain("if the device matches this browser");
     // Only the redacted raw-error disclosure may echo the rejected id.
     expectText(unsafe, "hero").not.toContain("touch-owned");

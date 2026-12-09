@@ -158,7 +158,7 @@ const enLogin = {
         metadataTitle: "Re-approve this browser",
         restoreTitle: "Approve this browser again",
         restoreSummary:
-          "Couldn’t connect to {host} because this browser’s {role} access is no longer active. The request asks for the same access it had before, nothing new. Approve it on the computer running OpenClaw.",
+          "This browser’s {role} access to {host} isn’t active. The request doesn’t add access. Have someone with device approval access approve it on the computer running OpenClaw.",
         roleSummary:
           "Couldn’t connect to {host} because this browser is asking for the {role} role, which it doesn’t have yet. Approve the request on the computer running OpenClaw.",
         scopeSummary:
@@ -168,8 +168,9 @@ const enLogin = {
         upgradeSummary:
           "Couldn’t connect to {host} with the requested access. Approve the new request on the computer running OpenClaw.",
         stepDashboard:
-          "For a one-time link, run openclaw dashboard on the computer running OpenClaw and open the link in this browser.",
-        stepProfile: "Example for the work profile: openclaw --profile work {approve}",
+          "If you manage this Gateway and intend to give this browser admin access, run openclaw dashboard on the computer running OpenClaw. Open the one-time link in this browser.",
+        stepProfile:
+          "If the Gateway uses a named profile, use that profile. For example: openclaw --profile work {approve}",
         stepLatest:
           "This previews the newest request. Run the printed approval command only if the device matches this browser.",
         stepReconnect: "Once approved, choose Connect.",
@@ -180,7 +181,7 @@ const enLogin = {
           "Couldn’t connect because this browser’s access request was declined. Automatic retries have stopped. You can request approval again.",
         expiredTitle: "Access request expired",
         expiredSummary:
-          "Couldn’t connect because this browser’s access request expired. Request approval again to continue.",
+          "Couldn’t connect because this browser’s access request expired. Choose Request again to try connecting.",
         requestAgain: "Request again",
       },
       browserBlocked: {
