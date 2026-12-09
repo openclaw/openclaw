@@ -1,12 +1,16 @@
+import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { Type } from "typebox";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
@@ -266,6 +270,7 @@ const isSummaryRequest = (payload: Payload) =>
 async function fixture(
   options: {
     boundary?: boolean;
+    toolSafe?: boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
     compactBeforeRequest?: (
       session: AgentSession,
@@ -339,7 +344,7 @@ async function fixture(
           engineRequest: options.engineRequest,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
-          isToolBoundarySafe: () => true,
+          isToolBoundarySafe: () => options.toolSafe ?? true,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
           assertActive: () => {},
@@ -715,10 +720,27 @@ describe("idle summary held by keep-warm", () => {
     promptCacheKeepWarmState.held.clear();
   });
 
+  const dirs = useSessionStoreTempDirs(afterAll, "openclaw-held-compaction-");
+  async function storedManager() {
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "idle",
+      storePath: path.join(dirs.make(), "sessions.json"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    return { scope, manager: await SessionManager.openAsync(scope) };
+  }
+
   async function idleSession(
-    options: { touchedAt?: number; firstKeptEntryId?: string; config?: OpenClawConfig } = {},
+    options: {
+      endedAt?: number;
+      firstKeptEntryId?: string;
+      config?: OpenClawConfig;
+      toolSafe?: boolean;
+    } = {},
   ) {
-    const manager = SessionManager.inMemory();
+    const { scope, manager } = await storedManager();
     await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
     // History above keepRecentTokens and below the threshold: only the held summary compacts.
     await manager.appendMessageAsync(
@@ -731,19 +753,30 @@ describe("idle summary held by keep-warm", () => {
     if (!anchorId) {
       throw new Error("Could not append the summarized reply");
     }
+    const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: anchorId });
+    if (!source) {
+      throw new Error("Missing idle source");
+    }
     promptCacheKeepWarmState.held.set(idleKey, {
-      anchorEntryId: anchorId,
+      source,
       route: { provider: model.provider, model: model.id },
-      ttlMs: 5 * 60_000,
-      // The summary request started six minutes ago: a 5-minute cache is cold.
-      touchedAt: options.touchedAt ?? Date.now() - 6 * 60_000,
+      expiresAt: (options.endedAt ?? Date.now() - 6 * 60_000) + 5 * 60_000,
+      // The summary response ended six minutes ago: a 5-minute cache is cold.
+      endedAt: options.endedAt ?? Date.now() - 6 * 60_000,
       result: {
         summary: heldSummary,
         firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
         tokensBefore: 150_000,
       },
     });
-    return { manager, ...(await fixture({ history: manager, config: options.config ?? idleOn })) };
+    return {
+      manager,
+      ...(await fixture({
+        history: manager,
+        config: options.config ?? idleOn,
+        toolSafe: options.toolSafe,
+      })),
+    };
   }
 
   it("commits a held summary on a cold return without a summary request", async () => {
@@ -764,7 +797,7 @@ describe("idle summary held by keep-warm", () => {
   });
 
   it("discards a held summary while the cache is still warm", async () => {
-    const f = await idleSession({ touchedAt: Date.now() - 60_000 });
+    const f = await idleSession({ endedAt: Date.now() - 60_000 });
     await f.submit("what is the codeword?");
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
@@ -775,11 +808,17 @@ describe("idle summary held by keep-warm", () => {
     ["a reply after the summarized one", "reply"],
     ["a model change", "model_change"],
     ["another route", "route"],
+    ["another credential profile", "profile"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
     ["idle compaction was turned off", "idle-off"],
+    ["the original generation was replaced", "generation"],
+    ["another session reused the key", "sessionId"],
+    ["another store reused the key", "storePath"],
+    ["an unsafe tool boundary", "unsafe"],
   ] as const)("discards a held summary after %s", async (_name, change) => {
     const f = await idleSession({
+      toolSafe: change !== "unsafe",
       ...(change === "kept" ? { firstKeptEntryId: "missing" } : {}),
       ...(change === "off"
         ? {
@@ -799,6 +838,11 @@ describe("idle summary held by keep-warm", () => {
       );
     } else if (change === "model_change") {
       await f.manager.appendModelChange(model.provider, "claude-other");
+    } else if (change === "sessionId" || change === "storePath" || change === "generation") {
+      const held = promptCacheKeepWarmState.held.get(idleKey)!;
+      held.source = { ...held.source, [change]: "other" };
+    } else if (change === "profile") {
+      promptCacheKeepWarmState.held.get(idleKey)!.route.authProfileId = "other";
     } else if (change === "route") {
       promptCacheKeepWarmState.held.get(idleKey)!.route.model = "claude-other";
     }
@@ -809,14 +853,22 @@ describe("idle summary held by keep-warm", () => {
   });
 
   it("keeps threshold compaction available when the held commit writes nothing", async () => {
-    const f = await fixture({ config: idleOn });
-    const anchor = f.sessionManager.getEntries().findLast((entry) => entry.type === "message")!;
+    const { scope, manager } = await storedManager();
+    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    const entryId = await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+    );
+    const source = entryId && (await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId }));
+    if (!source) {
+      throw new Error("Missing idle source");
+    }
+    const f = await fixture({ history: manager, config: idleOn });
     promptCacheKeepWarmState.held.set(idleKey, {
-      anchorEntryId: anchor.id,
+      source,
       route: { provider: model.provider, model: model.id },
-      ttlMs: 5 * 60_000,
-      touchedAt: Date.now() - 6 * 60_000,
-      result: { summary: heldSummary, firstKeptEntryId: anchor.id, tokensBefore: 7_000 },
+      expiresAt: Date.now() - 60_000,
+      endedAt: Date.now() - 6 * 60_000,
+      result: { summary: heldSummary, firstKeptEntryId: source.entryId, tokensBefore: 7_000 },
     });
     vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValueOnce(undefined);
     replies = ["summary"];

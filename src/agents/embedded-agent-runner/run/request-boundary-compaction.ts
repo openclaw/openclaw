@@ -9,6 +9,7 @@ import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
+import { matchesIdleCompactionHistory } from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -223,7 +224,7 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
-        ...(idle ? { precomputed: idle.result } : {}),
+        ...(idle ? { precomputed: idle } : {}),
       });
       assertActive();
       if (!compacted) {
@@ -235,7 +236,7 @@ export function createRequestBoundaryCompaction(params: {
           sessionKey: params.postCompaction?.sessionKey,
           tokensBefore: compacted.result.tokensBefore,
           tokensAfter: compacted.tokensAfter,
-          summaryAgeMs: Date.now() - idle.touchedAt,
+          summaryAgeMs: Date.now() - idle.endedAt,
         });
       }
       if (params.postCompaction) {
@@ -266,27 +267,23 @@ export function createRequestBoundaryCompaction(params: {
     const idle = idleKey ? promptCacheKeepWarmState.held.get(idleKey) : undefined;
     if (idleKey && idle) {
       promptCacheKeepWarmState.held.delete(idleKey);
-      const branch = params.session.sessionManager.getBranch();
-      const anchorIndex = branch.findIndex((entry) => entry.id === idle.anchorEntryId);
+      const manager = params.session.sessionManager;
       const stale =
-        anchorIndex < 0 ||
-        !branch.some((entry) => entry.id === idle.result.firstKeptEntryId) ||
-        branch
-          .slice(anchorIndex + 1)
-          .some(
-            (entry) =>
-              entry.type === "compaction" ||
-              entry.type === "reset" ||
-              entry.type === "model_change" ||
-              (entry.type === "message" && entry.message.role === "assistant"),
-          ) ||
+        !matchesIdleCompactionHistory(
+          idle,
+          manager.getSessionTarget(),
+          manager,
+          manager.getBranch(),
+        ) ||
         model.provider !== idle.route.provider ||
         model.id !== idle.route.model ||
+        params.authProfileId !== idle.route.authProfileId ||
+        params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
         params.isToolBoundarySafe?.() !== true ||
         // Turning keep-warm or idle compaction off also drops a summary held before the change.
         params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
         params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
-      if (stale || Date.now() <= idle.touchedAt + idle.ttlMs) {
+      if (stale || Date.now() <= idle.expiresAt) {
         log.debug(
           `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
         );

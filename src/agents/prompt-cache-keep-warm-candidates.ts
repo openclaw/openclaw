@@ -1,3 +1,4 @@
+import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
@@ -23,15 +24,14 @@ export type PromptCacheKeepWarmCandidate = {
 
 /**
  * An idle summary keep-warm generated while the session's cache was warm. The next request
- * boundary takes it and commits it only if the cache has gone cold since `touchedAt` and the
- * branch still ends at `anchorEntryId`. Memory only: a restart loses it.
+ * boundary takes it and commits it only if the cache has gone cold after `expiresAt` and the
+ * original transcript prefix survives. Memory only: a restart loses it.
  */
 export type PromptCacheIdleCompaction = {
-  anchorEntryId: string;
-  route: { provider: string; model: string };
-  ttlMs: number;
-  /** When the summary request reached the provider: its cache lifetime runs from here. */
-  touchedAt: number;
+  source: TranscriptEntryAnchor;
+  route: { provider: string; model: string; authProfileId?: string };
+  expiresAt: number;
+  endedAt: number;
   result: CompactionResult;
 };
 

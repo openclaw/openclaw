@@ -219,7 +219,7 @@ system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
 Embedded sessions keep these instructions in full in the transcript. A full-history
-Chat Completions request with structured runtime-context carriers can explicitly renew
+Chat Completions or Anthropic Messages request with structured runtime-context carriers can explicitly renew
 an identical turn-instruction block instead of repeating it. Only that block
 applies again, not adjacent grants, delivery notes, or user text. If a fork,
 compaction, or retry omits the preceding block, the request sends the full
@@ -227,7 +227,9 @@ instructions from its retained turn. It also sends the full block after interven
 messages with quoted instruction delimiters or opaque content such as media or tool
 calls: a local template can render runtime and human content under the same role.
 Other transports, including Responses with
-server-side compaction checkpoints, do not use these references. Changed instructions
+server-side compaction checkpoints, do not use these references. Anthropic Messages
+sends the whole projected history on every request, and its context edits clear only
+tool uses, so a renewal always has its full block in the same request. Changed instructions
 are always sent in full.
 
 Returned `sessions_send` results carry their success, truncation, and failure
@@ -387,10 +389,13 @@ prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
-execution. It reads the cached prefix like a prewarm and counts as one in the
-prewarm record. A reply that fails the checkpoint check is asked for once more;
-no separate cold summary request is ever sent. A miss, an error or a second
-failed check holds nothing.
+execution. A reply that fails the checkpoint check is asked for once more;
+no separate cold summary request is ever sent. The last response must report
+a cache hit for the summary slot to count in the prewarm record. An error or a second failed
+check holds nothing. A cache miss stops the prewarm series, but a valid
+summary is kept. A miss or missing usage does not extend the previous cache
+deadline. If generation needed a second response, the deadline follows the
+last response that actually reported a cache hit.
 
 Right after the summary, while the cache is still warm, the session runs its
 [memory flush](/concepts/compaction#memory-flush) as background maintenance on
@@ -400,8 +405,7 @@ compacted. A message that arrives meanwhile takes priority over the flush.
 The Gateway keeps the summary in memory and sends no more prewarms. When the
 session's next request starts:
 
-- **The cache has expired** (one cache lifetime after the summary request
-  started): OpenClaw commits the summary as an automatic compaction, then sends
+- **The cache has expired** (after the last confirmed cache touch plus its lifetime): OpenClaw commits the summary as an automatic compaction, then sends
   the request on the compacted history. The returning message and anything
   that arrived since stay in the kept tail. The Gateway logs `Idle compaction
   applied` with `precomputed: true`.
