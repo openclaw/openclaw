@@ -13,7 +13,13 @@ import type { CronJob } from "../../api/types.ts";
 import { createCronJob, cronJobsListResponse } from "../../test-helpers/cron.ts";
 import { createMethodRequest, createStateWithRequest } from "./cron.test-support.ts";
 import { invalidateStaleDeliveryRoute } from "./form.ts";
-import { addCronJob, cancelCronEdit, startCronEdit, switchCronJobToScript } from "./index.ts";
+import {
+  addCronJob,
+  cancelCronEdit,
+  getCronFeedback,
+  startCronEdit,
+  switchCronJobToScript,
+} from "./index.ts";
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
@@ -101,6 +107,30 @@ it.each([15, 600, 900, undefined])(
 );
 
 describe("automation save editor ownership", () => {
+  it.each([0, 30])(
+    "preserves an unchanged legacy %is timeout but validates a new one",
+    async (timeoutSeconds) => {
+      const stored = storedJob({
+        payload: { kind: "agentTurn", message: "before", timeoutSeconds },
+      });
+      const readJob = () => readPublicJob(stored);
+      const state = createSaveState(stored);
+      startCronEdit(state, readJob());
+      Object.assign(state.cronForm, { name: "Renamed", payloadText: "after" });
+      await saveAndReopen(state, readJob);
+      expect(stored).toMatchObject({
+        name: "Renamed",
+        payload: { message: "after", timeoutSeconds },
+      });
+      state.cronForm.timeoutSeconds = "119";
+      expect(await addCronJob(state)).toEqual({ saved: false });
+      expect(getCronFeedback(state, "cronError")).toContain("at least 120 seconds");
+      expect(stored.payload).toHaveProperty("timeoutSeconds", timeoutSeconds);
+      state.cronForm.timeoutSeconds = "";
+      await saveAndReopen(state, readJob);
+      expect(stored.payload).not.toHaveProperty("timeoutSeconds");
+    },
+  );
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {
     const stored = storedJob({
       sessionTarget: enabled ? "main" : "session:agent:main:main",

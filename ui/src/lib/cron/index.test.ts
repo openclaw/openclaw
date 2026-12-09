@@ -126,10 +126,10 @@ const hiddenPolicy = {
   toolsAllowIsDefault: true,
 };
 
-it("preserves an explicit zero timeout in the saved payload", async () => {
-  const { call, result } = await newJob("no-timeout", { timeoutSeconds: "0" }).submit();
-  expect(result).toEqual({ saved: true, jobId: "no-timeout" });
-  expect(call.payload).toMatchObject({ kind: "agentTurn", timeoutSeconds: 0 });
+it("sends an explicit agent timeout on creation", async () => {
+  const { call, result } = await newJob("timed", { timeoutSeconds: "120" }).submit();
+  expect(result).toEqual({ saved: true, jobId: "timed" });
+  expect(call.payload).toMatchObject({ kind: "agentTurn", timeoutSeconds: 120 });
 });
 
 function patchOf(call: Record<string, unknown>) {
