@@ -150,7 +150,7 @@ export async function transcribeDeepgramFluxAudio(params: {
   }
 
   const baseUrl = params.requestConfig.baseUrl;
-  const language = params.request.language;
+  const language = params.request.language?.trim();
   const model = params.model;
   const queryOptions = params.request.query;
   const url = URL.parse(baseUrl);
@@ -177,7 +177,7 @@ export async function transcribeDeepgramFluxAudio(params: {
     ...queryOptions,
     language_hint:
       model === "flux-general-multi"
-        ? (queryOptions?.language_hint ?? (language?.trim() || undefined))
+        ? (queryOptions?.language_hint ?? (language === "auto" ? undefined : language || undefined))
         : undefined,
   };
   for (const [key, value] of Object.entries(query)) {
