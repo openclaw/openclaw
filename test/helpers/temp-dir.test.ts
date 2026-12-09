@@ -57,8 +57,8 @@ describe("temp-dir test helpers", () => {
     },
   );
 
-  it("reports every failed removal while still releasing the remaining directories", () => {
-    const dirs = new Set<string>();
+  it.each(["array", "set"] as const)("reports and retries every failure in its %s", (kind) => {
+    const dirs = kind === "array" ? [] : new Set<string>();
     const first = makeTempDir(dirs, "openclaw-temp-dir-first-failed-");
     const second = makeTempDir(dirs, "openclaw-temp-dir-second-failed-");
     const other = makeTempDir(dirs, "openclaw-temp-dir-success-");
@@ -92,6 +92,9 @@ describe("temp-dir test helpers", () => {
       remove.mockRestore();
       cleanupTempDirs(dirs);
     }
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.existsSync(second)).toBe(false);
+    expect([...dirs]).toEqual([]);
   });
 
   it.skipIf(process.platform !== "win32")(
