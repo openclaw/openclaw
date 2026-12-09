@@ -274,7 +274,7 @@ export function readSessionCatalogCandidateKeys(
       }
     }
   }
-  const candidates = Array.from(ids, (id) => rows.get(id)!).sort(
+  const candidates = Array.from(ids, (id) => rows.get(id)!).toSorted(
     (left, right) => left.catalogOrder! - right.catalogOrder!,
   );
   const keysByAgent = new Map<string, Set<string>>();
