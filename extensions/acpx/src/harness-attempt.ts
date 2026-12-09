@@ -11,8 +11,10 @@ import {
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
   clearActiveEmbeddedRun,
+  createAgentRunRestartAbortError,
   emitAgentEvent,
   formatErrorMessage,
+  isAgentRunRestartAbortReason,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -114,6 +116,8 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
+  const abort = (reason?: "user_abort" | "restart" | "superseded") =>
+    controller.abort(reason === "restart" ? createAgentRunRestartAbortError() : undefined);
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -124,8 +128,8 @@ export async function runAcpHarnessAttempt(params: {
     isStreaming: () => started && !settled,
     isAborted: () => signal.aborted,
     isCompacting: () => false,
-    cancel: () => controller.abort(),
-    abort: () => controller.abort(),
+    cancel: abort,
+    abort,
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
   };
   let activeRegistered = false;
@@ -509,20 +513,24 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
-    if (!text.trim() && denied) {
-      text = `${params.label} could not complete this turn because permission was not granted.`;
-    } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
-      text = `${params.label} reported a failed tool operation and did not return an answer.`;
-    }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
-    assistant = {
+    assertActive();
+    let finalText = text;
+    if (!cancelled && !text.trim()) {
+      if (denied) {
+        finalText = `${params.label} could not complete this turn because permission was not granted.`;
+      } else if (toolMetas.some((tool) => tool.isError)) {
+        finalText = `${params.label} reported a failed tool operation and did not return an answer.`;
+      }
+    }
+    const message: Extract<AgentMessage, { role: "assistant" }> = {
       role: "assistant",
       provider: input.provider,
       model: input.modelId,
       api: input.model.api,
       content: [
         ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
-        ...(text ? [{ type: "text" as const, text }] : []),
+        ...(finalText ? [{ type: "text" as const, text: finalText }] : []),
       ],
       stopReason: cancelled ? "aborted" : "stop",
       timestamp: Date.now(),
@@ -540,15 +548,15 @@ export async function runAcpHarnessAttempt(params: {
       config: input.config,
       runId: input.runId,
       updateMode: "inline",
-      message: { ...assistant, idempotencyKey: assistantItemId },
+      message: { ...message, idempotencyKey: assistantItemId },
       preparation: {
-        source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-          .assertLegacyCurrent,
+        source: createNativeSessionBindingScope(assertActive).assertLegacyCurrent,
       },
     });
     if (written.kind !== "result") {
       throw new Error("ACP assistant transcript was not committed");
     }
+    text = finalText;
     assistant = written.result.message;
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.result.anchor;
@@ -575,14 +583,18 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
+  const abortReason = signal.aborted ? signal.reason : failure;
+  const restartAborted = isAgentRunRestartAbortReason(abortReason);
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
-      : signal.aborted || cancelled
-        ? { kind: "aborted", source: "external" }
-        : failure
-          ? { kind: "failed", source: "prompt", error: failure }
-          : { kind: "ok" },
+      : restartAborted
+        ? { kind: "aborted", source: "external", failure: { source: "prompt", error: abortReason } }
+        : signal.aborted || cancelled
+          ? { kind: "aborted", source: "external" }
+          : failure
+            ? { kind: "failed", source: "prompt", error: failure }
+            : { kind: "ok" },
     sessionIdUsed: input.sessionId,
     sessionFileUsed: input.sessionFile,
     agentHarnessId: params.harnessId,

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
-import type {
-  AgentHarnessAttemptParamsV2,
-  AgentMessage,
+import {
+  abortAgentHarnessRun,
+  type AgentHarnessAttemptParamsV2,
+  type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   initializeGlobalHookRunner,
@@ -357,6 +358,101 @@ it("bounds restored attachments together without a host-bounded seed", async () 
   expect(first.turn.text).not.toContain("FILE_CONTENT_1");
   expect(first.turn.text).toContain("Earlier attachment contents omitted");
   expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
+});
+
+describe("ACP tool-only turn settlement", () => {
+  describe.each(["user", "cron"] as const)("%s turn", (trigger) => {
+    it.each([
+      ["restart", true],
+      ["restart", false],
+      ["stop", true],
+      ["stop", false],
+    ] as const)("preserves %s (tool in flight: %s)", async (cause, withTool) => {
+      const { consumeAcpTurnStream } = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/acp-runtime")
+      >("openclaw/plugin-sdk/acp-runtime");
+      streamMock.consume.mockImplementation(consumeAcpTurnStream);
+      const input = makeInput({ trigger, onPartialReply: vi.fn() });
+      const runtime = makeRuntime();
+      runtime.runTurn = async function* (turn) {
+        if (withTool) {
+          yield { type: "tool_call", toolCallId: "read-1", status: "in_progress", text: "Reading" };
+        }
+        expect(
+          abortAgentHarnessRun(
+            input.sessionId,
+            cause === "restart" ? { reason: cause } : undefined,
+          ),
+        ).toBe(true);
+        turn.signal?.throwIfAborted();
+      };
+      const result = await runAttempt(input, runtime);
+      expect(result.terminal).toEqual({
+        kind: "aborted",
+        source: "external",
+        ...(cause === "restart"
+          ? {
+              failure: {
+                source: "prompt",
+                error: expect.objectContaining({
+                  name: "AbortError",
+                  code: "OPENCLAW_RESTART_ABORT",
+                }),
+              },
+            }
+          : {}),
+      });
+      expect(result.toolMetas).toHaveLength(withTool ? 1 : 0);
+      expect(result.assistantTexts).toEqual([]);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+      expect(input.onPartialReply).not.toHaveBeenCalled();
+    });
+  });
+
+  it("does not commit a tool failure if restart arrives while reading final usage", async () => {
+    const input = makeInput({ trigger: "cron" });
+    const runtime = makeRuntime();
+    vi.mocked(runtime.getStatus)
+      .mockResolvedValueOnce({})
+      .mockImplementationOnce(async () => {
+        expect(abortAgentHarnessRun(input.sessionId, { reason: "restart" })).toBe(true);
+        return {};
+      });
+    streamMock.consume.mockImplementation(async ({ onPromptStarted, onOutputEvent }) => {
+      onPromptStarted();
+      await onOutputEvent({ type: "tool_call", status: "failed", text: "Read failed" });
+      return { terminalStatus: "completed" };
+    });
+    const result = await runAttempt(input, runtime);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.terminal).toMatchObject({
+      kind: "aborted",
+      failure: { error: { code: "OPENCLAW_RESTART_ABORT" } },
+    });
+  });
+
+  it.each(["cancelled", "completed"] as const)(
+    "only describes a failed tool as an answer on a non-cancelled turn (%s)",
+    async (terminalStatus) => {
+      streamMock.consume.mockImplementation(async ({ onOutputEvent }) => {
+        await onOutputEvent({
+          type: "tool_call",
+          toolCallId: "read-1",
+          status: "failed",
+          text: "Read failed",
+        });
+        return { sawOutput: true, terminalStatus };
+      });
+      const result = await runAttempt(makeInput());
+      const text = "Fixture ACP reported a failed tool operation and did not return an answer.";
+      expect(result.assistantTexts).toEqual(terminalStatus === "cancelled" ? [] : [text]);
+      expect(transcriptMock.appendStrict.mock.calls[0]?.[0].message).toMatchObject({
+        content: terminalStatus === "cancelled" ? [] : [{ type: "text", text }],
+        stopReason: terminalStatus === "cancelled" ? "aborted" : "stop",
+      });
+    },
+  );
 });
 
 describe("runAcpHarnessAttempt assistant segments", () => {
