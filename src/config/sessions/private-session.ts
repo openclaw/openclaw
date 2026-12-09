@@ -1,3 +1,4 @@
+import { resolveAgentMainSessionKey } from "./main-session.js";
 import type { SessionEntry } from "./types.js";
 
 export type PrivateLineageEntry = Pick<
@@ -89,4 +90,16 @@ export async function isPrivateSessionHiddenFrom(params: {
     (await inLineage(targetKey, requesterKey, readEntry)) ||
     (await inLineage(requesterKey, targetKey, readEntry))
   );
+}
+
+export function isSharedMainDmSession(params: {
+  cfg: { session?: { dmScope?: string; mainKey?: string } };
+  agentId: string;
+  sessionKey?: string;
+}): boolean {
+  const sessionKey = params.sessionKey?.trim().toLowerCase();
+  if (!sessionKey) {
+    return (params.cfg.session?.dmScope ?? "main") === "main";
+  }
+  return sessionKey === resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.agentId });
 }

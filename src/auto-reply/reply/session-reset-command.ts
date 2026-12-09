@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { DEFAULT_RESET_TRIGGERS } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isResetAuthorizedForContext } from "../command-auth.js";
@@ -235,9 +236,13 @@ export function resolveSessionResetCommand(
   if (privateToggle) {
     if (
       params.isGroup ||
-      (params.cfg.session?.dmScope ?? "main") === "main" ||
-      resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: privateToggle }) !==
-        ""
+      isSharedMainDmSession({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        sessionKey: params.ctx.SessionKey,
+      }) ||
+      resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: privateToggle })
+        ?.payload !== ""
     ) {
       return result;
     }

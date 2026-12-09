@@ -115,13 +115,13 @@ function params(body: string, cfg: OpenClawConfig, ctx: Partial<MsgContext> = {}
     SessionKey: dmKey,
     ...ctx,
   });
-  value.sessionKey = dmKey;
+  value.sessionKey = ctx.SessionKey ?? dmKey;
   return value;
 }
 
-function resetCommand(body: string, cfg: OpenClawConfig, isGroup = false) {
+function resetCommand(body: string, cfg: OpenClawConfig, isGroup = false, sessionKey?: string) {
   return resolveSessionResetCommand({
-    ctx: { Body: body, CommandBody: body } as MsgContext,
+    ctx: { Body: body, CommandBody: body, SessionKey: sessionKey } as MsgContext,
     cfg,
     agentId: "main",
     isGroup,
@@ -148,8 +148,27 @@ it("rolls the routed DM session over for /private on and off only where DMs are 
   expect(resetCommand("/private on", isolatedDms, true).matchedResetTriggerLower).toBeUndefined();
 });
 
+it("decides the shared-main refusal from the session the DM routed to", () => {
+  expect(resetCommand("/private on", {}, false, dmKey).matchedResetTriggerLower).toBe(
+    "/private on",
+  );
+  expect(
+    resetCommand("/private on", isolatedDms, false, "agent:main:main").matchedResetTriggerLower,
+  ).toBeUndefined();
+});
+
+it("allows /private where a route binding isolates DMs under a shared-main default", async () => {
+  const result = await handlePrivateCommand(params("/private", {}), true);
+  expect(result?.reply?.text).toBe(
+    "This session is not private. Send /private on to start a private session.",
+  );
+});
+
 it("refuses /private where DMs share the main session", async () => {
-  const result = await handlePrivateCommand(params("/private on", {}), true);
+  const result = await handlePrivateCommand(
+    params("/private on", isolatedDms, { SessionKey: "agent:main:main" }),
+    true,
+  );
   expect(result?.reply?.text).toBe(
     "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.",
   );

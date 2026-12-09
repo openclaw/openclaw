@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
@@ -31,7 +32,13 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
     if (params.isGroup) {
       return commandReply("/private works only in direct messages.");
     }
-    if ((params.cfg.session?.dmScope ?? "main") === "main") {
+    if (
+      isSharedMainDmSession({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+      })
+    ) {
       return commandReply(SHARED_MAIN_REPLY);
     }
     if (mode === "") {
