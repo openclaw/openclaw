@@ -19,6 +19,7 @@ import { renderPluginDetailShell as PluginDetailShell } from "./detail-shell.tsx
 import { PluginInstallAction, type PluginInstallActionProps } from "./install-action.tsx";
 import "../../styles/sidebar-markdown.css";
 import type { PluginInstallProgress } from "./install-progress.ts";
+import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import {
   renderPluginContentCapabilities,
   renderPluginMetadata,
@@ -45,6 +46,7 @@ export type PluginCatalogDetailProps = {
   message?: PluginRowMessage;
   onContinueInstall?: (request: PluginInstallRequest) => void;
   skillsSection?: JSX.Element;
+  onOpenMcpServer: (server: PluginMcpPreview) => void;
   connected: boolean;
   preview?: PluginCatalogIdentity;
   result: PluginDiscoveryDetailResult | null;
@@ -116,6 +118,7 @@ function CatalogDetailContent(props: {
       tools: (detail.contracts?.tools ?? []).map((name) => ({ name })),
       mcpServers: detail.mcpServers,
       mcpServerDetails: detail.mcpServerDetails,
+      onOpenMcpServer: props.state.onOpenMcpServer,
     });
   };
   return (
@@ -139,7 +142,6 @@ function CatalogDetailContent(props: {
           loading={artworkLoading(iconUrl()) || artworkLoading(authorIconUrl())}
         />
       }
-      rail
       titleAction={
         <Show when={result()}>
           {(loaded) => (

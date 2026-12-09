@@ -56,7 +56,6 @@ function createProps(overrides: Partial<MemoryImportProps> = {}): MemoryImportPr
     plan: createPlan(),
     loading: false,
     error: null,
-    applyError: null,
     replaceExisting: false,
     selectedByProvider: {
       codex: ["memory:codex:MEMORY.md", "memory:codex:memory_summary.md"],
@@ -68,7 +67,6 @@ function createProps(overrides: Partial<MemoryImportProps> = {}): MemoryImportPr
     backfillFrom: "",
     backfillTo: "",
     backfillBusy: null,
-    backfillError: null,
     readPreview: () => null,
     backfillProgress: null,
     backfillRollbackResult: null,
@@ -127,15 +125,11 @@ describe("renderMemoryImport", () => {
     expect(container.textContent).not.toContain(t("memoryImport.adminRequired"));
   });
 
-  it("keeps import failure summaries separate from raw diagnostics", () => {
-    const container = renderView({
-      error: "Synthetic load detail",
-      applyError: "Synthetic import detail",
-    });
-    expect(container.textContent).toContain(t("memoryImport.loadFailed"));
-    expect(container.textContent).toContain("Synthetic load detail");
-    expect(container.textContent).toContain(t("memoryImport.importFailed"));
-    expect(container.textContent).toContain("Synthetic import detail");
+  it("keeps import plan read failures inline", () => {
+    const container = renderView({ error: "Synthetic load detail" });
+    const alert = container.querySelector("[role='alert']");
+    expect(alert?.textContent).toContain(t("memoryImport.loadFailed"));
+    expect(alert?.textContent).toContain("Synthetic load detail");
   });
 
   it("renders shared skeletons while the import plan is loading", () => {

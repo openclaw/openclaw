@@ -232,11 +232,14 @@ plugin, and skill changes refresh it through the existing metadata owner.
 Saved dashboards restore independently of transcript validation, so a slow
 transcript download does not delay their layout. The Gateway still revalidates
 the board, its grants, and document tickets on connection.
-Older history loads from the Gateway as you scroll up. Cache upgrades discard
-older, unbounded transcript records; a connected visit fills the new cache.
-The first upward scroll or **Show earlier** refills the Gateway's current history
-window before continuing to older pages. Automatic viewport filling does not
-trigger this refill. Overlapping cached rows are deduplicated.
+Older history loads from the Gateway as you scroll up or choose **Show earlier**.
+If the browser saved only the most recent messages, the Control UI may first
+check where those messages end before asking for an older page. A visible,
+short chat can also make that check before its single automatic fill page. The
+check doesn't add a duplicate message or load an older page by itself.
+
+Cache upgrades discard older, unbounded transcript records. A connected visit
+fills the new cache. Overlapping cached rows are deduplicated.
 Deleting a session removes its transcript and prunes its rows from the saved sidebar without clearing unrelated conversations or sidebar content. An unchanged live handoff reuses the saved sidebar; roster read receipts alone do not trigger another write. Tabs sharing the same saved sidebar write each changed presentation once. A malformed individual transcript snapshot discards only that conversation.
 Clearing site data removes local recovery data.
 If browser storage is unavailable or no usable record exists, the connection

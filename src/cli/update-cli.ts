@@ -4,6 +4,8 @@ import { theme } from "../../packages/terminal-core/src/theme.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import type { CheckReleaseResult } from "../update/check-release.js";
 import { inheritOptionFromParent } from "./command-options.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
@@ -12,6 +14,7 @@ import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
 import { getProgramContext } from "./program/program-context.js";
 import { hasCliProcessScope } from "./runtime-cleanup-scope.js";
+import { registerSignalExitGate } from "./signal-exit-barrier.js";
 import type { UpdateCommandOptions } from "./update-cli/shared.js";
 import { UPDATE_FULL_INTEGRITY_HELP, UPDATE_OPTION_SPECS } from "./update-option-specs.js";
 export type {
@@ -276,19 +279,46 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .action(async (opts: { timeout?: string }, command: Command) => {
       const { parseUpdateTimeoutMs } = await import("./update-cli/shared.js");
       const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
-      const deadline = setTimeout(() => {
-        defaultRuntime.writeJson({ ok: false, reason: "check-release-timeout", surfaces: [] }, 0);
-        defaultRuntime.exit(1);
-      }, timeoutMs);
+      const controller = new AbortController();
+      const expired = new Error("check-release-timeout");
+      const finished = createDeferredCore();
+      const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
+      const timeoutResult: CheckReleaseResult = {
+        ok: false,
+        reason: expired.message,
+        surfaces: [],
+      };
+      const deadline = setTimeout(() => controller.abort(expired), timeoutMs);
+      let result = timeoutResult;
       try {
-        const { checkRelease } = await import("../update/check-release.js");
-        const result = await checkRelease({ timeoutMs });
-        defaultRuntime.writeJson(result, 0);
-        if (!result.ok) {
-          process.exitCode = 1;
+        const { withSqliteReadOnlyWorkerScope } =
+          await import("../infra/sqlite-readonly-worker.js");
+        result = await withSqliteReadOnlyWorkerScope(
+          async () => {
+            controller.signal.throwIfAborted();
+            const { checkRelease } = await import("../update/check-release.js");
+            controller.signal.throwIfAborted();
+            return checkRelease({ timeoutMs });
+          },
+          { signal: controller.signal, deadlineOwnedByCaller: false },
+        );
+      } catch (error) {
+        if (error !== expired) {
+          throw error;
         }
       } finally {
         clearTimeout(deadline);
+        releaseExitGate();
+        finished.resolve();
+      }
+      if (controller.signal.reason === expired) {
+        result = timeoutResult;
+      } else {
+        controller.signal.throwIfAborted();
+      }
+      defaultRuntime.writeJson(result, 0);
+      if (!result.ok) {
+        process.exitCode = 1;
       }
     });
 

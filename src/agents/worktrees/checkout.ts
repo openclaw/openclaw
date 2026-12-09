@@ -211,6 +211,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
               ...templateOptions,
               destination: existing.path,
               commit: existing.sourceCommit,
+              previousContentKey: existing.contentKey,
               git,
               gitOptions: gitOptions({ ...options, ...templateOptions }),
             })) !== existing.contentKey

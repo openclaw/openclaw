@@ -82,12 +82,19 @@ export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
 }
 
 /** One attempt's completed Claude text records; a failed attempt still keeps them. */
-export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: string) {
+export function collectCliNativeReplies(
+  runParams: RunCliAgentParams,
+  modelId: string,
+  formatReport?: (text: string) => string | undefined,
+) {
   const replies = new Map<string, CliNativeReply>();
   return {
     replies,
     callbacks: {
-      onNativeReply: (reply: CliNativeReply) => replies.set(reply.externalId, reply),
+      onNativeReply: (reply: CliNativeReply) => {
+        const report = formatReport?.(reply.text);
+        replies.set(reply.externalId, report ? { ...reply, text: report } : reply);
+      },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },
     persistFailed: (error: unknown) =>

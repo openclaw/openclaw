@@ -10,6 +10,7 @@ import {
   createOptimistic,
   createSignal,
   createStore,
+  createUniqueId,
   isPending,
   latest,
   onSettled,
@@ -32,6 +33,7 @@ import "../../components/modal-dialog.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
   type RuntimeConfigState,
@@ -39,14 +41,15 @@ import {
 import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import "./credential-editor.css";
+import "./custom-elements.ts";
 import {
   clearCompositionEnd,
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../lib/ime.ts";
-import "./credential-editor.css";
-import "./custom-elements.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { CredentialProviderPicker } from "./credential-provider-picker.tsx";
 import { credentialSources, resolveCredentialProviders } from "./credential-providers.ts";
 
@@ -59,10 +62,13 @@ export type PluginCredentialEditorContext = {
   canInspect: boolean;
   configState: Readonly<RuntimeConfigState>;
   getPresentationLifetime: () => Promise<void>;
-  saveError?: string | null;
   /** Adapter stages through field.onPatch and awaits that exact config-owner write. */
-  onCommit: (path: Array<string | number>, value: unknown) => Promise<boolean>;
-  onDiscard: () => Promise<boolean>;
+  onCommit: (
+    path: Array<string | number>,
+    value: unknown,
+    reportFailure: ConfigFieldFailureReporter,
+  ) => Promise<boolean>;
+  onDiscard: (reportFailure: ConfigFieldFailureReporter) => Promise<boolean>;
 };
 type CredentialField = Pick<ConfigNodeRenderParams, "path" | "value" | "disabled"> & {
   descriptionId?: string;
@@ -71,6 +77,12 @@ type CredentialOperation = {
   kind: "save" | "discard";
   current: () => boolean;
 };
+const dialogFailureCopy = {
+  rejected: "pluginsPage.credentials.referenceSaveRejected",
+  deferred: "pluginsPage.credentials.referenceSaveDeferred",
+  recovery: "pluginsPage.credentials.referenceRecoveryBlocked",
+  "discard-read-failed": "pluginsPage.credentials.referenceDiscardReadFailed",
+} as const;
 
 export type PluginCredentialEditorProps = {
   field: CredentialField;
@@ -97,13 +109,10 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     { loadingValue: true },
   );
   const loading = () => isPending(inspectionPending) || latest(inspectionPending);
-  const [operationRequest, setOperationRequest] = createSignal<{ promise: Promise<void> }>();
-  const operationComplete = createMemo(() => operationRequest()?.promise.then(() => null) ?? null, {
-    loadingValue: null,
-  });
-  // Revision and unacknowledged-write outcomes are separate from rejected commands.
-  const [error, setError] = createSignal("");
+  const [revisionError, setRevisionError] = createSignal("");
   const [dialogOpen, setDialogOpen] = createSignal(false);
+  const [dialogFailure, setDialogFailure] = createSignal<keyof typeof dialogFailureCopy>();
+  const recoveryBlocked = () => props.context.configState.configRecoveryError !== null;
   const [reference, setReference] = createStore<SecretRef>({
     source: "env",
     provider: "default",
@@ -173,7 +182,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       }
       if (sourceChanged || next.epoch !== previous?.epoch) {
         pending = undefined;
-        setOperationRequest(undefined);
+        setDialogFailure(undefined);
       }
       setInspectionRequest(undefined);
       setInspection((current) =>
@@ -182,7 +191,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       generation++;
       if (wasOpen && !wasSaving && !sourceChanged && next.baseHash !== previous?.baseHash) {
         setInspection(null);
-        setError(staleMessage);
+        setRevisionError(staleMessage);
         return;
       }
       void inspect();
@@ -201,7 +210,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     const capturedConnection = gateway.capture();
     const requestGeneration = ++generation;
     connection = capturedConnection;
-    setError("");
+    setRevisionError("");
     setInspectionRequest(undefined);
     if (!canInspect || !capturedConnection || !baseHash) {
       return Promise.resolve();
@@ -251,11 +260,15 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   function openReference(event: MouseEvent) {
     referenceTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     referenceSubmitted = false;
+    setDialogFailure(undefined);
     const value = inspection();
+    const draft = recoveryBlocked() ? props.field.value : undefined;
     setReference(() =>
-      value?.kind === "reference"
-        ? { ...value.ref }
-        : { source: "env", provider: secretProviders().env.defaultAlias, id: "" },
+      isSecretRef(draft)
+        ? { ...draft }
+        : value?.kind === "reference"
+          ? { ...value.ref }
+          : { source: "env", provider: secretProviders().env.defaultAlias, id: "" },
     );
     setDialogOpen(true);
   }
@@ -279,11 +292,12 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     return commitOrDiscardReference(value);
   }
 
-  async function cancelReference() {
+  async function dismissReference() {
     if (pending) {
       return;
     }
-    if (!referenceSubmitted) {
+    if (!referenceSubmitted || recoveryBlocked()) {
+      referenceSubmitted = false;
       setDialogOpen(false);
       return;
     }
@@ -291,7 +305,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   }
 
   async function commitOrDiscardReference(value: string | SecretRef | undefined) {
-    setError("");
     const gateway = props.context.gateway;
     const retired = props.context.getPresentationLifetime();
     const capturedConnection = connection;
@@ -310,46 +323,54 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     };
     // Admission is synchronous; Solid publishes the pending presentation after this task.
     pending = admitted;
+    setDialogFailure(undefined);
     if (value !== undefined) {
       referenceSubmitted ||= dialogOpen();
     }
+    const reportFailure: ConfigFieldFailureReporter = (reason) => {
+      if (!current()) {
+        return false;
+      }
+      if (reason !== "unconfirmed") {
+        if (!dialogOpen()) {
+          return false;
+        }
+        setDialogFailure(reason);
+        return true;
+      }
+      showToast({
+        severity: "error",
+        message: t(
+          value === undefined
+            ? "configView.discardUnconfirmed"
+            : "pluginsPage.credentials.saveFailed",
+        ),
+      });
+      return true;
+    };
     // Start the authoritative write before holding the presentation transaction.
     const completed = (async () => {
+      let acknowledged: boolean;
       try {
-        const acknowledged = await (value === undefined
-          ? props.context.onDiscard()
-          : props.context.onCommit(props.field.path, value));
-        if (!current()) {
-          return;
-        }
-        if (acknowledged) {
-          referenceSubmitted = false;
-          setDialogOpen(false);
-          if (value !== undefined) {
-            setLiteral("");
-          }
-          await inspect();
-        } else {
-          setError(
-            props.context.saveError ||
-              t(
-                value === undefined
-                  ? "configView.discardUnconfirmed"
-                  : "pluginsPage.credentials.saveFailed",
-              ),
-          );
-        }
-      } catch (cause) {
-        if (current()) {
-          throw cause;
-        }
+        acknowledged = await (value === undefined
+          ? props.context.onDiscard(reportFailure)
+          : props.context.onCommit(props.field.path, value, reportFailure));
+      } catch {
+        return;
       }
+      if (!current() || !acknowledged) {
+        return;
+      }
+      referenceSubmitted = false;
+      setDialogOpen(false);
+      if (value !== undefined) {
+        setLiteral("");
+      }
+      await inspect();
     })();
-    // Publish the completion before the action holds its saving presentation.
-    const result = Promise.resolve().then(() => presentOperation(admitted, completed, retired));
-    setOperationRequest({ promise: result });
-    // Feedback observes rejection; retired event callers only await settlement.
-    return result.catch(() => undefined);
+    return Promise.resolve()
+      .then(() => presentOperation(admitted, completed, retired))
+      .catch(() => undefined);
   }
 
   const presentOperation = action(function* (
@@ -379,14 +400,14 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   };
   const blocked = () =>
     props.field.disabled ||
+    recoveryBlocked() ||
     !props.context.gateway.connected ||
     !props.context.canInspect ||
     loading() ||
     saving() ||
     cancelling() ||
     !inspection();
-  const failure = () => error() || props.context.saveError;
-  const Failure = (feedback: { message: string; dialog?: boolean }) => (
+  const InspectionFailure = (feedback: { message: string; dialog?: boolean }) => (
     <>
       {feedback.dialog ? (
         <InlineAlert tone="danger" role="alert">
@@ -395,40 +416,43 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       ) : (
         <div role="alert">
           {feedback.message}
-          <button
-            class="btn btn--sm"
-            onClick={() => void (literal() ? patch(literal()) : inspect())}
-          >
+          <button class="btn btn--sm" onClick={() => void inspect()}>
             {t("common.retry")}
           </button>
         </div>
       )}
     </>
   );
-  const Feedback = (feedback: { dialog?: boolean }) => (
+  const InspectionFeedback = (feedback: { dialog?: boolean }) => (
     <Show when={!saving() && !cancelling()}>
       <Show
-        when={failure()}
+        when={revisionError()}
         fallback={
           <Loading on={inspectionRequest()}>
             <Errored
               fallback={(cause) => (
-                <Failure message={formatUiError(cause())} dialog={feedback.dialog} />
+                <InspectionFailure message={formatUiError(cause())} dialog={feedback.dialog} />
               )}
             >
-              {operationComplete()}
               {inspectionComplete()}
             </Errored>
           </Loading>
         }
       >
-        {(message) => <Failure message={message()} dialog={feedback.dialog} />}
+        {(message) => <InspectionFailure message={message()} dialog={feedback.dialog} />}
       </Show>
     </Show>
   );
   const configured = () =>
     props.field.value === REDACTED_SENTINEL || inspection()?.kind === "literal";
-  const isReference = () => inspection()?.kind === "reference" || isSecretRef(props.field.value);
+  const invalidStored = () => inspection()?.kind === "invalid";
+  const invalidStoredId = createUniqueId();
+  const fieldDescription = () =>
+    invalidStored()
+      ? [props.field.descriptionId, invalidStoredId].filter(Boolean).join(" ")
+      : props.field.descriptionId;
+  const isReference = () =>
+    !invalidStored() && (inspection()?.kind === "reference" || isSecretRef(props.field.value));
   const disabled = () =>
     props.field.disabled ||
     saving() ||
@@ -505,7 +529,8 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                 ref={(input) => (literalInput = input)}
                 class="settings-input"
                 aria-label={props.descriptor.label}
-                aria-describedby={props.field.descriptionId}
+                aria-describedby={fieldDescription()}
+                aria-invalid={invalidStored() ? "true" : undefined}
                 autocomplete="off"
                 spellcheck="false"
                 type={revealed() ? "text" : "password"}
@@ -553,7 +578,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
               <button
                 class="btn btn--ghost btn--sm"
                 aria-label={`${t("pluginsPage.credentials.useReference")}: ${props.descriptor.label}`}
-                aria-describedby={props.field.descriptionId}
+                aria-describedby={fieldDescription()}
                 disabled={disabled() || loading() || !inspection() || !props.context.canInspect}
                 onClick={openReference}
               >
@@ -568,10 +593,10 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
             {t("common.loading")}
           </span>
         ) : null}
-        {inspection()?.kind === "invalid" ? (
-          <span role="alert">{t("pluginsPage.credentials.invalidStored")}</span>
+        {invalidStored() ? (
+          <span id={invalidStoredId}>{t("pluginsPage.credentials.invalidStored")}</span>
         ) : null}
-        {!dialogOpen() ? <Feedback /> : null}
+        {!dialogOpen() ? <InspectionFeedback /> : null}
         {dialogOpen() ? (
           <openclaw-modal-dialog
             prop:initialFocus={() =>
@@ -581,7 +606,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
             label={`${t("pluginsPage.credentials.referenceTitle")}: ${props.descriptor.label}`}
             onModal-cancel={(event: Event) => {
               event.preventDefault();
-              void cancelReference();
+              void dismissReference();
             }}
           >
             <section class="oc-dialog plugin-credential__dialog">
@@ -595,7 +620,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                   </p>
                 }
                 closeDisabled={saving() || cancelling()}
-                onClose={() => void cancelReference()}
+                onClose={() => void dismissReference()}
               />
               <div class="oc-dialog__body">
                 {environment() ? null : (
@@ -664,18 +689,30 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                     ) : null}
                   </>
                 )}
-                <Feedback dialog />
+                <Show
+                  when={
+                    !saving() && !cancelling() && (recoveryBlocked() ? "recovery" : dialogFailure())
+                  }
+                  fallback={<InspectionFeedback dialog />}
+                  keyed
+                >
+                  {(failure) => (
+                    <InlineAlert tone={failure === "deferred" ? "warning" : "danger"} role="alert">
+                      {t(dialogFailureCopy[failure])}
+                    </InlineAlert>
+                  )}
+                </Show>
               </div>
               {environment() && (inspection() || loading()) ? null : (
                 <openclaw-modal-actions class="oc-dialog__footer">
                   <button
                     class="btn"
                     disabled={saving() || cancelling()}
-                    onClick={() => void cancelReference()}
+                    onClick={() => void dismissReference()}
                   >
-                    {t("common.cancel")}
+                    {t(recoveryBlocked() ? "common.close" : "common.cancel")}
                   </button>
-                  {!inspection() && !loading() ? (
+                  {!recoveryBlocked() && !inspection() && !loading() ? (
                     <button class="btn" onClick={() => void inspect()}>
                       {t("common.retry")}
                     </button>

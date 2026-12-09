@@ -484,7 +484,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             >
               <p class="updates-event__body">{failure().summary}</p>
               <div class="settings-group updates-card" role="alert">
-                <p>{failure().next}</p>
+                <Show when={failure().next}>{(next) => <p>{next()}</p>}</Show>
                 <div class="updates-actions">
                   <Show when={askFirst()}>
                     <DiagnoseButton primary />

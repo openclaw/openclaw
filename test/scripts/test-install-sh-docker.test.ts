@@ -1120,6 +1120,28 @@ printf 'status=%s\\n' "$status"
     }
   });
 
+  it("lets the candidate restore staged bundles from the served tarball", () => {
+    const { bin } = fixturePaths("install-smoke-update-spec");
+    writeCommands(bin, {
+      openclaw: `#!/usr/bin/env bash
+printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
+`,
+    });
+    const invocation = extractScript(
+      SMOKE_RUNNER_PATH,
+      /UPDATE_JSON="\$\(\n([\s\S]*?)\n {2}\)"\n {2}update_status=/u,
+    );
+    const result = runBash(
+      `run_with_heartbeat() { shift; "$@"; }\nupdate_stderr_file=/dev/null\n${invocation}\n`,
+      { ...process.env, PATH: `${bin}:${process.env.PATH}`, UPDATE_TAG_URL: UPDATE_URL },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      `${UPDATE_URL}|update --channel stable --tag ${UPDATE_URL} --yes --json`,
+    );
+  });
+
   it("packages and validates local updates through the trusted harness", () => {
     const script = readFileSync(SCRIPT_PATH, "utf8");
     expect(script).toContain('node "$HARNESS_ROOT/scripts/package-openclaw-for-docker.mjs"');

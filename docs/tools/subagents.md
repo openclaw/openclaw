@@ -71,8 +71,10 @@ helpers still communicate through the announce chain. Configured
 `tools.subagents.tools`, inherited sender, sandbox, and channel restrictions
 continue to apply, and spawn depth and child limits still govern their own spawns.
 
-Use ordinary subagents for internal QA, research, coding, review, and test lanes,
-with results returning to the parent task. Create a persistent visible session
+Use ordinary subagents for work that can run in parallel with the parent or would
+keep its turn busy for long, with results returning to the parent task. The parent
+does sequential work and checks results itself instead of spawning a child to
+repeat or cross-check it. Create a persistent visible session
 only when the user requests a separate session or needs to return to and steer
 that work independently. A PR or report, a long run, or an isolated worktree alone
 does not make a worker a separate user-facing task. Asking for subagents does not
