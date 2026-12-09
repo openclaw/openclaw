@@ -1,4 +1,4 @@
-import type { LookupAddress } from "node:dns";
+import type { LookupAddress, LookupAllOptions } from "node:dns";
 import dns from "node:dns/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -177,7 +177,10 @@ it.each([
     const privateAddresses: LookupAddress[] = [{ address: "10.20.30.40", family: 4 }];
     const pendingLookup = createDeferred<LookupAddress[]>();
     const lookupEntered = createDeferred<void>();
-    const lookupSpy = vi.spyOn(dns, "lookup");
+    const lookupModule: {
+      lookup: (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
+    } = dns;
+    const lookupSpy = vi.spyOn(lookupModule, "lookup");
     lookupSpy.mockImplementationOnce(async () => {
       lookupEntered.resolve();
       return await pendingLookup.promise;
