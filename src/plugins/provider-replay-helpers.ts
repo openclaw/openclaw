@@ -86,6 +86,7 @@ export function buildStrictAnthropicReplayPolicy(
     repairToolUseResultPairing: true,
     validateAnthropicTurns: true,
     allowSyntheticToolResults: true,
+    supportsTurnInstructionReferences: true,
     ...(options.dropThinkingBlocks ? { dropThinkingBlocks: true } : {}),
   };
 }
