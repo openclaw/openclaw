@@ -265,6 +265,50 @@ function customizeSidebar(page: Page, mobile: boolean) {
 }
 
 suite.define(() => {
+  it("opens Plugins when the enabled Workshop is unavailable on this connection", async () => {
+    await suite.withPage({ viewport: { width: 1174, height: 844 } }, async ({ page }) => {
+      const inventory = methodResponses["plugins.list"];
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["plugins.list"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.list": {
+            ...inventory,
+            plugins: [
+              {
+                ...inventory.plugins[0],
+                id: "skill-workshop",
+                name: "Skill Workshop",
+                description: "Let agents save and improve skills.",
+              },
+            ],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}skills/workshop`);
+      await waitForControlUiRoute(page, {
+        pathname: "/skills/workshop",
+        routeId: "skill-workshop",
+      });
+      const panel = page.locator(".sw-plugin-off");
+      await panel
+        .getByText("Skill Workshop is on, but it isn’t available on this connection.", {
+          exact: true,
+        })
+        .waitFor();
+      expect(await panel.getByRole("button", { name: "Turn on Skill Workshop" }).count()).toBe(0);
+      expect(await panel.getByRole("button", { name: "Reload", exact: true }).count()).toBe(0);
+      await captureScreenshot(page, "workshop-unavailable.png");
+
+      const plugins = panel.getByRole("link", { name: "Open Plugins", exact: true });
+      await expect.poll(() => plugins.count()).toBe(1);
+      await plugins.click();
+      await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      await page.locator(".plugins-hub-header").getByRole("heading", { name: "Plugins" }).waitFor();
+      expect(await gateway.getRequests("plugins.setEnabled")).toEqual([]);
+    });
+  });
+
   it("fills the first Channels row gap, then waits for scrolling before fetching again", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
       const channel = (index: number) => ({

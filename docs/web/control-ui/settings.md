@@ -373,7 +373,10 @@ only after the Gateway returns the final result.
 Ready new plugins become enabled; missing required configuration or an existing
 disabled choice keeps them disabled. **Settings** opens an addressable
 editor with plugin configuration and editable **Permissions** controls; Back returns
-to the overview.
+to the overview. If those settings can't load, **Retry** below the editor search
+loads the configuration and its schema again without saving anything. If a change
+to an ordinary plugin setting fails to save, check the Settings save indicator for
+the reason and recovery actions. Your unsaved changes stay in the editor.
 Existing `#configuration` links still open the editor. Local controls and the
 installed README remain available when optional ClawHub metadata cannot load.
 The **Featured** shelf and its **View all** list keep ClawHub’s curated order.

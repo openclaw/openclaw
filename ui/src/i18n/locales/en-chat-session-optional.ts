@@ -7,6 +7,9 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     sessionDetails: {
+      automationUpdateError: "Couldn’t load the latest automation list.",
+      automationOffline:
+        "You’re disconnected from the Gateway. Any automations shown are from an earlier connection.",
       contextAgentWorkspace: "Agent workspace",
       contextProject: "Project",
       contextPersonal: "Personal instructions",
@@ -40,9 +43,9 @@ const catalog = {
       pausedSchedule: "Paused · {schedule}",
       runStarted: "Started {name}",
       removed: "Removed",
-      unavailable: "Automation unavailable",
+      unavailable: "Couldn’t load automation details",
       emptyHint: "Automations attached to this session will appear here.",
-      scheduleUnavailable: "Schedule unavailable",
+      scheduleUnavailable: "Can’t show schedule",
       atTime: "at {time}",
       daily: "Daily",
       weekdays: "Weekdays",
@@ -258,9 +261,9 @@ const catalog = {
       loading: "Loading changes…",
       empty: "No changes yet in this session’s checkout.",
       emptyTitle: "No changes yet.",
-      notGit: "This session’s workspace isn’t a Git checkout.",
+      notGit: "OpenClaw couldn’t find or read a Git repository for this workspace.",
       unknownSession: "No workspace is associated with this session.",
-      unknownCommit: "This commit is no longer available in the session checkout.",
+      unknownCommit: "OpenClaw can’t show this commit here. Choose All changes.",
       workspaceStopped:
         "Saved changed files are shown. Start the cloud session to load full diffs and line counts.",
       workspaceStoppedFile: "Start the cloud session to load this diff.",
@@ -307,9 +310,9 @@ const catalog = {
       expandAllLines: "Show all {count} unmodified lines",
       binaryFile: "Binary file",
       untracked: "untracked",
-      previewUnavailable: "Diff preview is unavailable.",
+      previewUnavailable: "There’s no change preview for this file.",
       truncatedFile: "Diff truncated.",
-      truncatedResult: "Some changes could not be displayed.",
+      truncatedResult: "This view doesn’t show all changes.",
       statusAdded: "Added",
       statusDeleted: "Deleted",
       statusRenamed: "Renamed",

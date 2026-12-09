@@ -1238,6 +1238,7 @@ internal class WearViewModel(
               repository.sessions(
                 expectedNodeId = status.phoneNodeId,
                 selectedSession = preferredSession,
+                fromNotification = requestedSession != null,
                 expectedGatewayRoute = status.gatewayRoute,
                 capabilities = status.capabilities,
               )
@@ -1264,12 +1265,13 @@ internal class WearViewModel(
               sessionListAgentId = sessionList.activeAgentId,
             )
           val retainedSession =
-            preferredSession?.takeIf { previous ->
-              sessionList.selectedSessionValid &&
-                previous.gatewayRoute == sessionList.gatewayRoute &&
-                previous.phoneNodeId == sessionList.phoneNodeId &&
-                sessionList.sessions.none { session -> session.key == previous.key }
-            }
+            preferredSession
+              ?.takeIf { previous ->
+                sessionList.selectedSessionValid &&
+                  previous.gatewayRoute == sessionList.gatewayRoute &&
+                  previous.phoneNodeId == sessionList.phoneNodeId &&
+                  sessionList.sessions.none { session -> session.key == previous.key }
+              }?.let { it.copy(agentId = sessionList.selectedSessionAgentId ?: it.agentId) }
           val listedSessions = retainedSession?.let { listOf(it) + sessionList.sessions } ?: sessionList.sessions
           val projectedSessions =
             phoneActiveKey

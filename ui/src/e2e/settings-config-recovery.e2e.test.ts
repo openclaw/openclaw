@@ -135,13 +135,12 @@ suite.define(() => {
         await gateway.waitForRequest("config.set");
         await gateway.rejectDeferred("config.set", publicationError(rollbackStatus));
         const indicator = page.locator("openclaw-settings-save-indicator");
-        await expect
-          .poll(() => indicator.textContent())
-          .toContain(restored ? "Couldn’t save settings. Try again." : "Your draft is kept");
+        await expect.poll(() => indicator.textContent()).toContain("Settings save needs attention");
         expect(await indicator.getByRole("button", { name: "Reload", exact: true }).count()).toBe(
           0,
         );
         if (!restored) {
+          expect(await indicator.textContent()).toContain("Your draft is kept");
           const secondPage = await context.newPage();
           const secondGateway = await installMockGateway(secondPage, {
             ...scenario,

@@ -4,12 +4,14 @@ import { en } from "./en.ts";
 // Native and notification details are optional; keep their copy out of startup.
 const enLocalErrors = {
   runtimeErrors: {
-    nativeCredential: "The app returned an invalid Gateway credential. Reconnect in the app.",
-    nativeAuthorization: "The app returned an invalid Gateway authorization. Reconnect in the app.",
+    nativeCredential:
+      "The app sent Gateway sign-in details OpenClaw couldn’t use. Reconnect in the app.",
+    nativeAuthorization:
+      "OpenClaw couldn’t use the app’s response to authorize this window. Reconnect in the app.",
     nativeGateway: "This window belongs to a different Gateway. Select the Gateway in the app.",
     nativeUnavailable:
       "Native Gateway authorization is unavailable. Reopen this window in the app.",
-    nativeChallenge: "The Gateway did not provide a valid native authentication challenge.",
+    nativeChallenge: "OpenClaw couldn’t use the Gateway’s request to verify this connection.",
     nativeTimeout: "The app did not authorize this window in time. Reconnect in the app.",
     nativeClosed: "Native dashboard document closed",
   },

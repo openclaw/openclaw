@@ -182,12 +182,7 @@ type EnglishCatalog = TranslationMap & {
       | "recoveryUnknown"
       | "recoveryBackup"
       | "discardUnconfirmed"
-      | "writeGatewayChanged"
-      | "writeUnconfirmed"
       | "reloadBlocked"
-      | "rawDraftBlocksApply"
-      | "rawDraftBlocksFormEdit"
-      | "rawDraftUnverified"
       | "fileOpenedOnGateway",
       string
     >;
@@ -867,16 +862,7 @@ const startupEnglish = {
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
-    writeGatewayChanged:
-      "This unsettled change belongs to a different Gateway. Reconnect to that Gateway to retry, or discard the draft.",
-    writeUnconfirmed:
-      "The last configuration change could not be confirmed. Your draft is kept. Retry before changing other settings.",
     reloadBlocked: "Finish saving or discard pending config changes before reloading.",
-    rawDraftBlocksApply: "Save or discard edits in the Raw editor before applying changes.",
-    rawDraftBlocksFormEdit:
-      "Unsaved raw config edits could not be parsed; resolve them in the Raw editor before changing settings.",
-    rawDraftUnverified:
-      "Cannot verify the raw draft against the saved configuration; reload and retry.",
   },
   execApproval: {
     scope: {
@@ -1594,7 +1580,7 @@ const startupEnglish = {
     subagentsPanel: {},
     parentSession: "the parent session",
     openParentSession: "Open parent session",
-    parentSessionUnavailable: "Parent session information is unavailable.",
+    parentSessionUnavailable: "OpenClaw doesn’t have a link to the parent session.",
     sessionRoute: {},
     commandResults: {
       emptyExport: "No messages to export yet.",
@@ -1765,8 +1751,10 @@ const startupEnglish = {
       sessionMenuMany: "Actions for {count} sessions",
       catalogDiscoveryHelp:
         "{error}. Configure automatic session discovery in Settings > Appearance > Session sources.",
-      catalogPaginationFailed: "Session catalog returned a repeated page cursor",
-      catalogPageMissingHost: "Session catalog page did not include the requested host",
+      catalogPaginationFailed:
+        "OpenClaw couldn’t continue loading sessions because the source repeated its position in the list",
+      catalogPageMissingHost:
+        "Couldn’t load more sessions. The session source didn’t include the requested computer",
     },
     welcome: { suggestions: { whatCanYouDo: "What can you do?" } },
     runControls: {
@@ -1832,7 +1820,7 @@ const startupEnglish = {
       savingDefault: "Saving default…",
       defaultSaved: "Dashboard default saved for future opens.",
       defaultSaveFailed: "Couldn’t save the dashboard default. Check the connection and try again.",
-      defaultSaveError: "Couldn’t save the dashboard default. Try again.",
+      defaultSaveError: "OpenClaw couldn’t confirm the dashboard default was saved.",
       swap: "Swap {main} and {side}",
       panelPosition: "Panel position",
       dockLeft: "Move side panel left",
@@ -1844,39 +1832,25 @@ const startupEnglish = {
       conversation: "Chat",
       showChat: "Show this conversation",
       hideChat: "Hide this conversation",
-      conversationEmpty: "The conversation for this task.",
       minimize: "Minimize side panel",
       minimizeTooltip: "Minimize",
       resize: "Resize side panel",
       review: "Review",
-      reviewEmpty: "Open a change, file, image, or tool result to review it here.",
       terminal: "Terminal",
       terminalEmpty: "Open a shell for this session's workspace.",
       browser: "Browser",
       browserEmpty: "A shared browser for you and the agent.",
-      browserUnavailableReason: {
-        permission: "You need admin access to use Browser.",
-        disconnected: "Disconnected.",
-        unavailable: "Browser unavailable.",
-      },
+      browserUnavailableReason: {},
       files: "Files",
-      filesEmpty: "Browse files, artifacts, and changes from this session.",
       companion: "Side chat",
-      companionEmpty: "Ask a focused question about this session.",
       processes: "Processes",
-      processesEmpty: "Inspect background commands and their output for this conversation.",
       subagents: "Subagents",
-      subagentsEmpty: "Follow delegated work from this conversation.",
       desktop: "Desktop",
-      desktopEmpty: "Connect to an available remote desktop.",
       portal: "Portal",
-      portalEmpty: "Preview a web application running for this task.",
       discussion: "Discussion",
-      discussionEmpty: "Open the shared discussion for this session.",
       dashboard: "Dashboard",
       dashboardOptions: "Dashboard options",
       dashboardSize: "Size",
-      dashboardEmpty: "This task does not have a dashboard yet.",
     },
     thread: {},
     pendingInputs: {
