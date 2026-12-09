@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { createTestAdminAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -18,6 +19,7 @@ import {
   createCronFixture,
   createCreatorTransportTools,
   type CreatorTransportTools,
+  type RequesterRun,
   installRequesterCronAuthorityTestHooks,
 } from "./requester-cron-authority.test-support.js";
 
@@ -110,8 +112,9 @@ it("retains an admitted owner's automation management through CLI construction, 
           clearGatewayContextResolver(admitted);
         }
       },
+      createTestAdminAuthority(),
     );
-    await inRun("unentitled-later-run", undefined, async (_identity, admitted) => {
+    const checkCallerScope: RequesterRun<void> = async (_identity, admitted) => {
       bindGatewayContextResolver(admitted, () => fixture.context);
       let capture: CreatorTransportTools["mcpCapture"];
       try {
@@ -132,7 +135,8 @@ it("retains an admitted owner's automation management through CLI construction, 
         }
         clearGatewayContextResolver(admitted);
       }
-    });
+    };
+    await inRun("unentitled-later-run", undefined, checkCallerScope, createTestAdminAuthority());
     expect((await fixture.read())[0]).toMatchObject({ name: "Updated after owner removal" });
     expect((await fixture.read())[0]).not.toHaveProperty("owner");
   } finally {

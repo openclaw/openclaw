@@ -6,10 +6,17 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { prepareExecExitNotification } from "../../agents/bash-tools.exec-notify.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
+import {
+  createHostIngressFixture,
+  ingressInput,
+  ingressMessage,
+} from "../../channels/message-access/host-ingress.test-support.js";
 import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -41,6 +48,7 @@ import { readCursor } from "../../sessions/session-state-events.test-support.js"
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import * as routedReplies from "./route-reply.js";
 import * as handoff from "./session-event-handoff.js";
 import { captureSessionEventTargetForHost } from "./session-event-handoff.js";
@@ -840,7 +848,8 @@ it.for([
 const ownerRequesterOutcomes = {
   owner: { owner: true, restart: { ok: true }, requester: "456", scheduled: 1 },
   guest: { owner: false, restart: { gated: true }, requester: undefined, scheduled: 0 },
-  "revoked-before-admission": { owner: false, restart: { gated: true }, scheduled: 0 },
+  "origin-only": { owner: true, restart: { gated: true }, requester: undefined, scheduled: 0 },
+  "origin-only-revoked-before-admission": { owner: false, restart: { gated: true }, scheduled: 0 },
   "revoked-after-admission": {
     owner: true,
     requester: "456",
@@ -861,16 +870,31 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
         setRuntimeConfigSnapshot({ ...config, commands: { ownerAllowFrom: ["789"] } });
       const scope = { agentId: "main", sessionKey: "agent:main:owner-requester" };
       await replaceSessionEntry(scope, { sessionId: "owner-requester", updatedAt: Date.now() });
-      // The host-owned exec caller supplies the requester; the producer only asks to retain it.
       const senderId = requester === "guest" ? "789" : "456";
-      const target = await withGatewayToolCallerIdentity(
-        { ...scope, requesterOrigin: { ...scope, messageProvider: "telegram", senderId } },
-        () =>
-          captureSessionEventTargetForHost("main", scope.sessionKey, {
-            retainRequesterOwner: true,
-          }),
+      const host = createHostIngressFixture("telegram", config);
+      onTestFinished(() => host.retire());
+      const message = ingressMessage("telegram", scope.sessionKey, senderId);
+      const channelIngress = requester.startsWith("origin-only")
+        ? undefined
+        : await host.ingress.resolveStable(
+            ingressInput(message, { identity: { authentication: "verified" } }),
+          );
+      const operatorAuthority = channelIngress
+        ? getCommandOwnerAuthority(host.buildContext({ ...message, channelIngress }))
+            ?.operatorAuthority
+        : undefined;
+      const process = createProcessSessionFixture({ id: "owner-requester" });
+      Object.assign(process, scope, { notifySessionTarget: undefined });
+      await withGatewayToolCallerIdentity(
+        {
+          ...scope,
+          operatorAuthority,
+          requesterOrigin: { ...scope, messageProvider: "telegram", senderId },
+        },
+        () => prepareExecExitNotification(process, false, false),
       );
-      if (requester === "revoked-before-admission") {
+      const target = expectDefined(process.notifySessionTarget, "captured exec exit target");
+      if (requester === "origin-only-revoked-before-admission") {
         revoke();
       }
       // Only the Gateway transport and final scheduler are stubbed; the real restart handler

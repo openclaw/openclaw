@@ -16,7 +16,10 @@ import type { SkillLibraryAuthoringCapability } from "../skills/library/authorin
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import {
+  createTestAdminAuthority,
+  createTestOperatorAuthority,
+} from "./admitted-run-context.test-support.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import {
@@ -74,6 +77,17 @@ function completionTurn(sourceTool: string): ToolOptions {
   };
 }
 const userTurn = { ...session, runId: "run-user", senderId: "owner", senderIsOwner: true };
+
+function admittedOwnerTools(
+  options: ToolOptions,
+  pluginExecutionAuthority = createTestAdminAuthority(),
+) {
+  return createOpenClawCodingToolsInternal({
+    ...options,
+    unverifiedExecutionPolicy: true,
+    pluginExecutionAuthority,
+  });
+}
 
 function surface(tools: ReturnType<typeof createOpenClawCodingTools>) {
   return tools.map((tool) =>
@@ -133,8 +147,7 @@ it.each(["browser", "cli", "acp"] as const)(
   "keeps the %s WebChat catalog across wakes and recovery",
   async (clientKind) => {
     const { sessionKey, operator, wake, update, callerContext } = await webchatSession(clientKind);
-    const render = (options: ToolOptions) => {
-      const tools = createOpenClawCodingTools(options);
+    const render = (options: ToolOptions, tools = createOpenClawCodingTools(options)) => {
       const catalogRef = createToolSearchCatalogRef();
       const ctx = { config: options.config, catalogRef };
       onTestFinished(() => clearToolSearchCatalog(ctx));
@@ -149,24 +162,21 @@ it.each(["browser", "cli", "acp"] as const)(
         prompt: buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []),
       };
     };
-    const operatorAuthority = createTestOperatorAuthority({
-      profileId: "prefix-operator",
-      scopes: ["operator.write"],
-      signal: new AbortController().signal,
-    });
+    const operatorAuthority = createTestAdminAuthority();
     const expected = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey, operatorAuthority },
-      () => render(operator),
+      () => {
+        const listed = admittedOwnerTools(operator, operatorAuthority);
+        const available = (name: string) =>
+          isAgentToolExecutionAvailable(listed.find((tool) => tool.name === name)!);
+        expect(available("ask_user")).toBe(clientKind !== "acp");
+        expect(available("screen")).toBe(clientKind === "browser");
+        return render(operator, listed);
+      },
     );
     expect(expected.names).toContain("message");
     expect(expected.names).toContain("sessions_create");
-    // Client-capability tools are listed for every client; the client's capabilities gate calls.
-    const listed = createOpenClawCodingTools(operator);
-    const available = (name: string) =>
-      isAgentToolExecutionAvailable(listed.find((tool) => tool.name === name)!);
     expect(expected.names).toEqual(expect.arrayContaining(["ask_user", "screen"]));
-    expect(available("ask_user")).toBe(clientKind !== "acp");
-    expect(available("screen")).toBe(clientKind === "browser");
     await update({
       Provider: "webchat",
       GatewayClientCaps: [],
@@ -183,7 +193,7 @@ it.each(["browser", "cli", "acp"] as const)(
 
     // A new operator declaration changes which calls work, not the listing.
     await update({ ...callerContext, GatewayClientCaps: [] });
-    const refreshed = createOpenClawCodingTools({ ...operator, clientCaps: [] });
+    const refreshed = admittedOwnerTools({ ...operator, clientCaps: [] }, operatorAuthority);
     expect(refreshed.map((tool) => tool.name)).toEqual(expected.names);
     expect(isAgentToolExecutionAvailable(refreshed.find((tool) => tool.name === "screen")!)).toBe(
       false,
@@ -711,7 +721,7 @@ it.each<[string, NonNullable<OpenClawConfig["tools"]>, boolean]>([
       trigger: "event",
     };
     const narrowed = createOpenClawCodingTools(narrowedTurn);
-    const full = createOpenClawCodingTools(operatorTurn);
+    const full = admittedOwnerTools(operatorTurn);
     // Listed from the first request, so the series keeps one tools hash.
     expect(surface(narrowed)).toEqual(surface(full));
     for (const name of ["message", "screen"]) {

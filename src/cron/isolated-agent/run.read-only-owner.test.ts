@@ -93,20 +93,28 @@ it.each([
       delivery: { mode: "none" },
     } satisfies CronJobCreate;
     // The model schedules the job itself through the automations tool, as in the report.
-    await inRun("read-only-creator", undefined, async (_identity, admitted) => {
-      bindGatewayContextResolver(admitted, () => fixture.context);
-      try {
-        const tools = await createCreatorTransportTools({
-          transport: "embedded",
-          config,
-          admitted,
-          senderIsOwner: true,
-        });
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition });
-      } finally {
-        clearGatewayContextResolver(admitted);
-      }
-    });
+    const runId = "read-only-creator";
+    await inRun(
+      runId,
+      { runId, callerOrigin: { kind: "unknown" }, callerScopedCreation: true },
+      async (_identity, admitted, creator) => {
+        bindGatewayContextResolver(admitted, () => fixture.context);
+        try {
+          const tools = await createCreatorTransportTools({
+            transport: "embedded",
+            config,
+            admitted,
+            creator,
+            senderIsOwner: true,
+          });
+          await expect(
+            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition }),
+          ).resolves.toMatchObject({ details: { id: expect.any(String), name: definition.name } });
+        } finally {
+          clearGatewayContextResolver(admitted);
+        }
+      },
+    );
     const job = expectDefined((await fixture.read())[0], "persisted job");
     expect(job.scheduledToolPolicy).toMatchObject({ mode: "account", ownerSessionKey: SESSION });
     let seen: RunEmbeddedAgentParams | undefined;

@@ -64,6 +64,7 @@ export async function requestProgressCardRefresh(
     },
     undefined,
     {
+      parentSourceOnly: false,
       transcript: { display: false },
       readCompletionError: async () => {
         try {

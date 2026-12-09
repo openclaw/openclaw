@@ -7,6 +7,7 @@ import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { createTestAdminAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { bindCronManagementGrant } from "../../agents/cron-creator-authority-context.js";
 import * as hostFileWrite from "../../agents/host-file-write.js";
 import { makeSettledChild } from "../../agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
@@ -184,7 +185,7 @@ async function withTransport(
     await ensureMcpLoopbackServer();
   }
   try {
-    await withSuccessor(true, async (_identity, admitted, capability) => {
+    const exercise: RequesterRun<void> = async (_identity, admitted, capability) => {
       const creator = expectDefined(capability, "requester continuation capability");
       bindGatewayContextResolver(admitted, () => context);
       let tools: CreatorTransportTools | undefined;
@@ -203,7 +204,8 @@ async function withTransport(
         }
         clearGatewayContextResolver(admitted);
       }
-    });
+    };
+    await withSuccessor(true, exercise, undefined, createTestAdminAuthority());
   } finally {
     if (transport === "cli") {
       await closeMcpLoopbackServer();
@@ -468,6 +470,10 @@ describe("requester continuation persisted automation management", () => {
       setRuntimeConfigSnapshot(config);
       const fixture = await createStoredJob(undefined, config);
       await withTransport(transport, config, fixture.context, async (tools) => {
+        const jobId = fixture.before[0]!.id;
+        await expect(
+          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId }),
+        ).resolves.toMatchObject({ content: [{ text: expect.stringContaining(jobId) }] });
         const committedPath = path.join(stateDir, `committed-${transport}.txt`);
         const laterPath = path.join(stateDir, `continued-${transport}.txt`);
         const content = "Independent file work remains admitted.\n";
@@ -488,7 +494,7 @@ describe("requester continuation persisted automation management", () => {
         await expect(
           tools.invoke(AUTOMATIONS_TOOL_NAME, {
             action: "update",
-            jobId: fixture.before[0]!.id,
+            jobId,
             job: { name: "Must not persist after requester revocation" },
           }),
         ).rejects.toThrow(/Automation (caller authority is no longer active|admin grant)/i);
