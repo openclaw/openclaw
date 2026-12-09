@@ -7,9 +7,14 @@ import type {
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { buildApprovalExplanation } from "../../infra/approval-explanation.js";
 import type { ApprovalOrigin } from "../../infra/approval-origin.js";
 import { hasApprovalTurnSourceRoute } from "../../infra/approval-turn-source.js";
-import { isPluginApprovalRequest, type ChannelApprovalKind } from "../../infra/approval-types.js";
+import {
+  isPluginApprovalRequest,
+  resolveApprovalRequestKind,
+  type ChannelApprovalKind,
+} from "../../infra/approval-types.js";
 import type {
   ExecApprovalDecision,
   ExecApprovalRequestPayload,
@@ -139,7 +144,14 @@ export function buildRequestedApprovalEvent<
     id: record.id,
     // Participation delivery admits only the exact creator/admin, not ordinary reviewers.
     ...(record.participation ? { canDecide: true } : {}),
-    request: turnActor ? { ...record.request, turnActor } : record.request,
+    request: {
+      ...record.request,
+      ...(turnActor ? { turnActor } : {}),
+      explanation: buildApprovalExplanation(
+        approvalKind ?? resolveApprovalRequestKind(record),
+        record.request,
+      ),
+    },
     createdAtMs: record.createdAtMs,
     expiresAtMs: record.expiresAtMs,
   };
