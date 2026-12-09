@@ -53,11 +53,12 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
         scribe(WORK, { id: "constructor", title: "Prototype" }),
         scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
         scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
+        scribe(WORK, { id: "padded", title: "Padded", schedule: "05 09 * * 1" }),
       ),
     },
   });
   const view = await render();
-  expect(view.querySelectorAll(".scribe-row")).toHaveLength(7);
+  expect(view.querySelectorAll(".scribe-row")).toHaveLength(8);
   buttonNamed(rows(view, "Daily notes")[0]!, "Set up…").click();
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Every hour, on the hour");

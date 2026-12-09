@@ -10,7 +10,7 @@ import {
 export const SCRIBES_METHOD_SUFFIX = ".knowledgeScribes.v1";
 
 const CRON =
-  /^[1-5]?\d (\* \* \* \*|(1?\d|2[0-3]) \* \* (\*|[0-7])|(1?\d|2[0-3])(,(1?\d|2[0-3]))* \* \* 1-5)$/;
+  /^[0-5]?\d (\* \* \* \*|([01]?\d|2[0-3]) \* \* (\*|[0-7])|([01]?\d|2[0-3])(,([01]?\d|2[0-3]))* \* \* 1-5)$/;
 const MAX_SETTINGS = 4;
 const MAX_CHOICES = 6;
 const MAX_COMBINATIONS = 64;
