@@ -6,6 +6,7 @@ import { resolveSessionToolContext } from "../../agents/tools/sessions-helpers.j
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import { resolvePersistedSessionStoreOwner } from "../../config/sessions/session-store-owner.js";
 import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
+import { measureSessionSearchPhase } from "../../config/sessions/session-transcript-search-timing.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import {
   resolveConfiguredSessionStoreTargets,
@@ -84,7 +85,7 @@ export async function searchRecallSessionTranscripts(params: {
         });
         return {
           targets,
-          revision: projection.sharingRevision,
+          revision: projection.disclosureRevision,
           requester: requester
             ? { sessionId: requester.entry.sessionId, channelScope: channelScopeFor(requester) }
             : undefined,
@@ -240,7 +241,7 @@ export async function searchRecallSessionTranscripts(params: {
   const targetIdentity = (target: SessionStoreTarget, key: string) =>
     JSON.stringify([target.agentId, target.storePath, key]);
   const limit = params.limit ?? 10;
-  const admission = await prepareTargets();
+  const admission = await measureSessionSearchPhase("visibilityMs", prepareTargets);
   const admittedSessionIds = new Map<string, string>();
   const requesterRetained = (read: SessionRowReadView) => {
     const row = read.describe({
@@ -272,11 +273,13 @@ export async function searchRecallSessionTranscripts(params: {
   };
   for (let attempt = 0; attempt < 2; attempt++) {
     const prepared =
-      recall.visibility === "channel" || attempt === 0 ? admission : await prepareTargets();
+      recall.visibility === "channel" || attempt === 0
+        ? admission
+        : await measureSessionSearchPhase("visibilityMs", prepareTargets);
     const { targets, requester } = prepared;
     const revision =
       recall.visibility === "channel" && attempt > 0
-        ? projection.sharingRevision
+        ? projection.disclosureRevision
         : prepared.revision;
     const filter = (target: SessionStoreTarget, keys: string[]) =>
       withReadySessionRows(
@@ -325,7 +328,7 @@ export async function searchRecallSessionTranscripts(params: {
       const page = await searchSessionTranscripts(
         { ...target, query: params.query, limit },
         undefined,
-        (keys) => filter(target, keys),
+        (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
       );
       pages.push({ target, page });
     }
@@ -343,7 +346,7 @@ export async function searchRecallSessionTranscripts(params: {
         ),
       (read) => {
         // Worker pages and their counts belong to the same disclosure facts as the response.
-        if (revision !== projection.sharingRevision) {
+        if (revision !== projection.disclosureRevision) {
           return false;
         }
         const authorizedPages = projection.withExactEntrySelection((select) => {
@@ -371,7 +374,7 @@ export async function searchRecallSessionTranscripts(params: {
             return { page: authorizedPage };
           });
         });
-        if (revision !== projection.sharingRevision) {
+        if (revision !== projection.disclosureRevision) {
           return false;
         }
         const results = authorizedPages

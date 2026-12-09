@@ -5,10 +5,6 @@ import { en } from "./en.ts";
 const enModelControls = {
   chat: {
     modelControls: {
-      closePicker: "Close model picker",
-      effortSpeedTab: "Effort & Speed",
-      reasoningEffort: "Reasoning effort",
-      modelsTab: "Models",
       subscription: "Subscription",
       api: "API",
       nativeLogin: "Native login",
@@ -92,7 +88,7 @@ const enModelControls = {
       chatOnly: "No tools",
       chatOnlyHelp: "No file, command, or browser access. Choose another model to use tools.",
       refreshingSettings: "Refreshing session settings…",
-      thinkingPermissionDenied: "You don’t have permission to change the thinking level.",
+      thinkingPermissionDenied: "You need write access to this session to change Effort.",
       refreshingProviderModels: "Refreshing models for {providers}…",
       modelPending: "Model pending",
       modelsUnavailable: "Models unavailable",
@@ -124,7 +120,8 @@ const enModelControls = {
           "{runtime} can’t enforce this session’s OpenClaw workspace-only restriction.",
         "permission-mode": "{runtime} can’t enforce this session’s current execution permissions.",
         "tool-policy": "{runtime} can’t enforce this session’s OpenClaw native tool restrictions.",
-        "remote-execution": "{runtime} can’t use this session’s remote execution target.",
+        "remote-execution":
+          "This session is configured to run commands on a remote device. {runtime} runs only on the computer running the Gateway.",
       },
     },
     permissionControls: {

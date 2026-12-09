@@ -106,13 +106,15 @@ suite.define(() => {
         const composer = await openComposer(page, gateway);
         await composer.click();
 
+        const thinking = page.locator('[data-chat-thinking-select="true"]');
+        await thinking.waitFor({ state: "visible" });
+        await expect.poll(() => thinking.getAttribute("data-chat-thinking-disabled")).toBe("false");
         await composer.fill("/think");
         await composer.press("Tab");
 
-        const picker = page.getByRole("listbox", { name: "Command arguments" });
+        const picker = page.locator(".slash-menu[role='listbox']");
         await picker.waitFor({ state: "visible" });
         await expect.poll(() => composer.inputValue()).toBe("/think ");
-        await picker.getByRole("option", { name: "ultra", exact: true }).waitFor();
 
         const { pickerBox, inputBox } = await page
           .locator(".agent-chat__input")

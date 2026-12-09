@@ -282,6 +282,10 @@ describe("sessions_search tool", () => {
                   {
                     elapsedMs: elapsed,
                     searchMs: elapsed,
+                    visibilityMs: 0,
+                    admissionMs: 0,
+                    workerMs: 0,
+                    indexStatusMs: 0,
                   },
                 ],
               ],

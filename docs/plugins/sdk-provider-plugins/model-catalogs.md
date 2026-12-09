@@ -107,6 +107,12 @@ response-cache entries only for the keys acquired by that request. Repeated
 reads within the same acquisition share the refreshed value; concurrent callers
 share pending work. Ordinary acquisition keeps its existing cache lifetime.
 
+When passing user-authored fallback rows to `buildOpenAICompatibleLiveModels`,
+use `"configured"` for its fifth argument, `metadataPolicy`. Only exact model
+IDs inherit those overrides; similarly named models do not borrow their input
+capabilities or token limits. The default policy still allows provider-owned
+catalog templates, and `"account"` still prioritizes accepted account metadata.
+
 Setup menus also use the projected chat capability. For example, oMLX's declared
 `llm`/`vlm` types and Bifrost's architecture output modalities qualify chat rows.
 Rows without capability metadata follow the filtering rule for unknown rows above.

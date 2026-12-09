@@ -19,17 +19,16 @@ import {
 
 type ManifestNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
 const OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX = "Cloud workspace result is too large: ";
+const WORKSPACE_FILE_LIMIT_GUIDANCE = "\nThe file limit is ";
 export const OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX =
   "Cloud workspace staged result exceeds its byte limit";
 const RECOVERY_CANDIDATES_PREFIX = "Largest new files: ";
 /** Worker errors preserve messages, not custom fields; these paths are advice, never authority. */
 export function workspaceSizeRecoveryPaths(error: Error): string[] {
   if (error.message.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX)) {
-    return [
-      error.message
-        .slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length)
-        .split("\nCache guidance: ")[0]!,
-    ];
+    const file = error.message.slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length);
+    const guidance = file.lastIndexOf(WORKSPACE_FILE_LIMIT_GUIDANCE);
+    return [guidance === -1 ? file.split("\nCache guidance: ", 1)[0]! : file.slice(0, guidance)];
   }
   if (!error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX)) {
     return [];
@@ -239,7 +238,11 @@ export function parseChangedWorkspaceResult(
   for (const entry of entries) {
     if (entry.type === "file" && entry.size > MAX_RECONCILIATION_FILE_BYTES) {
       throw new Error(
-        OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX + entry.path + workspaceToolCacheHint(entry.path),
+        OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX +
+          entry.path +
+          WORKSPACE_FILE_LIMIT_GUIDANCE +
+          `${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB. Move this file outside the workspace or reduce its size, then retry.` +
+          workspaceToolCacheHint(entry.path),
       );
     }
     totalBytes += entry.type === "file" ? entry.size : Buffer.byteLength(entry.target);

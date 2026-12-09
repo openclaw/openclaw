@@ -160,6 +160,7 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 }
 
 export class SidebarSessionProjection {
+  private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
   // Record frame admission only; owner.updated can precede child DOM bindings.
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
@@ -414,9 +415,10 @@ export class SidebarSessionProjection {
     lineage: GatewaySessionRow | null,
   ): GatewaySessionRow | null {
     return (
-      (lineage ? [...rows, lineage] : rows).find((row) =>
-        areUiSessionKeysEquivalent(row.key, mainKey),
-      ) ?? null
+      this.mainRowMemo.read(
+        () => [rows, mainKey],
+        () => rows.find((row) => areUiSessionKeysEquivalent(row.key, mainKey)) ?? null,
+      ) ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null)
     );
   }
 

@@ -216,8 +216,7 @@ export type SessionVisibilityDenialReason =
   | "session_ownership_lookup_failed_unknown"
   | "self_visibility_restricted"
   | "target_agent_ownership_unavailable"
-  | "tree_visibility_restricted"
-  | "watch_visibility_required";
+  | "tree_visibility_restricted";
 type SessionVisibilityDenied = {
   allowed: false;
   status: "forbidden";
@@ -239,7 +238,6 @@ type SessionVisibilityDecisionParams = {
   mainSessionKey?: string;
   explicitTargetAgentOwnership?: boolean;
   sessionReadAgentOnly?: boolean;
-  watch?: boolean;
   visibility: SessionVisibilityDecisionMode;
   a2aPolicy: SessionVisibilityDecisionPolicy;
   creatorReads?: SessionCreatorReads;
@@ -467,9 +465,9 @@ function createRowCheck(params: SessionVisibilityDecisionParams): {
           );
         }
         // A send edge grants its reply, never observation of unrelated future turns.
-        if (params.visibility !== "all" && (sendAccess !== true || params.watch)) {
+        if (params.visibility !== "all" && sendAccess !== true) {
           return denied(
-            sendAccess === true ? "watch_visibility_required" : "cross_agent_visibility_restricted",
+            "cross_agent_visibility_restricted",
             ["tools.sessions.visibility"],
             ["requesterAgentId", "targetAgentId", "visibility"],
           );
@@ -556,8 +554,6 @@ export function renderSessionVisibilityDenial(
       return "Agent-to-agent messaging denied by the requester agent tools.agentToAgent.send allowlist. Ask the operator to add this destination if intended.";
     case "agent_to_agent_not_allowed":
       return `Agent-to-agent ${params.action === "send" ? "messaging" : params.action === "list" ? "listing" : params.action} denied by tools.agentToAgent.allow.`;
-    case "watch_visibility_required":
-      return "watch:true requires session status visibility, not only send access. Omit watch to send without subscribing to future session changes.";
     case "channel_retrieval_only":
       return "Channel visibility authorizes cross-session retrieval, not sibling sends or status changes.";
     case "channel_visibility_restricted":

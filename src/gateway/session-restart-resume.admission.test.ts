@@ -14,6 +14,7 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -33,6 +34,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import * as runErrors from "../sessions/session-run-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   readAgentDatabaseAdmissionRefusal,
@@ -62,6 +64,37 @@ const restartConfig = () => ({
   agents: { entries: { main: {} } },
   commands: { ownerAllowFrom: ["discord:111"] },
 });
+
+it("recovers an interrupted run after one transient discovery worker exit", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:restart-after-worker-exit",
+      sessionId: "restart-after-worker-exit",
+    };
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {},
+    });
+    using _ = vi
+      .spyOn(entryReads, "readSessionEntrySummariesInWorker")
+      .mockRejectedValueOnce(
+        new WorkerTaskError("synthetic transcript worker exit", "unavailable"),
+      );
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+    expect(report.ok && report.value?.content).toContain(
+      "The original requester's sign-in was not saved",
+    );
+    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+  }));
 
 it.for(["current-writer", undefined] as const)(
   "logs the interrupted writer (%s), not a historical run, with the refusal notice",
@@ -225,6 +258,55 @@ it.for(["aborted", "draining"] as const)(
       }
     }),
 );
+
+it("retains unmarked crash recovery until the requester can see the interruption", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:interrupted", sessionId: "session" };
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 110 });
+    await persistGatewaySessionLifecycleEvent({
+      sessionKey: target.sessionKey,
+      event: {
+        runId: "interrupted",
+        sessionId: target.sessionId,
+        ts: 110,
+        data: { phase: "start", startedAt: 110 },
+      },
+    });
+    using notice = vi
+      .spyOn(runErrors, "recordGatewaySessionRunFailure")
+      .mockRejectedValueOnce(new Error("Synthetic transcript writer failure"));
+    using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    const resume = () => {
+      const context = createContext([], () => cfg);
+      context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+      return resumeMarkedSessions({
+        context,
+        signal: new AbortController().signal,
+        log: { warn: vi.fn() },
+      });
+    };
+    const readNotice = () => readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+
+    await resume();
+    expect(notice).toHaveBeenCalledOnce();
+    expect(loadExactSessionEntry(target)?.entry).toMatchObject({
+      status: "killed",
+      resumeAfterRestart: { sourceRunId: "interrupted" },
+    });
+    await resume();
+    expect(await readNotice()).toMatchObject({
+      ok: true,
+      value: {
+        content: expect.stringContaining("The original requester's sign-in was not saved"),
+        details: { runId: "restart-resume:interrupted" },
+      },
+    });
+    await resume();
+    expect(notice).toHaveBeenCalledTimes(2);
+    expect(enqueue).not.toHaveBeenCalled();
+  }));
 
 it("records the missing-requester refusal after deferred crash recovery becomes available", async (test) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

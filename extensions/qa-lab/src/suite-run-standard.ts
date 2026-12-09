@@ -374,7 +374,7 @@ export async function runQaFlowSuiteStandard(
             scenarioResult: runtimeParityScenario,
             ...runtimeParityCellTiming,
             mockBaseUrl: activeMock?.baseUrl,
-            pendingToolResultWaitMs: params.forcedRuntime === "codex" ? 10_000 : 0,
+            pendingToolResultWaitMs: 10_000,
           })
         : undefined;
     const scenarioFinishedAt = new Date();

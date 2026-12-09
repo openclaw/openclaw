@@ -26,6 +26,7 @@ export type RuntimeContextCustomMessage = {
     | {
         source: "openclaw-runtime-context";
         runtimeContextCarrier: true;
+        beforeUserIdempotencyKey?: string;
         fragments?: RuntimeContextFragment[];
       }
     | {
@@ -52,6 +53,14 @@ export function appendCurrentInboundContext(
   return {
     ...context,
     text: append(context?.text),
+    ...(context?.participationAssessed
+      ? {
+          participationAssessed: {
+            text: append(context.participationAssessed.text),
+            fragments: [...context.participationAssessed.fragments, ...fragments],
+          },
+        }
+      : {}),
     ...(context?.resumableText !== undefined
       ? { resumableText: append(context.resumableText) }
       : {}),

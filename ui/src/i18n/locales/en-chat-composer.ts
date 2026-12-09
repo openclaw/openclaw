@@ -40,6 +40,8 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
+      recallUnavailable:
+        "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
@@ -354,6 +356,7 @@ const catalog = {
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
+      retryFor: "{action} {name}",
       failureDeliveryFailed: "Delivery failed. Try sending this file again.",
       failureFileTooLarge: "Too large to attach. Look for this file in Files.",
       findInFiles: "Find in Files",

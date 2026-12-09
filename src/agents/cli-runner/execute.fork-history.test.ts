@@ -249,19 +249,16 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       { type: "image", mimeType: "image/png", data: png.toString("base64") },
     ]);
     assert(opening.resumeContext && opening.forkImages);
-    // Claude rejected the native checkpoint, not the OpenClaw copy of the spawning input.
+    // The copied spawning input survives the loss of a native checkpoint or conversation.
     const rejected = await fresh("session-expired", target, requesterId, binding.sessionId);
     Object.assign(context, rejected);
     context.openClawHistoryPrompt = context.params.prompt;
-    const retry = () =>
+    const retry = (code?: string) =>
       runCliRecovery({
         context,
         executeAttempt: async (sessionId, options) => {
           if (sessionId) {
-            throw new FailoverError("checkpoint rejected", {
-              reason: "session_expired",
-              code: "cli_resume_at_unsupported",
-            });
+            throw new FailoverError("cannot resume fork", { reason: "session_expired", code });
           }
           return executePreparedCliRun(
             {
@@ -280,12 +277,14 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
         finishDeliveredFailure: async () => undefined,
         onTerminalFailure: async () => {},
       });
-    await retry();
-    const replacement = execute.mock.calls.at(-1)?.[0];
-    expect(replacement?.promptContext?.forkInputImages).toEqual(opening.forkImages);
-    expect(replacement?.promptContext?.prependContext).not.toMatch(
-      /STOPPED-123|BEGIN-FABLE|unrelated queued input/,
-    );
+    for (const code of ["cli_resume_at_unsupported", undefined]) {
+      await retry(code);
+      const replacement = execute.mock.calls.at(-1)?.[0];
+      expect(replacement?.promptContext?.forkInputImages).toEqual(opening.forkImages);
+      expect(replacement?.promptContext?.prependContext).not.toMatch(
+        /STOPPED-123|BEGIN-FABLE|unrelated queued input/,
+      );
+    }
     assert(rejected.freshForkImageContext);
     context.openClawHistoryPrompt = rejected.freshForkImageContext;
     context.beforeModelRequest = async ({ prompt }) => ({ prompt });

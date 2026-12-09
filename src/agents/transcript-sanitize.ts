@@ -127,6 +127,11 @@ function isStructurallyValidOpaqueReplayToken(value: unknown): value is string {
   );
 }
 
+/** Gemini encrypted reasoning joins opaque segments with dots; every segment must be intact. */
+function isDotJoinedOpaqueReplayToken(value: unknown): value is string {
+  return typeof value === "string" && value.split(".").every(isStructurallyValidOpaqueReplayToken);
+}
+
 function resolveTranscriptAssistantRoute(
   source: Record<string, unknown>,
 ): TranscriptAssistantRoute {
@@ -307,12 +312,18 @@ export function sanitizeOpenAIReasoningSignature(
   });
 }
 
-function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
+const REASONING_DETAIL_REPLAY_FIELDS = new Set(["type", "data", "id", "format", "index"]);
+
+/**
+ * Validated form of a serialized `reasoning.encrypted` detail: the stored string when it holds only
+ * replay fields, otherwise a copy without the other fields. Undefined when invalid.
+ */
+export function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
   const parsed = safeParseJsonRecord(value);
   if (
     !parsed ||
     parsed.type !== "reasoning.encrypted" ||
-    !isStructurallyValidOpaqueReplayToken(parsed.data) ||
+    !isDotJoinedOpaqueReplayToken(parsed.data) ||
     (parsed.id !== undefined &&
       parsed.id !== null &&
       (typeof parsed.id !== "string" || !isSafeReplayIdentifier(parsed.id))) ||
@@ -325,6 +336,10 @@ function sanitizeOpenAICompletionsToolSignature(value: string): string | undefin
       (typeof parsed.index !== "number" || !Number.isSafeInteger(parsed.index) || parsed.index < 0))
   ) {
     return undefined;
+  }
+  // A record with only replay fields keeps its bytes, so history replays the request that sent it.
+  if (Object.keys(parsed).every((key) => REASONING_DETAIL_REPLAY_FIELDS.has(key))) {
+    return value;
   }
   return JSON.stringify({
     type: "reasoning.encrypted",

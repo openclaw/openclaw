@@ -166,6 +166,10 @@ export class AcpTranslatorAgentEvents {
         seen.set(toolCallId, payload.seq);
       }
 
+      if (phase === "start" || phase === "result") {
+        (pending.seenToolCallIds ??= new Set()).add(toolCallId);
+      }
+
       if (phase === "start") {
         pending.preamblePreview = undefined;
         pending.sentPreambles?.delete("");

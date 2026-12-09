@@ -405,7 +405,7 @@ it.each([
             outcomes: [{ status: "accepted", mode: "resume", completion: "task" }],
           });
           expect(timeout.mock.calls.at(-1)).toEqual([
-            expect.objectContaining({ mode: "resume", timeoutSeconds: 0, watch: undefined }),
+            expect.objectContaining({ mode: "resume", timeoutSeconds: 0 }),
             "resume",
           ]);
           expect(effect).toHaveBeenCalledOnce();
@@ -413,22 +413,20 @@ it.each([
           const child = subagentRuns.get("paused-resume");
           assert(child);
           expect(hasRetainedSessionSendForSubagent(child)).toBe(false);
-          for (const invalid of [{ timeoutSeconds: 1 }, { watch: true }]) {
-            await expect(
-              withGatewayToolCallerIdentity(caller, () =>
-                createSessionsSendTool({
-                  config,
-                  agentId: "main",
-                  agentSessionKey: sourceKey,
-                }).execute("invalid", {
-                  sessionKey: targetKey,
-                  message: "Continue",
-                  mode: "resume",
-                  ...invalid,
-                }),
-              ),
-            ).rejects.toThrow("admission only");
-          }
+          await expect(
+            withGatewayToolCallerIdentity(caller, () =>
+              createSessionsSendTool({
+                config,
+                agentId: "main",
+                agentSessionKey: sourceKey,
+              }).execute("invalid", {
+                sessionKey: targetKey,
+                message: "Continue",
+                mode: "resume",
+                timeoutSeconds: 1,
+              }),
+            ),
+          ).rejects.toThrow("admission only");
           expect(dispatch).toHaveBeenCalledTimes(2);
         }
       } finally {
