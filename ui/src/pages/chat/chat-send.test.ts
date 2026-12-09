@@ -3445,7 +3445,7 @@ describe("handleSendChat", () => {
 
     expect(host.chatMessage).toBe("");
     expectItems(host.chatQueue, {
-      sendError: "The session switched branches — review and resend.",
+      sendError: "The conversation changed. Check the current branch and try again.",
       sendState: "failed",
     });
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
