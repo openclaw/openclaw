@@ -60,9 +60,15 @@ changing your current model or connection. **Verify and switch** tests the exact
 account and model, then selects it for new chats on the chosen Claw. The switch
 binds a stop-on-failure policy to that account: a subscription failure stops rather
 than selecting an API fallback. Existing configured fallback lists and API credentials
-remain saved. Existing
-chats keep their original account reference and native session history. A new
-sign-in does not repair an expired login still used by an older chat.
+remain saved. Existing chats keep their original account reference and native
+configuration directory. Connecting a different account uses a separate directory.
+
+To restore an expired login used by an older chat, choose its saved account, then
+sign in again. OpenClaw asks before Claude Code updates that native login because
+existing chats or other Claude Code users on the same OS account may share it.
+The reported account and organization must match the saved reference. Existing
+chats can then retry without changing their model or account selection. Cancelling
+cannot undo a sign-in that Claude Code has already saved.
 
 OpenClaw stores a non-secret reference to the native configuration directory and
 reported account, not a copy of Claude's tokens. The native runtime refuses an

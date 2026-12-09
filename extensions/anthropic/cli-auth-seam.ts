@@ -57,7 +57,10 @@ export async function probeClaudeCliAuthStatus(params?: {
   }
   try {
     const program = resolveWindowsSpawnProgram({
-      command: params?.command ?? resolveClaudeTerminalExecutable(env)?.executable ?? "claude",
+      command:
+        params?.command ??
+        resolveClaudeTerminalExecutable(env, { pathStrategy: "direct" })?.executable ??
+        "claude",
       env,
       packageName: "@anthropic-ai/claude-code",
     });

@@ -27,7 +27,7 @@ import {
   resolveClaudeCliThinkingEnv,
 } from "./cli-shared.js";
 import { appendClaudeCliToolNamingGuidance } from "./cli-tool-naming.js";
-import { readClaudeNativeAccount } from "./native-account.js";
+import { failClaudeNativeAccount, readClaudeNativeAccount } from "./native-account.js";
 
 type ClaudeCliAuthCredential =
   | { type: "oauth"; access: string; expires: number }
@@ -346,12 +346,12 @@ export function buildAnthropicCliBackend(
                     );
                   }
                   if (!nativeReference) {
-                    throw new Error(
+                    return failClaudeNativeAccount(
                       "This Claude account reference is incomplete. Reconnect the account in Models. No API key was used.",
                     );
                   }
                   const { verifyClaudeNativeAccount } = await import("./native-account.js");
-                  await verifyClaudeNativeAccount(nativeReference, {
+                  return verifyClaudeNativeAccount(nativeReference, {
                     ...process.env,
                     ...context.env,
                   });

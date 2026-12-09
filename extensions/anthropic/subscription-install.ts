@@ -108,7 +108,10 @@ export async function installClaudeSubscriptionRuntime(
       terminateOnOutputLimit: true,
     });
     ctx.signal?.throwIfAborted();
-    const executable = resolveClaudeTerminalExecutable(env, { refresh: true });
+    const executable = resolveClaudeTerminalExecutable(env, {
+      pathStrategy: "direct",
+      refresh: true,
+    });
     if (result.code !== 0 || result.termination !== "exit" || !executable) {
       throw new Error(
         `Claude Code installation did not complete on ${host} (exit ${result.code ?? result.termination}). Check the Gateway user's write permissions, network access, and Anthropic's system requirements, then retry. Software may have been partially installed; your current model and connection are unchanged.`,
@@ -117,7 +120,7 @@ export async function installClaudeSubscriptionRuntime(
     completion = `Claude Code installed on ${host}. Checking access next; no account is connected yet.`;
   } finally {
     progress.stop(completion);
-    resolveClaudeTerminalExecutable(env, { refresh: true });
+    resolveClaudeTerminalExecutable(env, { pathStrategy: "direct", refresh: true });
     await target.cleanup();
   }
 }

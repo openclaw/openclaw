@@ -8,7 +8,10 @@ import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
-import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
+import {
+  hasSessionAutoModelFallbackProvenance,
+  resolveSessionModelOverrideSource,
+} from "../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -60,7 +63,7 @@ export async function preserveSetupInferenceSessions(params: {
     if (followsDefault(entry)) {
       return true;
     }
-    if (entry.modelSelectionLocked || resolveSessionModelOverrideSource(entry) !== "user") {
+    if (entry.modelSelectionLocked || !resolveSessionModelOverrideSource(entry)) {
       return false;
     }
     const selected = resolveSessionModelRef(config, entry, agentId);
@@ -123,7 +126,7 @@ export async function preserveSetupInferenceSessions(params: {
       continue;
     }
     let selectedModel = model;
-    if (resolveSessionModelOverrideSource(entry) === "user") {
+    if (resolveSessionModelOverrideSource(entry)) {
       const selected = resolveSessionModelRef(config, entry, agentId);
       if (!selected) {
         continue;
@@ -171,7 +174,11 @@ export async function preserveSetupInferenceSessions(params: {
       modelOverride: selectedModel.model,
       modelOverrideSource: resolveSessionModelOverrideSource(entry) === "user" ? "user" : "auto",
       modelOverrideRouteResolution: "resolved",
-      ...(resolveSessionModelOverrideSource(entry) !== "user" || selectedIsDefault
+      ...((
+        resolveSessionModelOverrideSource(entry) === "user"
+          ? selectedIsDefault
+          : followsDefault(entry) || !hasSessionAutoModelFallbackProvenance(entry)
+      )
         ? {
             modelOverrideFallbackOriginProvider: selectedModel.provider,
             modelOverrideFallbackOriginModel: selectedModel.model,

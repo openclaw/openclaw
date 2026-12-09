@@ -36,6 +36,11 @@ export function claudeNativeAccountEnv(
   return selected;
 }
 
+export async function failClaudeNativeAccount(message: string): Promise<never> {
+  const { ProviderAuthFailure } = await import("openclaw/plugin-sdk/provider-auth");
+  throw new ProviderAuthFailure("refresh_rejected", { providerDetail: message });
+}
+
 export async function verifyClaudeNativeAccount(
   account: { directory: string; email: string; orgId: string; defaultDirectory?: boolean },
   env: NodeJS.ProcessEnv,
@@ -51,8 +56,9 @@ export async function verifyClaudeNativeAccount(
     status.configDirectory !== account.directory ||
     status.email?.toLowerCase() !== account.email.toLowerCase()
   ) {
-    throw new Error(
+    return failClaudeNativeAccount(
       "The selected Claude subscription account needs sign-in or has changed. Reconnect that account in Models. No API key or other account was used.",
     );
   }
+  return undefined;
 }

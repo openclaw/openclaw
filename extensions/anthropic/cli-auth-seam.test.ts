@@ -6,9 +6,16 @@ import * as windowsSpawn from "openclaw/plugin-sdk/windows-spawn";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const runCommand = vi.hoisted(() => vi.fn());
+const startOwnedProcess = vi.hoisted(() =>
+  vi.fn<typeof import("openclaw/plugin-sdk/process-runtime").createOwnedStdioProcess>(),
+);
 
 // mock-isolation: auth status fixtures must not execute the host's Claude CLI.
-vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runUtf8CommandWithTimeout: runCommand }));
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
+  runUtf8CommandWithTimeout: runCommand,
+  createOwnedStdioProcess: startOwnedProcess,
+}));
 
 const { probeClaudeCliAuthStatus } = await import("./cli-auth-api.js");
 const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/process-runtime")>(
@@ -17,6 +24,7 @@ const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/process-
 
 beforeEach(() => {
   runCommand.mockReset();
+  startOwnedProcess.mockReset();
 });
 
 function mockStatus(payload: unknown, code: number | null = 0) {
@@ -227,10 +235,175 @@ it.each([
       await expect(result).resolves.toBeUndefined();
     } else {
       await expect(result).rejects.toThrow("No API key or other account was used");
+      await expect(result).rejects.toMatchObject({
+        name: "ProviderAuthFailure",
+        reason: "refresh_rejected",
+        recovery: "restart",
+      });
     }
     expect(runCommand.mock.calls[0]?.[1]?.baseEnv).toMatchObject({
       CLAUDE_CONFIG_DIR: "/selected-claude-account",
     });
     expect(runCommand.mock.calls[0]?.[1]?.baseEnv).not.toHaveProperty("ANTHROPIC_API_KEY");
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  { defaultDirectory: true, accepted: true, different: false },
+  { defaultDirectory: false, accepted: true, different: false },
+  { defaultDirectory: false, accepted: false, different: false },
+  { defaultDirectory: false, accepted: true, different: true },
+])(
+  "restores only the consented native login: %j",
+  async ({ defaultDirectory, accepted, different }) => {
+    await withTempDir("claude-reauth-", async (home) => {
+      const directory = path.join(home, defaultDirectory ? ".claude" : "saved-account");
+      await fs.mkdir(directory, { recursive: true });
+      await fs.writeFile(path.join(directory, "native-history"), "existing native session");
+      const bin = path.join(home, "bin");
+      await fs.mkdir(bin);
+      await fs.writeFile(
+        path.join(bin, "claude"),
+        `#!${process.execPath}
+const fs = require("node:fs"), path = require("node:path"), readline = require("node:readline");
+const dir = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME, ".claude");
+const file = path.join(dir, "fixture-login.json"), args = process.argv.slice(2);
+const login = () => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { loggedIn: false };
+if (process.env.ANTHROPIC_API_KEY) throw new Error("API key forwarded to native login");
+if (args[0] === "auth" && args[1] === "status") { console.log(JSON.stringify({ authMethod: "claude.ai", email: "chosen@example.test", orgId: "chosen-org", configDirectory: dir, ...login() })); process.exit(0); }
+if (args.includes("--help")) { console.log("auth login --claudeai"); process.exit(0); }
+if (args[0] === "auth" && args[1] === "login") {
+  process.stdin.once("data", code => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, JSON.stringify({ loggedIn: true, ...(code.toString().trim() === "different" ? { email: "other@example.test", orgId: "other-org" } : {}) })); process.exit(0); });
+  console.log("https://claude.ai/oauth/authorize?state=fixture&code_challenge=fixture");
+} else {
+  readline.createInterface({ input: process.stdin }).on("line", line => { const msg = JSON.parse(line); if (!login().loggedIn) throw new Error("Wrong native login used for models"); console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: [], models: [{ value: "default", resolvedModel: "claude-sonnet-4-5", displayName: "Fixture model" }] } } })); });
+}
+`,
+        { mode: 0o700 },
+      );
+      const { createQueuedWizardPrompter, createRuntimeEnv } =
+        await import("openclaw/plugin-sdk/plugin-test-runtime");
+      const { CLAUDE_CLI_NATIVE_AUTH_MARKER } = await import("./cli-constants.js");
+      const { runClaudeSubscriptionAuth } = await import("./subscription-auth.js");
+      const { verifyClaudeNativeAccount } = await import("./native-account.js");
+      const prompts = createQueuedWizardPrompter({
+        selectValues: [
+          "claude-cli:saved",
+          different ? "different" : "sign-in",
+          "use",
+          "claude-sonnet-4-5",
+        ],
+        confirmValues: [accepted],
+        textValues: [different ? "different" : "approved"],
+      });
+      const profile = {
+        profileId: "claude-cli:saved",
+        credential: {
+          type: "api_key" as const,
+          provider: "claude-cli",
+          key: CLAUDE_CLI_NATIVE_AUTH_MARKER,
+          email: "chosen@example.test",
+          metadata: {
+            nativeRuntime: "claude-cli",
+            modelFallback: "stop",
+            claudeConfigDirectory: directory,
+            claudeOrgId: "chosen-org",
+            ...(defaultDirectory ? { claudeConfigSelector: "default" } : {}),
+          },
+        },
+      };
+      const config = { agents: { defaults: { model: "anthropic/existing-api" } } };
+      const original = structuredClone({ profile, config });
+      const env = {
+        HOME: home,
+        PATH: bin + path.delimiter + path.dirname(process.execPath),
+        ANTHROPIC_API_KEY: "synthetic-api-key",
+      };
+      const executable = path.join(bin, "claude");
+      const resolveProgram = windowsSpawn.resolveWindowsSpawnProgram;
+      const program = vi
+        .spyOn(windowsSpawn, "resolveWindowsSpawnProgram")
+        .mockImplementation((params) => {
+          if (params.command !== "claude" && params.command !== executable) {
+            throw new Error("Refusing a non-fixture Claude executable");
+          }
+          return resolveProgram({ ...params, command: executable });
+        });
+      runCommand.mockImplementation((argv, options) => {
+        if (argv[0] !== executable) {
+          throw new Error("Refusing a non-fixture status command");
+        }
+        return actual.runUtf8CommandWithTimeout(argv, options);
+      });
+      startOwnedProcess.mockImplementation((options) => {
+        if (options.argv[0] !== executable) {
+          throw new Error("Refusing a non-fixture owned process");
+        }
+        return actual.createOwnedStdioProcess(options);
+      });
+      try {
+        const openUrl = vi.fn(async () => {});
+        const result = runClaudeSubscriptionAuth({
+          config,
+          existingProfiles: [profile],
+          env,
+          agentDir: path.join(home, "agent"),
+          workspaceDir: home,
+          runtime: createRuntimeEnv(),
+          prompter: prompts.prompter,
+          isRemote: true,
+          openUrl,
+          oauth: {
+            createVpsAwareHandlers: () => {
+              throw new Error("unexpected OAuth client");
+            },
+          },
+        });
+        if (!accepted && !different) {
+          await expect(result).rejects.toThrow("declined");
+          expect(openUrl).not.toHaveBeenCalled();
+          await expect(fs.access(path.join(directory, "fixture-login.json"))).rejects.toThrow();
+        } else {
+          const connected = await result;
+          const credential = connected.profiles[0]!.credential;
+          if (credential.type !== "api_key") {
+            throw new Error("Expected a native account reference");
+          }
+          expect(credential.metadata?.claudeConfigDirectory === directory).toBe(!different);
+          if (different) {
+            expect(credential.email).toBe("other@example.test");
+            await expect(fs.access(path.join(directory, "fixture-login.json"))).rejects.toThrow();
+          } else {
+            await expect(
+              verifyClaudeNativeAccount(
+                {
+                  directory,
+                  email: profile.credential.email,
+                  orgId: "chosen-org",
+                  defaultDirectory,
+                },
+                env,
+              ),
+            ).resolves.toBeUndefined();
+            expect(connected.connection?.detail).toContain("saved native login was restored");
+          }
+        }
+        expect(prompts.confirm).toHaveBeenCalledTimes(different ? 0 : 1);
+        if (!different) {
+          expect(prompts.confirm).toHaveBeenCalledWith(
+            expect.objectContaining({
+              initialValue: false,
+              message: expect.stringContaining("shared by existing chats"),
+            }),
+          );
+        }
+        expect(await fs.readFile(path.join(directory, "native-history"), "utf8")).toBe(
+          "existing native session",
+        );
+        expect({ profile, config }).toEqual(original);
+      } finally {
+        program.mockRestore();
+      }
+    });
   },
 );

@@ -22,7 +22,8 @@ import { installClaudeSubscriptionRuntime } from "./subscription-install.js";
 
 async function signIn(ctx: ProviderAuthContext, env: NodeJS.ProcessEnv) {
   const program = resolveWindowsSpawnProgram({
-    command: resolveClaudeTerminalExecutable(env)?.executable ?? "claude",
+    command:
+      resolveClaudeTerminalExecutable(env, { pathStrategy: "direct" })?.executable ?? "claude",
     env,
     packageName: "@anthropic-ai/claude-code",
   });
@@ -176,7 +177,11 @@ export async function runClaudeSubscriptionAuth(
     const selection = await ctx.prompter.select({
       message: "Choose a saved Claude account or connect another",
       options: [
-        ...saved.map((account) => ({ value: account.profileId, label: account.email })),
+        ...saved.map((account) => ({
+          value: account.profileId,
+          label: account.email,
+          hint: account.orgId,
+        })),
         { value: "new", label: "Connect another account" },
       ],
     });
@@ -188,6 +193,7 @@ export async function runClaudeSubscriptionAuth(
   }
   const detail =
     "Claude Code reports subscription access. Usage is subject to your plan limits and any extra-usage settings. Anthropic may charge third-party use to paid usage credits even when plan quota remains. OpenClaw has not verified included allowance or your charges.";
+  let reauthorizedRemembered = false;
   let account: {
     email: string;
     configDirectory: string;
@@ -241,7 +247,7 @@ export async function runClaudeSubscriptionAuth(
     const action = await ctx.prompter.select({
       message: candidate
         ? `${candidate.email}${candidate.subscriptionType ? ` · ${candidate.subscriptionType}` : ""}\nOrganization: ${candidate.orgName ?? candidate.orgId}\n${detail}\n\nClaude Code runs on ${host} as ${user}. Confirm the account you want this Claw to use.`
-        : `${reason}\n\nA separate native login will be saved without replacing existing native logins or API keys. Your current OpenClaw model and connection remain unchanged. Your browser only handles Claude's account approval.`,
+        : `${reason}\n\n${remembered ? "You can restore this saved native login, or choose another account without replacing it." : "A separate native login will be saved without replacing existing native logins or API keys."} Your current OpenClaw model and connection remain unchanged. Your browser only handles Claude's account approval.`,
       options: candidate
         ? [
             { value: "use", label: "Use this account" },
@@ -270,9 +276,23 @@ export async function runClaudeSubscriptionAuth(
         "Claude subscription sign-in needs a configured target Claw. Select a Claw and try again.",
       );
     }
-    env.CLAUDE_CONFIG_DIR = path.join(ctx.agentDir, "claude-accounts", randomUUID());
-    await fs.mkdir(env.CLAUDE_CONFIG_DIR, { recursive: true, mode: 0o700 });
+    if (remembered) {
+      const accepted = await ctx.prompter.confirm({
+        message: `Restore the saved Claude login for ${remembered.email} (organization ${remembered.orgId}) on ${host} as ${user}? Claude Code will update this native login, which may be shared by existing chats or other Claude Code users on this OS account. Only the saved account and organization will be accepted. Cancelling cannot undo a sign-in Claude Code has already saved. OpenClaw will not change model selections or API keys.`,
+        initialValue: false,
+      });
+      if (!accepted) {
+        throw new Error(
+          "Claude reconnection was declined. OpenClaw did not change your model selection; any sign-in already saved by Claude Code remains saved.",
+        );
+      }
+      env = claudeNativeAccountEnv(remembered, env);
+    } else {
+      env.CLAUDE_CONFIG_DIR = path.join(ctx.agentDir, "claude-accounts", randomUUID());
+      await fs.mkdir(env.CLAUDE_CONFIG_DIR, { recursive: true, mode: 0o700 });
+    }
     await signIn(ctx, env);
+    reauthorizedRemembered = Boolean(remembered);
     status = await probeClaudeCliAuthStatus({ env, signal: ctx.signal });
   }
   const profiles: ProviderAuthResult["profiles"] = [
@@ -299,7 +319,9 @@ export async function runClaudeSubscriptionAuth(
   ];
   const connection = {
     label: `${account.email} · ${account.orgName ?? account.orgId}`,
-    detail,
+    detail: reauthorizedRemembered
+      ? `The saved native login was restored. Existing chats using that login can retry; their model and connection selections were not changed.\n${detail}`
+      : detail,
     fallbackPolicy: "stop" as const,
   };
   const modelProgress = ctx.prompter.progress("Loading this Claude account's models…");

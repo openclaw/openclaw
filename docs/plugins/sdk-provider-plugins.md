@@ -60,11 +60,14 @@ error owner marks validation, provider and runtime failures terminal, including
 runs that supply their own fallback candidates. Do not use these references for actual API keys
 or copy native token material into OpenClaw.
 
-Claude subscription sign-in returns a fresh native reference. Reauthorization
-uses a separate Claude configuration directory, leaving the previous reference
-and its native login unchanged. Verify-only saves and tests the new reference
-without selecting it. Switching requires explicit consent after verification;
-it does not repair the old reference used by existing chats.
+Claude subscription sign-in returns a fresh native reference. Connecting a
+different account uses a separate Claude configuration directory. Restoring an
+explicitly chosen saved account instead requires consent before Claude Code
+updates its existing native login; the reported account and organization must
+still match. Existing references and chat selections remain unchanged and can
+retry against the restored login. Cancelling does not undo native credentials
+already saved by Claude Code. Verify-only saves and tests the fresh reference
+without selecting it. Switching requires explicit consent after verification.
 
 `ProviderAuthContext.nodes` lets a sign-in method reach paired nodes, for example
 to finish a loopback redirect on the device that runs the browser. It offers

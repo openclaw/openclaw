@@ -394,13 +394,19 @@ it("preserves channel-selected runtimes and automatic accounts while leaving loc
   ).toBe("openclaw");
 });
 
-it.each(["user", undefined] as const)(
-  "preserves an explicit alternate model when its runtime changes for new chats (%s)",
+it.each(["user", undefined, "auto"] as const)(
+  "preserves a selected alternate model when its runtime changes for new chats (%s)",
   async (source) => {
     const old = await seed("explicit-alternate", {
       providerOverride: "anthropic",
       modelOverride: "chosen",
       modelOverrideSource: source,
+      ...(source === "auto"
+        ? {
+            modelOverrideFallbackOriginProvider: "openai",
+            modelOverrideFallbackOriginModel: "default",
+          }
+        : {}),
       authProfileOverride: source ? "anthropic:api" : undefined,
       authProfileOverrideSource: source ? "auto" : undefined,
     });
@@ -415,7 +421,7 @@ it.each(["user", undefined] as const)(
         ...cfg.agents,
         entries: {
           main: {
-            model: "claude-cli/chosen@claude-cli:new",
+            model: { primary: "claude-cli/chosen@claude-cli:new", fallbacks: ["backup/model"] },
             models: { "anthropic/chosen": { agentRuntime: { id: "claude-cli" } } },
           },
         },
@@ -432,13 +438,36 @@ it.each(["user", undefined] as const)(
     expect(retained).toMatchObject({
       providerOverride: "anthropic",
       modelOverride: "chosen",
-      modelOverrideSource: "user",
+      modelOverrideSource: source === "auto" ? "auto" : "user",
       agentRuntimeOverride: "openclaw",
       updatedAt: 100,
     });
     expect(retained?.authProfileOverride).toBe(source ? "anthropic:api" : undefined);
     expect(retained?.authProfileOverrideSource).toBe(source ? "user" : undefined);
     expect(resolveSessionRetainedDefaultModel(retained)).toBeUndefined();
+    if (source === "auto") {
+      expect(retained).toMatchObject({
+        modelOverrideFallbackOriginProvider: "openai",
+        modelOverrideFallbackOriginModel: "default",
+      });
+      expect(
+        resolveStoredModelOverrideCore({
+          sessionEntry: retained,
+          allowPluginNormalization: false,
+          manifestPlugins: [],
+        }),
+      ).toMatchObject({ provider: "anthropic", model: "chosen" });
+      expect(
+        resolveEffectiveModelFallbacks({
+          cfg: candidate,
+          agentId: "main",
+          hasSessionModelOverride: true,
+          selectedModel: { provider: "anthropic", model: "chosen" },
+          modelOverrideSource: "auto",
+          hasAutoFallbackProvenance: true,
+        }),
+      ).toEqual(["backup/model"]);
+    }
     const nextDefault = resolveDefaultModelForAgent({ cfg: candidate, agentId: "main" });
     expect(
       resolveCommandAuthProfileSelection({

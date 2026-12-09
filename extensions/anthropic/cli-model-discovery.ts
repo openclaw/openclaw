@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/windows-spawn";
 import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
 import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transport.js";
+import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 
 // Native initialization can be slow on cold disks; it never runs on a picker request.
 const INITIALIZE_TIMEOUT_MS = 30_000;
@@ -25,7 +26,8 @@ export async function discoverClaudeCliModels(params: {
     delete env[name];
   }
   const program = resolveWindowsSpawnProgram({
-    command: "claude",
+    command:
+      resolveClaudeTerminalExecutable(env, { pathStrategy: "direct" })?.executable ?? "claude",
     env,
     packageName: "@anthropic-ai/claude-code",
   });
