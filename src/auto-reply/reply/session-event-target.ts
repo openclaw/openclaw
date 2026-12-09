@@ -12,6 +12,8 @@ import {
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
+  expandToolGroups,
+  normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "../../agents/tool-policy-shared.js";
 import {
@@ -563,9 +565,15 @@ export function intersectSessionEventToolsAllow(
     return undefined;
   }
   const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
-  const candidates = [...new Set(restrictions.flat())].filter((name) =>
-    matchers.every((matches) => matches(name)),
-  );
+  const candidates = [
+    ...new Set(
+      restrictions
+        .flat()
+        .flatMap((entry) =>
+          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
+        ),
+    ),
+  ].filter((name) => matchers.every((matches) => matches(name)));
   return attachToolAllowlistIntersection(candidates, restrictions);
 }
 
