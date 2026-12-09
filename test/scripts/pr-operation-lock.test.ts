@@ -1180,6 +1180,40 @@ describePosix("scripts/pr per-PR operation lock", () => {
     );
     expect(readFileSync(calls, "utf8")).toContain(`rev-parse --verify ${lockRef}`);
   });
+  it.each(["worktree-recovery-plan", "worktree-recover"])(
+    "rejects unsupported Git before locking for %s",
+    (command) => {
+      const repoDir = createRepo();
+      const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);
+      installRequiredPrCommandStubs(binDir);
+      commitPrCliFixture(repoDir, wrapperSources);
+      const selected = writeFixtureFile(repoDir, "old-git", [
+        "#!/bin/sh",
+        'if [ "$1" = "--no-lazy-fetch" ]; then echo "unknown option: --no-lazy-fetch" >&2; exit 129; fi',
+        `exec ${shellQuote(realpathSync(join(binDir, "git")))} "$@"`,
+      ]);
+      chmodSync(selected, 0o755);
+      const args = [command, "42", join(repoDir, "recovery-plan.json")];
+      if (command === "worktree-recover") {
+        args.push("--plan-sha256", "a".repeat(64), "--confirmed-operator-recovery");
+      }
+      const result = spawnSync(cli, args, {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...createIndependentPrFixtureEnv(),
+          PATH: binDir + delimiter + (process.env.PATH ?? ""),
+          OPENCLAW_PR_GIT: selected,
+        },
+      });
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr).toContain(
+        "Worktree recovery requires Git with --no-lazy-fetch support",
+      );
+      expect(refExists(repoDir), result.stderr).toBe(false);
+      expect(result.stderr).not.toContain("Retaining the operation lock");
+    },
+  );
   it("does not trust an ambient dedicated-process-group marker", () => {
     const repoDir = createRepo();
     const { binDir, cli, wrapperSources } = installPrCliFixture(repoDir);

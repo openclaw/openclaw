@@ -125,6 +125,14 @@ if [ "${1-}" = "--dev-wrapper" ]; then
   shift
 fi
 requested_subcommand="${1-}"
+case "$requested_subcommand" in
+  worktree-recovery-plan | worktree-recover)
+    if ! pr_run_bounded "$GIT_EXEC" --no-lazy-fetch --version >/dev/null 2>&1; then
+      echo "Worktree recovery requires Git with --no-lazy-fetch support (Git 2.45+); check OPENCLAW_PR_GIT." >&2
+      exit 1
+    fi
+    ;;
+esac
 
 is_dependency_recovery_command() {
   case "$requested_subcommand" in dependency-cache-recover | dependency-hold-release) return 0 ;; esac
