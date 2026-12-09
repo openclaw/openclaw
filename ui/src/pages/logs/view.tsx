@@ -15,6 +15,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { fnv1aUtf16 } from "../../../../src/shared/fnv1a.js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { PanelRefreshStatus as RefreshStatus } from "../../components/panel-refresh-status-state.ts";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
@@ -49,6 +50,7 @@ const STREAM_PADDING_PX = 8;
 const FOLLOW_RELEASE_PX = 24;
 // Momentum keeps delivering scroll events after the last wheel or touch input.
 const READER_INTENT_MS = 200;
+const MAX_SAVED_ROW_MEASUREMENTS = 256;
 
 export type LogsReadCompletion = {
   promise: Promise<RefreshStatus | null>;
@@ -56,6 +58,26 @@ export type LogsReadCompletion = {
 };
 
 export type LogRow = LogEntry & { id: number };
+
+export type LogsReaderGeometry = {
+  width: number;
+  filter: string;
+  locale: string;
+  rowCount: number;
+  measured: { item: VirtualItem; fingerprint: number }[];
+};
+type LogsReaderAnchor = {
+  id: number;
+  raw: string;
+  withinRow: number;
+  geometry?: LogsReaderGeometry;
+};
+
+export type LogsReaderViewport = {
+  readAnchor: () => LogsReaderAnchor | null;
+  restoreAnchor: (id: number, withinRow: number, geometry?: LogsReaderGeometry) => void;
+  cancelRestore: () => void;
+};
 
 export type LogsProps = {
   completion: LogsReadCompletion | null;
@@ -67,7 +89,12 @@ export type LogsProps = {
   levelFilters: Record<LogLevel, boolean>;
   autoFollow: boolean;
   truncated: boolean;
-  onStreamRef?: (element: HTMLDivElement, scrollToEnd: () => void) => void;
+  onStreamRef?: (
+    element: HTMLDivElement,
+    scrollToEnd: () => void,
+    reader: LogsReaderViewport,
+  ) => void;
+  onReaderInput?: () => void;
   onFilterTextChange: (next: string) => void;
   onLevelToggle: (level: LogLevel, enabled: boolean) => void;
   onToggleAutoFollow: (next: boolean) => void;
@@ -294,6 +321,7 @@ export function LogsView(props: LogsProps) {
     onChange: publish,
   });
   let appliedFilter: string | undefined;
+  let appliedIndexOfKey: ReturnType<typeof filtered>["indexOfKey"] | undefined;
   // Only the reader's own scrolling moves the switch; appends, trims and measurements never do.
   let readerIntent = false;
   let readerHoldsPointer = false;
@@ -301,6 +329,102 @@ export function LogsView(props: LogsProps) {
   let lastScrollTop = 0;
   let readerIntentTimer: ReturnType<typeof setTimeout> | undefined;
   const readerInputFrame = {};
+  const readerRestoreFrame = {};
+  const cancelReaderRestore = () => cancelLayout(readerRestoreFrame);
+  const readerViewport: LogsReaderViewport = {
+    readAnchor: () => {
+      const offset = stream.scrollTop;
+      const item = virtualizer.getVirtualItemForOffset(offset);
+      const currentRows = rows();
+      const row = item && currentRows.at(item.index);
+      if (!item || row?.id !== item.key) {
+        return null;
+      }
+      const anchor: LogsReaderAnchor = { id: row.id, raw: row.raw, withinRow: offset - item.start };
+      if (!phone() || virtualizer.itemSizeCache.size > MAX_SAVED_ROW_MEASUREMENTS) {
+        return anchor;
+      }
+      const measured: LogsReaderGeometry["measured"] = [];
+      for (const measurement of virtualizer.takeSnapshot()) {
+        const measuredRow = currentRows.at(measurement.index);
+        if (measuredRow?.id !== measurement.key) {
+          return anchor;
+        }
+        measured.push({ item: measurement, fingerprint: fnv1aUtf16(measuredRow.raw) });
+      }
+      if (measured.length) {
+        anchor.geometry = {
+          width: stream.clientWidth,
+          filter: filtered().filter,
+          locale: getLocale(),
+          rowCount: currentRows.length,
+          measured,
+        };
+      }
+      return anchor;
+    },
+    restoreAnchor: (id, withinRow, geometry) => {
+      const measureAnchor = () => {
+        const index = appliedIndexOfKey?.(id);
+        const estimated =
+          index === undefined ? undefined : virtualizer.getOffsetForIndex(index, "start");
+        if (!estimated) {
+          return undefined;
+        }
+        return () => {
+          virtualizer.scrollToOffset(estimated[0] + withinRow);
+          synchronizeScrollOffset?.(false);
+          scheduleLayout(readerRestoreFrame, () => {
+            const row = virtualizer.elementsCache.get(id);
+            if (!row?.isConnected) {
+              return undefined;
+            }
+            const bounds = row.getBoundingClientRect();
+            const offset = Math.min(withinRow, Math.max(0, bounds.height - 1));
+            const delta = bounds.top - stream.getBoundingClientRect().top + offset;
+            return Math.abs(delta) > 0.5
+              ? () => virtualizer.scrollToOffset(stream.scrollTop + delta)
+              : undefined;
+          });
+        };
+      };
+      const currentRows = rows();
+      if (
+        !geometry ||
+        !phone() ||
+        geometry.filter !== filtered().filter ||
+        geometry.locale !== getLocale() ||
+        geometry.rowCount !== currentRows.length
+      ) {
+        scheduleLayout(readerRestoreFrame, measureAnchor);
+        return;
+      }
+      const measured: VirtualItem[] = [];
+      for (const { item, fingerprint } of geometry.measured) {
+        const row = currentRows.at(item.index);
+        if (!row || fnv1aUtf16(row.raw) !== fingerprint) {
+          scheduleLayout(readerRestoreFrame, measureAnchor);
+          return;
+        }
+        measured.push({ ...item, key: row.id });
+      }
+      scheduleLayout(readerRestoreFrame, () => {
+        if (stream.clientWidth !== geometry.width) {
+          return measureAnchor();
+        }
+        return () => {
+          const options = virtualizer.options;
+          virtualizer.setOptions({ ...options, enabled: false });
+          virtualizer.getTotalSize();
+          virtualizer.setOptions({ ...options, initialMeasurementsCache: measured });
+          publish();
+          virtualizer.setOptions(options);
+          scheduleLayout(readerRestoreFrame, measureAnchor);
+        };
+      });
+    },
+    cancelRestore: cancelReaderRestore,
+  };
   const armReaderIdleTimer = () => {
     clearTimeout(readerIntentTimer);
     readerIntentTimer = setTimeout(() => {
@@ -313,6 +437,8 @@ export function LogsView(props: LogsProps) {
     armReaderIdleTimer();
   };
   const beginReaderScroll = (event?: Event) => {
+    cancelReaderRestore();
+    props.onReaderInput?.();
     const distance = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
     // Native offsets can precede/coalesce scroll events while an incoming batch renders.
     // A return gesture starting above the tail must not depend on that earlier event.
@@ -340,6 +466,8 @@ export function LogsView(props: LogsProps) {
   };
   let stopPointerListeners: (() => void) | undefined;
   const holdPointer = () => {
+    cancelReaderRestore();
+    props.onReaderInput?.();
     stopPointerListeners?.();
     readerHoldsPointer = true;
     extendReaderIntent();
@@ -395,6 +523,7 @@ export function LogsView(props: LogsProps) {
     return () => {
       cancelLayout(scrollRequest);
       cancelLayout(readerInputFrame);
+      cancelReaderRestore();
       stopPointerListeners?.();
       clearTimeout(readerIntentTimer);
       unmount();
@@ -432,6 +561,7 @@ export function LogsView(props: LogsProps) {
         estimateSize: next.estimateSize,
         followOnAppend: next.autoFollow,
       });
+      appliedIndexOfKey = next.indexOfKey;
       publish();
       // A filter swaps the rows under the end anchor, so following has to find the end again.
       if (next.filter !== appliedFilter) {
@@ -652,8 +782,10 @@ export function LogsView(props: LogsProps) {
               <div
                 ref={(element) => {
                   stream = element;
-                  props.onStreamRef?.(element, () =>
-                    scheduleLayout(scrollRequest, () => () => virtualizer.scrollToEnd()),
+                  props.onStreamRef?.(
+                    element,
+                    () => scheduleLayout(scrollRequest, () => () => virtualizer.scrollToEnd()),
+                    readerViewport,
                   );
                 }}
                 class="log-stream log-stream--windowed"
