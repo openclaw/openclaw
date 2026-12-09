@@ -3415,12 +3415,9 @@ try {
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
   const systemd = service?.runtime?.systemd;
-  const probePort = gateway?.port;
   const verify = (state === "active" || autoRestarting) &&
-    Number.isInteger(probePort) && probePort > 0 && probePort <= 65535 &&
     ["user", "system"].includes(systemd?.scope) && /^\S+\.service$/.test(systemd?.unit ?? "")
-    ? "verify " + (gateway.tlsEnabled ? "https" : "http") +
-      "://127.0.0.1:" + probePort + " " + systemd.scope + " " + systemd.unit
+    ? "verify " + systemd.scope + " " + systemd.unit
     : "verify";
   const root = service?.layout?.packageRootReal;
   const sameInstall = root === process.argv[2] && !service?.installationDrift;
@@ -3568,26 +3565,20 @@ if (!matches) {
 }' "$NPM_GATEWAY_RELEASE"
 }
 
-wait_for_systemd_gateway_ready() {
-    local origin="$1" scope="--$2" unit="$3" deadline=$((SECONDS + 45)) remaining code
-    while (( (remaining = deadline - SECONDS) > 0 )); do
-        if code="$(curl -q --silent --insecure --noproxy '*' --max-time "$((remaining < 2 ? remaining : 2))" \
-            --output /dev/null --write-out '%{http_code}' "$origin/readyz")" && [[ "$code" == 200 ]]; then
-            return 0
-        fi
-        sleep 0.5
-    done
-    printf 'Gateway readiness timed out: %s/readyz\n' "$origin" >&2
-    bounded_probe_output "systemctl status" systemctl "$scope" status --no-pager --lines=0 -- "$unit" >&2 || true
-    bounded_probe_output "Gateway journal" journalctl "$scope" -u "$unit" -n 30 --no-pager >&2 || true
-    return 1
+verify_systemd_gateway() {
+    local claw="$1" scope="$2" unit="$3" rpc_exit
+    "$claw" gateway status --deep --require-rpc --timeout 45000 && return 0
+    rpc_exit=$?
+    bounded_probe_output "systemctl status" systemctl "--$scope" status --no-pager --lines=0 -- "$unit" >&2 || true
+    bounded_probe_output "Gateway journal" journalctl "--$scope" -u "$unit" -n 30 --no-pager >&2 || true
+    return "$rpc_exit"
 }
 
 verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}" mode="${2:-}" readiness_origin="" scope="" unit="" gateway_ready=true
+    local verify_gateway="${1:-true}" mode="${2:-}" scope="" unit=""
 
     ui_stage "Verifying installation"
     local claw="${OPENCLAW_BIN:-}"
@@ -3606,18 +3597,19 @@ verify_installation() {
         ui_info "Setup not complete; skipping gateway service check"
     elif [[ -n "$NPM_GATEWAY_RELEASE" && "$mode" != disabled ]] || {
         if [[ -z "$mode" ]]; then
-            read -r mode readiness_origin scope unit < <(gateway_service_refresh_plan "$claw") || mode=unknown
+            read -r mode scope unit < <(gateway_service_refresh_plan "$claw") || mode=unknown
         fi
         [[ "$mode" == restart || "$mode" == resume || "$mode" == verify ]]
     }; then
         if [[ "$mode" == restart ]]; then
             run_quiet_step "Waiting for gateway service" "$claw" gateway start || return 1
-        elif [[ "$mode" == verify && -n "$readiness_origin" ]]; then
-            run_quiet_step "Waiting for gateway service" wait_for_systemd_gateway_ready "$readiness_origin" "$scope" "$unit" || gateway_ready=false
         fi
         local -a probe=("$claw" gateway status --deep --require-rpc)
         if [[ -n "$NPM_GATEWAY_RELEASE" ]]; then probe=(verify_npm_gateway_release "$claw"); fi
-        if [[ "$gateway_ready" == false ]] || ! run_quiet_step "Checking gateway service" "${probe[@]}"; then
+        if [[ "$mode" == verify && -n "$scope" && -z "$NPM_GATEWAY_RELEASE" ]]; then
+            probe=(verify_systemd_gateway "$claw" "$scope" "$unit")
+        fi
+        if ! run_quiet_step "Checking gateway service" "${probe[@]}"; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_error "Install verify failed: gateway service unhealthy"
