@@ -312,3 +312,14 @@ it("uses unicode61 term folding when selecting a later excerpt", async () => {
   const [hit] = await search("cafe repair", { snippetMaxChars: 30 });
   expect(hit.snippet).toBe("Café repair complete.");
 });
+
+it.each([
+  ["_repair complete_", "repair complete"],
+  ["repair_complete", "repair_complete"],
+])("keeps stronger prefix matches separated by underscores: %s", async (prefix, query) => {
+  const { db, search } = createKeywordSearch();
+  const text = [prefix, "x".repeat(840), "repair pending"].join("\n");
+  insertKeywordFixture(db, { id: "delimiters", path: "memory/log.md", text });
+  const [hit] = await search(query, { snippetMaxChars: 700 });
+  expect(hit.snippet).toBe(text.slice(0, 700));
+});

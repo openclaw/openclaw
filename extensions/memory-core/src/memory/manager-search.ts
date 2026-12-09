@@ -96,7 +96,10 @@ function normalizeSearchTokens(raw: string): string[] {
   return normalizeStringEntriesLower(tokenizeFtsQuery(raw.normalize("NFC")));
 }
 
-// A long chunk can match a query on a later line while its prefix describes a different event.
+function unicode61SnippetTerms(text: string): string[] {
+  return unicode61TokenizerKey(text).match(/[\p{L}\p{N}\p{Co}\p{M}]+/gu) ?? [];
+}
+
 function selectKeywordSnippet(
   text: string,
   prefix: string,
@@ -107,16 +110,11 @@ function selectKeywordSnippet(
     return prefix;
   }
   const coverage = (snippet: string, source: string) => {
-    // A clipped prefix of a longer word is not a whole-term hit.
     const next = source.slice(snippet.length, snippet.length + 2);
-    const whole = /^[\p{L}\p{M}\p{N}_]/u.test(next)
-      ? snippet.replace(/[\p{L}\p{M}\p{N}_]+$/u, "")
+    const whole = /^[\p{L}\p{M}\p{N}\p{Co}]/u.test(next)
+      ? snippet.replace(/[\p{L}\p{M}\p{N}\p{Co}]+$/u, "")
       : snippet;
-    return new Set(
-      tokenizeFtsQuery(whole)
-        .map(unicode61TokenizerKey)
-        .filter((key) => terms.has(key)),
-    ).size;
+    return new Set(unicode61SnippetTerms(whole).filter((key) => terms.has(key))).size;
   };
   let best = prefix;
   let bestCoverage = coverage(prefix, text);
@@ -450,7 +448,7 @@ export async function searchKeyword(
     : [];
   const snippetTerms =
     usedMatch && params.ftsTokenizer !== "trigram"
-      ? new Set(tokenizeFtsQuery(params.query).map(unicode61TokenizerKey))
+      ? new Set(unicode61SnippetTerms(params.query))
       : undefined;
   return rows.map((row) => {
     // Substring fallback only confirms recall — it has no BM25 ranking, so
