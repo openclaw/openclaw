@@ -52,6 +52,19 @@ afterEach(() => {
 });
 
 describe("settings save indicator", () => {
+  it("only offers read-only reload and confirmed discard for a field-reported unknown outcome", async () => {
+    const { onRetry, onRefresh, onReload } = await update({ status: "unconfirmed" });
+    expect(part("title")).toBeNull();
+    expect(part("reason")).toBeNull();
+    expect(button("Retry")).toBeUndefined();
+    expect(button("Discard changes")).toBeDefined();
+    button("Reload")?.click();
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+  });
+
   it("stays empty while idle and reports an autosave through a brief Saved", async () => {
     await update();
     expect(indicator.textContent?.trim()).toBe("");

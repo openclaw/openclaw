@@ -36,10 +36,8 @@ import {
   assertCronScriptToolScopes,
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
-import {
-  clearRetargetedFailureAlertAccount,
-  resolveFailureAlert,
-} from "../../cron/service/failure-alerts.js";
+import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
+import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -173,6 +171,14 @@ export async function assertValidCronUpdatePatch(params: {
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
+  if (params.patch.delivery) {
+    clearRetargetedCronDeliveryAccount(
+      nextJob.delivery,
+      params.patch.delivery,
+      resolveCronDeliveryPlan(params.currentJob),
+      resolveCronDeliveryPlan(nextJob),
+    );
+  }
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -225,7 +231,7 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
-    clearRetargetedFailureAlertAccount(
+    clearRetargetedCronDeliveryAccount(
       nextJob.failureAlert,
       failureAlertPatch,
       currentAlert,
