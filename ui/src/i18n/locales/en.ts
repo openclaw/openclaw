@@ -182,7 +182,6 @@ type EnglishCatalog = TranslationMap & {
       | "recoveryUnknown"
       | "recoveryBackup"
       | "discardUnconfirmed"
-      | "reloadBlocked"
       | "fileOpenedOnGateway",
       string
     >;
@@ -861,7 +860,6 @@ const startupEnglish = {
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
-    reloadBlocked: "Finish saving or discard pending config changes before reloading.",
   },
   execApproval: {
     scope: {
