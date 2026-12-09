@@ -188,6 +188,23 @@ describe("personal navigation rail", () => {
     }
   });
 
+  it("marks rail Home as the current page while the chat page shows Home", async () => {
+    const { sidebar, dom } = await fixture();
+    // "My sessions" hides Home from the list, so the rail is the only place it can show.
+    sidebar.setSessionOwnerFilter("self");
+    const current = () =>
+      dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-current") ?? "none";
+    for (const [activeRouteId, sessionKey, expected] of [
+      ["chat", "agent:main:main", "page"],
+      ["chat", "main", "page"],
+      ["chat", "agent:main:mine", "none"],
+      ["usage", "agent:main:main", "none"],
+    ] as const) {
+      await update(sidebar, { activeRouteId, sessionKey });
+      expect(current(), `${activeRouteId} ${sessionKey}`).toBe(expected);
+    }
+  });
+
   it("spins rail Home only after a child is confirmed running", async () => {
     const { sidebar, sessions, result, dom } = await fixture();
     const key = "agent:main:main";
