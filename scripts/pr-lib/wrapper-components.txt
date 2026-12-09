@@ -1588,6 +1588,7 @@ src/infra/worker-census.ts
 src/infra/worker-cpu.ts
 src/infra/worker-diagnostic-script.ts
 src/infra/worker-idle-gc.ts
+src/infra/worker-input-bytes.ts
 src/infra/worker-memory.ts
 src/infra/worker-message-metrics.ts
 src/infra/worker-fs-safe.ts

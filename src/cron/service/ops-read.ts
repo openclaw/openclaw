@@ -266,8 +266,12 @@ export async function listPage(
         );
         if (!snapshot) {
           // A list miss also covers row replacements inside the same source array.
-          const readJobs = resolveCronListSnapshotRows(source, state.listSnapshotRows);
-          state.listSnapshotRows = readJobs;
+          const readJobs = resolveCronListSnapshotRows(
+            source,
+            state.listSnapshotRows,
+            read.rows !== undefined,
+          );
+          state.listSnapshotRows = read.rows = readJobs;
           const jobs = sortCronJobs(
             filtered.map((job) => readJobs.get(job.id)!.job),
             sortBy,
