@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 
 const observer = vi.hoisted(() => ({
-  heartbeat: new BigInt64Array(new SharedArrayBuffer(24)),
+  heartbeat: new BigInt64Array(new SharedArrayBuffer(16)),
   write: vi.fn(),
   connect: vi.fn(),
   post: vi.fn(),
@@ -45,7 +45,6 @@ it.each([false, true, null])(
     const kill = vi.spyOn(process, "kill").mockReturnValue(true);
     observer.write.mockReset();
     observer.heartbeat[0] = 1_000n;
-    observer.heartbeat[2] = 0n;
     observer.heartbeat[1] = process.versions.bun && inspecting ? 1n : 0n;
     observer.post.mockImplementation((_method: string, params: { expression: string }) =>
       inspecting !== null && params.expression.includes("inspector")
@@ -92,24 +91,15 @@ it.each([false, true, null])(
 );
 
 it.skipIf(Boolean(process.versions.bun) || Number(process.versions.node.split(".")[0]) >= 26)(
-  "starts only after a missed heartbeat, bounds stacks, and rejects delayed captures",
+  "keeps requesting interrupted stacks through a long stall after early captures miss",
   async () => {
     vi.resetModules();
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     vi.spyOn(performance, "now").mockImplementation(() => Date.now());
-    observer.heartbeat.set([1_000n, 0n, 3n]);
-    observer.message.mockReset();
-    const stackMessages = () =>
-      observer.message.mock.calls.filter(([sample]) => "frames" in sample);
+    observer.heartbeat.set([1_000n, 0n]);
     observer.connect.mockClear();
-    observer.post.mockReset();
-    let dispatchDelay = 101;
-    observer.post.mockImplementation(() =>
-      Promise.resolve({
-        result: { value: { stacks: [{ at: Date.now() + dispatchDelay, frames: [] }] } },
-      }),
-    );
+    observer.post.mockReset().mockResolvedValue({ result: { type: "undefined" } });
     await import("./diagnostic-stall-observer.worker.js");
     for (let tick = 0; tick < 20; tick++) {
       observer.heartbeat[0] = BigInt(Date.now());
@@ -120,16 +110,19 @@ it.skipIf(Boolean(process.versions.bun) || Number(process.versions.node.split(".
     expect(observer.post).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(observer.connect).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(stackMessages()).toHaveLength(0);
-    expect(observer.heartbeat[2]).toBe(3n);
-    dispatchDelay = 0;
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(observer.post).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    const at = Date.now();
+    expect(observer.post).toHaveBeenLastCalledWith(
+      "Runtime.evaluate",
+      expect.objectContaining({ expression: expect.stringContaining(`?.(${at}, ${at - 3_000})`) }),
+    );
+    expect(observer.post).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(observer.post).toHaveBeenCalledTimes(5);
     observer.heartbeat[0] = BigInt(Date.now());
-    await vi.advanceTimersByTimeAsync(1_250);
-    expect(stackMessages()).toHaveLength(3);
-    expect(observer.heartbeat[2]).toBe(0n);
-    observer.heartbeat[0] = BigInt(Date.now());
-    await vi.advanceTimersByTimeAsync(1_250);
-    expect(stackMessages()).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(observer.post).toHaveBeenCalledTimes(5);
   },
 );
