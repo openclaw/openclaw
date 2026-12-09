@@ -197,6 +197,8 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 ### cssomnom
 
+Copyright 2026 Google LLC
+
 Apache License
 Version 2.0, January 2004
 http://www.apache.org/licenses/
