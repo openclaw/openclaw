@@ -13,6 +13,12 @@ Day-to-day operation of stored jobs: copy-ready CLI examples, the management com
 
 In the Control UI, **Start now** starts an automation immediately. Open **Activity history** to review its activity. **Delete** removes the automation and stops future activity; the confirmation explains that this can’t be undone. An automation’s owner needs automation access to edit it. Admins can also edit it.
 
+If a saved sign-in authorizes an automation, use the original requester’s profile
+to change what it runs. **Shared owner** is a separate profile, not the personal
+sign-in that saved the automation. Pausing a reminder or changing its interval
+does not change which profile it runs under. To use a different account for an
+eligible automation, transfer ownership as described below.
+
 Before upgrading, run `openclaw cron list --all --json` and note the `id` of
 each job whose human owner has left. On releases that show `ownerProfileId`,
 use `openclaw users list` to look up the profile. After upgrading, run
@@ -187,6 +193,8 @@ openclaw automations edit <jobId> --clear-agent
 ```
 
 Conversation automation views use the conversation's physical key and selected agent. With `session.scope: "global"`, jobs targeting `session:global` or that agent's main-session alias belong to its `global` conversation. An explicitly agent-qualified named target remains separate, and another agent's `global` conversation keeps its own jobs.
+
+An automation created from a conversation cannot run in another conversation's saved workspace or worktree. If its named destination gains a workspace after creation, change the destination to the conversation that created it or choose **Its own session** (`openclaw automations edit <jobId> --session isolated`). Both keep the job and its run history. To use the destination conversation's workspace, create the automation there.
 
 Archiving a session (Control UI, or `sessions.patch { key, archived: true, expectedSessionId }` using the durable ID from `sessions.list`) disables every enabled automation job bound to that session: its isolated `cron:<jobId>` session, a `session:<key>` target, or a delivery/wake `sessionKey` lane. Restoring the session requires the same observed identity and does not re-enable those jobs; use `openclaw automations enable <jobId>`. Sessions with an enabled bound job show a clock badge in the Control UI sidebar. An agent's main session, including `global`, cannot be archived.
 

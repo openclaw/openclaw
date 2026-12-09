@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
 import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
@@ -97,5 +98,40 @@ it.each([false, true])(
     } finally {
       read.mockRestore();
     }
+  },
+);
+
+it.each([
+  [GATEWAY_OWNER_PROFILE_ID, "Shared owner"],
+  ["other-profile", "a different profile"],
+])(
+  "explains how to edit a prompt from %s without replacing the saved sign-in",
+  (profileId, label) => {
+    const key = "agent:main:garden";
+    const source = {
+      kind: "gateway" as const,
+      version: 1 as const,
+      agentId: "main",
+      sourceRunId: "garden",
+      snapshot: createTestCronOperatorSource(key).source.snapshot,
+    };
+    const job: CronStoredJob = {
+      ...createHistoryJob("main", key),
+      id: "garden",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      state: {},
+      operatorSource: { source, executionRevision: "saved" },
+    };
+    expect(() =>
+      retainCronControlSource({
+        job,
+        patch: { payload: { kind: "agentTurn", message: "Check the houseplants." } },
+        capture: { operatorSource: { ...source, snapshot: { ...source.snapshot, profileId } } },
+        context: createDirectChatContext(),
+      }),
+    ).toThrow(
+      new RegExp(`This connection uses ${label}.*original requester's sign-in.*ask them to accept`),
+    );
   },
 );

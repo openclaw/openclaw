@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
@@ -261,8 +262,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     };
   }
   if (!controlOnly) {
+    const profile =
+      fresh?.snapshot.profileId === GATEWAY_OWNER_PROFILE_ID
+        ? "Shared owner"
+        : "a different profile";
     throw new TypeError(
-      "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
+      `This connection uses ${profile}. To change what this automation runs, use the original requester's sign-in. If the automation supports an ownership transfer, select a new Owner in Automations and ask them to accept.`,
     );
   }
   // Another requester's or device's timing edit keeps the stored grant; each run revalidates it.

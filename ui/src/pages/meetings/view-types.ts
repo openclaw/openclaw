@@ -19,6 +19,7 @@ export type TranscriptsViewProps = {
     kind: "search" | "reader-title" | "reader-error",
     element: HTMLElement,
   ) => (() => void) | undefined;
+  onLibraryRow?: (selector: string, row: HTMLAnchorElement) => () => void;
   now: number;
   search: string;
   drafts: Readonly<Record<string, string>>;
@@ -34,7 +35,7 @@ export type TranscriptsViewProps = {
   summaryGenerating: boolean;
   exporting: boolean;
   downloadStarted: boolean;
-  onNavigate: (patch: Record<string, string | null>) => void;
+  onNavigate: (patch: Record<string, string | null>, originRow?: HTMLAnchorElement) => void;
   onOpenCaptureSettings: () => void;
   onRefresh: () => void;
   onReaderRetry: () => void;
