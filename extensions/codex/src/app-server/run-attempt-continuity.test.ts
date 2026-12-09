@@ -198,6 +198,7 @@ it.each(["absent at admission", "lost before dispatch"] as const)(
       expect((await settled)[0]).toMatchObject({
         status: "rejected",
         reason: {
+          code: managed ? undefined : "NATIVE_THREAD_BUSY",
           userMessage: "Codex preserved your active work. Wait for it to finish, then try again.",
         },
       });
