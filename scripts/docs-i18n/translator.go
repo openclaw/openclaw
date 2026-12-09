@@ -150,7 +150,6 @@ func (t *CodexTranslator) prompt(ctx context.Context, message string) (string, e
 	translated, err := t.runPrompt(promptCtx, req)
 	fallback := strings.TrimSpace(os.Getenv(envDocsI18nFallbackModel))
 	if errors.Is(err, errModelUnavailable) && fallback != "" && fallback != t.model && promptCtx.Err() == nil {
-		// Each worker keeps the replacement after the provider rejects its primary.
 		t.model = fallback
 		req.Model = fallback
 		log.Print("docs-i18n: configured model unavailable; using configured fallback")
@@ -222,7 +221,6 @@ func runCodexExecPrompt(ctx context.Context, req codexPromptRequest) (string, er
 		"--model", req.Model,
 		"-c", fmt.Sprintf("model_reasoning_effort=%q", normalizeThinking(req.Thinking)),
 		"-c", `service_tier="fast"`,
-		// Translation rules are developer instructions, not repo-guided user prose.
 		"-c", fmt.Sprintf("developer_instructions=%q", req.SystemPrompt),
 		"-c", "project_doc_max_bytes=0",
 		"--sandbox", "read-only",
@@ -309,8 +307,6 @@ func buildCodexTranslationPrompt(message string) string {
 }
 
 func codexExecFailure(output, model string) error {
-	// Exec JSON exposes provider failures as messages; banners and stderr can
-	// contain model routing details and must never become public diagnostics.
 	message := ""
 	for _, line := range strings.Split(output, "\n") {
 		var event struct {
@@ -332,7 +328,6 @@ func codexExecFailure(output, model string) error {
 	}
 	normalized := strings.ToLower(strings.NewReplacer("`", "", "'", "", "\"", "").Replace(message))
 	requested := strings.ToLower(model)
-	// Codex flattens HTTP errors to their message, dropping provider code/param.
 	unavailable := regexp.MustCompile(`(?:model not found ` + regexp.QuoteMeta(requested) + `(?:[\s,.;:]|$)|model ` + regexp.QuoteMeta(requested) + ` (?:does not exist|is not available)|(?:^|[\s])` + regexp.QuoteMeta(requested) + ` model is not supported)`)
 	if strings.Contains(normalized, "model_not_found") || (requested != "" && unavailable.MatchString(normalized)) {
 		return errModelUnavailable

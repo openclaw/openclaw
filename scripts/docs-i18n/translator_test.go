@@ -451,6 +451,25 @@ printf 'translated\n' > "$out"
 	}
 }
 
+func TestCodexExecFailureIgnoresBannersAndNonErrorEvents(t *testing.T) {
+	t.Parallel()
+
+	const model = "fixture-primary"
+	const noise = "Model not found " + model + "\n" + `{"type":"item.completed","message":"model_not_found"}` + "\n"
+	for _, tc := range []struct {
+		event, want string
+	}{
+		{"", "codex exec failed"},
+		{`{"type":"error","message":"invalid_api_key"}`, "authentication failed"},
+		{`{"type":"turn.failed","error":{"message":"invalid_api_key"}}`, "authentication failed"},
+	} {
+		err := codexExecFailure(noise+tc.event, model)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), model) {
+			t.Errorf("event %q: got %v, want %q without the model name", tc.event, err, tc.want)
+		}
+	}
+}
+
 func TestCodexTranslatorRejectsPrivateModelDisclosure(t *testing.T) {
 	t.Setenv(envDocsI18nModel, "private-primary")
 	t.Setenv("OPENCLAW_DOCS_I18N_FALLBACK_MODEL", "private-fallback")
