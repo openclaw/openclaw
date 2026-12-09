@@ -20,7 +20,11 @@ import {
   USER_SOURCE_FILE,
   type SourceLocation,
 } from "./code-mode-source-location.js";
-import { CODE_MODE_MODULE_ACCESS_ERROR, prepareSource } from "./code-mode-source.js";
+import {
+  CODE_MODE_MODULE_ACCESS_ERROR,
+  CODE_MODE_TOOLS_NAMESPACE_ERROR,
+  prepareSource,
+} from "./code-mode-source.js";
 import {
   CODE_MODE_BRIDGE_METHODS,
   type CodeModeConfig,
@@ -359,7 +363,11 @@ function settle(current: NodeCell, requests: SettledBridgeRequest[]): void {
 function formatGuestFailure(
   current: NodeCell,
   json: string,
-): { code: "invalid_input" | "internal_error"; error: string; failurePhase?: "bridge" } {
+): {
+  code: "invalid_input" | "internal_error";
+  error: string;
+  failurePhase?: "bridge" | "input";
+} {
   // SAFETY: This worker's result observer encodes the error strings and bridge identity.
   const value = JSON.parse(json) as {
     name: string;
@@ -373,6 +381,19 @@ function formatGuestFailure(
     /^(?:require|module|process) is not defined$/u.test(value.message)
   ) {
     return { code: "invalid_input", error: CODE_MODE_MODULE_ACCESS_ERROR };
+  }
+  if (
+    value.bridgeCode === null &&
+    value.name === "ReferenceError" &&
+    value.message === "tools is not defined"
+  ) {
+    return {
+      code: "invalid_input",
+      failurePhase: "input",
+      error: [CODE_MODE_TOOLS_NAMESPACE_ERROR, ...sourceFrames(value.stack, current.location)].join(
+        "\n",
+      ),
+    };
   }
   return {
     code: value.bridgeCode ?? "internal_error",

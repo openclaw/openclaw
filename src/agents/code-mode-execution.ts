@@ -1,6 +1,10 @@
 import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { codeModeGcAttribution, logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
+import {
+  codeModeGcAttribution,
+  codeModeGuestFailureContext,
+  logCodeModeFailure,
+} from "../logging/code-mode-diagnostic.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { readToolTurnHandoff, runWithToolTurnHandoffContext } from "./agent-tools.abort.js";
 import {
@@ -319,6 +323,9 @@ function createInlineHost(
         workerId,
         failurePhase,
         bridgeDispatchStarted: params.bridgeDispatch.started,
+        ...(failurePhase === "guest" || failurePhase === "input"
+          ? codeModeGuestFailureContext(error)
+          : {}),
       });
     },
     onInputConsumed,

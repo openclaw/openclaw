@@ -65,6 +65,32 @@ function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
 }
 
 describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (executor) => {
+  it("turns the retired tools namespace into an actionable input failure", async () => {
+    const log = vi.spyOn(diagnostics, "logCodeModeFailure").mockImplementation(() => {});
+    const { run } = createCatalogCodeModeHarness([], { codeMode: { executor } });
+    const details = await run(
+      "const result = await tools.exec({ command: 'true' }); return result;",
+      "retired-tools-namespace",
+    );
+
+    expectFailure(details, "input", "invalid_input", {
+      bridgeDispatchStarted: false,
+      error: expect.stringContaining("does not define a tools namespace"),
+    });
+    expect(details.error).toContain("await exec({...})");
+    expect(details.error).toMatch(/openclaw-code-mode:user\.js:1:\d+/u);
+    expect(log).toHaveBeenLastCalledWith(
+      expect.any(ReferenceError),
+      expect.objectContaining({
+        failurePhase: "input",
+        bridgeDispatchStarted: false,
+        missingGuestBinding: "tools",
+        guestSourceFrame: expect.stringMatching(/^openclaw-code-mode:user\.js:\d+:\d+$/u),
+      }),
+    );
+    expect(testing.activeRuns.size).toBe(0);
+  });
+
   it.each(["add", "delete", "values", "next"])(
     "owns rejection tracking after guest replacement of %s",
     async (method) => {

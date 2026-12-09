@@ -205,6 +205,12 @@ export const CODE_MODE_MODULE_ACCESS_ERROR =
   "catalog.search(query) when the bounded quick index omits it. " +
   "Do not retry the same source with require() or an import.";
 
+export const CODE_MODE_TOOLS_NAMESPACE_ERROR =
+  "Code Mode does not define a tools namespace. " +
+  "Call an enabled async tool by its bare guest global, for example await exec({...}); use " +
+  "catalog.search(query) when the bounded quick index omits it. " +
+  "Do not retry the same source with tools.<name>(...).";
+
 export function prepareSource(code: string): string {
   const parsed = parseCodeModeScriptSyntax(code);
   if (isShellLikeCodeModeSource(code, parsed.ok)) {

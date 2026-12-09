@@ -22,7 +22,9 @@ type CodeModeErrorCode =
 
 `invalid_input` covers bad `exec`/`wait` arguments, including retired `language`
 and `typecheck` fields, rejected module access, JavaScript syntax errors, unknown/expired/
-wrong-scope `runId` values, and too many suspended runs. It also covers an
+wrong-scope `runId` values, and too many suspended runs. The retired `tools.<name>(...)`
+namespace is also an input error: call an enabled tool by its bare guest global,
+such as `await exec({...})`, instead. It also covers an
 uncaught nested tool call that the host rejected as invalid input (an
 `input_contract` schema mismatch or a tool's own input error); the error names
 the missing or unexpected arguments. Host-rejected session-store keys and capacity rejections
@@ -125,7 +127,9 @@ infrastructure failures, and output-contract violations remain errors. A bridge
 rejection is logged once at its host boundary, including when the guest catches
 it; an uncaught rejection does not add a second projected error record.
 The server record includes a bounded error category and failure kind, without
-message or tool content. When a catalog tool rejects input, the warning names
+message or tool content. A rejected `tools.<name>(...)` call records
+`missingGuestBinding: "tools"` and the bounded `openclaw-code-mode:user.js` source
+frame without logging the submitted source. When a catalog tool rejects input, the warning names
 its callable. Schema rejections also report why validation failed and the
 nearest declared field, or `<root>` for the whole input. Undeclared keys,
 argument values, and tool error messages stay out of the warning. A tool that
