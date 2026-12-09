@@ -20,16 +20,18 @@ export function RestoreProcessDetailsFocus(props: {
     return props.presented && request?.instanceId === props.instanceId ? request : undefined;
   };
   return (
-    <Show when={matching()} keyed>
-      {(request) => {
-        onSettled(() => {
-          const button = props.button();
-          if (button) {
-            request.focus(button);
-          }
-        });
-        return null;
-      }}
-    </Show>
+    pending && (
+      <Show when={matching()} keyed>
+        {(request) => {
+          onSettled(() => {
+            const button = props.button();
+            if (button) {
+              request.focus(button);
+            }
+          });
+          return null;
+        }}
+      </Show>
+    )
   );
 }

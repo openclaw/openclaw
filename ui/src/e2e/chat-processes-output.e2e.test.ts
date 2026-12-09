@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { openChatPanels } from "../test-helpers/chat-layout-menu.ts";
+import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import {
   controlUiBundledSettingsStorageKey,
   defaultControlUiFeatureMethods,
@@ -14,6 +14,78 @@ const suite = createControlUiE2eSuite({
 const name =
   "/workspace/coastal-survey/release-tools/retained-output-verification/field-equipment-calibration/portable-monitoring-station/bin/verify-sampling-manifest";
 suite.define(() => {
+  it("returns focus to Retry after a held refusal, then tabs into the recovered Processes list", () =>
+    suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const method = "sessions.processes.list";
+      const target = { key: "agent:main:main", agentId: "main" };
+      const exact = { match: target, exactParams: true };
+      const gateway = await installMockGateway(page, {
+        sessionKey: target.key,
+        sessions: [
+          { key: target.key, sessionId: "review", kind: "direct", label: "Station review" },
+        ],
+        featureMethods: [...defaultControlUiFeatureMethods, method],
+        methodResponses: {
+          [method]: { __mockError: { code: "UNAVAILABLE", message: "Initial read failed" } },
+        },
+      });
+      const base = suite.server.baseUrl;
+      await page.route("**/*", (route) =>
+        new URL(route.request().url()).origin === new URL(base).origin
+          ? route.continue()
+          : route.abort(),
+      );
+      await page.goto(base + "chat/main");
+      await selectChatLayoutAction(page, "Processes");
+      const panel = page.locator("openclaw-chat-processes-panel:visible");
+      const list = panel.locator(".chat-processes__list");
+      const retry = panel.getByRole("button", { name: "Retry", exact: true });
+      const focused = (element: Element) => element === element.ownerDocument.activeElement;
+      const submit = async () => {
+        const after = await gateway.deferNext(method, target, { exactParams: true });
+        await page.keyboard.press("Enter");
+        expect((await gateway.waitForRequest(method, { ...exact, after })).params).toEqual(target);
+        await expect.poll(() => list.getAttribute("aria-busy")).toBe("true");
+        expect(await panel.evaluate(focused)).toBe(true);
+        expect(await retry.count()).toBe(0);
+      };
+      await retry.focus();
+      await submit();
+      await gateway.rejectDeferred(
+        method,
+        { code: "UNAVAILABLE", message: "Retry refused" },
+        exact,
+      );
+      await expect.poll(() => panel.getByRole("alert").textContent()).toContain("Retry refused");
+      await expect.poll(() => retry.evaluate(focused)).toBe(true);
+      await submit();
+      await gateway.resolveDeferred(
+        method,
+        {
+          sessionId: "review",
+          truncated: false,
+          processes: [
+            {
+              processId: "amber",
+              instanceId: "amber-instance",
+              name: "Read-only station calibration",
+              status: "running",
+              startedAt: Date.now() - 1000,
+              canStop: false,
+              truncated: false,
+            },
+          ],
+        },
+        exact,
+      );
+      await expect.poll(() => list.evaluate(focused)).toBe(true);
+      await page.keyboard.press("Tab");
+      const row = panel.getByRole("button", { name: "Read-only station calibration", exact: true });
+      expect(await row.evaluate(focused)).toBe(true);
+      expect(await gateway.getRequests(method)).toHaveLength(3);
+      expect(await gateway.getRequests("sessions.processes.stop")).toHaveLength(0);
+    }));
+
   it.each([
     { width: 390, height: 844, mobile: true },
     { width: 1440, height: 900, mobile: false },

@@ -6,7 +6,6 @@ import {
   createMemo,
   createSignal,
   createStore,
-  isPending,
   latest,
   onSettled,
 } from "solid-js";
@@ -630,7 +629,7 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       <Errored
         fallback={(_error, reset) => (
           <ReadFallback
-            loading={isPending(presentation.read)}
+            loading={data().loading}
             retry={(button) => {
               if (button.ownerDocument.activeElement === button) {
                 host.tabIndex = -1;
@@ -644,7 +643,7 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       >
         <Loading on={presentation.scope()} fallback={<ReadFallback loading retry={retry} />}>
           {(latest(presentation.read), null)}
-          <Content loading={isPending(presentation.read)} retry={retry} />
+          <Content loading={data().loading} retry={retry} />
         </Loading>
       </Errored>
     );
