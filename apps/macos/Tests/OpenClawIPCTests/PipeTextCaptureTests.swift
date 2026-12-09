@@ -119,6 +119,7 @@ struct PipeTextCaptureTests {
     @Test func `retains a four-byte scalar across three incomplete reads`() {
         let capture = PipeTextCapture(characterLimit: 32, retention: .tail)
         #expect(capture.append(Data([0x61, 0xF0])) == "a")
+        #expect(capture.snapshot() == "a")
         for byte in [UInt8(0x9F), 0x92] {
             #expect(capture.append(Data([byte])).isEmpty)
             #expect(capture.snapshot() == "a")
