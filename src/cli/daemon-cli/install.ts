@@ -184,10 +184,12 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     return;
   }
+  const stageWindows = opts.stageOnly && process.platform === "win32";
   let existingServiceCommand: GatewayServiceCommandConfig | null;
   try {
     existingServiceCommand = await service.readCommand(process.env, {
       requireEffective: true,
+      ...(stageWindows ? { requireLoaded: true } : {}),
       allowMissingDefinition: true,
     });
   } catch (error) {
@@ -210,7 +212,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     loaded = false;
   }
-  const stageWindows = opts.stageOnly && process.platform === "win32";
   if (
     opts.stageOnly &&
     ((process.platform !== "linux" && !stageWindows) ||

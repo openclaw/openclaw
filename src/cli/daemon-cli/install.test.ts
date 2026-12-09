@@ -108,7 +108,11 @@ describe("runDaemonInstall", () => {
     mockProcessPlatform("win32");
     const registered = "C:\\registered\\gateway.cmd";
     process.env.OPENCLAW_TASK_SCRIPT = "C:\\configured\\gateway.cmd";
-    loadedService({ sourcePath: registered });
+    const installed = loadedService({ sourcePath: registered });
+    service.readCommand.mockImplementation(async (_env, options) => ({
+      ...installed,
+      sourcePath: options?.requireLoaded ? registered : process.env.OPENCLAW_TASK_SCRIPT,
+    }));
     performServiceInstall();
 
     await runDaemonInstall({ json: true, force: true, stageOnly: true });
