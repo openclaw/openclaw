@@ -1,4 +1,3 @@
-// Shared argument parsing helpers for repository scripts.
 /**
  * @template {Record<string, unknown>} T
  * @typedef {{ bivarianceHack(target: T): void }["bivarianceHack"]} ApplyFlag
@@ -63,7 +62,6 @@ function assignFlag(target, key, value) {
   target[key] = value;
 }
 /**
- * Read a flag value from `--flag value` or `--flag=value` arguments.
  * @internal Shared repository-script contract.
  * @param {readonly string[]} args
  * @param {string} name
@@ -85,7 +83,6 @@ export function readFlagValue(args, name) {
   return undefined;
 }
 /**
- * Read the required value following a split CLI option.
  * @param {readonly string[]} argv
  * @param {number} index
  * @param {string} optionName
@@ -99,7 +96,6 @@ export function requireOptionArgument(argv, index, optionName) {
   return value;
 }
 /**
- * Remove the leading `--` separator inserted by package-manager script invocations.
  * @internal Shared repository-script contract.
  * @param {string[]} argv
  * @returns {string[]}
@@ -188,7 +184,6 @@ function readFlagOptionValue(argv, index, flag) {
   return { nextIndex: index + 1, value };
 }
 /**
- * Parse the exact lowercase Boolean language used by strict script arguments.
  * @param {unknown} value
  * @param {string} label
  */
@@ -202,7 +197,6 @@ export function parseStrictBooleanArg(value, label) {
   throw new Error(`${label} must be true or false.`);
 }
 /**
- * Classify an ASCII unsigned-decimal token against inclusive bounds.
  * @param {unknown} value
  * @param {number} min
  * @param {number} max
@@ -224,7 +218,6 @@ export function classifyBoundedUnsignedDecimal(value, min, max) {
 const PERMISSIVE_BOOLEAN_TRUE_TOKENS = new Set(["1", "on", "true", "yes"]);
 const PERMISSIVE_BOOLEAN_FALSE_TOKENS = new Set(["0", "false", "no", "off"]);
 /**
- * Parse the normalized Boolean token language shared by repository scripts.
  * @param {unknown} value
  * @returns {boolean | undefined}
  */
@@ -240,7 +233,6 @@ export function parsePermissiveBooleanToken(value) {
 }
 const OPEN_ENDED_FALSE_TOKENS = new Set(["", "0", "false", "no"]);
 /**
- * Treat every non-empty token except the explicit false language as enabled.
  * @param {string | undefined} value
  */
 export function isOpenEndedTruthyValue(value) {
@@ -249,7 +241,6 @@ export function isOpenEndedTruthyValue(value) {
 
 const STRICT_AFFIRMATIVE_TOKENS = new Set(["1", "true", "yes"]);
 /**
- * Accept only the narrow affirmative token language used by script environment flags.
  * @param {string | undefined} value
  */
 export function isStrictAffirmativeValue(value) {
@@ -271,7 +262,6 @@ function parseIntegerFlagValue(raw, flag) {
   return parsed;
 }
 /**
- * Create a flag spec that assigns one string value to the parsed args object.
  * @template {Record<string, unknown>} T
  * @param {string} flag
  * @param {string} key
@@ -298,7 +288,6 @@ export function stringFlag(flag, key, options = {}) {
   };
 }
 /**
- * Create a flag spec that appends repeated string values to an array field.
  * @internal Shared repository-script contract.
  * @template {Record<string, unknown>} T
  * @param {string} flag
@@ -333,7 +322,6 @@ export function stringListFlag(flag, key, options = {}) {
   };
 }
 /**
- * Create a flag spec that parses and assigns a safe integer value.
  * @internal Shared repository-script contract.
  * @template {Record<string, unknown>} T
  * @param {string} flag
@@ -365,7 +353,6 @@ export function intFlag(flag, key, options) {
   };
 }
 /**
- * Create a flag spec that assigns a fixed boolean-like value when present.
  * @template {Record<string, unknown>} T
  * @param {string} flag
  * @param {string} key
@@ -391,7 +378,6 @@ export function booleanFlag(flag, key, value = true, options = {}) {
   };
 }
 /**
- * Apply flag specs to argv and return the mutated parsed args object.
  * @template {Record<string, unknown>} T
  * @param {readonly string[]} argv
  * @param {T} args

@@ -7,6 +7,7 @@ import {
   isStrictAffirmativeValue,
   parseFlagArgs,
   parsePermissiveBooleanToken,
+  parseStrictBooleanArg,
   readFlagValue,
   requireOptionArgument,
   stringFlag,
@@ -23,6 +24,22 @@ const parse = (args: string) =>
     intFlag("--limit", "limit", { min: 1 }),
     booleanFlag("--json", "json"),
   ]);
+
+it("requires exact lowercase Boolean literals for strict arguments", () => {
+  const parseBoolean = (value: string) => parseStrictBooleanArg(value, "flag");
+  expect(parseBoolean("true")).toBe(true);
+  expect(parseBoolean("false")).toBe(false);
+  expect(() => parseBoolean("TRUE")).toThrow("flag must be true or false.");
+  expect(() => parseBoolean(" true ")).toThrow("flag must be true or false.");
+});
+
+it("distinguishes on and off across environment flag parsers", () => {
+  expect(parsePermissiveBooleanToken(" ON ")).toBe(true);
+  expect(isStrictAffirmativeValue(" ON ")).toBe(false);
+  expect(parsePermissiveBooleanToken(" OFF ")).toBe(false);
+  expect(isOpenEndedTruthyValue(" OFF ")).toBe(true);
+  expect(isOpenEndedTruthyValue(" NO ")).toBe(false);
+});
 
 it.each([
   ["yes", true],
