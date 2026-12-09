@@ -298,7 +298,8 @@ describe("Make reachable over a personal sign-in", () => {
     {
       linkProfile: true,
       profileLink: "profile_linked",
-      expected: "already linked to an OpenClaw ID",
+      expected:
+        "use Unlink in Settings → Profile to remove this profile’s existing OpenClaw ID links",
       canLink: false,
     },
     { linkProfile: false, profileLink: null, expected: null, canLink: false },

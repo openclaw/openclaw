@@ -20,6 +20,33 @@ import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 describe("Code Mode guest execution", () => {
   afterEach(resetCodeModeTestState);
 
+  it("records delivered search results without crediting direct-call fallback", async () => {
+    const { complete, catalogRef } = createGuestHarness([jsonTool("receipt_target", { ok: true })]);
+    const recordSearchDiscovery = vi.fn();
+    catalogRef.recordSearchDiscovery = recordSearchDiscovery;
+    expectCompleted(
+      await complete(
+        `await catalog.search("unlistedcapabilityzz"); return await receipt_target({});`,
+      ),
+      { ok: true },
+    );
+    expect(recordSearchDiscovery).toHaveBeenCalledWith({
+      parentToolCallId: expect.any(String),
+      toolIds: [],
+    });
+    recordSearchDiscovery.mockClear();
+    expectCompleted(
+      await complete(
+        `const [tool] = await catalog.search("receipt_target"); return await tool({});`,
+      ),
+      { ok: true },
+    );
+    expect(recordSearchDiscovery).toHaveBeenCalledWith({
+      parentToolCallId: expect.any(String),
+      toolIds: [expect.stringContaining("receipt_target")],
+    });
+  });
+
   it("does not invoke toJSON while serializing final values", async () => {
     const noop = pluginTool("fake_noop", "Noop");
     const { complete } = createGuestHarness([noop]);
