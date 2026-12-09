@@ -72,7 +72,7 @@ const NEXT_ACTION =
   "If you still need this work, resume it with sessions_send or start a new child with sessions_spawn.";
 
 /** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
-async function formatChildStatus(child: SubagentRunRecord, budget: number): Promise<string> {
+async function formatChildStatus(child: SubagentRunRecord, budget: number) {
   const outcome = child.execution.outcome;
   const ended = subagentWorkerOutcomeStatus(child.endedReason, outcome);
   const killed = ended === "killed";
@@ -118,7 +118,10 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
       : resultBudget > note.length
         ? `${truncateUtf16Safe(shownText, resultBudget - note.length)}${note}`
         : "";
-  return [header, shownResult, nextAction].filter(Boolean).join("\n\n");
+  return {
+    content: [header, shownResult, nextAction].filter(Boolean).join("\n\n"),
+    noticeLabel: ended !== "ok" || shownText ? `"${truncateUtf16Safe(label, 80)}"` : undefined,
+  };
 }
 
 /**
@@ -172,9 +175,8 @@ async function appendChildStatusToRequester(
     MAX_CHILD_STATUS_CHARS,
     Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
   );
-  const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
-    "\n\n",
-  );
+  const reports = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
+  const content = reports.map((report) => report.content).join("\n\n");
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",
@@ -205,13 +207,12 @@ async function appendChildStatusToRequester(
   if (isSessionRunActive(current.sessionId)) {
     return;
   }
-  const labels = shown
-    .map(
-      (child) =>
-        `"${truncateUtf16Safe(child.label?.trim() || child.task?.trim() || "child task", 80)}"`,
-    )
-    .join(", ");
-  const one = shown.length === 1;
+  const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
+  if (noticeLabels.length === 0) {
+    return;
+  }
+  const labels = noticeLabels.join(", ");
+  const one = noticeLabels.length === 1;
   const notice = `${one ? "Child" : "Children"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${reason ? `: ${truncateUtf16Safe(reason, 300)}` : ""}. Send a message to continue.`;
   const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {

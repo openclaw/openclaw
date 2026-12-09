@@ -68,7 +68,7 @@ parent, so the chat also shows one short line: `Child "<label>" finished, but
 its result couldn't reach this chat: <reason>. Send a message to continue.` The
 line is chat-only (the model reads the entry instead) and carries no result. A
 running requester turn reads the entry on its next model call, so it gets no
-line.
+line. A successful child without a result leaves no notice.
 
 The entry names the child label, session and run, and its status:
 
