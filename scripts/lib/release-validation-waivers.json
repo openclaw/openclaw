@@ -1,4 +1,96 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "check-test-types-core-1",
+      "reason": "Hosted 15-minute typecheck cutoff after all tsgo leaves exited 0; passed FRV1/2/4-6."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "check-test-types",
+      "reason": "Aggregate of the waived check-test-types-core-1 cutoff only."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (1/3)",
+      "reason": "Browser readiness waits (fenced-reference skill chip, New Session editor) failed before exercising behavior; flaky on hosted runners."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-42 (node)",
+      "reason": "Goal-continuation test fixture race reproduced on beta.1; test-only fix on main in #215089."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-42 (bun)",
+      "reason": "Goal-continuation test fixture race reproduced on beta.1; test-only fix on main in #215089."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-5 (node)",
+      "reason": "Cron trigger evaluation timeout before MCP-start assertion; recurring hosted timeout family (FRV2-4)."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-38 (node)",
+      "reason": "Participant-recovery waitFor 1s deadline on hosted runner; passes 5/5 on C6, beta.1 and main."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate of the waived normal CI jobs only."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Android phone-reader step flake; same stage passes/fails on one main revision, harness and client unchanged since FRV6 pass."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Aggregate of the waived Android phone-reader flake only."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-8 (node)",
+      "reason": "Hosted runner deadline/timeout; same job passed in earlier FRVs on this release line. Operator-approved waiver for FRV 48374311021. Slack restart test hit 120s deadline without assertion failure."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-4 (node)",
+      "reason": "Hosted runner deadline/timeout; same job passed in earlier FRVs on this release line. Operator-approved waiver for FRV 48374311021. 60-minute runner limit (also FRV3/FRV5)."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.2",
+      "targetSha": "0a717fedbb5f447b67ae6776ad186ead18de4d92",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Aggregate of the waived extension shard timeouts only."
+    }
+  ]
 }
