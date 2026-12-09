@@ -77,11 +77,13 @@ export async function runBridge87AccessLoss(options: Options) {
     await bounded(endpoint.online(),30000,"member relay readiness");
     connection=await connectMember();
     const { ws, hello } = await admitMember(connection);
+    const deviceToken = hello.auth.deviceToken;
+    assert(deviceToken, "before control requires the actual issued device token");
     // Establish that this exact peer/relay/ALPN and real token can freshly enter before removal.
     const beforeConnection = await connectMember();
     let beforeAdmission;
     try {
-      const before = await admitMember(beforeConnection, hello.auth.deviceToken);
+      const before = await admitMember(beforeConnection, deviceToken);
       assert.equal(before.hello.auth.role, hello.auth.role);
       assert.deepEqual(before.hello.auth.scopes, hello.auth.scopes);
       beforeAdmission = { remoteId: beforeConnection.remoteId(), path: beforeConnection.pathKind(), role: before.hello.auth.role, scopes: before.hello.auth.scopes, helloOk: true };
@@ -109,7 +111,7 @@ export async function runBridge87AccessLoss(options: Options) {
       assert.equal(refusal.kind, "application", "transport failure does not prove removal");
       assert.equal(refusal.code, CONNECTION_CLOSE.not_a_member);
     } finally { fresh.close(CONNECTION_CLOSE.shutdown, "after-removal control complete"); }
-    await options.writeWitness({"real removal/token/connection effects":{accountId:fixture.accountId,peer,deviceId:identity.deviceId,tokenSha256:createHash("sha256").update(hello.auth.deviceToken).digest("hex"),tokenState,removal:result.removal,jobId:job.id,runId:run.runId,processId,processAbsent:true,effectAbsent:true},"fresh admissions refuse":{peer,alpn:TUNNEL_ALPN,beforeAdmission,refusal},"no new mid-turn checker":{source:"existing member removal and Stop",selectedProcessTerminated:true}});
+    await options.writeWitness({"real removal/token/connection effects":{accountId:fixture.accountId,peer,deviceId:identity.deviceId,tokenSha256:createHash("sha256").update(deviceToken).digest("hex"),tokenState,removal:result.removal,jobId:job.id,runId:run.runId,processId,processAbsent:true,effectAbsent:true},"fresh admissions refuse":{peer,alpn:TUNNEL_ALPN,beforeAdmission,refusal},"no new mid-turn checker":{source:"existing member removal and Stop",selectedProcessTerminated:true}});
   } finally {
     if(!removed){try{await change({op:"remove",account_id:fixture.accountId});}catch{/* Preserve the first actual refusal. */}}
     connection?.close(0,"PQC U04 access-loss witness ended");await endpoint.close();
