@@ -1,6 +1,14 @@
 import { createMemo, For } from "solid-js";
-import { ToastNotice } from "./toast-notice.tsx";
-import { TOAST_LANES, type toastOwnerFor, type ToastEntry, type ToastPlacement } from "./toast.ts";
+import { ToastNotice, type ToastFrameAttributes } from "./toast-notice.tsx";
+import {
+  resolveToastAnchorRect,
+  TOAST_LANES,
+  TOAST_VISIBLE_LIMIT,
+  type toastOwnerFor,
+  type ToastEntry,
+  type ToastPlacement,
+} from "./toast.ts";
+import toastViewStyles from "../styles/toast-view.css?inline";
 
 type ToastController = ReturnType<typeof toastOwnerFor>;
 
@@ -12,6 +20,7 @@ export function ToastView(props: {
   const anchored = createMemo(() => props.toasts.filter((entry) => entry.lane === "anchored"));
   return (
     <>
+      <style>{toastViewStyles}</style>
       <div class="app-toast-lanes">
         <For each={TOAST_LANES}>
           {(lane) => (
@@ -80,21 +89,68 @@ function ToastStack(props: {
 }
 
 function ToastCard(props: { entry: ToastEntry; open: boolean; owner: ToastController }) {
+  const anchor = createMemo(() =>
+    props.entry.lane === "anchored" ? resolveToastAnchorRect(props.entry.options.anchor) : null,
+  );
+  const frame: ToastFrameAttributes = {
+    get inert() {
+      return !props.open && (props.entry.depth ?? 0) >= TOAST_VISIBLE_LIMIT;
+    },
+    get style() {
+      const rect = anchor();
+      return rect
+        ? {
+            "--app-toast-anchor-center": `${rect.left + rect.width / 2}px`,
+            "--app-toast-anchor-top": `${rect.top}px`,
+            "--app-toast-anchor-width": `${rect.width}px`,
+          }
+        : {};
+    },
+    onPointerEnter: () => {
+      if (props.entry.lane === "anchored") {
+        props.owner.hover("anchored", true);
+      }
+    },
+    onPointerLeave: () => {
+      if (props.entry.lane === "anchored") {
+        props.owner.hover("anchored", false);
+      }
+    },
+    onFocusIn: () => {
+      if (props.entry.lane === "anchored") {
+        props.owner.focus("anchored", true);
+      }
+    },
+    onFocusOut: (event) => {
+      if (props.entry.lane === "anchored") {
+        props.owner.focus(
+          "anchored",
+          event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget),
+        );
+      }
+    },
+    onTransitionEnd: (event) => {
+      if (
+        props.entry.lane === "anchored" &&
+        event.target === event.currentTarget &&
+        event.propertyName === "opacity"
+      ) {
+        props.owner.transitionEnd(props.entry.id);
+      }
+    },
+  };
   return (
     <ToastNotice
       toast={props.entry.options}
-      lane={props.entry.lane}
+      class={anchor() ? "app-toast--anchored" : undefined}
+      frame={frame}
       active={props.entry.active}
       depth={props.entry.depth}
-      open={props.open}
       onDismiss={
         props.entry.options.dismissible === false
           ? undefined
           : (reason) => props.owner.dismiss(props.entry.id, reason)
       }
-      onHover={(hovered) => props.owner.hover("anchored", hovered)}
-      onFocus={(focused) => props.owner.focus("anchored", focused)}
-      onExit={() => props.owner.transitionEnd(props.entry.id)}
     />
   );
 }
