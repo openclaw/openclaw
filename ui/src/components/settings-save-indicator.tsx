@@ -16,9 +16,9 @@ import {
 import { registerSettingsSidebarEnglish } from "../i18n/locales/en-settings-sidebar.ts";
 import {
   isConfigSaveFailureStatus,
+  type ConfigAutoSaveStatus,
   type ConfigSaveFailureStatus,
-} from "../lib/config/config-save-failure.ts";
-import type { ConfigAutoSaveStatus } from "../lib/config/config-state-model.ts";
+} from "../lib/config/config-state-model.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { ConfigError } from "./config-error.tsx";
