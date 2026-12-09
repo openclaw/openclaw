@@ -499,7 +499,7 @@ it.each([undefined, "auth-rejected"] as const)(
       expectContent(rowFor(root, expired.profileId), ["Access token expired"], ["Sign in again"]);
       expectContent(rowFor(root, refreshing.profileId), ["Refreshing"], ["Sign in again"]);
       expectContent(rowFor(root, failed.profileId), ["Sign-in expired"]);
-      expectContent(rowFor(root, missing.profileId), ["Not signed in"]);
+      expectContent(rowFor(root, missing.profileId), ["A credential needs attention"]);
       expectContent(
         rowFor(root, external.profileId),
         [root === container ? "External CLI" : "Managed externally"],

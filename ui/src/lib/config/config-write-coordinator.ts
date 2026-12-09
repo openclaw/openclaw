@@ -2,6 +2,7 @@ import { createDeferredCore, type Deferred } from "../../../../src/shared/deferr
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import { createConfigAutoSaveSchedule } from "./config-autosave-schedule.ts";
 import { createConfigDraftDiscard } from "./config-draft-discard.ts";
 import {
@@ -39,6 +40,8 @@ import {
   createConfigWriteReconciliation,
   type ConfigWriteFlight,
 } from "./config-write-reconciliation.ts";
+
+registerSettingsSidebarEnglish();
 
 /** Debounce window between the last form edit and its automatic config.set. */
 const CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS = 800;
@@ -628,9 +631,9 @@ export function createConfigWriteCoordinator({
     },
     // Patches share suspension/drain ownership but do not submit the form draft;
     // flush its debounce before patching and re-arm it afterward if still dirty.
-    patch: (options) =>
+    patch: (options, onFailureReported) =>
       canDispatchConfigMutation("config.patch") && (options.canDispatch?.() ?? true)
-        ? patches.queue(() => ({ options }))
+        ? patches.queue(() => ({ options }), onFailureReported)
         : Promise.resolve(false),
     patchFromSnapshot: (build) =>
       canDispatchConfigMutation("config.patch")

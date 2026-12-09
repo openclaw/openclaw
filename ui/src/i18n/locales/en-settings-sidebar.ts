@@ -11,7 +11,7 @@ const enSettingsSidebar = {
     autoSaveDeferred: "Saved; waiting to apply",
     autoSavePaused: "Autosave paused after reconnect",
     saveNow: "Save",
-    autoSaveFailed: "Couldn’t save settings. Try again.",
+    autoSaveFailed: "Settings save needs attention",
     autoSaveRejected: "Couldn’t apply settings. Review your changes.",
     discardChanges: "Discard changes",
     discardChangesTitle: "Discard unsaved changes?",
@@ -19,6 +19,14 @@ const enSettingsSidebar = {
     autoSaveConflict: "Settings changed elsewhere",
     retry: "Retry",
     applyChanges: "Apply changes",
+    writeGatewayChanged:
+      "This unsettled change belongs to a different Gateway. Reconnect to that Gateway to retry, or discard the draft.",
+    writeUnconfirmed: "OpenClaw couldn’t confirm the last settings change. Your draft is kept.",
+    rawDraftBlocksApply: "Save or discard edits in the Raw editor before applying changes.",
+    rawDraftBlocksFormEdit:
+      "Unsaved raw config edits could not be parsed; resolve them in the Raw editor before changing settings.",
+    rawDraftUnverified:
+      "Cannot verify the raw draft against the saved configuration; reload and retry.",
   },
 } satisfies TranslationMap;
 

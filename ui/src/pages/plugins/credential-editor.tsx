@@ -73,6 +73,8 @@ export type PluginCredentialEditorContext = {
 type CredentialField = Pick<ConfigNodeRenderParams, "path" | "value" | "disabled"> & {
   descriptionId?: string;
 };
+class StaleCredentialReference extends Error {}
+
 type CredentialOperation = {
   kind: "save" | "discard";
   current: () => boolean;
@@ -134,6 +136,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   let active = true;
   let pending: CredentialOperation | undefined;
   let literalInput: HTMLInputElement | undefined;
+  let literalSubmittedWithEnter = false;
   let referenceSourceSelect: HTMLSelectElement | undefined;
 
   // Reinspect the Gateway credential when its field, revision, or connection changes.
@@ -175,6 +178,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       // Other settings can advance the revision before this field's blur commit.
       // Only retiring the field's identity or access may discard its uncommitted key.
       if (sourceChanged) {
+        literalSubmittedWithEnter = false;
         setLiteral("");
         setDialogOpen(false);
         referenceSubmitted = false;
@@ -225,7 +229,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
           return;
         }
         if (result.baseHash !== props.context.baseHash) {
-          throw new Error(t("pluginsPage.credentials.stale"));
+          throw new StaleCredentialReference(t("pluginsPage.credentials.stale"));
         }
         setInspection(
           result.credential.kind === "literal" && !reveal ? { kind: "literal" } : result.credential,
@@ -278,7 +282,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     return literal() || input.value !== literalValue() ? input.value : "";
   }
 
-  async function patch(value: string | SecretRef) {
+  async function patch(value: string | SecretRef, trigger?: "enter") {
     if (
       props.field.disabled ||
       pending ||
@@ -288,6 +292,8 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     ) {
       return;
     }
+    // An uncertain Enter save keeps the draft, but leaving the field is not a retry.
+    literalSubmittedWithEnter ||= trigger === "enter";
     setInspectionRequest(undefined);
     return commitOrDiscardReference(value);
   }
@@ -297,6 +303,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       return;
     }
     if (!referenceSubmitted || recoveryBlocked()) {
+      // Recovery belongs to Settings. Closing exposes its recovery notice without discarding.
       referenceSubmitted = false;
       setDialogOpen(false);
       return;
@@ -356,6 +363,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
           ? props.context.onDiscard(reportFailure)
           : props.context.onCommit(props.field.path, value, reportFailure));
       } catch {
+        // Only the config owner knows if anything was sent. Never echo adapter errors.
         return;
       }
       if (!current() || !acknowledged) {
@@ -364,10 +372,12 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       referenceSubmitted = false;
       setDialogOpen(false);
       if (value !== undefined) {
+        literalSubmittedWithEnter = false;
         setLiteral("");
       }
       await inspect();
     })();
+    // InspectionFeedback presents inspection errors, including a refresh after an acknowledged save.
     return Promise.resolve()
       .then(() => presentOperation(admitted, completed, retired))
       .catch(() => undefined);
@@ -407,11 +417,23 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     saving() ||
     cancelling() ||
     !inspection();
-  const InspectionFailure = (feedback: { message: string; dialog?: boolean }) => (
+  const InspectionFailure = (feedback: {
+    kind: "stale" | "inspect";
+    message: string;
+    dialog?: boolean;
+  }) => (
     <>
       {feedback.dialog ? (
-        <InlineAlert tone="danger" role="alert">
-          {feedback.message}
+        <InlineAlert
+          tone="danger"
+          role="alert"
+          title={t(`pluginsPage.credentials.errors.${feedback.kind}.title`)}
+        >
+          {t(
+            feedback.kind === "stale"
+              ? "pluginsPage.credentials.stale"
+              : "pluginsPage.credentials.errors.inspect.description",
+          )}
         </InlineAlert>
       ) : (
         <div role="alert">
@@ -431,7 +453,11 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
           <Loading on={inspectionRequest()}>
             <Errored
               fallback={(cause) => (
-                <InspectionFailure message={formatUiError(cause())} dialog={feedback.dialog} />
+                <InspectionFailure
+                  kind={cause() instanceof StaleCredentialReference ? "stale" : "inspect"}
+                  message={formatUiError(cause())}
+                  dialog={feedback.dialog}
+                />
               )}
             >
               {inspectionComplete()}
@@ -439,7 +465,9 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
           </Loading>
         }
       >
-        {(message) => <InspectionFailure message={message()} dialog={feedback.dialog} />}
+        {(message) => (
+          <InspectionFailure kind="stale" message={message()} dialog={feedback.dialog} />
+        )}
       </Show>
     </Show>
   );
@@ -519,7 +547,8 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                 ) {
                   return;
                 }
-                const value = literalInput ? enteredLiteral(literalInput) : "";
+                const value =
+                  literalInput && !literalSubmittedWithEnter ? enteredLiteral(literalInput) : "";
                 if (value) {
                   void patch(value);
                 }
@@ -541,7 +570,10 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                     : (props.descriptor.placeholder ?? "")
                 }
                 disabled={disabled()}
-                onInput={(event) => setLiteral(event.currentTarget.value)}
+                onInput={(event) => {
+                  literalSubmittedWithEnter = false;
+                  setLiteral(event.currentTarget.value);
+                }}
                 onCompositionEnd={recordCompositionEnd}
                 onKeyUp={clearCompositionEnd}
                 onKeyDown={(event) => {
@@ -551,7 +583,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                   const value = enteredLiteral(event.currentTarget);
                   if (event.key === "Enter" && value) {
                     event.preventDefault();
-                    void patch(value);
+                    void patch(value, "enter");
                   }
                 }}
               />
@@ -697,8 +729,12 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                   keyed
                 >
                   {(failure) => (
-                    <InlineAlert tone={failure === "deferred" ? "warning" : "danger"} role="alert">
-                      {t(dialogFailureCopy[failure])}
+                    <InlineAlert
+                      tone={failure === "deferred" ? "warning" : "danger"}
+                      role="alert"
+                      title={t(`${dialogFailureCopy[failure]}.title`)}
+                    >
+                      {t(`${dialogFailureCopy[failure]}.description`)}
                     </InlineAlert>
                   )}
                 </Show>

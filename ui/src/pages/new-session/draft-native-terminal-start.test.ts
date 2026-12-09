@@ -341,6 +341,9 @@ describe("DraftSubmissionFlow native terminal", () => {
         );
       }
       if (failure === "overrides") {
+        expect(flow.blockedSubmitNotice()).toBe(
+          "You can’t start in a terminal with custom tool settings. Select Reset to clear them.",
+        );
         flow.capabilities.setToolOverrides(null);
         expect(flow.canSubmit()).toBe(true);
       }
