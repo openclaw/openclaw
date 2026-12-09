@@ -90,8 +90,6 @@ export class WorkshopPluginAvailabilityOwner {
       const message = t("skillWorkshop.plugin.enableFailed");
       if (isGatewayProtocolResponseError(error)) {
         const details = asOptionalRecord(error.details);
-        // A correlated failure can follow a runtime change. Only a refusal with no
-        // application receipt leaves the previous off state intact.
         if (
           details?.runtime === undefined &&
           details?.persistence === undefined &&
@@ -105,8 +103,6 @@ export class WorkshopPluginAvailabilityOwner {
           return;
         }
       }
-      // A missing acknowledgement is not an off receipt. No write is safe to
-      // offer until the catalog is readable again.
       this.state = { status: "checking", afterEnable: true };
       this.changed();
       if ((await this.check(client, true))?.status === "off" && !controller.signal.aborted) {

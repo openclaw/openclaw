@@ -248,6 +248,17 @@ function PluginUnavailable(props: { view: WorkshopView }) {
                 </Show>
               )}
             </Show>
+            <Show when={state()?.status === "failed"}>
+              <a
+                class="btn"
+                href={pathForRoute("plugins", props.view().context.basePath)}
+                onClick={(event) =>
+                  handleNavigationClick(event, () => props.view().context.navigate("plugins"))
+                }
+              >
+                {t("skillWorkshop.plugin.openPlugins")}
+              </a>
+            </Show>
             <Show when={state()?.status === "reload"}>
               <button type="button" class="btn primary" onClick={() => location.reload()}>
                 {t("common.reload")}

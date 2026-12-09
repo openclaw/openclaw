@@ -15,6 +15,7 @@ const enSkillWorkshop = {
         "Plugins are turned off on this Gateway. Ask an admin to turn them on to use Skill Workshop.",
       missing: "This Gateway doesn’t list the Skill Workshop plugin.",
       failed: "Skill Workshop is on, but it isn’t available on this connection.",
+      openPlugins: "Open Plugins",
       reload: "Skill Workshop is on. Reload to open it.",
       enableFailed: "Couldn’t confirm Skill Workshop is on.",
       checkFailed: "Couldn’t check whether Skill Workshop is on.",
