@@ -89,23 +89,10 @@ type GatewayReloadPlanOptions = {
 
 const PLUGIN_INSTALL_TIMESTAMP_KEYS = ["installedAt", "resolvedAt"] as const;
 const AUTH_CREDENTIAL_PATHS = ["gateway.auth.token", "gateway.auth.password"];
-const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set([
-  ...GATEWAY_CONFIG_SELECTION_ENV_KEYS,
-  "OPENCLAW_GATEWAY_PORT",
-  "OPENCLAW_GATEWAY_TOKEN",
-  "OPENCLAW_GATEWAY_PASSWORD",
-  "OPENCLAW_SKIP_CANVAS_HOST",
-  "OPENCLAW_SKIP_CRON",
-  "OPENCLAW_DISABLE_CRON_HOST_EXECUTION",
-  "OPENCLAW_SKIP_GMAIL_WATCHER",
-  "OPENCLAW_SKIP_CHANNELS",
-  "OPENCLAW_SKIP_PROVIDERS",
-  "OPENCLAW_SKIP_BROWSER_CONTROL_SERVER",
-  "OPENCLAW_DISABLE_BONJOUR",
-  "OPENCLAW_DISABLE_BUNDLED_PLUGINS",
-  "OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS",
-  "OPENCLAW_ENABLE_PRIVATE_QA_CLI",
-]);
+const RESTART_REQUIRED_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set(
+  GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+);
+const RESTART_REQUIRED_CONFIG_ENV_PREFIX = "OPENCLAW_";
 const SHARED_CHANNEL_PREFIXES = [
   "agents.defaults.mediaMaxMb",
   "channels.defaults",
@@ -430,19 +417,25 @@ export function listConfigReloadRefinementPrefixes(): string[] {
   return getReloadPolicyCatalog().refinementPrefixes;
 }
 
+function isRestartRequiredConfigEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  return (
+    upper.startsWith(RESTART_REQUIRED_CONFIG_ENV_PREFIX) ||
+    RESTART_REQUIRED_CONFIG_ENV_KEYS.has(upper)
+  );
+}
+
 function extractRestartRequiredConfigEnvKey(path: string): string | undefined {
   if (path.startsWith("env.vars.")) {
     const key = path.slice("env.vars.".length);
-    return key && !key.includes(".") && RESTART_REQUIRED_CONFIG_ENV_KEYS.has(key.toUpperCase())
-      ? key
-      : undefined;
+    return key && !key.includes(".") && isRestartRequiredConfigEnvKey(key) ? key : undefined;
   }
   if (path.startsWith("env.")) {
     const key = path.slice("env.".length);
     if (key === "vars" || key === "shellEnv" || key.includes(".")) {
       return undefined;
     }
-    return RESTART_REQUIRED_CONFIG_ENV_KEYS.has(key.toUpperCase()) ? key : undefined;
+    return isRestartRequiredConfigEnvKey(key) ? key : undefined;
   }
   return undefined;
 }

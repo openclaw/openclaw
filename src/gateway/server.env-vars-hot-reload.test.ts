@@ -16,8 +16,8 @@ import { GatewayClient } from "./client.js";
 import { startGatewayServer } from "./server.js";
 
 const TOKEN = "env-vars-hot-reload-synthetic-token";
-const API_KEY_ENV = "OPENCLAW_E2E_ENV_HOT_RELOAD_API_KEY";
-const AUX_ENV = "OPENCLAW_E2E_ENV_HOT_RELOAD_AUX";
+const API_KEY_ENV = "SYNTHETIC_ENV_HOT_RELOAD_API_KEY";
+const AUX_ENV = "SYNTHETIC_ENV_HOT_RELOAD_AUX";
 const PROVIDER_ID = "synthetic-env-reload";
 const MODEL_ID = "synthetic-model";
 const SESSION_KEY = "agent:main:env-vars-hot-reload-e2e";
@@ -386,7 +386,7 @@ it("still requires a Gateway restart for env.shellEnv and startup/selector env.v
     { env: { vars: { OPENCLAW_SKIP_CANVAS_HOST: "0" } } },
     { env: { vars: { OPENCLAW_SKIP_CRON: "0" } } },
     { env: { vars: { OPENCLAW_SKIP_GMAIL_WATCHER: "0" } } },
-    { env: { vars: { OPENCLAW_SKIP_CHANNELS: "0" } } },
+    { env: { vars: { OPENCLAW_SSH_PORT: "2222" } } },
     { env: { vars: { OPENCLAW_GATEWAY_PORT: "19999" } } },
     { env: { vars: { OPENCLAW_GATEWAY_TOKEN: "rotated-via-env" } } },
   ]) {
