@@ -2596,6 +2596,7 @@
     "vitest": "5.0.5"
   },
   "optionalDependencies": {
+    "@openclaw/iroh-node": "0.1.0",
     "sqlite-vec": "0.1.9"
   },
   "engines": {

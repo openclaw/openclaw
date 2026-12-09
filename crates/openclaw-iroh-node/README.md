@@ -5,8 +5,9 @@ OpenClaw ID tunnel needs: bind an endpoint, dial or accept connections, open bid
 close with numeric codes. Stream bytes cross the boundary as `Buffer`/`Uint8Array`, never as
 `Array<number>` (the cause of the ~8 MB/s cap in `@number0/iroh`).
 
-The Gateway loads this package from an in-place source build. It is not published; see
-[PACKAGING.md](PACKAGING.md) for the proposed distribution. Its JS API is the tailcat spike binding's, unchanged; see
+Package installs get the binding through `openclaw`'s optional dependency on this loader, which
+pulls in only the matching `@openclaw/iroh-node-<platform>` package; source checkouts load an
+in-place build. See [PACKAGING.md](PACKAGING.md). Its JS API is the tailcat spike binding's, unchanged; see
 `index.d.ts` (generated) for the full surface.
 
 This crate is its own Cargo workspace. It is not a member of `crates/Cargo.toml`, so the shared Rust

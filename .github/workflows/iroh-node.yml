@@ -1,8 +1,8 @@
 name: iroh Node binding
 
-# Builds and tests crates/openclaw-iroh-node, a standalone Cargo workspace that nothing in OpenClaw
-# loads yet. Runs only when the crate or this workflow changes, in its own concurrency group, so
-# it never adds to the main CI path.
+# Builds, tests and packs crates/openclaw-iroh-node, a standalone Cargo workspace. Runs only when
+# the crate or this workflow changes, in its own concurrency group, so it never adds to the main CI
+# path. A main-branch dispatch with publish=true publishes the packed loader and platform packages.
 
 on:
   push:
@@ -14,6 +14,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: *iroh_node_paths
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the packed @openclaw/iroh-node packages to npm (main only)
+        type: boolean
+        default: false
 
 concurrency:
   group: iroh-node-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
@@ -45,6 +50,8 @@ jobs:
             runner: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
             runner: xcode-27
+          - target: x86_64-apple-darwin
+            runner: macos-26-intel
           - target: x86_64-pc-windows-msvc
             runner: windows-2025
     defaults:
@@ -153,3 +160,150 @@ jobs:
           path: crates/openclaw-iroh-node/*.node
           retention-days: 7
           if-no-files-found: error
+
+  build-musl:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          fetch-tags: false
+          persist-credentials: false
+          submodules: false
+
+      # Builds natively on Alpine so the addon links musl; a static CRT cannot produce a cdylib.
+      - name: Build and test in Alpine
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/crates/openclaw-iroh-node:/crate" -w /crate \
+            -e TARGET -e NAPI_CLI -e RUSTUP_TOOLCHAIN -e RUSTFLAGS="-C target-feature=-crt-static" \
+            rust:1.99.0-alpine3.22@sha256:c3a5ad77ff2e5ec99fffaf62cb518e61a9dcbd9e1d7526d281a380db0be3bb3b \
+            sh -euc 'apk add --no-cache nodejs npm musl-dev gcc git >/dev/null
+              npx --yes --package="$NAPI_CLI" -- napi build --platform --release --strip --target "$TARGET"
+              git config --global --add safe.directory /crate
+              git diff --exit-code -- index.js index.d.ts
+              node --test test/binding.test.cjs'
+
+      - name: Upload binding
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iroh-node-${{ matrix.target }}
+          path: crates/openclaw-iroh-node/*.node
+          retention-days: 7
+          if-no-files-found: error
+
+  pack:
+    needs: [build, build-musl]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates/openclaw-iroh-node
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          fetch-tags: false
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+
+      - name: Download bindings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: iroh-node-*
+          path: crates/openclaw-iroh-node/artifacts
+
+      # One version for the loader and every platform package; openclaw pins the loader exactly.
+      - name: Check version lock
+        working-directory: .
+        run: |
+          node -e '
+            const loader = require("./crates/openclaw-iroh-node/package.json");
+            const root = require("./package.json");
+            const platforms = Object.entries(loader.optionalDependencies ?? {});
+            const bad = platforms.filter(([, version]) => version !== loader.version);
+            if (platforms.length !== loader.napi.targets.length || bad.length) {
+              throw new Error("Every napi target needs an optional platform package at " + loader.version);
+            }
+            if (root.optionalDependencies?.[loader.name] !== loader.version) {
+              throw new Error("openclaw must pin " + loader.name + "@" + loader.version);
+            }'
+
+      - name: Pack loader and platform packages
+        run: |
+          set -euo pipefail
+          npx --yes --package="$NAPI_CLI" -- napi create-npm-dirs
+          npx --yes --package="$NAPI_CLI" -- napi artifacts -d artifacts
+          mkdir -p "$RUNNER_TEMP/packages"
+          for dir in npm/* .; do
+            npm pack "./$dir" --ignore-scripts --pack-destination "$RUNNER_TEMP/packages"
+          done
+          ls -l "$RUNNER_TEMP/packages"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iroh-node-npm-packages
+          path: ${{ runner.temp }}/packages/*.tgz
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
+    # npm trusted publishing + provenance requires a GitHub-hosted Linux runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iroh-node-npm-packages
+          path: packages
+
+      # Platform packages first, so the loader never points at a missing version.
+      - name: Publish
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN NODE_OPTIONS
+          loader="$(ls packages/openclaw-iroh-node-[0-9]*.tgz)"
+          for tarball in $(ls packages/*.tgz | grep -vxF "$loader") "$loader"; do
+            identity="$(tar -xOf "$tarball" package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0)); p.name + "@" + p.version')"
+            if npm view "$identity" version >/dev/null 2>&1; then
+              echo "$identity is already published; reusing it."
+              continue
+            fi
+            npm publish "$tarball" --access public --ignore-scripts --provenance
+          done
