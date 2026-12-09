@@ -68,19 +68,6 @@ final class DeepLinkHandler {
             return
         }
         if let link = SessionNavigationDeepLink(url: url) {
-            let defaults = AppDefaults.standard
-            if !link.allowsUnattended(
-                configuredKey: defaults.string(forKey: SessionNavigationDeepLink.defaultsKey),
-                agentKey: defaults.string(forKey: deepLinkKeyKey))
-            {
-                guard Date().timeIntervalSince(self.lastPromptAt) >= 1 else { return }
-                self.lastPromptAt = Date()
-                guard await self.confirm(
-                    title: "Open OpenClaw session?",
-                    message: link.sessionKey,
-                    buttonTitle: "Open")
-                else { return }
-            }
             AppNavigationActions.openChat(sessionKey: link.sessionKey)
             return
         }

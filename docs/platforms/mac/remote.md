@@ -436,19 +436,6 @@ There is no global default-sound toggle in the app; callers choose a sound (or n
 ### Open a conversation from a shortcut
 
 Use `openclaw://session?sessionKey=<encoded-full-session-key>` to open an
-existing conversation on the primary Gateway. The app asks for confirmation
-by default. This link does not send a message or run an agent.
-
-To opt into unattended navigation, generate a separate key locally and store
-it in the macOS app's preferences:
-
-```sh
-navigation_key="$(openssl rand -hex 32)"
-defaults write ai.openclaw.mac openclaw.sessionNavigationKey -string "$navigation_key"
-```
-
-Relaunch the app, then add `&navigationKey=<your-navigation-key>` to links in
-your local shortcuts. Use `ai.openclaw.mac.profile.<name>` instead for a named
-app profile. Don't paste keyed URLs into shared links or logs; never use the
-agent deep-link key here. To turn unattended navigation back off, remove
-`openclaw.sessionNavigationKey` from the same preferences domain and relaunch.
+existing conversation on the primary Gateway. The app switches directly to that
+conversation without prompting. The link grants no session access, sends no
+message, and starts no agent run.
