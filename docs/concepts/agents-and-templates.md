@@ -137,9 +137,10 @@ instructions, skills, and automations as you would for an agent you made
 yourself, and delete it like any other agent.
 
 Review what a Template installs before you add it, because its instructions
-and requirements come from another author. In the Control UI, open the Template
-to read its workspace files and see its skills, plugins, MCP servers, and
-automations. **Add** creates the agent right away, so read those details first.
+and requirements come from another author. On the Template detail page, use
+**Show more** under **Personality** to read the full `SOUL.md`. You can also see
+its skills, plugins, MCP servers, and automations. **Add** creates the agent
+right away, so read those details first.
 A Template that ClawHub flagged for review shows a warning and asks you to
 confirm. From the command line, preview without creating anything:
 

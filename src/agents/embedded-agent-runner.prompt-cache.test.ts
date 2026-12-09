@@ -210,12 +210,7 @@ it.for(cases)(
                 let userAnchor = "";
                 userEnvelopes = new Map();
                 for (const message of context.messages) {
-                  // Legacy transient carriers intentionally refresh beyond the cache boundary.
-                  if (
-                    message.role !== "user" ||
-                    message.operatorMessage ||
-                    (message.runtimeContextCarrier && !message.runtimeContextCarrierRetained)
-                  ) {
+                  if (message.role !== "user" || message.operatorMessage) {
                     continue;
                   }
                   const { content, ...envelope } = message;
@@ -537,6 +532,16 @@ it.for(cases)(
             const retainedUserIndex = previous.prefix.history.findIndex((item) =>
               item.includes("visible turn 5"),
             );
+            const firstTurnIndex = previous.prefix.history[firstUserIndex - 1]?.includes(
+              "OpenClaw runtime context:",
+            )
+              ? firstUserIndex - 1
+              : firstUserIndex;
+            const retainedTurnIndex = previous.prefix.history[retainedUserIndex - 1]?.includes(
+              "OpenClaw runtime context:",
+            )
+              ? retainedUserIndex - 1
+              : retainedUserIndex;
             if (pruning) {
               expect(firstUserIndex).toBeGreaterThanOrEqual(0);
               expect(retainedUserIndex).toBeGreaterThan(firstUserIndex);
@@ -576,8 +581,8 @@ it.for(cases)(
                 ? {
                     boundary: {
                       kind: "history-pruning" as const,
-                      startIndex: firstUserIndex,
-                      deleteCount: retainedUserIndex - firstUserIndex,
+                      startIndex: firstTurnIndex,
+                      deleteCount: retainedTurnIndex - firstTurnIndex,
                     },
                   }
                 : {}),

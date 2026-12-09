@@ -11,7 +11,10 @@ let chatUILogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatUI")
 @Observable
 public final class OpenClawChatViewModel {
     public internal(set) var messages: [OpenClawChatMessage] = [] {
-        didSet { self.sourcePreviewState.update(self.messages) }
+        didSet {
+            self.olderHistorySourceCounts = nil
+            self.sourcePreviewState.update(self.messages)
+        }
     }
 
     #if os(iOS)
@@ -42,6 +45,8 @@ public final class OpenClawChatViewModel {
     /// The staging guard prevents session switches while attachments are being prepared.
     @ObservationIgnored
     var draftsBySession: [String: String] = [:]
+    @ObservationIgnored
+    var savedReplyTargetsBySession: [String: OpenClawChatReplyTarget] = [:]
     @ObservationIgnored
     var composerRevisionsBySession: [String: UInt64] = [:]
     @ObservationIgnored
@@ -189,19 +194,41 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
     /// What the Gateway says the selected run is doing before its first output.
-    var runStartup: ChatRunStartup?
+    @ObservationIgnored var runStartup: ChatRunStartup? {
+        didSet {
+            let presentation: RunStartupPresentation? = self.runStartup.flatMap { startup in
+                switch startup.state {
+                case let .status(text, _): .status(runID: startup.runID, text: text)
+                case .activity: .activity(runID: startup.runID)
+                case .answering: nil
+                }
+            }
+            if self.runStartupPresentation != presentation {
+                self.runStartupPresentation = presentation
+            }
+        }
+    }
+
+    private enum RunStartupPresentation: Equatable {
+        case status(runID: String, text: String)
+        case activity(runID: String)
+    }
+
+    private var runStartupPresentation: RunStartupPresentation?
+
     var runStartupStatus: String? {
-        self.runStartup?.runID == self.liveUsageRunID ? self.runStartup?.status : nil
+        guard case let .status(runID, text) = self.runStartupPresentation,
+              runID == self.liveUsageRunID else { return nil }
+        return text
     }
 
     /// The working line's words before a tool names the step. Nothing until the Gateway reports a phase,
     /// so the line never says “Thinking” ahead of “Preparing workspace”, and nothing under answer text.
     var runWorkingLabel: String? {
-        guard let startup = self.runStartup, startup.runID == self.liveUsageRunID else { return nil }
-        return switch startup.state {
-        case let .status(text, _): text
-        case .activity: String(localized: "Thinking")
-        case .answering: nil
+        switch self.runStartupPresentation {
+        case let .status(runID, text) where runID == self.liveUsageRunID: text
+        case let .activity(runID) where runID == self.liveUsageRunID: String(localized: "Thinking")
+        default: nil
         }
     }
 
@@ -224,7 +251,11 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
-    var legacySessions: [OpenClawChatSessionEntry] = []
+    var legacySessions: [OpenClawChatSessionEntry] = [] {
+        didSet { self.sessionRosterIndex = nil }
+    }
+
+    @ObservationIgnored var sessionRosterIndex: ChatSessionRosterIndex?
     var rosterClock = OpenClawChatSessionSnooze.RosterClock()
 
     public internal(set) var sidebarData: OpenClawChatSessionSidebarData?
@@ -572,8 +603,12 @@ public final class OpenClawChatViewModel {
     var olderHistoryLoadFailed = false
     /// Rows prepended from older pages. A newest-page refresh does not contain them, so it keeps them.
     @ObservationIgnored var olderHistoryMessageIDs: Set<UUID> = []
+    /// Source identities of the loaded rows, seeded only when paging needs them.
+    @ObservationIgnored var olderHistorySourceCounts: [String: Int]?
     @ObservationIgnored var olderHistoryLoad: (id: UInt64, cursor: String, task: Task<Bool, Never>)?
     @ObservationIgnored var lastOlderHistoryLoadID: UInt64 = 0
+    /// False while the reader owns the scroll; an older page waits to publish until it is true.
+    @ObservationIgnored var olderHistoryCanPublish: (@MainActor () -> Bool)?
     /// Runs synchronously just before older rows are published, so a view can record its reading position.
     @ObservationIgnored var olderHistoryWillPrepend: (@MainActor () -> Void)?
     @ObservationIgnored
@@ -1041,7 +1076,7 @@ extension OpenClawChatViewModel {
             preservingHeldHistory: context.preservingHeldHistory)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
-            if let errorDescription = history.errorDescription { self.reportChatLoadFailure(errorDescription) }
+            if let error = history.error { self.reportChatLoadFailure(error) }
             return
         }
         _ = await branchRefresh

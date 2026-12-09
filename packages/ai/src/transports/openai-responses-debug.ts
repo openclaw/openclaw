@@ -4,7 +4,7 @@ import { readTransportDiagnosticLabel } from "../utils/provider-error.js";
 import { emitModelTransportError, resolveModelPayloadDebugMode } from "./model-transport-debug.js";
 import { RESPONSE_FAILED_NO_DETAILS_MESSAGE } from "./openai-responses-contracts.js";
 import { log } from "./openai-transport-shared.js";
-import { redactIdentifier, sha256Hex } from "./transport-utils.js";
+import { redactIdentifier } from "./transport-utils.js";
 
 function stringifyUnknown(value: unknown): string {
   if (typeof value === "string") {
@@ -84,24 +84,6 @@ function responseInputItemShape(input: unknown): string {
       })
       .join(",") || "none"
   );
-}
-
-function summarizeResponsesCompactionItems(input: unknown): string[] {
-  const compactions = (Array.isArray(input) ? input : []).flatMap((item, inputIndex) => {
-    if (!isRecord(item) || item.type !== "compaction") {
-      return [];
-    }
-    const idHash = typeof item.id === "string" ? sha256Hex(item.id) : undefined;
-    const payloadHash =
-      typeof item.encrypted_content === "string" ? sha256Hex(item.encrypted_content) : undefined;
-    return [{ idHash, inputIndex, payloadHash }];
-  });
-  return [
-    `compactionItems=${compactions.length}`,
-    `compactionIdHashes=${compactions.flatMap((item) => item.idHash ?? []).join(",") || "none"}`,
-    `compactionPayloadHashes=${compactions.flatMap((item) => item.payloadHash ?? []).join(",") || "none"}`,
-    `compactionInputIndexes=${compactions.map((item) => item.inputIndex).join(",") || "none"}`,
-  ];
 }
 
 function readResponsesToolDisplayName(tool: unknown): string {
@@ -330,7 +312,6 @@ export function summarizeResponsesPayload(params: unknown): string {
     `reasoningSummary=${safeDebugValue(reasoning?.summary)}`,
     `textVerbosity=${safeDebugValue(text?.verbosity)}`,
     `serviceTier=${safeDebugValue(record.service_tier)}`,
-    ...summarizeResponsesCompactionItems(input),
     `store=${safeDebugValue(record.store)}`,
     `promptCacheKey=${record.prompt_cache_key === undefined ? "absent" : "present"}`,
     `metadataKeys=${

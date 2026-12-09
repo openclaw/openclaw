@@ -208,34 +208,9 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       rawError: singlePayloadText,
     };
   }
-  if (hasDeliverableAssistantPayload(params.result)) {
+  // A fallback-safe failure's partial text is not an answer.
+  if (!fallbackSafeIncompleteTurn && hasDeliverableAssistantPayload(params.result)) {
     return null;
-  }
-  if (fallbackSafeIncompleteTurn) {
-    const terminalErrorPayload = payloads.find(
-      (payload) => payload.isError === true && typeof payload.text === "string",
-    );
-    const terminalErrorText = terminalErrorPayload?.text;
-    const agentTerminal =
-      !params.result.meta.failureSignal &&
-      !params.result.meta.terminalToolFailure &&
-      !params.result.meta.error?.terminalPresentation
-        ? terminalErrorPayload
-          ? readAgentTerminalPayloadSnapshot(terminalErrorPayload)
-          : !payloads.some((payload) => payload.isError === true)
-            ? params.result.meta.agentTerminal
-            : undefined
-        : undefined;
-    return {
-      message:
-        terminalErrorText ??
-        `${params.provider}/${params.model} ended with an incomplete terminal response`,
-      ...(agentTerminal ? { agentTerminal } : {}),
-      reason: "format",
-      code: "incomplete_result",
-      preserveResultOnExhaustion: true,
-      preserveResultPriority: params.result.meta.error?.terminalPresentation === true ? 1 : 0,
-    };
   }
   const errorPayloads = payloads.filter((payload) => payload?.isError === true);
   const errorText = errorPayloads
@@ -266,6 +241,32 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       code: "embedded_error_payload",
       rawError,
       rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
+    };
+  }
+  if (fallbackSafeIncompleteTurn) {
+    const terminalErrorPayload = payloads.find(
+      (payload) => payload.isError === true && typeof payload.text === "string",
+    );
+    const terminalErrorText = terminalErrorPayload?.text;
+    const agentTerminal =
+      !params.result.meta.failureSignal &&
+      !params.result.meta.terminalToolFailure &&
+      !params.result.meta.error?.terminalPresentation
+        ? terminalErrorPayload
+          ? readAgentTerminalPayloadSnapshot(terminalErrorPayload)
+          : !payloads.some((payload) => payload.isError === true)
+            ? params.result.meta.agentTerminal
+            : undefined
+        : undefined;
+    return {
+      message:
+        terminalErrorText ??
+        `${params.provider}/${params.model} ended with an incomplete terminal response`,
+      ...(agentTerminal ? { agentTerminal } : {}),
+      reason: "format",
+      code: "incomplete_result",
+      preserveResultOnExhaustion: true,
+      preserveResultPriority: params.result.meta.error?.terminalPresentation === true ? 1 : 0,
     };
   }
 

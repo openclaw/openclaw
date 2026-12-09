@@ -48,6 +48,28 @@ function toolDelta(args: string, name: string | undefined, id: string, index?: n
 }
 
 describe("openai completions stream", () => {
+  it.each([
+    { name: "reasoning field", reasoning: true, delta: { reasoning_content: "private thought" } },
+    { name: "inline tags", reasoning: true, delta: { content: "<think>private thought</think>" } },
+    {
+      name: "inline tags on a non-thinking row",
+      reasoning: false,
+      delta: { content: "<think>private thought</think>" },
+    },
+  ])("records hidden $name without retaining its content", async ({ reasoning, delta }) => {
+    const { output, events, run } = streamFixture(makeCompletionsModel({ reasoning }));
+    await run(
+      [makeCompletionsChunk(delta), makeCompletionsChunk(delta), makeCompletionsChunk({}, "stop")],
+      { emitReasoning: false },
+    );
+    expect(output.stopReason).toBe("stop");
+    expect(output.content).toEqual([]);
+    expect(output.diagnostics).toEqual([
+      { type: "reasoning_suppressed", timestamp: expect.any(Number) },
+    ]);
+    expect(JSON.stringify({ output, events })).not.toContain("private thought");
+  });
+
   it.each(["delta", "message"] as const)(
     "keeps Groq parsed %s reasoning in thinking blocks",
     async (field) => {

@@ -77,13 +77,13 @@ function deferUntilTransportRuntimeHost<T extends SimpleStreamOptions>(
   const output = createAssistantMessageEventStream();
   const admission = createProviderRateLimitRequest(model, options);
   const transportContext = getModelTransportContext();
-  void (async () => {
+  void admission.runWithSendLimit(async (admittedOptions) => {
     try {
       await ensureTransportRuntimeHost();
       await admission.wait(transportContext?.onRateLimitWait, transportContext?.priority);
       assertProviderAuthAuthority(model);
       options?.signal?.throwIfAborted();
-      for await (const event of start(admission.options)) {
+      for await (const event of start(admittedOptions)) {
         if (event.type === "error") {
           admission.observe?.(event.error);
         }
@@ -95,7 +95,7 @@ function deferUntilTransportRuntimeHost<T extends SimpleStreamOptions>(
     } finally {
       output.end();
     }
-  })();
+  });
   return output;
 }
 
@@ -128,7 +128,9 @@ export async function complete<TApi extends Api>(
   assertCurrent?.();
   assertProviderAuthAuthority(model);
   options?.signal?.throwIfAborted();
-  const result = await resolveRuntime(model).complete(model, context, admission.options);
+  const result = await admission.runWithSendLimit((admittedOptions) =>
+    resolveRuntime(model).complete(model, context, admittedOptions),
+  );
   admission.observe?.(result);
   return result;
 }
@@ -159,7 +161,9 @@ export async function completeSimple<TApi extends Api>(
   assertCurrent?.();
   assertProviderAuthAuthority(model);
   options?.signal?.throwIfAborted();
-  const result = await resolveRuntime(model).completeSimple(model, context, admission.options);
+  const result = await admission.runWithSendLimit((admittedOptions) =>
+    resolveRuntime(model).completeSimple(model, context, admittedOptions),
+  );
   admission.observe?.(result);
   return result;
 }

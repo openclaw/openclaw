@@ -702,7 +702,8 @@ it.skipIf(!connection)(
       );
       old.close();
       fixture.invalidate();
-      const db = fixture.open({ ...agentEngineSchema, ...step.schema, version: 45 });
+      const target = { ...agentEngineSchema, ...step.schema, version: 45 };
+      const db = fixture.open(target);
       expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
         schema_version: 45,
       });
@@ -727,7 +728,7 @@ it.skipIf(!connection)(
       previousReader.close();
       db.close();
       fixture.invalidate();
-      const reopened = fixture.open(agentEngineSchema);
+      const reopened = fixture.open(target);
       expect(getPostgresPhysicalFacts(reopened)).toMatchObject({
         version: 45,
         schemaHash: expect.any(String),

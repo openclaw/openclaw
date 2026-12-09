@@ -372,7 +372,9 @@ export function resolveNewSessionSubmitBlock(
   }
   if (
     placementTarget &&
-    (!client.recoveryScope || !client.recoveryScopeReady || gateway.cloudProfilesPending)
+    (!client.recoveryScope ||
+      !client.recoveryScopeReady ||
+      (cloudProfileId !== "" && gateway.cloudProfilesPending))
   ) {
     return { gate: "placement-recovery", reason: t("newSession.placementNotReady") };
   }

@@ -129,8 +129,7 @@ export function startOpenClawStateReadOperation(
   command: OpenClawStateReadCommand,
   selection: Selection,
 ): OpenClawStateReadCompletion {
-  const { pathname, snapshot, scopes, context, preserveArtifacts, controller, signal, receipt } =
-    selection;
+  const { pathname, snapshot, scopes, context, controller, signal, receipt } = selection;
   type ReadTransport = ReturnType<
     ReturnType<typeof captureOpenClawStateReadSource>["createTransport"]
   >;
@@ -307,6 +306,17 @@ export function startOpenClawStateReadOperation(
     if (command.type === "admit") {
       return query(selectedTransport);
     }
+    const metadataRead =
+      command.type === "plugins.metadata.read" ||
+      command.type === "config.health.read" ||
+      isUpdateRunAdmissionReadCommand(command);
+    // The command holds this database, but its snapshot child cannot prove that from a PID alone.
+    const privateMetadata =
+      metadataRead &&
+      !isStatePostgres() &&
+      stateAccess?.role === "agent-embedded" &&
+      !stateAccess.processNamespace;
+    const preserveArtifacts = selection.preserveArtifacts || privateMetadata;
     const native =
       !snapshot && preserveArtifacts
         ? borrowOpenClawStateDatabaseForAsyncRead(pathname, "cached-read", stateAccess)
@@ -343,9 +353,9 @@ export function startOpenClawStateReadOperation(
       const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
       const currentMetadata =
         !isStatePostgres() &&
-        ((command.type === "plugins.metadata.read" && !ownedPluginRead) ||
-          command.type === "config.health.read" ||
-          isUpdateRunAdmissionReadCommand(command)) &&
+        metadataRead &&
+        !privateMetadata &&
+        !(command.type === "plugins.metadata.read" && ownedPluginRead) &&
         !context.existingSchemaPath &&
         !context.maintenanceScope &&
         !getStateDatabaseSchemaLease(pathname) &&
@@ -421,6 +431,7 @@ export function startOpenClawStateReadOperation(
           expectedSourceIdentity: sourceIdentity,
           reuse: true,
           allowLiveOwner:
+            !privateMetadata &&
             selection.snapshotPreparation === "awaited" &&
             command.type === "plugins.metadata.read" &&
             context.maintenanceScope?.ownsSchemaMaintenance !== true &&

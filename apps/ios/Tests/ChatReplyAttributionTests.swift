@@ -88,6 +88,28 @@ struct ChatReplyAttributionTests {
     }
 
     @Test
+    func `an explicit reply in a one person chat gains a link when the original loads`() throws {
+        let original = try self.person("victor", "Current name", "Earlier", messageID: "original")
+        let reply = try self.person(
+            "victor", "Current name", "Done",
+            extra: #","replyToId":"original","replyToPreview":{"text":"Earlier","senderLabel":"Recorded name"}"#)
+
+        #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "Recorded name", targetID: nil))
+        #expect(self.lines([original, reply])[reply.presentationID] == ChatReplyLine(
+            name: "Recorded name", targetID: original.presentationID))
+    }
+
+    @Test
+    func `an explicit reply uses the first original for duplicate ids`() throws {
+        let original = try self.person("victor", "First name", "Earlier", messageID: "duplicate")
+        let duplicate = try self.person("victor", "Second name", "Later", messageID: "duplicate")
+        let reply = try self.person("victor", "Second name", "Done", extra: #","replyToId":"duplicate""#)
+
+        #expect(self.lines([original, duplicate, reply])[reply.presentationID] == ChatReplyLine(
+            name: "First name", targetID: original.presentationID))
+    }
+
+    @Test
     func `an explicit reply that names nobody shows nothing`() throws {
         let reply = try self.person("victor", "Victor", "Done", extra: #","replyToId":"gone""#)
         #expect(self.lines([reply]).isEmpty)

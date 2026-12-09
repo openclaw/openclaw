@@ -53,6 +53,9 @@ export function captureOpenClawStateReadContextWithAdmission(
       get identity() {
         return capturedAdmission.identity;
       },
+      get createdIdentity() {
+        return capturedAdmission.createdIdentity;
+      },
       captureIntegrity: capturedAdmission.captureIntegrity,
       isCurrent: () => capturedAdmission.isCurrent() && schema.isCurrent(),
       assertCurrent() {

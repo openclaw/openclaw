@@ -71,8 +71,9 @@ vi.mock("acpx/agent-registry", async (importActual) => {
 });
 
 vi.mock("acpx/runtime", async (importActual) => {
-  const { inspectAgentModels: inspect } = await importActual<typeof import("acpx/runtime")>();
-  return { inspectAgentModels: vi.fn(inspect) };
+  const { createAcpRuntime, inspectAgentModels: inspect } =
+    await importActual<typeof import("acpx/runtime")>();
+  return { createAcpRuntime, inspectAgentModels: vi.fn(inspect) };
 });
 
 // mock-isolation: native catalog inspection must not start the lazy runtime service.
@@ -300,6 +301,7 @@ describe("acpx plugin", () => {
     { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled" },
     { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled" },
     { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled" },
+    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "disposed" },
   ] as const)(
     "inspects $agent's real native catalog without runtime state when $lifecycle",
     async ({ agent, provider, lifecycle }, { signal }) => {
@@ -361,14 +363,20 @@ export { sendReceipt };`,
         } else {
           expect(result.models).toEqual({
             entries: [
-              ["initial", "Initial"],
-              ["selected", "Selected"],
-            ].map(([id, name]) => ({
-              provider,
-              id,
-              name,
-              nativeRuntime: provider,
-            })),
+              { provider, id: "initial", name: "Initial", nativeRuntime: provider },
+              {
+                provider,
+                id: "selected",
+                name: "Selected",
+                nativeRuntime: provider,
+                ...(agent === "antigravity"
+                  ? {
+                      reasoning: true,
+                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
+                    }
+                  : {}),
+              },
+            ],
             outcomes: [{ provider, status: "ready" }],
           });
         }

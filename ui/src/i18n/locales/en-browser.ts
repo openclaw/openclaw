@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 // Browser consumers register their fallback without taxing UI startup.
 const enBrowser = {
   browser: {
+    sharedWithAgent: "A shared browser for you and {agent}.",
     nativeTab: "App tab",
     remoteTab: "Agent browser tab",
     stop: "Stop loading",
@@ -14,7 +15,7 @@ const enBrowser = {
     releaseControlHint: "Release control: let the agent use this browser again",
     controlReleased:
       "Control was released after 5 minutes without input, or from another window. The agent can use this browser again.",
-    controlInvalidReply: "The browser returned an invalid control reply.",
+    controlInvalidReply: "Couldn’t confirm who has control of the browser.",
     profile: "Browser profile: {profile}",
     title: "Browser",
     chooseOption: "Choose an option",
@@ -46,22 +47,20 @@ const enBrowser = {
     inspectFocusable: "Focusable",
     loading: "Loading page…",
     notRunning: "The browser isn’t running.",
-    previewUnavailable:
-      "This browser does not provide a visual preview. The agent can still read and interact with pages.",
+    previewUnavailable: "This browser doesn’t provide a page preview.",
     start: "Start browser",
     errors: {
       pasteFailed: "Couldn’t paste. Reconnect to a managed browser and try again.",
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
       downloadFailed:
         "Couldn’t download this file. Try again, or open it in your browser to save it.\n{error}",
-      downloadEmpty: "Couldn’t download this file. No file was returned. Try again.",
-      screenshotPathMissing:
-        "Couldn’t capture the page. No screenshot path was returned. Try again.",
-      screenshotFetchTimedOut: "Couldn’t load the screenshot in time. Try again.",
-      screenshotFetchFailed: "Couldn’t load the screenshot ({status}). Try again.",
-      screenshotReadFailed: "Couldn’t read the screenshot. Try again.",
-      screenshotDecodeFailed: "Screenshot decode failed.",
-      canvasUnavailable: "Couldn’t annotate the page. Canvas 2D is unavailable. Try again.",
+      downloadEmpty: "The browser didn’t return the information needed to save the file.",
+      screenshotPathMissing: "The browser didn’t say where to find the screenshot.",
+      screenshotFetchTimedOut: "The screenshot took too long to load.",
+      screenshotFetchFailed: "The screenshot request failed (HTTP {status}).",
+      screenshotReadFailed: "Your browser couldn’t read the screenshot it received.",
+      screenshotDecodeFailed: "Your browser couldn’t display the screenshot it received.",
+      canvasUnavailable: "Your browser couldn’t create the annotated image.",
     },
     annotatePrompt: {
       browserTarget: "Browser target: {target}",
@@ -82,20 +81,22 @@ const enBrowser = {
     go: "Go",
     actions: "Browser actions",
     navigation: "Browser navigation",
-    loadFailed: "Couldn’t load the browser. Try again.",
+    loadFailed: "Couldn’t load the browser view",
     newBrowserTab: "New browser tab",
     unavailable:
       "Browser control is unavailable for this connection. Reconnect with browser access.",
     navigationBlocked:
-      "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
-    navigationCheckFailed: "Couldn’t verify this tab’s address. Refresh to try again.",
+      "Browser rules block this address. Select another tab or enter an allowed address.",
+    navigationCheckFailed: "Couldn’t verify this tab’s address. Select Reload to try again.",
     tabUnavailable: "This tab is no longer available. Select another tab.",
     noChatTarget: "Open a chat session first so the annotation has somewhere to go.",
     annotationLimitReached:
       "Remove a browser annotation before retrying (maximum 4 cards and 8,000 characters of generated context).",
     goToAddress: "Go to {url}",
-    addressUnsupported: "Only web addresses (http or https) or search text can be opened here.",
-    inspectUnavailable: "Element inspection is disabled (browser.evaluateEnabled=false).",
+    addressUnsupported:
+      "Couldn’t open that address. Enter an HTTP or HTTPS address, or type a search.",
+    inspectUnavailable:
+      "Element inspection is turned off in OpenClaw. Use Annotate page to mark an area instead.",
     annotationSent: "Annotation added to the chat composer.",
     dashboardSessionShared: "You and your agent share this isolated session browser",
     dashboardShared: "You and your agent share this browser page",

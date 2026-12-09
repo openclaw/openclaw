@@ -68,7 +68,11 @@ preflight-only evidence remains an explicit existing exception to full-campaign
 validation; this tier does not change publication authority.
 Fork repositories keep their existing full tooling coverage because they do not
 use the shared changed-test planner. Fork-origin PRs targeting this repository
-use the standard PR selection and retain changed-owner coverage.
+use the standard PR selection and retain changed-owner coverage. The PR planner
+adds cross-boundary proofs for specific owners, such as prompt-cache requests,
+compaction and reply maintenance, and native subagent registration and Stop.
+Ordinary affected tests and prompt snapshots still run. This selection does not
+change hourly main or release coverage.
 
 Main push plans already omitted named tooling shards; they now also omit the
 maintainer leaves previously retained by fast configs, even for tooling-owner
@@ -556,7 +560,8 @@ Actions log backpressure outside the tests while preserving process and output
 closure checks before resource cleanup. With tests outstanding, the launcher captures
 thread stacks and Swift tasks after five minutes without a completion or when two
 minutes remain in the job, including time spent on setup and compilation. A reported
-600-second test timeout also triggers the same one-time snapshot.
+600-second test timeout also triggers the same one-time snapshot. With less than
+30 seconds left, the launcher saves native stack addresses before resolving symbols.
 The default-profile capture artifact retains each invocation's directory, so
 browser sign-in captures from the bulk suite survive the later Quick Chat run.
 
@@ -574,6 +579,10 @@ the earlier package-split measurement does not establish its performance.
 
 Only the app phases restore the app build cache. SwiftPM dependency caches remain
 restore-only in `packages`; the existing primary phase owns shared cache writes.
+On trusted pushes and scheduled runs, the test phase can save compiled products after the
+20-minute cutoff for dependency uploads. After recording input timestamps, it
+gives the upload at most two whole minutes and leaves five minutes for job
+startup and cleanup. With less than one full minute available, it skips the upload.
 The aggregate gate requires every selected phase to succeed.
 
 Debug Swift CI builds omit the IDE index and use line-table debug information.
@@ -1006,6 +1015,18 @@ automation account, and SecOps-owned-path cases before declaring enforcement act
 6. PR jobs and independent check steps keep running after failures, including forks and reruns. `check-plan` materializes its outputs before running required global guards; consumers need those outputs rather than a green guard result. Prepared SDK and candidate-package consumers likewise need the uploaded artifact, rather than every check in the producer job passing. Independent shell checks collect every exit and then fail together. Node projects, static compiler groups, lint, documentation checks, and Docker seed lanes finish their selected inventory. Setup/build/plan failures still prevent consumers of missing data, and contract envelopes stop after failure to avoid admitting another envelope before safe cleanup. Cancellation, watchdogs, and timeouts remain deliberate stops. Failing runs take longer and consume more runner time; selection, names, runner counts, and concurrency stay unchanged. `pr-failure-report` waits for the planned jobs, then uses `ci-known-main-red.mjs` to compare every failed or timed-out job with the same name/shard in the newest completed scheduled `ci.yml` run on main. A matching failed job is **pre-existing**, with matching signatures required wherever the existing Node or static evidence helpers support comparison. Other jobs identify their job-name-only match in the reason; check the failing tests against main before attributing those failures. A main pass or different failure signature is **new**. A missing, canceled, unplanned, or otherwise incomparable main job is **unknown**; unavailable supported evidence never implies a match. Detected build-verifier or lint-mode scope differences are **unknown**; the reason notes when selected scope was not compared. The compact summary links the main run and job and is copied into `openclaw/ci-gate`'s summary and log. JSON output exposes `job`, `conclusion`, `class`, `mainRunId`, `mainJobId`, and `reason` for scripts and agents. Reporting keeps the existing runner routes and fanout budget; it never cancels work.
 7. `openclaw/ci-gate` waits for every selected lane and the failure report. Preflight and security must succeed; downstream jobs may skip only when unselected by the manifest and existing event, runner, and compatibility conditions. Unexpected selected skips, failures, and cancellations retain their existing gate semantics, including the known-main-red allowance below. Classification alone does not make a failed gate pass. Superseded runs keep their existing concurrency behavior.
 
+Ordinary PR behavior jobs follow test ownership independently of the static,
+compiler, and build gates. When a production module has a named test family,
+changed-path Node planning keeps that family and import consumers instead of
+using unrelated neighboring test families. Small directories without a named
+family retain their fallback. An edit limited to existing, unshared Control UI
+unit tests uses the selected-unit shard budget; shared fixtures, browser/source
+changes, and full validation retain their existing coverage. PostgreSQL
+conformance retains database, cron, Gateway lifecycle and shared harness inputs
+without treating every Gateway RPC feature as a database owner. Android PR
+coverage follows Android and its shared assets and contracts, not Apple-only
+Swift sources. Scheduled and release coverage are unchanged.
+
 Bot-authored, same-repository PRs containing only generated native locale data
 and resources retain strict native source and generated-parity verification,
 while omitting unrelated Node and native builds. Source changes, empty or unknown
@@ -1172,8 +1193,8 @@ remains the explicit operator override for attempting a different budget.
 
 ## Control UI size budgets
 
-`pnpm ui:build` produces and verifies the bundle, then reports its compressed
-sizes. Budget violations do not prevent artifact generation. The separate
+`pnpm ui:build` produces and verifies the bundle without measuring its budgets,
+so budget violations do not prevent artifact generation. The separate
 `control-ui-performance` job enforces the budgets without blocking other jobs
 from building or testing the same source.
 
@@ -1211,10 +1232,15 @@ limits.
 
 Hourly main CI builds the scheduled revision and enforces its absolute budgets.
 For differential checks, CI builds the selected checkout and the exact preflight
-base with the same installed Node, Vite, and dependencies. The temporary base's
-CSS sidecars are normalized through the candidate's pinned compressor before comparison. The
-report identifies both revisions and the toolchain. There is no manually updated
-CSS baseline, and the cumulative ceilings still bound a series of small changes.
+base with the same Node and build identity. Each revision uses its own locked
+dependencies, including Vite. The base install is frozen with lifecycle scripts
+disabled; an install failure stops the check. The temporary base's CSS sidecars
+are normalized through the candidate's pinned compressor before comparison.
+There is no manually updated CSS baseline, and the cumulative ceilings still
+bound a series of small changes. If historical source preparation or its UI
+build exits unsuccessfully, CI reports the unavailable comparison and enforces
+the candidate's absolute budgets. Candidate build failures, interrupted
+processes, and process-launch failures remain fatal.
 If a base already exceeds a size ceiling, the head may hold or reduce that
 surface, but growth beyond 64 bytes of gzip build variance fails the check.
 Request counts have no variance allowance. Locale comparisons track each locale

@@ -42,12 +42,14 @@ export function AgentSelect(props: {
   params: AgentSelectOptions;
   ref?: (node: HTMLSpanElement) => void;
   focusTargetsRef?: AgentSelectElement["focusTargetsRef"];
+  interactionRef?: AgentSelectElement["interactionRef"];
 }) {
   return (
     <span class="new-session-page__select new-session-page__select--agent" ref={props.ref}>
       <openclaw-agent-select
         ref={(element) => {
           element.focusTargetsRef = props.focusTargetsRef;
+          element.interactionRef = props.interactionRef;
         }}
         prop:variant={props.params.variant ?? "compact"}
         prop:identityTargetsRef={props.params.identityTargetsRef}
@@ -142,16 +144,16 @@ export function NewSessionPlaceControls(props: {
     const browser = place.browser;
     const nativeTerminal = catalog.isTarget(data);
     const cloudProfiles = nativeTerminal ? [] : gateway.cloudProfiles;
-    const projects = nativeTerminal ? [] : browser.projects;
     const workspacePath = place.workspacePath();
-    const recents = nativeTerminal
-      ? []
-      : browser.resolveProjectRecents({
-          sessions: context?.sessions.state.result?.sessions ?? [],
-          workspace: workspacePath,
-          workspaceRoots: place.knownWorkspaceRoots(),
-          isAdmin: place.isAdmin(),
-        });
+    const recents =
+      nativeTerminal || browser.projectQuery.trim()
+        ? []
+        : browser.resolveProjectRecents({
+            sessions: context?.sessions.state.result?.sessions ?? [],
+            workspace: workspacePath,
+            workspaceRoots: place.knownWorkspaceRoots(),
+            isAdmin: place.isAdmin(),
+          });
     const whereState = resolveWhereChip(draftWhereChipParams(place, gateway, cloudProfiles));
     const agentRoster = context?.agents.state;
     const projectLabelPending = Boolean(
@@ -167,9 +169,8 @@ export function NewSessionPlaceControls(props: {
     const projectState = resolveProjectChip({
       folder: place.deviceFolder?.path ?? place.folder,
       workspace: workspacePath,
-      projectId: browser.projectId,
+      selectedProject: nativeTerminal ? undefined : browser.listedProject,
       selectedRemoteProject: browser.remoteProject,
-      projects,
       recents,
       projectQuery: browser.projectQuery,
       freshWorkspace: place.freshWorkspace,

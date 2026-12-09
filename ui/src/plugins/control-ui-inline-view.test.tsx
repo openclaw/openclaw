@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PRESENTATION_CHANGED_EVENT } from "../lib/presentation.ts";
 import { createInitializationContext } from "../pages/chat/chat-application-context.test-support.ts";
+import { PluginNoticeDisclosure } from "../pages/chat/components/chat-plugin-notice-disclosure.tsx";
 import { threadFixture } from "../pages/chat/components/chat-transcript-fixture.test-support.tsx";
 import {
   installTranscriptDomMocks,
@@ -17,9 +18,68 @@ import { createViewRuntime, recordReplacement } from "./control-ui-view.test-sup
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
 
+it("opens a notice's scoped view only on expand and retires it on collapse or lost admission", async () => {
+  const detail = recordReplacement("workspace", "Checkpoint detail");
+  const { context, invalidate } = createViewRuntime(detail.view, { key: "review/checkpoint@1" });
+  const registration = context.plugins.selectedReplacement("workspace");
+  let admitted = true;
+  Object.assign(context.plugins, {
+    registrations: (kind: string) => (admitted && kind === "noticeViews" ? [registration] : []),
+  });
+  const view = mountSolid(
+    () => (
+      <PluginNoticeDisclosure
+        agentId="main"
+        sessionKey="agent:main:release"
+        item={{
+          kind: "notice",
+          key: "receipt",
+          text: "Checkpoint saved",
+          timestamp: 1,
+          pluginNotice: {
+            pluginId: "review",
+            type: "checkpoint",
+            version: 1,
+            messageId: "notice-42",
+            data: { recordId: "42", agentId: "not-the-viewed-agent" },
+          },
+        }}
+        fallback={<span>Checkpoint saved</span>}
+      />
+    ),
+    { wrapper: createSolidApplicationContextProvider(context).wrapper },
+  );
+  const toggle = (open: boolean) => {
+    const disclosure = view.container.querySelector("details")!;
+    disclosure.open = open;
+    disclosure.dispatchEvent(new Event("toggle"));
+  };
+  expect(detail.mount).not.toHaveBeenCalled();
+  toggle(true);
+  await waitForSolid(() => expect(view.getByText("Checkpoint detail")).toBeTruthy());
+  expect(detail.contexts[0]?.props).toEqual({
+    agentId: "main",
+    sessionKey: "agent:main:release",
+    messageId: "notice-42",
+    noticeType: "checkpoint",
+    data: { recordId: "42", agentId: "not-the-viewed-agent" },
+  });
+  toggle(false);
+  await waitForSolid(() => expect(detail.dispose).toHaveBeenCalledTimes(1));
+  expect(detail.contexts[0]?.signal.aborted).toBe(true);
+  toggle(true);
+  await waitForSolid(() => expect(detail.mount).toHaveBeenCalledTimes(2));
+  admitted = false;
+  invalidate();
+  await waitForSolid(() => expect(detail.dispose).toHaveBeenCalledTimes(2));
+  expect(detail.contexts[1]?.signal.aborted).toBe(true);
+  expect(view.queryByText("Checkpoint detail")).toBeNull();
+  expect(view.getByText("Checkpoint saved")).toBeTruthy();
+});
+
 it("offers Retry without labeling a registered inline view unavailable", async () => {
   const detail = recordReplacement("workspace", "Incident details");
-  const { context } = createViewRuntime(detail.view, { key: "review/incident@1" });
+  const { context, invalidate } = createViewRuntime(detail.view, { key: "review/incident@1" });
   const registration = context.plugins.selectedReplacement("workspace");
   Object.assign(context.plugins, {
     registrations: () => [registration],
@@ -50,9 +110,21 @@ it("offers Retry without labeling a registered inline view unavailable", async (
   await waitForSolid(() =>
     expect(view.getByRole("alert").textContent).toContain("Missing incident title"),
   );
+  expect.soft(view.queryByText("Incident summary")).not.toBeNull();
   expect(view.queryByText(/This view is unavailable/)).toBeNull();
   view.getByRole("button", { name: "Retry plugin view" }).click();
   await waitForSolid(() => expect(view.getByText("Incident details")).toBeTruthy());
+  expect(view.queryByText("Incident summary")).toBeNull();
+  for (const loading of [true, false]) {
+    Object.assign(context.plugins, { isLoading: () => loading, registrations: () => [] });
+    invalidate();
+    await waitForSolid(() =>
+      expect(view.getByRole("status").textContent).toMatch(
+        loading ? /Loading plugin view/ : /This view is unavailable/,
+      ),
+    );
+    expect.soft(view.getByRole("status").textContent).toContain("Incident summary");
+  }
 });
 
 it.each([true, false])("uses the latest queued visibility from presented=%s", async (presented) => {
@@ -146,6 +218,8 @@ it.each([true, false])("uses the latest queued visibility from presented=%s", as
     const placeholder = container.querySelector(".chat-plugin-inline-view");
     expect(row).not.toBeNull();
     expect(placeholder?.textContent).toContain("Incident detail");
+    expect(row?.textContent).not.toContain("Incident summary");
+    expect(placeholder?.getAttribute("aria-label")).toBe("Incident summary");
     const original = contexts[0]!;
 
     // Keep row props and the last near-viewport receipt unchanged. The canonical

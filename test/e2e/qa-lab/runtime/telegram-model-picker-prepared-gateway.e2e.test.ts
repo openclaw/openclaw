@@ -637,14 +637,18 @@ test("initializes unrestricted Telegram model browsing and reuses its prepared c
               timeout: 30_000,
             })
             .toBe("providers");
-          // Startup publishes a static owner; one explicit refresh owns live discovery.
-          await expect(
-            gateway.call("models.list", { view: "default", refresh: true }),
-          ).resolves.toMatchObject({
-            models: expect.arrayContaining([
-              expect.objectContaining({ provider: "ollama", id: DISCOVERED_MODEL }),
-            ]),
-          });
+          // Refresh can return while discovery is pending. Read its publication without refreshing again.
+          await gateway.call("models.list", { view: "default", refresh: true });
+          await expect
+            .poll(() => gateway.call("models.list", { view: "default", preparedOnly: true }), {
+              interval: 250,
+              timeout: 30_000,
+            })
+            .toMatchObject({
+              models: expect.arrayContaining([
+                expect.objectContaining({ provider: "ollama", id: DISCOVERED_MODEL }),
+              ]),
+            });
           queueCallback("mdl_prov");
 
           await expect

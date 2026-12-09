@@ -53,6 +53,7 @@ it(
         };
         const conversation = { id: "delivery-cache", kind: "direct" as const };
         let firstRequest: { key: unknown; instructions: string; tools: string } | undefined;
+        let automaticPolicy: string | undefined;
         const outboundCount = () =>
           state.getSnapshot().messages.filter((m) => m.direction === "outbound").length;
         for (const [index, mode] of ["automatic", "message_tool_only", undefined].entries()) {
@@ -114,13 +115,9 @@ it(
           );
           expect(currentUser).toBeGreaterThan(policyIndex);
           const policy = JSON.stringify(input[policyIndex]?.content);
-          expect(policy).toContain("replaces earlier source-delivery guidance");
-          expect(policy).toContain("current source is default target");
-          expect(policy).toContain(
-            mode === "message_tool_only"
-              ? "not automatically delivered"
-              : "delivers your final response automatically",
-          );
+          automaticPolicy ??= policy;
+          expect(policy === automaticPolicy).toBe(mode !== "message_tool_only");
+          expect(policy.includes("message(action=send)")).toBe(mode === "message_tool_only");
           expect(Buffer.byteLength(policy)).toBeLessThan(1_000);
           if (index > 0) {
             expect(

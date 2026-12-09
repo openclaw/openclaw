@@ -24,7 +24,9 @@ installed package, so you can run it from any directory with Docker available.
 Doctor skips image checks when sandbox mode is `off` (the default).
 
 The common and browser image builders still require a [source checkout](https://github.com/openclaw/openclaw)
-or the manual build instructions below.
+or the manual build instructions below. Doctor runs builders from the installation
+you invoked. To use a trusted source checkout, run its setup script directly or
+start Doctor there with `pnpm openclaw doctor --fix`.
 </Note>
 
 <Steps>

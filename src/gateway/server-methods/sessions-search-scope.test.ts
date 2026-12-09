@@ -1,14 +1,22 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
+import { createSessionsSearchTool } from "../../agents/tools/sessions-search-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptEvent,
+  appendTranscriptMessage,
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import { resolveSqliteTranscriptScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { replaceSqliteTranscriptSuffixInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-suffix.js";
 import { runSessionColdStorageMaintenance } from "../../config/sessions/session-cold-storage.js";
 import {
   addSessionMember,
@@ -17,8 +25,11 @@ import {
 import { readSessionTranscriptIndexStatus } from "../../config/sessions/session-transcript-projection-writer.js";
 import * as transcriptSearch from "../../config/sessions/session-transcript-search.js";
 import * as sessionTargets from "../../config/sessions/targets-runtime.js";
+import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import * as sessionKeyRouting from "../../routing/session-key.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -108,12 +119,80 @@ async function seed(
       {
         cwd: "/fixture",
         updateMode: "none",
-        messages: [{ message: { role: "user", content: text }, now: Date.now() }],
+        messages: [
+          {
+            eventId: `${sessionId}-message`,
+            message: { role: "user", content: text },
+            now: Date.now(),
+          },
+        ],
       },
     );
   }
   return sessionKey;
 }
+
+test("guides recall past a current-session echo to an earlier anchored hit", async () => {
+  await withSearchState(async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      tools: { sessions: { visibility: "agent" } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const viewer = ensureProfileForEmail("recall-reader@example.test").id;
+    const decision = "The quasar calibration uses a violet filter.";
+    const request = "Calibration: find the earlier conversation.";
+    const earlier = await seed("main", "earlier", viewer, decision);
+    const current = await seed("main", "current", viewer, request);
+    const context = requestContext(config);
+    const client = identifiedClient(viewer);
+    const tool = createSessionsSearchTool({
+      config,
+      agentSessionKey: current,
+      callGateway: async <T>({ method, params }: Parameters<AgentToolGatewayRequestCaller>[0]) => {
+        if (method !== "sessions.search" || !isRecord(params)) {
+          throw new Error("Unexpected session search request");
+        }
+        const reply = await search(context, client, params);
+        expect(reply.ok, reply.error?.message).toBe(true);
+        return reply.payload as T;
+      },
+    });
+    const currentHit = {
+      sessionKey: current,
+      sessionId: "main-current",
+      messageId: "main-current-message",
+      snippet: expect.stringContaining(request),
+    };
+    const earlierHit = {
+      sessionKey: earlier,
+      sessionId: "main-earlier",
+      messageId: "main-earlier-message",
+      snippet: expect.stringContaining(decision),
+    };
+    const run = async (query: string, options: { sessionKey?: string; limit?: number } = {}) =>
+      (await tool.execute("recall", { query, ...options })).details;
+    const echo = await run("earlier conversation");
+    expect(echo).toMatchObject({ results: [currentHit] });
+    for (const [result, expected] of [
+      [await run("quasar"), { results: [earlierHit] }],
+      [await run("calibration"), { results: [currentHit, earlierHit] }],
+      [await run("calibration", { limit: 1 }), { results: [currentHit], truncated: true }],
+      [await run("earlier conversation", { sessionKey: "current" }), { results: [currentHit] }],
+      [await run("unmatched"), { results: [] }],
+    ] as const) {
+      expect(result).toMatchObject(expected);
+      expect(result).not.toHaveProperty("warning", expect.stringContaining("sessions_list"));
+    }
+
+    expect(echo).toHaveProperty("warning", expect.stringContaining("sessions_list"));
+    const { warning } = echo as { warning: string };
+    expect(warning).toMatch(/this (?:chat|session|conversation)|current/i);
+    expect(warning).toMatch(/earlier|prior|past|previous|other/i);
+    expect(warning).toMatch(/specific|topic|distinctive|keywords/i);
+    expect(warning).toContain("sessions_history");
+  });
+});
 
 const paletteScope = {
   configuredAgentsOnly: true,
@@ -159,6 +238,8 @@ test.each(["needle", "会"])(
       const prepare = vi.spyOn(sessionLists, "prepareProjectedSessionList");
       const originalSearch = transcriptSearch.searchSessionTranscripts;
       let batches = 0;
+      let hits = 0;
+      const candidateKeys = new Set<string>();
       vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(
         (params, database, filter) =>
           originalSearch(
@@ -167,6 +248,10 @@ test.each(["needle", "会"])(
             filter &&
               ((keys) => {
                 batches++;
+                hits += keys.length;
+                for (const key of keys) {
+                  candidateKeys.add(key);
+                }
                 return filter(keys);
               }),
           ),
@@ -175,6 +260,15 @@ test.each(["needle", "会"])(
       await initializeSessionReadContext(context);
       const projection = expectDefined(getSessionRowProjection(context), "session rows");
       const materialized = projection.materializedCount;
+      const exactWork = () =>
+        getSessionRowSelectionMetrics()
+          .selections.filter(({ kind }) => kind === "exact")
+          .reduce(
+            (total, { calls, rows }) => ({ calls: total.calls + calls, rows: total.rows + rows }),
+            { calls: 0, rows: 0 },
+          );
+      const before = exactWork();
+      const parseKey = vi.spyOn(sessionKeyRouting, "parseAgentSessionKey");
       const result = await search(context, client, {
         query,
         limit: 1,
@@ -187,11 +281,16 @@ test.each(["needle", "会"])(
       // Transcript recall already has the matching keys and needs no list presentation.
       expect(prepare).not.toHaveBeenCalled();
       expect(projection.materializedCount - materialized).toBe(0);
+      const after = exactWork();
+      expect(after.rows - before.rows).toBe(hits + 1);
+      expect(after.calls - before.calls).toBe(batches + 1);
+      const parses = parseKey.mock.calls.filter(([key]) => key && candidateKeys.has(key));
+      expect(parses.length).toBeLessThanOrEqual(candidateKeys.size);
     });
   },
 );
 
-test("recall batch verdicts match singleton checks over mixed physical owners", async () => {
+test("recall intersects tool visibility and sharing over mixed physical owners", async () => {
   await withSearchState(async () => {
     const viewer = ensureProfileForEmail("recall-mixed@example.test").id;
     const cfg: OpenClawConfig = {
@@ -204,7 +303,7 @@ test("recall batch verdicts match singleton checks over mixed physical owners", 
         roles: {
           default: "reader",
           definitions: {
-            reader: { sessions: { others: "none" }, agents: "*", scopes: ["operator.read"] },
+            reader: { sessions: { others: "invited" }, agents: "*", scopes: ["operator.read"] },
           },
         },
       },
@@ -219,6 +318,11 @@ test("recall batch verdicts match singleton checks over mixed physical owners", 
     });
     const foreign = await seed("work", "visible", viewer);
     const hidden = await seed("main", "hidden", "other-profile");
+    const invited = await seed("main", "invited", "other-profile");
+    await addSessionMember(
+      { agentId: "main", sessionKey: invited },
+      { identityId: viewer, addedBy: "other-profile" },
+    );
     const cron = await seed("main", "cron:job:run:execution", viewer);
     const incognito = await seed("main", "private", viewer, undefined, { incognito: true });
     const phantom = "agent:main:sessions";
@@ -244,6 +348,7 @@ test("recall batch verdicts match singleton checks over mixed physical owners", 
       foreignChild,
       foreign,
       hidden,
+      invited,
       cron,
       incognito,
       phantom,
@@ -256,61 +361,51 @@ test("recall batch verdicts match singleton checks over mixed physical owners", 
     const context = requestContext(cfg);
     const client = identifiedClient(viewer);
     client.connect.scopes = ["operator.read"];
-    let singleton = false;
     const verdicts: Record<string, boolean[]> = {};
     vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(
       async (params, _database, filter) => {
         expect(filter).toBeDefined();
-        const allowed: boolean[] = [];
-        for (const batch of singleton ? keys.map((key) => [key]) : [keys]) {
-          allowed.push(...(await filter!(batch)));
-        }
-        verdicts[params.agentId] = allowed;
+        verdicts[params.agentId] = await filter!(keys);
         return { hits: [], indexing: false, truncated: false };
       },
     );
-    for (const restriction of [
-      {},
-      { restrictToSpawned: true },
-      { sandboxed: true },
-      { visibility: "tree" as const },
-      { visibility: "self" as const },
-      { visibility: "agent" as const },
-      { visibility: "all" as const, agentToAgent: { enabled: false } },
-    ]) {
-      const recall = { requesterAgentId: "main", requesterSessionKey: requester, ...restriction };
-      singleton = true;
-      expect((await search(context, client, { query: "synthetic", recall })).ok).toBe(true);
-      const expected = JSON.stringify(verdicts);
-      singleton = false;
-      expect((await search(context, client, { query: "synthetic", recall })).ok).toBe(true);
-      expect(JSON.stringify(verdicts)).toBe(expected);
-      const childrenOnly =
-        "restrictToSpawned" in restriction ||
-        "sandboxed" in restriction ||
-        restriction.visibility === "tree";
-      const allowed =
-        restriction.visibility === "self"
-          ? [own]
-          : childrenOnly
-            ? [own, child, foreignChild]
-            : restriction.visibility === "agent"
-              ? [own, archived, child, "global"]
-              : [
-                  own,
-                  archived,
-                  child,
-                  foreignChild,
-                  "global",
-                  ...("agentToAgent" in restriction ? [] : [foreign]),
-                ];
-      for (const agentId of ["main", "work"]) {
-        expect(
-          keys.filter((_, index) => verdicts[agentId]![index]),
-          JSON.stringify(recall),
-        ).toEqual(
-          keys.filter((key) => allowed.includes(key) && (key !== "global" || agentId === "main")),
-        );
+    for (const visibility of [undefined, "self", "tree", "agent", "all"] as const) {
+      for (const restriction of [{}, { restrictToSpawned: true }, { sandboxed: true }]) {
+        for (const [agentToAgent, crossAgent] of [
+          [undefined, true],
+          [{ enabled: false }, false],
+          [{ enabled: true, allow: ["main"] }, false],
+          [{ enabled: true, allow: ["main", "work"] }, true],
+        ] as const) {
+          const recall = {
+            requesterAgentId: "main",
+            requesterSessionKey: requester,
+            visibility,
+            agentToAgent,
+            ...restriction,
+          };
+          const result = await search(context, client, { query: "synthetic", recall });
+          expect(result.ok, result.error?.message).toBe(true);
+          const childrenOnly = restriction.sandboxed || restriction.restrictToSpawned;
+          const allowed = new Set([own]);
+          if (visibility !== "self") {
+            allowed.add(child);
+            if (visibility !== "agent") {
+              allowed.add(foreignChild);
+            }
+            if (!childrenOnly && visibility !== "tree") {
+              allowed.add(archived).add(invited).add("global");
+              if (!visibility || (visibility === "all" && crossAgent)) {
+                allowed.add(foreign);
+              }
+            }
+          }
+          for (const agentId of ["main", "work"]) {
+            expect(verdicts[agentId], JSON.stringify({ agentId, recall })).toEqual(
+              keys.map((key) => allowed.has(key) && (key !== "global" || agentId === "main")),
+            );
+          }
+        }
       }
     }
   });
@@ -673,7 +768,7 @@ test("scope search preserves physical shared-store ownership, agent filters, and
   });
 });
 
-test("scope reports only authorized cold transcripts without restoring them", async () => {
+async function withColdSearchState(run: (cfg: OpenClawConfig, owner: string) => Promise<void>) {
   await withSearchState(async () => {
     const owner = ensureProfileForEmail("archive-search@example.test").id;
     const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
@@ -723,6 +818,12 @@ test("scope reports only authorized cold transcripts without restoring them", as
     await expect(runSessionColdStorageMaintenance({ config: cfg })).resolves.toMatchObject({
       archivedTranscripts: 2,
     });
+    await run(cfg, owner);
+  });
+}
+
+test("scope reports only authorized cold transcripts without restoring them", async () => {
+  await withColdSearchState(async (cfg, owner) => {
     const result = await search(requestContext(cfg), identifiedClient(owner), {
       query: "needle",
       scope: {},
@@ -735,11 +836,56 @@ test("scope reports only authorized cold transcripts without restoring them", as
     expect(
       await transcriptSearch.searchSessionTranscripts({
         agentId: "main",
-        storePath,
+        storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),
         query: "needle",
         sessionKeys: ["agent:main:visible", "agent:main:hidden"],
       }),
     ).toMatchObject({ hits: [], archivedTranscriptsExcluded: 2 });
+  });
+});
+
+test("recall refreshes cold exclusions and lookahead even when its returned hit stays eligible", async () => {
+  await withColdSearchState(async (cfg, owner) => {
+    const requester = await seed("main", "requester", owner, undefined, {
+      visibility: "draft",
+      chatType: "group",
+    });
+    // The older matching message and a cold window share a key. Neither is the returned hit.
+    for (const [sessionKey, sessionId, now] of [
+      ["agent:main:visible", "current-visible", 100],
+      [requester, "main-requester", 200],
+    ] as const) {
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionKey, sessionId },
+        {
+          cwd: "/fixture",
+          updateMode: "none",
+          messages: [{ message: { role: "user", content: "会" }, now }],
+        },
+      );
+    }
+    const read = transcriptSearch.searchSessionTranscripts;
+    const reads = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    reads.mockImplementationOnce(async (...args) => {
+      const page = await read(...args);
+      expect(page.hits.map((hit) => hit.sessionKey)).toEqual([requester]);
+      expect(page.archivedTranscriptsExcluded ?? 0).toBe(0);
+      expect(page.truncated).toBe(false);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: requester },
+        { chatType: "direct" },
+      );
+      return page;
+    });
+    const response = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "会",
+      limit: 1,
+      recall: { requesterAgentId: "main", requesterSessionKey: requester, sandboxed: true },
+    });
+    expect(response.ok, response.error?.message).toBe(true);
+    expect(response.payload?.results.map((hit) => hit.sessionKey)).toEqual([requester]);
+    expect(response.payload).toMatchObject({ archivedTranscriptsExcluded: 1, truncated: true });
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -854,6 +1000,256 @@ test.each(["view", "invited"] as const)(
     });
   },
 );
+
+test("recall tolerates unrelated chats completing turns during its worker read", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-busy@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const visible = await seed("main", "busy-visible", owner, "needle");
+    const busy: Array<{ sessionKey: string; sessionId: string }> = [];
+    for (let index = 0; index < 4; index++) {
+      busy.push({
+        sessionKey: await seed("main", `busy-${index}`, owner),
+        sessionId: `main-busy-${index}`,
+      });
+    }
+    const read = transcriptSearch.searchSessionTranscripts;
+    let calls = 0;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      // Unrelated turns touch the entry and announce liveness; neither moves recall's access facts.
+      for (const target of busy.slice(calls * 2, calls * 2 + 2)) {
+        sessionChanges.emit({ agentId: "main", sessionKey: target.sessionKey });
+        await persistSessionTranscriptTurn(
+          { agentId: "main", ...target },
+          {
+            cwd: "/fixture",
+            updateMode: "none",
+            touchSessionEntry: true,
+            messages: [
+              { message: { role: "user", content: `unrelated chatter ${calls}` }, now: Date.now() },
+            ],
+          },
+        );
+      }
+      calls++;
+      return result;
+    });
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
+    expect(calls).toBe(1);
+  });
+});
+
+test("recall still fails when the disclosure scope keeps changing during both read attempts", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-fenced@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const key = await seed("main", "fenced-target", owner, "needle");
+    const read = transcriptSearch.searchSessionTranscripts;
+    let shared = true;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      shared = !shared;
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: key },
+        { visibility: shared ? "shared" : "draft" },
+      );
+      return result;
+    });
+    await expect(
+      search(requestContext(cfg), identifiedClient(owner), {
+        query: "needle",
+        recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
+      }),
+    ).rejects.toThrow("Session search scope changed while reading");
+  });
+});
+
+// Activity summaries are optional: existing transcripts without one still hold recall hits, so
+// rewrite fencing must not depend on a certified summary watermark — and suffix removal is
+// destructive even when a nonmatching prefix survives.
+test.each(
+  (["clear", "replace", "suffix"] as const).flatMap((shape) =>
+    ([true, false] as const).map((certified) => [shape, certified] as const),
+  ),
+)(
+  "recall discards hits when a %s transcript rewrite lands during its worker read (activity summary: %s)",
+  async (shape, certified) => {
+    await withSearchState(async () => {
+      const owner = ensureProfileForEmail("recall-rewrite@example.test").id;
+      const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const sessionId = "main-rewrite-target";
+      const messageCount = shape === "suffix" ? 2 : 1;
+      const key = await seed(
+        "main",
+        "rewrite-target",
+        owner,
+        shape === "suffix" ? undefined : "needle",
+        certified
+          ? {
+              activitySummary: {
+                version: 1,
+                text: "needle discussion",
+                updatedAt: Date.now(),
+                sessionId,
+                generation: null,
+                maxSeq: null,
+                leafEntryId: null,
+                coveredMessages: messageCount,
+                totalMessages: messageCount,
+                omittedContent: false,
+              },
+            }
+          : {},
+      );
+      const scope = resolveSqliteTranscriptScope({
+        agentId: "main",
+        sessionKey: key,
+        sessionId,
+      });
+      const prefix = timedMessageEvent("prefix", null, Date.now(), {
+        role: "user",
+        content: "unrelated prefix",
+      });
+      const events = [
+        prefix,
+        timedMessageEvent("needle", "prefix", Date.now(), { role: "assistant", content: "needle" }),
+      ];
+      if (shape === "suffix") {
+        runOpenClawAgentWriteTransaction(
+          (database) => replaceSqliteTranscriptEventsInTransaction(database, scope, events),
+          { agentId: "main" },
+        );
+      }
+      const read = transcriptSearch.searchSessionTranscripts;
+      let landed = false;
+      vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+        const result = await read(...args);
+        if (!landed) {
+          landed = true;
+          runOpenClawAgentWriteTransaction(
+            (database) => {
+              if (shape === "suffix") {
+                replaceSqliteTranscriptSuffixInTransaction(database, scope, {
+                  expectedEvents: events,
+                  nextEvents: [prefix],
+                  persistedPrefixLength: 1,
+                });
+              } else {
+                replaceSqliteTranscriptEventsInTransaction(
+                  database,
+                  scope,
+                  shape === "clear"
+                    ? []
+                    : [
+                        timedMessageEvent("replacement", null, Date.now(), {
+                          role: "user",
+                          content: "replacement",
+                        }),
+                      ],
+                );
+              }
+            },
+            { agentId: "main" },
+          );
+        }
+        return result;
+      });
+      const result = await search(requestContext(cfg), identifiedClient(owner), {
+        query: "needle",
+        recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
+      });
+      expect(result.ok, result.error?.message).toBe(true);
+      expect(result.payload?.results).toEqual([]);
+    });
+  },
+);
+
+// Keep both reads in the same caller's session; only the active transcript branch changes.
+test("selecting an earlier leaf invalidates the recall revision and truncated page", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-branch@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = await seed("main", "main", owner);
+    const scope = { agentId: "main", sessionKey, sessionId: "main-main" };
+    for (const [eventId, content] of [
+      ["prefix", "retained topic"],
+      ["first", "needle"],
+      ["second", "needle"],
+    ] as const) {
+      await appendTranscriptMessage(scope, { eventId, message: { role: "user", content } });
+    }
+    const context = requestContext(cfg);
+    const client = identifiedClient(owner);
+    const params = {
+      query: "needle",
+      limit: 1,
+      recall: { requesterAgentId: "main", requesterSessionKey: sessionKey },
+    };
+    const read = transcriptSearch.searchSessionTranscripts;
+    const reads = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    reads.mockImplementationOnce(async (...args) => {
+      const page = await read(...args);
+      expect(page.hits).toHaveLength(1);
+      expect(["first", "second"]).toContain(page.hits[0]?.messageId);
+      expect(page.truncated).toBe(true);
+      expect(
+        await appendTranscriptEvent(scope, {
+          type: "leaf",
+          id: "back-to-prefix",
+          parentId: "second",
+          targetId: "prefix",
+        }),
+      ).toBe(true);
+      return page;
+    });
+    const after = await search(context, client, params);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(after.ok, after.error?.message).toBe(true);
+    expect(after.payload?.results).toEqual([]);
+    expect(after.payload).not.toHaveProperty("truncated");
+  });
+});
+
+test("recall keeps an existing hit without retrying on a same-session forward append", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-forward@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = await seed("main", "main", owner);
+    const scope = { agentId: "main", sessionKey, sessionId: "main-main" };
+    const original = await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "needle" },
+    });
+    const read = transcriptSearch.searchSessionTranscripts;
+    const reads = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    reads.mockImplementationOnce(async (...args) => {
+      const page = await read(...args);
+      const appended = await appendTranscriptMessage(scope, {
+        message: { role: "user", content: "unrelated continuation" },
+      });
+      expect(appended.appended).toBe(true);
+      expect(appended.effectiveParentId).toBe(original.messageId);
+      return page;
+    });
+    const response = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      recall: { requesterAgentId: "main", requesterSessionKey: sessionKey },
+    });
+    expect(response.ok, response.error?.message).toBe(true);
+    expect(response.payload?.results.map((hit) => hit.messageId)).toEqual([original.messageId]);
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+});
 
 test("search prepares the full scope and rechecks visibility while materializing archived hits", async () => {
   await withSearchState(async () => {
