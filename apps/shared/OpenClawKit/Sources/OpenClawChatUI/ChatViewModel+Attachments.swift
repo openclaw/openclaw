@@ -244,16 +244,16 @@ extension OpenClawChatViewModel {
         self.attachments = (editorAttachments ?? []).enumerated().compactMap { index, attachment in
             guard let data = Data(base64Encoded: attachment.data),
                   data.count <= Self.maxAttachmentBytes,
-                  let contentType = UTType(mimeType: attachment.mimeType),
-                  contentType.conforms(to: .image)
+                  let contentType = UTType(mimeType: attachment.mimeType)
             else { return nil }
-            let fileExtension = contentType.preferredFilenameExtension ?? "img"
+            let isImage = contentType.conforms(to: .image)
+            let fileExtension = contentType.preferredFilenameExtension ?? (isImage ? "img" : "bin")
             return OpenClawPendingAttachment(
                 url: nil,
                 data: data,
-                fileName: "image-\(index + 1).\(fileExtension)",
+                fileName: attachment.fileName ?? "\(isImage ? "image" : "attachment")-\(index + 1).\(fileExtension)",
                 mimeType: attachment.mimeType,
-                preview: OpenClawPlatformImage(data: data))
+                preview: isImage ? OpenClawPlatformImage(data: data) : nil)
         }
     }
 

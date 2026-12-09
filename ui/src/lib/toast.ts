@@ -109,6 +109,7 @@ type LiveToast = {
   deadline: number;
   timer?: ReturnType<typeof globalThis.setTimeout>;
   exitTimer?: ReturnType<typeof globalThis.setTimeout>;
+  stopAbort?: () => void;
   leaving: boolean;
 };
 
@@ -132,6 +133,8 @@ class ToastOwner {
   private publishPending = false;
   private homeLayer: HTMLElement | undefined;
   private stopPlacementSync: (() => void) | undefined;
+  private stopModalWatch: (() => void) | undefined;
+  private stopModalHandoff: (() => void) | undefined;
   private releaseCutouts: (() => void) | undefined;
 
   laneElement(lane: ToastLane, element: HTMLElement | undefined) {
@@ -198,6 +201,18 @@ class ToastOwner {
 
   connect() {
     connectedHosts.add(this.host);
+    this.stopModalWatch ??= listen(this.host.ownerDocument, "overlay-after-show", (event) => {
+      const overlay = event.composedPath()[0];
+      if (
+        this.live.length > 0 &&
+        overlay instanceof HTMLElement &&
+        overlay.localName === "openclaw-modal-dialog"
+      ) {
+        // A notice can arrive while a native dialog is still mounting. Once
+        // open, the dialog makes the previous layer inert.
+        this.moveToActiveModal();
+      }
+    });
     this.stopPlacementSync?.();
     this.stopPlacementSync = undefined;
     const inModal = Boolean(this.host.closest("openclaw-modal-dialog"));
@@ -250,6 +265,10 @@ class ToastOwner {
     }
     this.stopPlacementSync?.();
     this.stopPlacementSync = undefined;
+    this.stopModalWatch?.();
+    this.stopModalWatch = undefined;
+    this.stopModalHandoff?.();
+    this.stopModalHandoff = undefined;
     connectedHosts.delete(this.host);
     this.releaseCutouts?.();
     this.releaseCutouts = undefined;
@@ -266,15 +285,35 @@ class ToastOwner {
   }
 
   restorePresentationLayer(): boolean {
+    if (this.moveToActiveModal()) {
+      return true;
+    }
     // Native hosts can present a toast before their shell registers its layers.
     const target =
-      activeModalToastLayer()?.container ??
-      restingToastLayer() ??
-      (this.homeLayer?.isConnected ? this.homeLayer : undefined);
+      restingToastLayer() ?? (this.homeLayer?.isConnected ? this.homeLayer : undefined);
     if (!target) {
       return false;
     }
     target.append(this.host);
+    return true;
+  }
+
+  moveToActiveModal(): boolean {
+    const modal = activeModalToastLayer();
+    if (!modal) {
+      return false;
+    }
+    if (this.host.parentElement !== modal.container) {
+      this.stopModalHandoff?.();
+      this.stopModalHandoff = listen(modal.owner, "overlay-after-hide", (event) => {
+        if (event.target === modal.owner) {
+          this.stopModalHandoff?.();
+          this.stopModalHandoff = undefined;
+          queueMicrotask(() => this.restorePresentationLayer());
+        }
+      });
+      modal.container.append(this.host);
+    }
     return true;
   }
 
@@ -309,9 +348,6 @@ class ToastOwner {
       }
     }
     const id = nextToastId++;
-    if (options.signal) {
-      listen(options.signal, "abort", () => this.dismiss(id, "dismiss"), { once: true });
-    }
     this.live.unshift({
       id,
       options,
@@ -319,6 +355,9 @@ class ToastOwner {
       remainingMs: options.durationMs ?? TOAST_DURATION_MS[options.severity ?? "neutral"],
       deadline: 0,
       leaving: false,
+      stopAbort:
+        options.signal &&
+        listen(options.signal, "abort", () => this.dismiss(id, "dismiss"), { once: true }),
     });
     this.publish();
   }
@@ -365,6 +404,7 @@ class ToastOwner {
     }
     this.pause(toast);
     globalThis.clearTimeout(toast.exitTimer);
+    toast.stopAbort?.();
     this.live = this.live.filter((candidate) => candidate !== toast);
     if (!this.live.some((candidate) => candidate.lane === toast.lane)) {
       this.hovered.delete(toast.lane);
@@ -494,18 +534,8 @@ export function showToast(options: ToastOptions): boolean {
     queuedToasts.push(options);
     return false;
   }
-  const modal = activeModalToastLayer();
-  if (modal && host.parentElement !== modal.container) {
-    modal.container.append(host);
-    const handoff = (event: Event) => {
-      if (event.target !== modal.owner) {
-        return;
-      }
-      stopHandoff();
-      queueMicrotask(() => toastOwnerFor(host).restorePresentationLayer());
-    };
-    const stopHandoff = listen(modal.owner, "overlay-after-hide", handoff);
-  }
-  host.show(options);
+  const owner = toastOwnerFor(host);
+  owner.moveToActiveModal();
+  owner.show(options);
   return true;
 }

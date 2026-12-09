@@ -28,6 +28,7 @@ const enLogin = {
     lede: "Enter the Gateway URL and secret, or open the one-time link from openclaw dashboard on the computer running OpenClaw.",
     gatewayUrl: "Gateway URL",
     gatewaySettings: "Gateway settings",
+    noAccess: "Your account can’t view anything on this Gateway. Ask an admin for access.",
     secret: "Gateway secret",
     setupCodeHint:
       "This is a device setup code for the OpenClaw mobile app, not the Gateway secret. Paste it in the app's Gateway settings instead; the Gateway secret comes from openclaw gateway auth-token --show on the Gateway host.",
@@ -130,7 +131,7 @@ const enLogin = {
         stepOpen:
           "Open the new link in this browser. Pairing links work once and expire after ten minutes.",
         stepJson:
-          "If the browser or clipboard is unavailable, run openclaw dashboard --json on the computer running OpenClaw and open its browserUrl in this browser.",
+          "If the browser or clipboard is unavailable, run openclaw dashboard --json --browser-only on the computer running OpenClaw and open its browserUrl in this browser.",
       },
       trustedProxy: {
         title: "Proxy authentication required",

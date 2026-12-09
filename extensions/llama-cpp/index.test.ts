@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +35,7 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
+  sha256File: async () => "a".repeat(64),
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -282,6 +284,7 @@ describe("llama.cpp provider plugin", () => {
         mediaModels: [],
         localService: providerConfig.localService,
         embeddingModelPath: "/models/model.gguf",
+        embeddingSha256: "a".repeat(64),
       });
       expect(result.runtime?.cacheKeyData).toEqual({
         provider: "local",
@@ -405,6 +408,15 @@ describe("llama.cpp provider plugin", () => {
         await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
       mocks.ensureChat.mockImplementation(managed.ensureManagedLlamaServerForChat);
       const embedding = path.join(root, "updated-embedding.gguf");
+      await fs.writeFile(embedding, "GGUF");
+      const embeddingOptions = {
+        chatModel: { mode: "preserve" },
+        embeddingModelPath: embedding,
+        embeddingSha256: createHash("sha256").update("GGUF").digest("hex"),
+        localService: providerConfig.localService,
+        reconcileBaseUrl: providerConfig.baseUrl,
+      } satisfies Parameters<typeof managed.prepareManagedLlamaServer>[0];
+      let embeddingWeightsChanged: AbortSignal | undefined;
       const attempts: boolean[] = [];
       const wrapped = wrapChat("wrapStreamFn", config, model, async () => {
         if (targetLoads && attempts.length === 0) {
@@ -422,12 +434,8 @@ describe("llama.cpp provider plugin", () => {
           content: [{ type: "text", text: "target reply" }],
         });
         if (drafted && targetLoads) {
-          await managed.prepareManagedLlamaServer({
-            chatModel: { mode: "preserve" },
-            embeddingModelPath: embedding,
-            localService: providerConfig.localService,
-            reconcileBaseUrl: providerConfig.baseUrl,
-          });
+          embeddingWeightsChanged = (await managed.prepareManagedLlamaServer(embeddingOptions))
+            .embeddingWeightsChanged;
         }
         if (drafted || !targetLoads) {
           stream.push({
@@ -452,6 +460,10 @@ describe("llama.cpp provider plugin", () => {
       expect(finalPreset.includes("spec-draft-model")).toBe(!targetLoads);
       if (targetLoads) {
         expect(finalPreset).toContain(`model = ${embedding}`);
+        expect(embeddingWeightsChanged).toBeDefined();
+        expect(
+          (await managed.prepareManagedLlamaServer(embeddingOptions)).embeddingWeightsChanged,
+        ).toBe(embeddingWeightsChanged);
       }
     },
   );

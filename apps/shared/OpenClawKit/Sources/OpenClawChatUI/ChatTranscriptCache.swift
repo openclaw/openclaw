@@ -275,28 +275,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     DO UPDATE SET last_used_at = excluded.last_used_at
                     """,
                     arguments: [gatewayID, normalizedAgentID, Date().timeIntervalSince1970])
-                try db.execute(
-                    sql: """
-                    DELETE FROM cached_agent_sessions
-                    WHERE gateway_id = ? AND agent_id = ?
-                    """,
-                    arguments: [gatewayID, normalizedAgentID])
-                for (position, row) in rows.enumerated() {
-                    try db.execute(
-                        sql: """
-                        INSERT INTO cached_agent_sessions(
-                            gateway_id, agent_id, session_key, position, updated_at, payload_json
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        arguments: [
-                            gatewayID,
-                            normalizedAgentID,
-                            row.key,
-                            position,
-                            row.updatedAt,
-                            row.json,
-                        ])
-                }
+                try Self.writeSessionRows(rows, gatewayID: gatewayID, agentID: normalizedAgentID, in: db)
                 if let sidebarJSON {
                     try db.execute(
                         sql: "UPDATE cached_session_rosters SET sidebar_json = ? WHERE gateway_id = ? AND agent_id = ?",
@@ -319,9 +298,60 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         }
     }
 
+    private struct EncodedSessionRow {
+        let key: String
+        let updatedAt: Double
+        let json: String
+    }
+
+    private static func writeSessionRows(
+        _ rows: [EncodedSessionRow], gatewayID: String, agentID: String, in db: Database) throws
+    {
+        var existing: [Data: (key: String, position: Int, updatedAt: Double, json: String)] = [:]
+        let cursor = try Row.fetchCursor(
+            db,
+            sql: """
+            SELECT session_key, position, updated_at, payload_json FROM cached_agent_sessions
+            WHERE gateway_id = ? AND agent_id = ?
+            """,
+            arguments: [gatewayID, agentID])
+        while let row = try cursor.next() {
+            let key: String = row[0]
+            // SQLite's key uses binary equality; Swift String uses Unicode canonical equivalence.
+            existing[Data(key.utf8)] = (key, row[1], row[2], row[3])
+        }
+        for (position, row) in rows.enumerated() {
+            if let previous = existing.removeValue(forKey: Data(row.key.utf8)) {
+                guard previous.position != position || previous.updatedAt != row.updatedAt ||
+                    !previous.json.utf8.elementsEqual(row.json.utf8) else { continue }
+                try db.execute(
+                    sql: """
+                    UPDATE cached_agent_sessions SET position = ?, updated_at = ?, payload_json = ?
+                    WHERE gateway_id = ? AND agent_id = ? AND session_key = ?
+                    """,
+                    arguments: [position, row.updatedAt, row.json, gatewayID, agentID, row.key])
+            } else {
+                // A duplicate key still fails the insert and rolls back the entire snapshot.
+                try db.execute(
+                    sql: """
+                    INSERT INTO cached_agent_sessions(
+                        gateway_id, agent_id, session_key, position, updated_at, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    arguments: [gatewayID, agentID, row.key, position, row.updatedAt, row.json])
+            }
+        }
+        for row in existing.values {
+            try db.execute(
+                sql: """
+                DELETE FROM cached_agent_sessions WHERE gateway_id = ? AND agent_id = ? AND session_key = ?
+                """,
+                arguments: [gatewayID, agentID, row.key])
+        }
+    }
+
     private static func encodedSessionRows(
-        _ sessions: [OpenClawChatSessionEntry], agentID: String, sidebar: SidebarRoster?) throws
-        -> [(key: String, updatedAt: Double, json: String)]?
+        _ sessions: [OpenClawChatSessionEntry], agentID: String, sidebar: SidebarRoster?) throws -> [EncodedSessionRow]?
     {
         guard let owned = sessionsOwnedBy(sessions, agentID: agentID) else {
             cacheLogger.error("gateway session cache rejected a mixed-agent snapshot")
@@ -335,7 +365,12 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         } else {
             bounded = Self.boundedSessions(owned)
         }
-        return try bounded.map { try ($0.key, $0.updatedAt ?? 0, Self.encodeJSON(Self.sessionCacheProjection($0))) }
+        return try bounded.map {
+            try EncodedSessionRow(
+                key: $0.key,
+                updatedAt: $0.updatedAt ?? 0,
+                json: Self.encodeJSON(Self.sessionCacheProjection($0)))
+        }
     }
 
     public nonisolated func observeCanonicalMessageIdempotencyKeys(_ keys: Set<String>) {

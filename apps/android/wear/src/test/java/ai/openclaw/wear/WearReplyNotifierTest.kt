@@ -19,10 +19,8 @@ import android.os.Bundle
 import android.os.Looper
 import androidx.core.app.RemoteInput
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -54,10 +52,24 @@ class WearReplyNotifierTest {
       DefaultNativeRuntimeLoader.injectAndLoad()
       val app = RuntimeEnvironment.getApplication() as WearApplication
       shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-      val requests = Channel<WearMessage.Request>(Channel.UNLIMITED)
-      var attempts = 0
+      val requests = mutableListOf<WearMessage.Request>()
+      lateinit var responseCodes: Iterator<String>
+      var terminalBeforeResponse: String? = null
+      val route = "a".repeat(64)
       val text = "Meet me at the station at six. ".repeat(220).trim()
-      var firstKey: String? = null
+
+      fun deliverTerminal(
+        request: WearMessage.Request,
+        state: String,
+        node: String,
+      ) {
+        val terminal =
+          JsonObject(
+            request.params + mapOf("state" to JsonPrimitive(state), "runId" to request.params.getValue("idempotencyKey"), "gatewayRoute" to JsonPrimitive(route)),
+          )
+        WearReplyNotifier(app).show(WearInboundEvent(node, sequence = 4, event = WearEventType.Chat, payload = terminal), activityVisible = true)
+      }
+
       lateinit var client: WearProxyClient
       client =
         WearProxyClient(
@@ -65,17 +77,11 @@ class WearReplyNotifierTest {
           transport =
             WearMessageTransport { node, _, bytes ->
               val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
-              requests.send(request)
-              val rpcError =
-                when (++attempts) {
-                  1 -> WearRpcError("gateway_changed", "Chat's Gateway is offline")
-                  2 -> WearRpcError("unavailable", "no acknowledgment")
-                  3 -> WearRpcError("timeout", "no acknowledgment")
-                  else -> null
-                }
-              if (attempts == 3) {
-                val error = JsonObject(request.params + mapOf("state" to JsonPrimitive("error"), "runId" to request.params.getValue("idempotencyKey")))
-                WearReplyNotifier(app).show(WearInboundEvent(node, sequence = 4, event = WearEventType.Chat, payload = error), activityVisible = true)
+              requests += request
+              val rpcError = if (responseCodes.hasNext()) WearRpcError(responseCodes.next(), "reply failed") else null
+              terminalBeforeResponse?.let { state ->
+                terminalBeforeResponse = null
+                deliverTerminal(request, state, node)
               }
               client.handleMessage(
                 node,
@@ -91,72 +97,112 @@ class WearReplyNotifierTest {
       field.set(app, lazyOf(WearGatewayRepository(client)))
       try {
         val notifier = WearReplyNotifier(app)
-        val payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"agent:main:main","gatewayRoute":"${"a".repeat(64)}","message":{"id":"same-message","role":"assistant","content":"Reply"}}""")
+        val payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"agent:main:main","gatewayRoute":"$route","message":{"id":"same-message","role":"assistant","content":"Reply"}}""")
         val inbound = WearInboundEvent(sourceNodeId = "phone", sequence = 1, event = WearEventType.Chat, payload = payload)
         notifier.show(inbound)
         val manager = app.getSystemService(NotificationManager::class.java)
         val original = manager.activeNotifications.single()
         notifier.show(inbound.copy(sequence = 2, payload = JsonObject(payload.jsonObject + ("gatewayRoute" to JsonPrimitive("b".repeat(64))))))
-        repeat(2) { attempt ->
-          val notification = manager.activeNotifications.first { it.tag == original.tag }.notification
-          if (attempt == 1) {
-            assertEquals(app.getString(R.string.notification_reply_gateway_offline), notification.extras.getString(Notification.EXTRA_TEXT))
-          }
-          val action = notification.actions.single { if (attempt == 0) !it.remoteInputs.isNullOrEmpty() else it.remoteInputs.isNullOrEmpty() }
+
+        fun card(tag: String?) = manager.activeNotifications.single { it.tag == tag }.notification
+
+        suspend fun tap(
+          tag: String?,
+          vararg errors: String,
+          typedReply: String? = null,
+          terminalBeforeAck: String? = null,
+        ) {
+          responseCodes = errors.iterator()
+          terminalBeforeResponse = terminalBeforeAck
+          val action = card(tag).actions.single { it.remoteInputs.isNullOrEmpty() == (typedReply == null) }
           val reply = Intent()
-          if (attempt == 0) {
-            RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), reply, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) })
+          if (typedReply != null) {
+            RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), reply, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, typedReply) })
           }
           action.actionIntent.send(app, 0, reply)
           shadowOf(Looper.getMainLooper()).idle()
-          val request = withTimeout(5_000) { requests.receive() }
-          assertEquals("a".repeat(64), request.params["gatewayRoute"]?.jsonPrimitive?.content)
-          assertEquals(
-            text,
-            request.params
-              .getValue("message")
-              .jsonPrimitive.content,
-          )
-          val key =
-            request.params
-              .getValue("idempotencyKey")
-              .jsonPrimitive.content
-          if (attempt == 0) firstKey = key else assertEquals(firstKey, key)
           app.processScope.coroutineContext[Job]!!
             .children
             .toList()
             .joinAll()
         }
-        val terminal = Json.parseToJsonElement("""{"state":"error","sessionKey":"agent:main:main","gatewayRoute":"${"a".repeat(64)}","runId":"$firstKey"}""")
-        notifier.show(inbound.copy(sequence = 3, payload = terminal))
 
-        suspend fun resend(tag: String?): WearMessage.Request {
-          val card = manager.activeNotifications.single { it.tag == tag }
-          assertEquals(app.getString(R.string.notification_reply_failed_text), card.notification.extras.getString(Notification.EXTRA_TEXT))
-          val retry = card.notification.actions.single { it.title == app.getString(R.string.recovery_send_again) }
-          retry.actionIntent.send()
-          shadowOf(Looper.getMainLooper()).idle()
-          val request = withTimeout(5_000) { requests.receive() }
-          app.processScope.coroutineContext[Job]!!
-            .children
-            .toList()
-            .joinAll()
-          return request
-        }
-        val resent = resend(firstKey)
-        assertEquals(text, resent.params["message"]?.jsonPrimitive?.content)
-        assertEquals("a".repeat(64), resent.params["gatewayRoute"]?.jsonPrimitive?.content)
-        assertNotEquals(firstKey, resent.params["idempotencyKey"]?.jsonPrimitive?.content)
-        val nextKey =
-          resent.params
+        fun lastId(): String =
+          requests
+            .last()
+            .params
             .getValue("idempotencyKey")
             .jsonPrimitive.content
-        resend(nextKey)
-        assertEquals(1, manager.activeNotifications.size)
-        assertNotEquals(original.tag, manager.activeNotifications.single().tag)
+
+        fun failRun(id: String) {
+          val terminal = JsonObject(payload.jsonObject + mapOf("state" to JsonPrimitive("error"), "runId" to JsonPrimitive(id)))
+          notifier.show(inbound.copy(sequence = 3, payload = terminal))
+        }
+
+        tap(original.tag, "gateway_changed", typedReply = text)
+        val first = lastId()
+        assertEquals(app.getString(R.string.notification_reply_gateway_offline), card(original.tag).extras.getString(Notification.EXTRA_TEXT))
+        tap(original.tag, "unavailable")
+        assertEquals(first, lastId())
+        tap(original.tag, "chat-input-cancelled", "unavailable")
+        val replacement = lastId()
+        assertEquals(JsonPrimitive(first), requests[2].params.getValue("idempotencyKey"))
+        assertNotEquals(first, replacement)
+
+        failRun(first)
+        tap(original.tag, "chat-input-cancelled", "unavailable", terminalBeforeAck = "aborted")
+        assertEquals(JsonPrimitive(replacement), requests[4].params.getValue("idempotencyKey"))
+        val next = lastId()
+        assertNotEquals(replacement, next)
+        failRun(next)
+        assertEquals(app.getString(R.string.notification_reply_failed_text), card(next).extras.getString(Notification.EXTRA_TEXT))
+        tap(next, "timeout", terminalBeforeAck = "error")
+        val terminalRetry = lastId()
+        assertNotEquals(next, terminalRetry)
+        assertEquals(app.getString(R.string.notification_reply_failed_text), card(terminalRetry).extras.getString(Notification.EXTRA_TEXT))
+        tap(terminalRetry, "unavailable")
+        val unconfirmed = lastId()
+        assertNotEquals(terminalRetry, unconfirmed)
+        tap(terminalRetry, "gateway_changed", typedReply = text)
+        val fresh = lastId()
+        assertNotEquals(unconfirmed, fresh)
+        failRun(unconfirmed)
+        val offline = manager.activeNotifications.single { it.notification.extras.getString(Notification.EXTRA_TEXT) == app.getString(R.string.notification_reply_gateway_offline) }
+        tap(offline.tag)
+        assertEquals(fresh, lastId())
+        tap(unconfirmed, typedReply = text, terminalBeforeAck = "error")
+        tap(lastId())
+        for (request in requests) {
+          assertEquals(JsonPrimitive(route), request.params["gatewayRoute"])
+          assertEquals(JsonPrimitive(text), request.params["message"])
+        }
+        val otherChat = manager.activeNotifications.single().tag
+        assertNotEquals(original.tag, otherChat)
+
+        notifier.showReplyFailure("session", "legacy", "phone", gatewayRoute = null, reply = text, errorCode = null)
+        tap("legacy", "chat-input-cancelled", terminalBeforeAck = "error")
+        val failedId = lastId()
+        tap(failedId)
+        assertNotEquals(failedId, lastId())
+        assertEquals(JsonPrimitive(route), requests.last().params["gatewayRoute"])
+        assertEquals(JsonPrimitive(text), requests.last().params["message"])
+
+        for (abortFirst in listOf(false, true)) {
+          val legacyId = "wear-notification-legacy-${requests.size}"
+          notifier.showReplyFailure("session", "legacy", "phone", gatewayRoute = null, reply = text, errorCode = null, inputId = legacyId)
+          val beforeTap = requests.size
+          tap("legacy", "chat-input-cancelled", terminalBeforeAck = if (abortFirst) "aborted" else null)
+          if (!abortFirst) deliverTerminal(requests.last(), "aborted", "phone")
+          val recovery = manager.activeNotifications.single { it.tag != otherChat }
+          assertEquals(beforeTap + 1, requests.size)
+          assertTrue("Cancelled reply has no inline send action", recovery.notification.actions.isNullOrEmpty())
+          assertEquals(app.getString(R.string.notification_reply_failed_title), recovery.notification.extras.getString(Notification.EXTRA_TITLE))
+          assertEquals(app.getString(R.string.notification_reply_choose_chat), recovery.notification.extras.getString(Notification.EXTRA_TEXT))
+          assertEquals(WearLaunchTarget.ChooseChat, parseWearLaunchTarget(shadowOf(recovery.notification.contentIntent).savedIntent))
+          manager.cancel(recovery.tag, recovery.id)
+        }
       } finally {
         field.set(app, previous)
-        requests.close()
       }
     }
 

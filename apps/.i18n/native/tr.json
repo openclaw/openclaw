@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Manuel Gateway",
     "native.android.e79f32b0af7b8ab2": "Herkese açık gateway'ler wss:// veya Tailscale Serve gerektirir. ws://; localhost, .local ana makineleri, Android emülatörü ve özel LAN IP'leri için kullanılabilir.",
     "native.android.e7e32633960b9a05": "Ham",
+    "native.android.e7eaeee76840b1ea": "Asıl sohbeti seçin ve yanıtınızı yeniden girin.",
     "native.android.e811d66091630de4": "Sesi duraklat",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Okuma listesi",
