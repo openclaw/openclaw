@@ -4,6 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
+const guardedFetch = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: guardedFetch,
+}));
+
 const bundledProvider = {
   baseUrl: "https://router.huggingface.co/v1",
   api: "openai-completions",
@@ -22,6 +28,7 @@ function registerProvider() {
 
 describe("huggingface plugin", () => {
   afterEach(() => {
+    guardedFetch.mockReset();
     vi.restoreAllMocks();
   });
 
@@ -70,5 +77,42 @@ describe("huggingface plugin", () => {
     expect(result).not.toHaveProperty("provider.models.0.compat");
     expect(resolveProviderApiKey).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+    expect(guardedFetch).not.toHaveBeenCalled();
   });
+
+  it.each(["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"])(
+    "keeps the bundled startup catalog offline with discovery enabled and %s",
+    async (envVar) => {
+      const token = "hf_test_token";
+      const auth = {
+        apiKey: token,
+        discoveryApiKey: token,
+        mode: "api_key",
+        source: "env",
+      } as const;
+      const resolveProviderApiKey = vi.fn(() => auth);
+      const resolveProviderAuth = vi.fn(() => auth);
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("unexpected discovery"));
+      guardedFetch.mockRejectedValue(new Error("unexpected guarded discovery"));
+
+      const result = await registerProvider()?.staticCatalog?.run({
+        config: {
+          plugins: { entries: { huggingface: { config: { discovery: { enabled: true } } } } },
+        },
+        env: { [envVar]: token },
+        resolveProviderApiKey,
+        resolveProviderAuth,
+      });
+
+      expect(result).toMatchObject({ provider: bundledProvider });
+      expect(result).not.toHaveProperty("provider.apiKey");
+      expect(JSON.stringify(result)).not.toContain(token);
+      expect(resolveProviderApiKey).not.toHaveBeenCalled();
+      expect(resolveProviderAuth).not.toHaveBeenCalled();
+      expect(guardedFetch).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 });
