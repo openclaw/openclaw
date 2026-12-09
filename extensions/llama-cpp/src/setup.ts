@@ -109,21 +109,6 @@ function describeEmbeddingDownload(isDefault: boolean): string {
     : "your configured local embedding model";
 }
 
-function describeDraftChoice(
-  modelName: string,
-  draft: NonNullable<Extract<LlamaCppSetupPlan, { kind: "chat" }>["draft"]>,
-): string {
-  const memory = formatLlamaCppMemory(draft.recipe.memoryBytes);
-  return [
-    `Make ${modelName} reply faster?`,
-    draft.cachedPath
-      ? `A small helper model that is already downloaded runs beside it and uses up to ${memory} more graphics card memory.`
-      : `This downloads a small helper model (${(draft.recipe.artifact.expectedSize / BYTES_PER_GB).toFixed(2)} GB) that runs beside it and uses up to ${memory} more graphics card memory.`,
-    "Replies usually finish 2 to 3 times faster, and can be worded slightly differently.",
-    "Run this setup again to change your choice.",
-  ].join(" ");
-}
-
 async function configuredCandidates(
   config: ProviderAppGuidedSetupContext["config"],
 ): Promise<LlamaCppChatCandidate[]> {
@@ -568,8 +553,13 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     return { profiles: [] };
   }
   if (plan.kind === "chat" && plan.draft) {
+    const memory = `uses up to ${formatLlamaCppMemory(plan.draft.recipe.memoryBytes)} more graphics card memory`;
+    const cost = plan.draft.cachedPath
+      ? `already downloaded, ${memory}`
+      : `${(plan.draft.recipe.artifact.expectedSize / BYTES_PER_GB).toFixed(2)} GB download, ${memory}`;
     plan.draft.enabled = await ctx.prompter.confirm({
-      message: describeDraftChoice(plan.candidate.model.name, plan.draft),
+      message: `Also install the speed-up model? (${cost})`,
+      checkbox: { label: "Also add the speed-up model", hint: cost },
       initialValue: plan.draft.enabled,
     });
   }

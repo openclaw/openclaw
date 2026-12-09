@@ -342,8 +342,6 @@ export function buildLlamaServerPreset(
               "spec-draft-model": assertIniValue(model.draft.path, "llama.cpp draft model path"),
               "spec-draft-n-max": String(model.draft.recipe.maxTokens),
               "spec-draft-ngl": "99",
-              // An explicit layer count stops llama.cpp from moving target layers to the CPU
-              // to make room; a load that no longer fits fails and turns the companion off.
               "n-gpu-layers": "all",
             }
           : {}),

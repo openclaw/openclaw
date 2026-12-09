@@ -63,7 +63,9 @@ it.each([
     const ctx = authContext(scenario !== "declined");
     const confirm = vi.mocked(ctx.prompter.confirm);
     if (scenario === "off" || scenario === "turn-off") {
-      confirm.mockImplementation(async ({ message }) => !message.startsWith("Make "));
+      confirm.mockImplementation(
+        async ({ message }) => !message.startsWith("Also install the speed-up model?"),
+      );
     }
     if (scenario !== "first-setup") {
       ctx.config.models!.providers!["llama-cpp"]!.localService = { command: "/test/llama-server" };
@@ -123,7 +125,9 @@ it.each([
       expect(mocks.ensureModel.mock.calls.some(([input]) => input.download)).toBe(false);
       return;
     }
-    const question = confirm.mock.calls.find(([input]) => input.message.startsWith("Make "))?.[0];
+    const question = confirm.mock.calls.find(([input]) =>
+      input.message.startsWith("Also install the speed-up model?"),
+    )?.[0];
     if (scenario === "first-setup") {
       expect(result.defaultModel).toBe(`llama-cpp/${LLAMA_CPP_MODEL_RECIPES[0]!.model.id}`);
       expect(question).toBeUndefined();
@@ -138,9 +142,15 @@ it.each([
     const enabled = scenario === "qualified" || scenario === "cached";
     expect(question !== undefined).toBe(offered);
     expect(question?.initialValue).toBe(offered ? scenario === "turn-off" : undefined);
+    expect(
+      confirm.mock.calls.filter(([input]) => input !== question).map(([input]) => input.message),
+    ).not.toContainEqual(expect.stringContaining("speed-up"));
     if (question) {
+      expect(question.checkbox?.label).toBe("Also add the speed-up model");
       expect(question.message).toContain(
-        scenario === "cached" || scenario === "turn-off" ? "already downloaded" : "(1.65 GB)",
+        scenario === "cached" || scenario === "turn-off"
+          ? "already downloaded"
+          : "(1.65 GB download, uses up to 3 GiB more graphics card memory)",
       );
     }
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);

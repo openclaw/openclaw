@@ -580,6 +580,33 @@ function OptionsStep(props: WizardStepControlsProps) {
 }
 
 function ConfirmStep(props: WizardStepControlsProps) {
+  const checkbox = () => props.step.options?.[0];
+  return (
+    <Show when={checkbox()} keyed fallback={<ConfirmButtons {...props} />}>
+      {(option) => (
+        <>
+          <div class={stepClass(props, "options")}>
+            <label class="wizard-step__option">
+              <Checkbox
+                checked={props.value === true}
+                disabled={props.busy}
+                onChange={(event) => props.onValueChange(event.currentTarget.checked)}
+              />
+              <OptionBody option={option} />
+            </label>
+          </div>
+          <Answer
+            {...props}
+            label={t("modelSetup.wizard.continue")}
+            onClick={() => props.onAnswer(props.value === true)}
+          />
+        </>
+      )}
+    </Show>
+  );
+}
+
+function ConfirmButtons(props: WizardStepControlsProps) {
   return (
     <>
       <Message {...props} />
