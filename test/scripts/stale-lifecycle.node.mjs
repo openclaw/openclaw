@@ -84,7 +84,11 @@ function snapshot(number = 10) {
   return value;
 }
 
-function harness(seed = snapshot(), onComment) {
+function commentForItem(entry, source, target) {
+  return { ...entry, body: entry.body.replace(`item=${source} `, `item=${target} `) };
+}
+
+function harness(seed = snapshot(), onComment = null) {
   const state = structuredClone(seed);
   const writes = [];
   const pages = [];
@@ -98,10 +102,7 @@ function harness(seed = snapshot(), onComment) {
         .slice((page - 1) * 100, page * 100)
         .map((value) =>
           endpoint === "comments" && issue_number
-            ? {
-                ...value,
-                body: value.body.replace(`item=${seed.pr.number} `, `item=${issue_number} `),
-              }
+            ? commentForItem(value, seed.pr.number, issue_number)
             : value,
         );
       return data(key ? { [key]: values } : values);
@@ -198,10 +199,13 @@ function harness(seed = snapshot(), onComment) {
           if (!content) {
             return null;
           }
-          const edits = state.edits
-            .filter((edit) => edit.nodeId === id)
-            .map((edit, index) => ({ ...edit, id: `${id}-edit-${index}` }))
-            .toReversed();
+          const edits = [];
+          for (const edit of state.edits) {
+            if (edit.nodeId === id) {
+              edits.push({ ...edit, id: `${id}-edit-${edits.length}` });
+            }
+          }
+          edits.reverse();
           const start = Number(variables.after ?? 0);
           pages.push({ endpoint: "edits", id, start });
           return {
@@ -360,7 +364,7 @@ describe("Barnacle unified lifecycle", () => {
       const createdAt = "2026-10-14T12:00:04Z";
       const create = h.options.github.rest.issues.createComment;
       h.options.github.rest.issues.createComment = async (params) => {
-        const result = await create(params);
+        await create(params);
         Object.assign(h.state.comments.at(-1), { created_at: createdAt, updated_at: createdAt });
         return { data: structuredClone(h.state.comments.at(-1)) };
       };
@@ -481,7 +485,9 @@ describe("Barnacle unified lifecycle", () => {
           seed.pr.body =
             "## What Problem This Solves\n\nA gateway reply was lost.\n\n## Evidence\n\nRegression coverage reproduces the lost reply.";
           seed.pr.labels = [{ name: label }, { name: "r: support" }];
-          if (hold === "present") seed.pr.labels.push({ name: "no-stale" });
+          if (hold === "present") {
+            seed.pr.labels.push({ name: "no-stale" });
+          }
           seed.comments = [];
           const h = harness(seed);
           h.options.github.paginate = async () => [
@@ -510,7 +516,9 @@ describe("Barnacle unified lifecycle", () => {
           });
           assert.deepEqual(h.writes, hold === "none" ? ["warning", "close"] : []);
           assert.equal(h.state.pr.state, hold === "none" ? "closed" : "open");
-          if (hold === "arriving") assert.equal(reads, 2);
+          if (hold === "arriving") {
+            assert.equal(reads, 2);
+          }
         });
       }
     }
@@ -1034,9 +1042,11 @@ describe("Barnacle unified lifecycle", () => {
             expectedAppId: 2729701,
           };
           let failure;
-          await runBarnacleAutoResponse(options).catch((error) => {
+          try {
+            await runBarnacleAutoResponse(options);
+          } catch (error) {
             failure = error;
-          });
+          }
           assert.equal(changed, true);
           if (change === "none") {
             assert.equal(failure, undefined);
@@ -1305,10 +1315,7 @@ describe("Barnacle PR inactivity", () => {
       const comments =
         issue_number === 1
           ? Array.from({ length: 700 }, (_, id) => comment(id + 1, warningBody))
-          : h.state.comments.map((comment) => ({
-              ...comment,
-              body: comment.body.replace("item=10 ", `item=${issue_number} `),
-            }));
+          : h.state.comments.map((entry) => commentForItem(entry, 10, issue_number));
       return { data: structuredClone(comments.slice((page - 1) * 100, page * 100)) };
     };
     const result = await runStaleLifecycle({
