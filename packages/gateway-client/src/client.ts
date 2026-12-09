@@ -224,6 +224,9 @@ export class GatewayClient {
   private suppressedTransientPreHelloCleanCloses = 0;
 
   constructor(opts: GatewayClientOptions) {
+    if (opts.bridge87DeviceAuth && !opts.deviceIdentity) {
+      throw new Error("bridge87 requires an explicitly supplied existing device identity");
+    }
     // Defaults keep the package inert until device identity support is used.
     this.deps = resolveHostDeps(opts.hostDeps);
     this.deviceAuth = new GatewayClientDeviceAuth(this.deps);

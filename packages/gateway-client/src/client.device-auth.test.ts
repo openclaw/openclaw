@@ -196,6 +196,15 @@ const hello = {
 };
 
 describe("GatewayClient host token storage", () => {
+  it("refuses explicit bridge87 before consulting identity creation", () => {
+    const loadOrCreateDeviceIdentity = vi.fn();
+    expect(() => new GatewayClient({
+      url: "ws://127.0.0.1:18789",
+      bridge87DeviceAuth: async () => "unused",
+      hostDeps: { loadOrCreateDeviceIdentity },
+    })).toThrow("explicitly supplied existing device identity");
+    expect(loadOrCreateDeviceIdentity).not.toHaveBeenCalled();
+  });
   it.each([
     ["grant-revoked", false],
     ["plugin-lifetime-retired", true],
