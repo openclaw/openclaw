@@ -453,7 +453,6 @@ it("shares broadcast compression by audience and window and packs small outputs"
   publish(payloads[2]!);
   // Each publish has two payload windows and five pairs of envelope pieces.
   expect(deflates).toHaveBeenCalledTimes(24);
-  // Four exact cached segments and at most one refill for the transient envelopes.
   expect(owned.mock.calls.length).toBeLessThanOrEqual(5);
   publish(payloads[3]!);
   expect(deflates).toHaveBeenCalledTimes(36);
