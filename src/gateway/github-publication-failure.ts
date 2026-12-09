@@ -333,10 +333,10 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
     return { code: "workspace_changed", nextAction: message };
   }
   if (message.includes("transport configuration") || message.includes("replacement metadata")) {
+    const reason = /[.!?]$/u.test(message) ? message : `${message}.`;
     return {
       code: "workspace_changed",
-      nextAction:
-        "Remove the unsupported Git transport or replacement configuration from the session worktree, then retry.",
+      nextAction: `${reason} Remove it from the session worktree, then retry.`,
     };
   }
   if (message.includes("publication workspace base")) {
