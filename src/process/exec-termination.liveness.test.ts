@@ -46,6 +46,7 @@ export const isChildProcessTreeAliveAsync = () => { throw new Error('unexpected 
 export const isProcessGroupGoneByKernel = () => { throw new Error('unexpected POSIX group'); };
 export const hasErrnoCode = () => { throw new Error('unexpected POSIX signal error'); };
 export const killProcessTree = () => { throw new Error('unexpected POSIX termination'); };
+export class LinuxRelayChild { constructor() { throw new Error('unexpected Linux relay launch'); } }
 export const scheduleAdoptedChildZombieReapAfterExit = () => { throw new Error('unexpected POSIX reaping'); };
 export const runOutsideCommandProcessScope = operation => operation();
 let child, failure;
