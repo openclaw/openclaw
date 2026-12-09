@@ -158,6 +158,11 @@ export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
   /** Transcript branch leaf from which this turn was admitted. */
   originatingLeafEntryId?: string | null;
+  prepareQueuedInput?: (input: {
+    abortSignal: AbortSignal;
+    prompt: string;
+    transcriptPrompt?: string;
+  }) => Promise<{ prompt: string; transcriptPrompt?: string } | undefined>;
   onAdopted: () => void | Promise<void>;
   /** Return false to reject followup enqueue. */
   onDeferred?: () => boolean | void;

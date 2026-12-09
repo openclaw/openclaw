@@ -309,6 +309,60 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
+  it("refreshes queued text before canonical input admission", async () => {
+    const { createFollowupRunner } = await import("./followup-runner.js");
+    const text = "BLUE\n[retained attachment]";
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text, idempotencyKey: "edited:user" },
+      target: { ...scope(), sessionEntry: undefined, config },
+      updateMode: "none",
+    });
+    recorders.push(recorder);
+    const run = createQueueTestRun(
+      {
+        prompt: text,
+        transcriptPrompt: text,
+        userTurnTranscriptRecorder: recorder,
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          onAdopted: () => {},
+          prepareQueuedInput: async ({ prompt, transcriptPrompt }) => ({
+            prompt: prompt.replace("BLUE", "GREEN"),
+            transcriptPrompt: transcriptPrompt?.replace("BLUE", "GREEN"),
+          }),
+        },
+      },
+      { agentId: "main", sessionKey, sessionId, config },
+    );
+    const inputs: string[] = [];
+    vi.mocked(executeAgentTurn).mockImplementation(async (params) => {
+      inputs.push(params.turn.commandBody);
+      const message = await params.followupRun.userTurnTranscriptRecorder?.resolveMessage();
+      assert(message, "runtime user message missing");
+      await appendTranscriptMessage(scope(), { message });
+      return { runId: "edited-run", outcome: { kind: "rejected", payload: { text: "done" } } };
+    });
+    enqueue(run);
+    await drain(
+      createFollowupRunner({
+        storePath: fixture.storePath(),
+        sessionKey,
+        typingMode: "never",
+        defaultModel: "gpt-test",
+      }),
+    );
+    expect(inputs).toEqual(["GREEN\n[retained attachment]"]);
+    expect(await loadMessages()).toMatchObject([
+      {
+        message: {
+          role: "user",
+          content: "GREEN\n[retained attachment]",
+          idempotencyKey: "edited:user",
+        },
+      },
+    ]);
+  });
+
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");
     const unstaged: FollowupRun = {

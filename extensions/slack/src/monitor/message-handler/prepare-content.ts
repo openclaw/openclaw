@@ -70,6 +70,47 @@ function renderSlackUserMentions(
   return resolveSlackCommandSource(text, renderedMentions).text;
 }
 
+async function resolveSlackMessageMentions(
+  textParts: Array<string | undefined>,
+  resolveUserName?: (userId: string) => Promise<{ name?: string }>,
+) {
+  const renderedMentions = new Map<string, string | null>();
+  if (resolveUserName) {
+    const mentionIds = collectUniqueSlackMentionIds(textParts);
+    const lookupIds = mentionIds.slice(0, SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE);
+    const skippedLookups = mentionIds.length - lookupIds.length;
+    if (skippedLookups > 0) {
+      logVerbose(
+        `slack: skipping ${skippedLookups} mention lookup(s) beyond per-message cap (${SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE})`,
+      );
+    }
+    const { results } = await runTasksWithConcurrency({
+      tasks: lookupIds.map((userId) => async () => {
+        const user = await resolveUserName(userId);
+        const renderedName = normalizeOptionalString(user?.name);
+        return { userId, rendered: renderedName ? `<@${userId}> (${renderedName})` : null };
+      }),
+      limit: SLACK_MENTION_RESOLUTION_CONCURRENCY,
+    });
+    for (const result of results) {
+      if (!result) {
+        continue;
+      }
+      renderedMentions.set(result.userId, result.rendered);
+    }
+  }
+
+  return renderedMentions;
+}
+
+export async function renderSlackMessageText(
+  text: string,
+  resolveUserName: (userId: string) => Promise<{ name?: string }>,
+): Promise<string> {
+  const renderedMentions = await resolveSlackMessageMentions([text], resolveUserName);
+  return renderSlackUserMentions(text, renderedMentions) ?? "";
+}
+
 export async function resolveSlackMessageContent(params: {
   message: SlackMessageEvent;
   isThreadReply: boolean;
@@ -122,32 +163,7 @@ export async function resolveSlackMessageContent(params: {
 
   const primaryText = resolveSlackMessageText(params.message);
   const textParts = [primaryText, attachmentContent?.text, botAttachmentText];
-  const renderedMentions = new Map<string, string | null>();
-  const resolveUserName = params.resolveUserName;
-  if (resolveUserName) {
-    const mentionIds = collectUniqueSlackMentionIds(textParts);
-    const lookupIds = mentionIds.slice(0, SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE);
-    const skippedLookups = mentionIds.length - lookupIds.length;
-    if (skippedLookups > 0) {
-      logVerbose(
-        `slack: skipping ${skippedLookups} mention lookup(s) beyond per-message cap (${SLACK_MENTION_RESOLUTION_MAX_LOOKUPS_PER_MESSAGE})`,
-      );
-    }
-    const { results } = await runTasksWithConcurrency({
-      tasks: lookupIds.map((userId) => async () => {
-        const user = await resolveUserName(userId);
-        const renderedName = normalizeOptionalString(user?.name);
-        return { userId, rendered: renderedName ? `<@${userId}> (${renderedName})` : null };
-      }),
-      limit: SLACK_MENTION_RESOLUTION_CONCURRENCY,
-    });
-    for (const result of results) {
-      if (!result) {
-        continue;
-      }
-      renderedMentions.set(result.userId, result.rendered);
-    }
-  }
+  const renderedMentions = await resolveSlackMessageMentions(textParts, params.resolveUserName);
 
   const commandSource = resolveSlackCommandSource(
     normalizeOptionalString(params.message.text) ?? "",

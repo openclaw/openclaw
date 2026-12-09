@@ -327,7 +327,37 @@ export async function prepareReplyAgentTurn<TConfigured>(
         // candidate prepares this new selection before using thinking defaults.
         delete run.preparedModelProfile;
       }
-      const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
+      let refreshedInput: { prompt: string; transcriptPrompt?: string } | undefined;
+      const queuedSource = sources.length === 1 ? sources[0] : undefined;
+      const prepareInput = queuedSource?.turnAdoptionLifecycle?.prepareQueuedInput;
+      const recorder = queuedSource?.userTurnTranscriptRecorder;
+      if (
+        kind === "queued_followup" &&
+        queuedSource &&
+        prepareInput &&
+        !recorder?.hasPersisted() &&
+        !recorder?.getPendingInputMessage?.()
+      ) {
+        refreshedInput = await prepareInput({
+          abortSignal: operation.abortSignal,
+          prompt: queuedSource.prompt,
+          transcriptPrompt: queuedSource.transcriptPrompt,
+        });
+        assertAdmissionCurrent();
+        if (refreshedInput) {
+          queuedSource.prompt = refreshedInput.prompt;
+          queuedSource.transcriptPrompt = refreshedInput.transcriptPrompt;
+          recorder?.replaceTextBeforePersistence?.(
+            refreshedInput.transcriptPrompt ?? refreshedInput.prompt,
+          );
+        }
+      }
+      const queued: InternalFollowupRun = {
+        ...params.queued,
+        ...refreshedInput,
+        operatorAuthority,
+        run,
+      };
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
         sessionKey: replySessionKey,
