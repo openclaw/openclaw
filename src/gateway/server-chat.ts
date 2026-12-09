@@ -716,7 +716,7 @@ export function createAgentEventHandler({
   ) => {
     const { clientRunId, sourceRunId } = delivery;
     const run = chatRunState.getOrCreate(clientRunId);
-    const hadRawText = !!run.rawBuffer;
+    const hadRawText = Boolean(run.rawBuffer);
     const hasRawText = chatRunState.updateBuffer(clientRunId, input, source, appendBase) > 0;
     if (!hasRawText && !hadRawText) {
       return;
