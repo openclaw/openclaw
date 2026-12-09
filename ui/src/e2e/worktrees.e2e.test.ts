@@ -69,17 +69,21 @@ suite.define(() => {
       expect(firstTab.leadingEdgeClickable).toBe(true);
       const description = page.locator(".page-subtitle");
       if (layout === "phone") {
-        expect(
-          await tablist.evaluate((list) => {
-            const heading = list.closest(".sessions-hub-header")!.querySelector("h1")!;
-            return Boolean(
+        const headingState = await tablist.evaluate((list) => {
+          const heading = list.closest(".sessions-hub-header")!.querySelector("h1")!;
+          const style = getComputedStyle(heading);
+          return {
+            followsTabs: Boolean(
               list.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
-            );
-          }),
-        ).toBe(true);
+            ),
+            clipsContent: style.clipPath !== "none" || style.overflow === "hidden",
+          };
+        });
+        expect(headingState).toEqual({ followsTabs: true, clipsContent: true });
+        expect(Math.max(title!.width, title!.height)).toBeLessThanOrEqual(1);
         const descriptionBox = await description.boundingBox();
         expect(descriptionBox).not.toBeNull();
-        expect(tabs!.y + tabs!.height).toBeLessThanOrEqual(descriptionBox!.y);
+        expect(tabs!.y + tabs!.height).toBeLessThan(descriptionBox!.y);
         const slotWidth = tabs!.width / guides.length;
         for (const [index, { left, right, labelLeft, labelRight }] of guides.entries()) {
           const slotLeft = tabs!.x + index * slotWidth;
