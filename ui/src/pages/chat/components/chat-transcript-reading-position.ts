@@ -182,9 +182,12 @@ export class TranscriptReadingPosition {
 
   private holdsNativeOffset(): boolean {
     const { nativeInputActive, inputAwaitingScroll, touchActive } = this.host.offsetState;
+    const element = this.host.scrollElement;
     return (
       (nativeInputActive && (this.host.virtualizer.isScrolling || !inputAwaitingScroll)) ||
-      touchActive
+      touchActive ||
+      (element !== null &&
+        (element.scrollTop < 0 || element.scrollTop > (maxTranscriptScrollOffset(element) ?? 0)))
     );
   }
 
@@ -452,9 +455,6 @@ export class TranscriptReadingPosition {
           this.settle();
         });
       }
-      return;
-    }
-    if (!force && element && (offset < 0 || offset > (maxTranscriptScrollOffset(element) ?? 0))) {
       return;
     }
     this.columnShift = 0;

@@ -29,7 +29,10 @@ function readingPosition(offset: number, presented = () => true) {
     observeElementOffset: vi.fn(),
   });
   virtualizer.scrollElement = viewport;
-  rows.forEach((row, index) => virtualizer.elementsCache.set(String(index), row));
+  rows.forEach((row, index) => {
+    virtualizer.elementsCache.set(String(index), row);
+    virtualizer.itemSizeCache.set(String(index), 120);
+  });
   viewport.scrollTop = offset;
   const queued: (() => void)[] = [];
   const position = new TranscriptReadingPosition({
@@ -111,4 +114,25 @@ it("restores a search return at its viewport point after the filtered viewport c
   position.reconcile();
   expect(viewport.scrollTop).toBe(200);
   expect(bubble.getBoundingClientRect().top - edge).toBe(160);
+});
+
+it("keeps the reader when history lands above it during an overscroll bounce that drops writes", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  const reader = rows[0]!;
+  const top = reader.getBoundingClientRect().top;
+  const content = reader.parentElement!.parentElement!;
+  content.style.transform = "translateY(40px)";
+  Object.defineProperties(viewport, {
+    scrollTop: { configurable: true, get: () => -40, set: () => {} },
+    scrollTo: { configurable: true, value: () => {} },
+  });
+  position.onScroll();
+  reader.before(Object.assign(document.createElement("div"), { style: "height:100px" }));
+  position.reconcile();
+  expect(reader.getBoundingClientRect().top).toBe(top + 40);
+  content.style.transform = "";
+  Reflect.deleteProperty(viewport, "scrollTop");
+  Reflect.deleteProperty(viewport, "scrollTo");
+  position.onScroll();
+  expect(reader.getBoundingClientRect().top).toBe(top);
 });
