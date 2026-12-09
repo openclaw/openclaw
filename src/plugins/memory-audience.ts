@@ -160,6 +160,13 @@ function assertRecordCurrent(record: AudienceRecord): void {
   }
 }
 
+export function isPrivateMemoryRun(options?: {
+  privateSession?: boolean;
+  memoryAudience?: { privateSession?: true };
+}): boolean {
+  return options?.privateSession === true || options?.memoryAudience?.privateSession === true;
+}
+
 function privateSessionFact(lineagePrivate: boolean): { privateSession?: true } {
   return lineagePrivate ? { privateSession: true } : {};
 }

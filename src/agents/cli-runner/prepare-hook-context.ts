@@ -15,7 +15,7 @@ import type { RunCliAgentParams } from "./types.js";
 type HookRunner = NonNullable<ReturnType<typeof getGlobalHookRunner>>;
 
 type CliTurnMemoryAudience = {
-  memoryAudience?: MemoryAudience;
+  runFacts: { memoryAudience?: MemoryAudience; privateSession?: true };
   /**
    * The audience a loopback grant on `sessionKey` carries: this turn's resolution for
    * its own session, otherwise that session's own resolution, leased by the turn.
@@ -55,7 +55,8 @@ export async function prepareCliTurnHookContext(
       contextTokenBudget: facts.contextTokenBudget,
       trigger: run.trigger,
       inputProvenance: run.inputProvenance,
-      ...buildAgentHookMemoryAudienceFields(turnAudience.memoryAudience, run.sessionKey),
+      ...buildAgentHookMemoryAudienceFields(turnAudience.runFacts.memoryAudience, run.sessionKey),
+      ...(turnAudience.runFacts.privateSession ? { privateSession: true } : {}),
       ...buildAgentHookContextChannelFields(run),
       ...(requesterDeviceId ? { requesterDeviceId } : {}),
       ...(execRequestOwners ? { execRequestOwners } : {}),
@@ -71,17 +72,20 @@ async function resolveCliTurnMemoryAudience(
     // A scheduled run's memory parent exists only on its admitted context. Admission
     // is idempotent, so admitting here leaves the run's later admissions unchanged.
     const admitted = await admitCliRunParams(run, options.agentId);
-    const { memoryAudience, release } = await resolveCliMcpMemoryAudience(admitted, {
-      agentId: options.agentId,
-      sessionKey,
-    });
+    const { memoryAudience, privateSession, release } = await resolveCliMcpMemoryAudience(
+      admitted,
+      {
+        agentId: options.agentId,
+        sessionKey,
+      },
+    );
     options.resources.defer(release);
-    return { memoryAudience };
+    return { memoryAudience, privateSession };
   };
   const sessionKey = run.sessionKey;
   const own = options.skip || !sessionKey ? undefined : await resolve(sessionKey);
   return {
-    memoryAudience: own?.memoryAudience,
+    runFacts: { memoryAudience: own?.memoryAudience, privateSession: own?.privateSession },
     forGrant: async (grantSessionKey) =>
       own && grantSessionKey === sessionKey ? own : await resolve(grantSessionKey),
   };

@@ -17,6 +17,7 @@ import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import { readScheduledToolTargets } from "../cron/execution-context-registry.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
+import { isPrivateMemoryRun } from "../plugins/memory-audience.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
@@ -207,7 +208,7 @@ export function* assembleOpenClawCodingTools(
       options?.senderIsOwner === false || options?.isTurnTainted?.() === true
         ? "untrusted"
         : "agent",
-    privateSession: options?.memoryAudience?.privateSession === true,
+    privateSession: isPrivateMemoryRun(options),
     sessionId: options?.sessionId,
     sessionKey: options?.runSessionKey ?? options?.sessionKey,
   });

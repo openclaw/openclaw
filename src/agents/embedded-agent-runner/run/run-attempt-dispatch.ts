@@ -347,7 +347,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   });
   assertActiveRun();
   // Resolve after the last fallible preparation so the attempt's finally owns the leases.
-  const { memoryAudience, release: releaseMemoryAudience } =
+  const { release: releaseMemoryAudience, ...memoryFacts } =
     await resolveEmbeddedAttemptMemoryAudience({
       run: params,
       agentId: workspaceResolution.agentId,
@@ -422,7 +422,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     toolUsageRankingSeed: entry?.toolUsageRankingSeed,
     // A fork reads another session's row; its caller passes that session's prewarm.
     promptCacheKeepWarm: params.promptCacheKeepWarm ?? entry?.promptCacheKeepWarm,
-    memoryAudience,
+    ...memoryFacts,
     conversationRecall: params.conversationRecall,
     promptCacheKey: params.promptCacheKey,
     sandboxSessionKey: params.sandboxSessionKey,

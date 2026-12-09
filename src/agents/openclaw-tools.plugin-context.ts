@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   assertMemoryAudienceCurrent,
   assertMemoryAudienceSession,
+  isPrivateMemoryRun,
 } from "../plugins/memory-audience.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
@@ -172,7 +173,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,
-      privateSession: options?.memoryAudience?.privateSession === true || undefined,
+      privateSession: isPrivateMemoryRun(options) || undefined,
       conversationReadOrigin: normalizeConversationReadInvocationOrigin(
         options?.conversationReadOrigin,
       ),

@@ -1,3 +1,4 @@
+import { isPrivateMemoryRun } from "../plugins/memory-audience.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createGatewayTool } from "./tools/gateway-tool.js";
@@ -32,12 +33,7 @@ export function createHostedGatewayTools(
     }),
     ...(preparedDelegateTools ?? createOpenClawDelegateToolsForRun({ ...options, sessionAgentId })),
     ...(personalInstructionsEnabled
-      ? [
-          createPersonalInstructionsTool(
-            sessionAgentId,
-            options?.memoryAudience?.privateSession === true,
-          ),
-        ]
+      ? [createPersonalInstructionsTool(sessionAgentId, isPrivateMemoryRun(options))]
       : []),
   ];
 }

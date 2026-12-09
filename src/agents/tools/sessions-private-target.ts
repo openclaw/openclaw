@@ -71,3 +71,22 @@ export async function readPrivateLineageEntries(
   );
   return entries;
 }
+
+export async function readSessionPrivateFact(
+  cfg: OpenClawConfig,
+  sessionKey: string | undefined,
+  fallbackAgentId?: string,
+): Promise<boolean> {
+  const agentId = sessionKey
+    ? (parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId)
+    : undefined;
+  if (!sessionKey || !agentId) {
+    return false;
+  }
+  const entry = await readSessionEntryReadOnlyInWorker({
+    agentId,
+    sessionKey,
+    storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+  });
+  return entry?.privateSession === true;
+}

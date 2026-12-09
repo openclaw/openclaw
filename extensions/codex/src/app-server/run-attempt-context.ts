@@ -130,6 +130,7 @@ export async function prepareCodexAttemptContext(
     // Prompt hooks (Active Memory recall) need the turn's host-resolved memory audience,
     // as dynamic tools already receive it; the shared hook builder adds its currency guard.
     ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
+    ...(params.privateSession ? { privateSession: true } : {}),
     sandboxed: sandbox?.enabled === true,
     ...hookContextWindowFields,
   };
