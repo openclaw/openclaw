@@ -156,7 +156,9 @@ final class WatchConnectivityReceiver: NSObject, @unchecked Sendable {
     func sendAppCommand(_ message: WatchAppCommandMessage) async -> WatchReplySendResult {
         guard message.command != .sendChat else {
             return Self.unavailableResult(OpenClawWatchChatDeliveryError(
-                code: "upgrade_required", message: "Save Watch chat through its delivery journal before sending."))
+                code: "upgrade_required",
+                message: String(
+                    localized: "Save Watch chat through its delivery journal before sending.")))
         }
         return await self.withActivatedSession { session in
             await self.sendPayload(Self.encodeAppCommandPayload(message), session: session)

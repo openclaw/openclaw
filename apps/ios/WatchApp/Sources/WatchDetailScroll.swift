@@ -14,7 +14,7 @@ struct WatchDetailScroll<Content: View>: View {
             .padding(.bottom, 18)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(WatchClawStyle.background.ignoresSafeArea())
+        .background(WatchClawBackdrop())
         .navigationTitle(self.title)
     }
 }

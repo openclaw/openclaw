@@ -8,13 +8,21 @@ struct WatchPrimaryLabel: View {
             WatchVoiceGlyph()
             Text(self.title)
                 .font(WatchClawType.captionBold)
+                .foregroundStyle(.white)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 7)
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
+        .contentShape(Capsule(style: .continuous))
         .background {
             Capsule(style: .continuous)
-                .fill(WatchClawStyle.hotGradient)
+                .fill(WatchClawStyle.brandGradient)
+        }
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
         }
     }
 }
