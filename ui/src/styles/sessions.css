@@ -320,7 +320,8 @@
   );
 }
 
-.session-row__lead :is(.session-owner-chip__initials, .viewer-avatar__initials) {
+.session-row__lead .session-owner-chip__initials,
+.session-row__lead .viewer-avatar__initials {
   translate: -2px -2px;
 }
 
