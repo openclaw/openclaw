@@ -40,7 +40,7 @@ export type WorkboardProps = {
   heading?: JSX.Element;
   scopeControl?: () => JSX.Element;
   revision?: number;
-  pageError?: string | null;
+  initialError?: string;
   overlayOpen?: boolean;
   presented?: boolean;
   detailBoardAutomation?: BoardAutomationState;
@@ -198,13 +198,6 @@ export function refreshStatusLabel(state: WorkboardUiState) {
       : t("workboard.lastRefreshed", { time: formatRefreshTime(state.lastRefreshAt) });
   }
   return state.lastRefreshError ? t("workboard.refreshError") : "";
-}
-
-export function workboardErrorMessage(
-  state: Pick<WorkboardUiState, "error" | "lastRefreshError">,
-  pageError?: string | null,
-) {
-  return state.error ?? pageError ?? state.lastRefreshError;
 }
 
 export function canMutate(workboard: WorkboardProps): boolean {

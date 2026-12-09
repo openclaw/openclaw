@@ -26,14 +26,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, writeFileSync } from "node:fs";
 import type { HeapProfiler, Profiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
-import { registerHooks } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.js";
@@ -84,12 +84,16 @@ const { values } = parseArgs({
     "search-query": { type: "string", default: "searchwalkcommon" },
     "search-concurrency": { type: "string", default: "1" },
     "active-runs": { type: "string", default: "0" },
+    "runtime-auth-snapshots": { type: "boolean", default: false },
+    "rpc-per-minute": { type: "string" },
+    "count-path-calls": { type: "boolean", default: false },
   },
 });
 assert(values["state-dir"], "--state-dir must name a new synthetic directory");
 assert(values.mode === "timing" || values.mode === "allocation" || values.mode === "verify");
 assert(!values["cpu-profile"] || values.mode === "timing", "Separate CPU and heap sampling");
 assert(global.gc, "Run with --expose-gc");
+assert(!values["count-path-calls"] || values.mode === "verify");
 assert(
   !values["count-visits"] || values.mode === "verify",
   "Work-count instrumentation is not a timing/allocation run",
@@ -103,6 +107,10 @@ if (values["source-ref"]) {
   const sources = new Map(
     [
       "src/agents/agent-runtime-metadata.ts",
+      "src/agents/auth-profiles/runtime-snapshot-selection.ts",
+      "src/agents/auth-profiles/runtime-snapshots.ts",
+      "src/agents/model-runtime-aliases.ts",
+      "src/gateway/session-runtime-resolution.ts",
       "src/gateway/session-utils-projection.ts",
       "src/gateway/session-utils-model.ts",
       "src/gateway/session-utils-row.ts",
@@ -136,6 +144,7 @@ const integer = (
     | "sessions"
     | "agents"
     | "iterations"
+    | "rpc-per-minute"
     | "warmup"
     | "updates-per-list"
     | "active-runs"
@@ -146,6 +155,7 @@ const integer = (
 const sessions = integer("sessions", values["list-shape"] ? 200 : 100);
 const agents = integer("agents", 4);
 const iterations = integer("iterations");
+const rpcInterval = values["rpc-per-minute"] ? 60_000 / integer("rpc-per-minute") : 0;
 const warmup = integer("warmup");
 const updatesPerList = integer("updates-per-list", 0);
 const activeRuns = integer("active-runs", 0);
@@ -266,6 +276,36 @@ if (values["search-workload"]) {
 }
 if (values["search-discovery"]) {
   cfg.tools = { sessions: { visibility: "all" }, agentToAgent: { enabled: true } };
+}
+if (values["runtime-auth-snapshots"]) {
+  cfg.agents!.defaults!.model = { primary: "auth-snapshot/fixture" };
+  cfg.models = {
+    providers: {
+      "auth-snapshot": {
+        baseUrl: "https://example.invalid/v1",
+        models: [],
+        agentRuntime: { id: "auto" },
+      },
+    },
+  };
+  const { resolveAgentDir } = await import("../../src/agents/agent-scope-config.js");
+  const { prepareSharedAuthStoreOwnership } =
+    await import("../../src/agents/auth-profiles/path-resolve.async.js");
+  const { replaceRuntimeAuthProfileStoreSnapshotsAsync } =
+    await import("../../src/agents/auth-profiles/runtime-snapshots.js");
+  await prepareSharedAuthStoreOwnership();
+  await replaceRuntimeAuthProfileStoreSnapshotsAsync(
+    ["main", ...siblings].map((agentId) => ({
+      agentDir: resolveAgentDir(cfg, agentId),
+      store: {
+        version: 1,
+        profiles: {
+          "auth-snapshot:fixture": { type: "api_key", provider: "auth-snapshot", key: agentId },
+        },
+        order: { "auth-snapshot": ["auth-snapshot:fixture"] },
+      },
+    })),
+  );
 }
 config.setRuntimeConfigSnapshot(cfg);
 if (siblingSessions && !values["reuse-fixture"]) {
@@ -611,7 +651,7 @@ function sampledCpu(profile: Profiler.Profile) {
 }
 
 try {
-  if (values["search-discovery"]) {
+  if (values["search-discovery"] || values["runtime-auth-snapshots"]) {
     const { acquireGatewayStateOwner } = await import("../../src/infra/gateway-state-owner.js");
     const { defaultPayload } = await import("../../src/infra/gateway-state-owner-record.js");
     const { resolveOpenClawStateSqlitePath } =
@@ -799,9 +839,10 @@ try {
   const { createSessionsSearchTool } = values["search-discovery"]
     ? await import("../../src/agents/tools/sessions-search-tool.js")
     : { createSessionsSearchTool: undefined };
-  const embedded = values["search-discovery"]
-    ? await import("../../src/agents/tools/embedded-gateway-stub.js")
-    : undefined;
+  const embedded =
+    values["search-discovery"] || values["runtime-auth-snapshots"]
+      ? await import("../../src/agents/tools/embedded-gateway-stub.js")
+      : undefined;
   const searchConcurrency = parseStrictIntegerOption({
     raw: values["search-concurrency"],
     label: "--search-concurrency",
@@ -831,7 +872,16 @@ try {
     },
   );
   const releaseEmbedded = embedded?.bindEmbeddedSessionRowProjection(Promise.resolve(projection!));
+  const authSnapshotGateway = values["runtime-auth-snapshots"]
+    ? embedded?.createEmbeddedCallGateway()
+    : undefined;
   const readOne = async (index: number) => {
+    if (authSnapshotGateway) {
+      return authSnapshotGateway<SessionsListResult>({
+        method: "sessions.list",
+        params: cases[index % cases.length],
+      });
+    }
     if (!createSessionsSearchTool || !embedded) {
       return readList(cases[index % cases.length]!);
     }
@@ -956,7 +1006,11 @@ try {
   >();
   const responses = values.mode === "verify" ? createHash("sha256") : undefined;
   const run = async (count: number, measured: boolean) => {
+    const started = performance.now();
     for (let index = 0; index < count; index++) {
+      if (measured && rpcInterval) {
+        await delay(Math.max(0, started + (index + 1) * rpcInterval - performance.now()));
+      }
       clock += 1_000;
       let before = process.threadCpuUsage();
       for (let step = 0; step < updatesPerList; step++) {
@@ -1153,7 +1207,59 @@ try {
   const workersBefore = structuredClone(workerPhases);
   const processBefore = process.cpuUsage();
   const before = process.threadCpuUsage();
-  await run(iterations, true);
+  const pathCalls: Record<string, number> = {};
+  const restore = new DisposableStack();
+  function countCalls<T>(owner: T, key: keyof T, name: string) {
+    const original = owner[key];
+    if (typeof original !== "function") {
+      throw new TypeError(name);
+    }
+    pathCalls[name] = 0;
+    owner[key] = new Proxy(original, {
+      apply(target, receiver, args) {
+        pathCalls[name] = (pathCalls[name] ?? 0) + 1;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    restore.defer(() => {
+      owner[key] = original;
+    });
+  }
+  try {
+    if (values["count-path-calls"]) {
+      restore.defer(syncBuiltinESMExports);
+      for (const key of ["join", "resolve", "dirname", "normalize", "basename"] as const) {
+        countCalls(path, key, `path.${key}`);
+      }
+      for (const key of [
+        "existsSync",
+        "statSync",
+        "lstatSync",
+        "realpathSync",
+        "readFileSync",
+        "accessSync",
+        "openSync",
+        "readdirSync",
+      ] as const) {
+        countCalls(fs, key, `fs.${key}`);
+      }
+      for (const key of [
+        "stat",
+        "lstat",
+        "realpath",
+        "readFile",
+        "access",
+        "open",
+        "readdir",
+      ] as const) {
+        countCalls(fs.promises, key, `fs.promises.${key}`);
+      }
+      syncBuiltinESMExports();
+    }
+    await run(iterations, true);
+  } finally {
+    restore.dispose();
+  }
   const processUsed = process.cpuUsage(processBefore);
   const measuredSearchPhases = searchPhases.slice(measuredSearchStart);
   const measuredWorkerPhases = Object.fromEntries(
@@ -1351,6 +1457,11 @@ try {
     },
     agents: Object.keys(cfg.agents?.entries ?? {}).length,
     iterations,
+    pathCallsPerList:
+      values["count-path-calls"] &&
+      Object.fromEntries(
+        Object.entries(pathCalls).map(([name, count]) => [name, count / iterations]),
+      ),
     warmup,
     updatesPerList,
     runningCandidateSelections,

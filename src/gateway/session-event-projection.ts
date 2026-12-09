@@ -19,10 +19,7 @@ import {
 } from "./session-ancestor-references.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { receivesLegacySessionPins } from "./session-pin-compatibility.js";
-import {
-  createSessionRowDeltaDiffer,
-  prepareSessionRowDeltaFields,
-} from "./session-row-delta-fields.js";
+import { createSessionRowDeltaDiffer } from "./session-row-delta-fields.js";
 import { sessionRowId } from "./session-row-identity.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
@@ -248,20 +245,13 @@ export function prepareSessionEventProjection(
         const ancestorRowIds: number[] | undefined = reuseEnvelope ? [] : undefined;
         const ancestorRows = ancestors?.every((ancestor) => projection.isCurrent(ancestor))
           ? ancestors.flatMap((ancestor) => {
-              const target = presentation.target({
-                key: ancestor.key,
-                agentId: ancestor.agentId,
-                storePath: ancestor.storeTarget.storePath,
-              });
-              if (!target || !presentation.sharing.canReadTarget(target)) {
+              const presented = presentation.present(ancestor, enrichment, "readable");
+              if (!presented) {
                 hiddenAncestors.push({ key: ancestor.key, histories: new Map() });
                 return [];
               }
-              const presented = presentation.present(ancestor, enrichment);
-              if (presented) {
-                ancestorRowIds?.push(sessionRowId(presented));
-              }
-              return presented ? [prepareSessionAncestor(presented)] : [];
+              ancestorRowIds?.push(sessionRowId(presented));
+              return [prepareSessionAncestor(presented)];
             })
           : undefined;
         // Different identities can receive identical immutable rows. Share delivery work
@@ -301,9 +291,6 @@ export function prepareSessionEventProjection(
       let delivery = deliveries.get(references.history);
       if (!delivery) {
         const { row } = audience;
-        if (rowDeltas) {
-          prepareSessionRowDeltaFields(row, record.materialized.publicationIdentity);
-        }
         const plan = references.prepareDelivery(
           row,
           audience.ancestors,
@@ -311,6 +298,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           // Rosters skip recaps, so a full recap row cannot certify a later reference.
           event !== "sessions.changed" || source.reason !== "activity-summary",
+          record.materialized.publicationIdentity,
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],

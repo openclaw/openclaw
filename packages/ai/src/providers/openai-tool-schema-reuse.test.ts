@@ -9,7 +9,7 @@ import type { ToolSchemaModelCompat } from "./agent-tools-parameter-schema.js";
 import { convertResponsesToolPayload } from "./openai-responses-tools.js";
 import { prepareOpenAITools } from "./openai-tool-projection.js";
 import { normalizeOpenAIStrictCompatSchema } from "./openai-tool-schema-compat.js";
-import { normalizeOpenAIToolParameters as normalize } from "./openai-tool-schema.js";
+import { prepareOpenAIToolParameterNormalizer } from "./openai-tool-schema.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
 import {
   getPublishedRuntimeToolInputSchema as publication,
@@ -22,6 +22,7 @@ import { normalizeToolSchema } from "./tool-schema-normalization.js";
 const descriptor = { name: "choose", description: "Choose" };
 const choose = (parameters: Tool["parameters"]): Tool => ({ ...descriptor, parameters });
 const stripEnumCompat = { unsupportedToolSchemaKeywords: ["enum"] };
+const normalize = prepareOpenAIToolParameterNormalizer();
 
 function actionSchema() {
   return {
@@ -47,7 +48,8 @@ function actions(schema: Record<string, unknown>): string[] {
 function normalizePrepared(tools: Tool[], modelCompat: ToolSchemaModelCompat) {
   const { projection, schemas } = prepareOpenAITools(tools);
   const parameters = expectDefined(projection.tools[0], "projected tool").parameters;
-  return withPrepared(schemas, () => normalize(parameters, modelCompat));
+  const normalizeForModel = prepareOpenAIToolParameterNormalizer(modelCompat);
+  return withPrepared(schemas, () => normalizeForModel(parameters));
 }
 
 it("does not traverse admitted request schemas again on normalization cache hits", () => {

@@ -9,15 +9,14 @@ import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   getComparableIdentityValues,
   getReplyContext,
+  identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import type { AdmittedWebInboundMessage, WhatsAppGroupText } from "../../inbound/types.js";
 
-export type GroupHistoryEntry = {
+export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
-  body: string;
-  timestamp?: number;
-  id?: string;
+  batchedMessages?: WhatsAppGroupText[];
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -40,10 +39,46 @@ export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
+  edit?: AdmittedWebInboundMessage,
 ) {
   const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
   if (!entries?.length) {
     return undefined;
+  }
+  let contextEntries = entries;
+  if (edit) {
+    const rowIndex = entries.findIndex(
+      (entry) =>
+        (entry.id === edit.event.id ||
+          entry.batchedMessages?.some((part) => part.id === edit.event.id)) &&
+        identitiesOverlap({ jid: entry.senderJid, e164: entry.senderE164 }, edit.platform.sender),
+    );
+    const row = entries[rowIndex];
+    if (!reserve || !row) {
+      return undefined;
+    }
+    const siblings: WhatsAppGroupText[] = [];
+    if (row.batchedMessages) {
+      for (const part of row.batchedMessages) {
+        if (part.id === edit.event.id) {
+          part.body = edit.payload.body;
+        } else {
+          siblings.push(part);
+        }
+      }
+      row.body = row.batchedMessages.map((part) => part.body).join("\n");
+    } else {
+      row.body = edit.payload.body;
+    }
+    const lastSibling = siblings.at(-1);
+    contextEntries = lastSibling
+      ? entries.with(rowIndex, {
+          ...row,
+          ...lastSibling,
+          body: siblings.map((part) => part.body).join("\n"),
+          batchedMessages: siblings,
+        })
+      : entries.toSpliced(rowIndex, 1);
   }
   if (reserve) {
     for (const entry of entries) {
@@ -52,7 +87,7 @@ export function snapshotGroupHistory(
   }
   let consumed = false;
   return {
-    entries,
+    entries: contextEntries,
     markConsumed: () => {
       consumed = true;
     },

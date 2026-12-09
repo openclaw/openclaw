@@ -146,6 +146,31 @@ describe("shared toast", () => {
     expect(lane(host, "top-right").textContent).toContain("Release check: Failed");
   });
 
+  it("carries a live error into a newly opened modal without renewing its ten-second lifetime", async () => {
+    vi.useFakeTimers();
+    const host = await mountHost();
+    const signal = new AbortController().signal;
+    const release = vi.spyOn(signal, "removeEventListener");
+    const onDismiss = vi.fn();
+    showToast({ message: "Update failed", severity: "error", signal, onDismiss });
+    await settleHost(host);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    const modal = document.createElement("openclaw-modal-dialog");
+    document.body.append(modal);
+    await modal.updateComplete;
+    // The accepted open and its CSS entrance finish before the handoff event.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settleHost(host);
+    expect(host.parentElement).toBe(modal.getOverlayContainer());
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3_999 + EXIT_MS);
+    expect(onDismiss).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith("timeout");
+    expect(release.mock.calls.map(([type]) => type)).toEqual(["abort"]);
+  });
+
   it("routes successive notices through an active modal inside a shadow root", async () => {
     const appHost = await mountHost();
     const shadowOwner = document.createElement("div");

@@ -1,6 +1,7 @@
 import { expressionBuilder } from "kysely";
 import { jsonArrayValue, jsonOrderedArray } from "../../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -145,11 +146,18 @@ export function readSelectedSessionEntryRows(
         .select((eb) =>
           eb
             .or([
+              // A transcript holding only its session header has no row facts to derive;
+              // an unclassified (null) type still counts as history.
               eb.exists(
                 eb
                   .selectFrom("transcript_events")
                   .select("seq")
-                  .whereRef("session_id", "=", "session_nodes.current_session_id"),
+                  .whereRef("session_id", "=", "session_nodes.current_session_id")
+                  .where(
+                    "navigation_type",
+                    isPostgresSqlConnection(database.db) ? "is distinct from" : "is not",
+                    "session",
+                  ),
               ),
               eb.exists(
                 eb

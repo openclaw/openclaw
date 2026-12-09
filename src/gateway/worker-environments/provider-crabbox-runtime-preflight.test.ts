@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawPluginApi, WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { importFreshModule } from "../../plugin-sdk/test-helpers/import-fresh.js";
@@ -70,9 +70,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     expectDefined(register, "Crabbox plugin registration")(api);
     return expectDefined(registered, "registered Crabbox provider");
   }
-  beforeEach(() => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
-  });
   afterEach(async () => {
     for (const lifecycle of pluginLifecycles.splice(0)) {
       await lifecycle.cleanup?.({ reason: "restart" });

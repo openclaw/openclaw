@@ -180,6 +180,16 @@ folder with `rm -rf`. Never leave copies of mail anywhere else.
    update its history ID and keep its outcome. Any other digest means a message
    was added or deleted: triage it again, and ingest an `ingested` thread again
    whatever the triage says, so the manifest plan reconciles the change.
+   After a MIME decoding error, the normalizer can use readable Composio
+   `messageText` or an unambiguous HTML alternative for the full body. It never
+   substitutes a preview or snippet after a decoding error. If no usable full
+   body is available, `messages` refuses the incomplete export and `triage`
+   emits an `error` row for that thread. The triage command still prints the
+   readable threads and exits non-zero. Leave that thread's checkpoint line
+   unchanged so a later run retries it, name it in the run report as
+   `failed (undecodable)`, and carry on with the readable rows: one bad thread
+   does not stop the batch ([#208280](https://github.com/openclaw/openclaw/issues/208280)).
+   This is unlike a `gmail-read.mjs` failure, which stops the run.
 5. **Prefilter.** A triage row with a `prefilter` reason (`list-mail`,
    `automated-sender`, `bulk-category`, `calendar-notice`, `spam-or-trash` or
    `no-mail`) is skipped with that reason, without reading it further. The

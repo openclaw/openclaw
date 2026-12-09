@@ -52,6 +52,7 @@ internal enum class WearLaunchTarget(
   val initialPage: WearHomePage,
 ) {
   Chat("chat", WearHomePage.Chat),
+  ChooseChat("choose-chat", WearHomePage.Chat),
   Voice("voice", WearHomePage.Voice),
   ;
 
@@ -96,7 +97,11 @@ internal data class WearLaunchState(
   fun handled(requestId: Int): WearLaunchState = if (navigationRequest?.id == requestId) copy(navigationRequest = null) else this
 
   companion object {
-    fun initial(intent: Intent?): WearLaunchState = WearLaunchState(initialTarget = consumeWearLaunchTarget(intent))
+    fun initial(intent: Intent?): WearLaunchState {
+      val target = consumeWearLaunchTarget(intent)
+      val initial = WearLaunchState(initialTarget = target)
+      return if (target == WearLaunchTarget.ChooseChat) initial.navigate(target) else initial
+    }
   }
 }
 
@@ -123,6 +128,7 @@ class MainActivity : ComponentActivity() {
       screenshotScene = parseWearScreenshotModeIntent(intent)
     }
     launchState = WearLaunchState.initial(intent)
+    openNotificationSession(intent)
     setContent {
       val scene = screenshotScene
       if (scene == null) {
@@ -151,6 +157,19 @@ class MainActivity : ComponentActivity() {
       return
     }
     launchState = launchState.next(intent)
+    openNotificationSession(intent)
+  }
+
+  private fun openNotificationSession(intent: Intent?) {
+    val sessionKey = intent?.getStringExtra(EXTRA_SESSION_KEY)?.takeIf { it.isNotBlank() }
+    val phoneNodeId = intent?.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() }
+    val gatewayRoute = intent?.getStringExtra(EXTRA_GATEWAY_ROUTE)?.takeIf { it.isNotBlank() }
+    intent?.removeExtra(EXTRA_SESSION_KEY)
+    intent?.removeExtra(EXTRA_PHONE_NODE_ID)
+    intent?.removeExtra(EXTRA_GATEWAY_ROUTE)
+    if (sessionKey != null && phoneNodeId != null && gatewayRoute != null) {
+      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute)
+    }
   }
 
   override fun onStart() {

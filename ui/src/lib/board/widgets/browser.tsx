@@ -18,6 +18,7 @@ import { projectGateway } from "../../reactive/application.ts";
 import { useOptionalApplication } from "../../reactive/context.ts";
 import { t } from "../../reactive/i18n.ts";
 import { projectMutableSource } from "../../reactive/projection.ts";
+import { normalizeAgentId, resolveUiConversationIdentity } from "../../sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../solid-bridge.ts";
 import type { BoardWidget } from "../types.ts";
 import "./browser.css";
@@ -248,6 +249,11 @@ function BrowserDashboardWidgetContent(
                           available={available()}
                           remoteAvailable={available()}
                           presented={props.active}
+                          agentId={
+                            props.session.agentId?.trim()
+                              ? normalizeAgentId(props.session.agentId)
+                              : resolveUiConversationIdentity({}, props.session.sessionKey).agentId
+                          }
                           sessionKey={resolvedDashboard().sessionKey}
                           fixedTab={resolvedDashboard().browserTab}
                           dashboardTarget={{

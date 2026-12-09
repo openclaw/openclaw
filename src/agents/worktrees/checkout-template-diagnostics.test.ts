@@ -229,6 +229,35 @@ describe("managed template rejection diagnostics", () => {
     },
   );
 
+  it("refreshes after a fetch remote is added without changing checkout policy", async () => {
+    await git(repo, "config", "core.autocrlf", "true");
+    await fs.writeFile(path.join(repo, "unchanged.txt"), "unchanged\n");
+    await git(repo, "add", "unchanged.txt");
+    await git(repo, "commit", "-m", "add an unchanged file");
+    await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
+
+    await git(repo, "remote", "add", "review", path.join(path.dirname(repo), "remote.git"));
+    await fs.writeFile(path.join(repo, "README.md"), "advanced\n");
+    await git(repo, "commit", "-am", "advance");
+    const base = await git(repo, "rev-parse", "HEAD");
+    const refreshed = await service.create({ repoRoot: repo, name: "refresh", baseRef: base });
+    const cold = path.join(path.dirname(repo), "cold");
+    await git(repo, "worktree", "add", "--detach", cold, base);
+
+    expect(preparationEvent.mock.lastCall?.[0].details).toMatchObject({
+      template: "warm",
+      "template.missReason": "commit-changed",
+    });
+    expect(await git(refreshed.path, "rev-parse", "HEAD")).toBe(base);
+    expect(await git(refreshed.path, "write-tree")).toBe(await git(cold, "write-tree"));
+    expect(await git(refreshed.path, "status", "--porcelain", "--ignored")).toBe("");
+    for (const file of ["README.md", "unchanged.txt"]) {
+      expect(await fs.readFile(path.join(refreshed.path, file))).toEqual(
+        await fs.readFile(path.join(cold, file)),
+      );
+    }
+  });
+
   it.each(["attributes", "policy", "diff-exit", "diff-timeout", "status", "malformed", "missing"])(
     "reports the managed cold-selection cause (%s) in the completed outcome",
     async (cause) => {

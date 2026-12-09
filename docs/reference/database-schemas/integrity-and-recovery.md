@@ -34,9 +34,11 @@ error if it persists.
 
 ## Chat history projection recovery
 
-If a session fails with `Active transcript bounded message page is incomplete`,
-update OpenClaw and restart the Gateway. Startup maintenance detects missing
-leading projection rows and rebuilds them from the durable chat history.
+If a session fails with `Active transcript bounded message page is incomplete`
+or a send after `/reset` reports a `UNIQUE constraint failed` error for
+`session_transcript_active_events.message_position`, update OpenClaw and restart
+the Gateway. Startup maintenance rebuilds the affected index from the durable
+chat history when its first row is missing or its positions exceed the saved bounds.
 The rebuild preserves stored events and healthy sessions. Cold-archived sessions
 must be restored before this maintenance can rebuild their projection.
 

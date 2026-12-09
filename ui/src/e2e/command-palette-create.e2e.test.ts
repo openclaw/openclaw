@@ -426,7 +426,9 @@ suite.define(() => {
       await input.press("Escape");
       await input.waitFor({ state: "hidden" });
       const toast = page.locator(".app-toast");
-      await expect.poll(() => toast.textContent()).toContain("Initial turn rejected");
+      await expect
+        .poll(() => toast.textContent())
+        .toContain("OpenClaw created the session but couldn’t finish starting it.");
       await toast.getByRole("button", { name: "Open session", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);

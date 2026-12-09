@@ -1030,6 +1030,25 @@ describe("updateNpmInstalledPlugins", () => {
     expect(result).toMatchObject({ config, changed: false, outcomes: [] });
   });
 
+  it("finishes an empty update without discovering bundled plugins", async () => {
+    const config: OpenClawConfig = {
+      plugins: { entries: { demo: { enabled: true } }, installs: {} },
+    };
+    using sourceIds = vi.spyOn(
+      await import("./bundled-sources.js"),
+      "resolveSourceCheckoutBundledPluginIds",
+    );
+
+    const result = await updateNpmInstalledPlugins({ config });
+
+    expect(result).toEqual({ config, changed: false, outcomes: [] });
+    expect(result.config).toBe(config);
+    expect({
+      bundledSources: resolveBundledPluginSourcesMock.mock.calls.length,
+      sourceIds: sourceIds.mock.calls.length,
+    }).toEqual({ bundledSources: 0, sourceIds: 0 });
+  });
+
   it("does not treat inherited prototype names as install records", async () => {
     const config: OpenClawConfig = { plugins: { installs: {} } };
 
@@ -1503,6 +1522,64 @@ describe("updateNpmInstalledPlugins", () => {
       ]);
     }
   });
+
+  it.each(["missing", "installed", "optional", "hoisted"] as const)(
+    "repairs only missing required dependencies on a same-version update: %s",
+    async (dependencyState) => {
+      const projectRoot = makeTrackedTempDir("openclaw-plugin-update-deps", tempDirs);
+      const installPath = createInstalledPackageDir("@acme/demo", "1.2.3", {
+        installPath: path.join(
+          projectRoot,
+          dependencyState === "hoisted" ? "node_modules/@acme" : "extensions",
+          "demo",
+        ),
+      });
+      writeJson(path.join(installPath, "package.json"), {
+        name: "@acme/demo",
+        version: "1.2.3",
+        dependencies: { "demo-dependency": "1.0.0" },
+        ...(dependencyState === "optional"
+          ? { optionalDependencies: { "demo-dependency": "1.0.0" } }
+          : {}),
+      });
+      const dependencyPath = path.join(
+        dependencyState === "hoisted" ? projectRoot : installPath,
+        "node_modules/demo-dependency/package.json",
+      );
+      const installDependency = () => {
+        fs.mkdirSync(path.dirname(dependencyPath), { recursive: true });
+        writeJson(dependencyPath, { name: "demo-dependency", version: "1.0.0" });
+      };
+      if (dependencyState === "installed" || dependencyState === "hoisted") {
+        installDependency();
+      }
+      mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.3", integrity: "sha512-same" });
+      const config = createNpmInstallConfig("demo", "@acme/demo", installPath, {
+        resolvedName: "@acme/demo",
+        resolvedVersion: "1.2.3",
+        resolvedSpec: "@acme/demo@1.2.3",
+        integrity: "sha512-same",
+      });
+      installPluginFromNpmSpecMock.mockImplementation(async () => {
+        expect(dependencyState).toBe("missing");
+        installDependency();
+        return createSuccessfulNpmUpdateResult({
+          pluginId: "demo",
+          targetDir: installPath,
+          version: "1.2.3",
+        });
+      });
+
+      const result = await updatePlugin(config, "demo");
+
+      expect(result.outcomes[0]).toMatchObject({ status: "unchanged", currentVersion: "1.2.3" });
+      expect(fs.existsSync(dependencyPath)).toBe(dependencyState !== "optional");
+      if (dependencyState !== "missing") {
+        expect(result.changed).toBe(false);
+        expect(result.config).toEqual(config);
+      }
+    },
+  );
 
   it("repairs every copied stale dependencies host for unchanged npm plugins without reinstalling them", async () => {
     const dependencyField = "dependencies";
@@ -2467,7 +2544,9 @@ describe("updateNpmInstalledPlugins", () => {
     expectDefined(config.plugins?.installs?.[pluginId], "ClawHub install fixture").version =
       "2026.2.9";
     const warnings: string[] = [];
-    const result = await updatePlugin(config, pluginId, {
+    const result = await updateNpmInstalledPlugins({
+      config,
+      pluginIds: [],
       logger: { warn: (message) => warnings.push(message) },
     });
     expect(installPluginFromClawHubMock).not.toHaveBeenCalled();
