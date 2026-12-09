@@ -624,13 +624,14 @@ export function createGatewayHttpRequestHandler(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
         async () => {
-          const { resolveSandboxOrigin } = await import("./sandbox-view.js");
+          const { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxOrigin } =
+            await import("./sandbox-view.js");
           const sandboxOrigin = resolveSandboxOrigin(
             configSnapshot.mcp?.apps?.sandboxOrigin,
             isManagedTailscaleServeRequest(req, ingressAttribution),
           );
           if (sandboxOrigin === null) {
-            respondPlainText(res, 503, "Managed Tailscale Serve sandbox route is unavailable");
+            respondPlainText(res, 503, MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
             return true;
           }
           return (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {

@@ -10,7 +10,11 @@ import {
   releaseSessionFilePreviewGrant,
   sessionFilePreviewBinding,
 } from "../artifact-download-grants.js";
-import { resolveSandboxOrigin, usesClawSandbox } from "../sandbox-view.js";
+import {
+  MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE,
+  resolveSandboxOrigin,
+  usesClawSandbox,
+} from "../sandbox-view.js";
 import {
   analyzeSessionHtmlPreview,
   analyzeSessionHtmlPreviewCss,
@@ -177,7 +181,7 @@ export async function respondSessionFilePreview({
         options.client?.browserOrigin?.managedTailscaleServe,
       );
     if (sandboxOrigin === null) {
-      throw new Error("Managed Tailscale Serve sandbox route is unavailable");
+      throw new Error(MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
     }
     options.respond(true, {
       status: "ready",

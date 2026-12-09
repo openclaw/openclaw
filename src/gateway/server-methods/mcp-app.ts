@@ -28,7 +28,7 @@ import {
 } from "../mcp-app-operations.js";
 import { createMcpAppStandaloneTicket } from "../mcp-app-standalone.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
-import { resolveSandboxView } from "../sandbox-view.js";
+import { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxView } from "../sandbox-view.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
@@ -296,7 +296,7 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
           context.getRuntimeConfig().mcp?.apps?.sandboxOrigin,
         );
         if (!sandbox) {
-          throw new Error("Managed Tailscale Serve sandbox route is unavailable");
+          throw new Error(MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
         }
         const catalog = active.runtime.peekCatalog();
         const server = catalog?.servers[view.serverName];

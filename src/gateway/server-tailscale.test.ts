@@ -420,7 +420,6 @@ describe("managed Tailscale claim recovery", () => {
         expect(mocks.claimTailscaleRoute).toHaveBeenCalledOnce();
         expect(getTailscalePublishedOrigin()).toBeUndefined();
 
-        // Simulate the claim resolving at the cancellation boundary. Cleanup still owns it.
         late.resolve(replacement);
         await vi.advanceTimersByTimeAsync(0);
         expect(replacement.stop).toHaveBeenCalledOnce();

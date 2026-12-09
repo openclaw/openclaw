@@ -259,7 +259,6 @@ export async function startGatewayTailscaleExposure(params: {
       const sandboxSignal = AbortSignal.any([gatewayExited.signal, recoverySignal]);
       const sandboxRecovery = current.recoverSandbox(sandboxSignal).catch((error: unknown) => {
         if (error instanceof AggregateError) {
-          // Unconfirmed cleanup must remain visible to the shutdown owner.
           recoveryFailure = error;
         }
         if (!sandboxSignal.aborted || error instanceof AggregateError) {
