@@ -132,10 +132,14 @@ Only tools-arm flush contexts include `memoryFlush: { flushId: string }` on
 `OpenClawPluginToolContext`. The host computes `flushId` from
 the source session incarnation (its `sessionId` and lifecycle revision) and its
 pre-compaction `compactionCount` (zero when absent). The count advances after a
-completed compaction, so model fallback attempts and later retries within the
-same cycle share an ID; a later cycle or a new session incarnation, including a
-reset that keeps the session ID, gets a different ID. Providers can combine this ID with
-their mutation's identity to deduplicate retries. The ID does not grant authority.
+completed compaction, so model fallback attempts and later retries of the
+after-reply flush within the same cycle share an ID; a later cycle or a new
+session incarnation, including a reset that keeps the session ID, gets a
+different ID. A checkpoint before compaction also includes the run ID of the
+turn that requested it, so it gets an ID distinct from an earlier after-reply
+flush in the same cycle, while fallback attempts and retries of that same
+checkpoint share its ID. Providers can combine this ID with their mutation's
+identity to deduplicate retries. The ID does not grant authority.
 
 ### Completion evidence
 
