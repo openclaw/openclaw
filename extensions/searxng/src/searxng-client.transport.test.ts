@@ -88,7 +88,7 @@ it("retries after an unresponsive search and caches partial and empty successes"
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(
       JSON.stringify({
-        results: requests === 1 ? [] : [makeResult("recovered")],
+        results: requests === 1 ? [{ title: "Missing URL" }] : [makeResult("recovered")],
         unresponsive_engines: [["engine", "timeout"]],
       }),
     );
