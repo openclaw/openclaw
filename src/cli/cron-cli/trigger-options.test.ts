@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
 import { CRON_JOB_SCRATCH_MAX_BYTES } from "../../cron/scratch-contract.js";
 import { defaultRuntime } from "../../runtime.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
@@ -93,6 +94,38 @@ beforeEach(() => {
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 });
 afterEach(() => vi.restoreAllMocks());
+
+describe.each(["add", "edit"] as const)("%s timeout flags", (action) => {
+  it.each(["agentTurn", "systemEvent"] as const)("%s", async (kind) => {
+    callGatewayFromCli.mockImplementation(async (method, _opts, params) => {
+      if (method === "cron.add") {
+        return normalizeCronJobCreate(params);
+      }
+      if (method === "cron.update") {
+        return normalizeCronJobPatch(params.patch);
+      }
+      return gatewayReply(method);
+    });
+    for (const seconds of [undefined, 0, 119, 120, 121]) {
+      callGatewayFromCli.mockClear();
+      vi.mocked(defaultRuntime.error).mockClear();
+      const args = [
+        ...(action === "add" ? [...addArgs, "--every", "1h"] : ["edit", "job-1"]),
+        kind === "agentTurn" ? "--message" : "--system-event",
+        "hello",
+        ...(seconds === undefined ? [] : ["--timeout-seconds", String(seconds)]),
+      ];
+      if (kind === "systemEvent" && seconds !== undefined) {
+        await reject(args, "--timeout-seconds is not supported for systemEvent jobs");
+      } else if (seconds !== undefined && seconds < 120) {
+        await reject(args, "at least 120 seconds", [action === "add" ? "cron.add" : "cron.update"]);
+      } else {
+        await run(args);
+        expect(methods()).toContain(action === "add" ? "cron.add" : "cron.update");
+      }
+    }
+  });
+});
 
 it.each`
   options                                                                                     | patch

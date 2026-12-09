@@ -23,6 +23,7 @@ import {
   markCronJobActive,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
+import { CRON_AGENT_SETUP_WATCHDOG_MS } from "../agent-timeout.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import * as proactiveReceipts from "../proactive-job-receipt.js";
@@ -31,7 +32,7 @@ import {
   getSuspensionVisibleCronTaskRunCount,
   waitForActiveCronTaskRuns,
 } from "./active-run-cancellation.js";
-import { CRON_AGENT_SETUP_WATCHDOG_MS, createCronAgentWatchdog } from "./agent-watchdog.js";
+import { createCronAgentWatchdog } from "./agent-watchdog.js";
 import { preExecutionTimeoutErrorMessage } from "./execution-errors.js";
 import type { CronServiceDeps } from "./state.js";
 import { executeJobCoreWithTimeout } from "./timer-job-runner.js";

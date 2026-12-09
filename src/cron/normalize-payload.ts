@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isRecord } from "../utils.js";
+import { MIN_CRON_AGENT_TIMEOUT_SECONDS } from "./agent-timeout.js";
 import {
   TimeoutSecondsFieldSchema,
   TrimmedNonEmptyStringFieldSchema,
@@ -63,7 +64,10 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
   );
 }
 
-export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
+export function normalizeCronPayload(
+  payload: UnknownRecord,
+  validateAuthoredTimeout = false,
+): UnknownRecord {
   const next = snapshotOwnCronRecord(payload);
   const kindRaw = normalizeLowercaseStringOrEmpty(next.kind);
   if (kindRaw === "agentturn") {
@@ -94,6 +98,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       }
     }
   }
+  const authoredTimeout = next.timeoutSeconds;
   for (const field of [
     "timeoutSeconds",
     "noOutputTimeoutSeconds",
@@ -154,6 +159,21 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     next.message = next.text;
   }
   const kind = next.kind;
+  if (
+    validateAuthoredTimeout &&
+    typeof authoredTimeout === "number" &&
+    authoredTimeout < MIN_CRON_AGENT_TIMEOUT_SECONDS
+  ) {
+    if (kind === "agentTurn") {
+      throw new Error(
+        `agentTurn payload.timeoutSeconds must be at least ${MIN_CRON_AGENT_TIMEOUT_SECONDS} seconds. Omit the override to use the default on creation or preserve the saved timeout on edit.`,
+      );
+    }
+    // The tool fills a kind-less edit from the stored job before RPC validation.
+    if (kind === undefined) {
+      next.timeoutSeconds = authoredTimeout;
+    }
+  }
   if (kind === "systemEvent" || kind === "agentTurn" || kind === "command" || kind === "script") {
     if (kind !== "systemEvent") {
       delete next.text;

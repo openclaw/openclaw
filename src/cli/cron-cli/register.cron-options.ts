@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { assertCronActiveHours } from "../../cron/active-hours.js";
+import { MIN_CRON_AGENT_TIMEOUT_SECONDS } from "../../cron/agent-timeout.js";
 import type { CronDeliveryPatch, CronJob, CronJobPatch } from "../../cron/types.js";
 import { collectOption } from "../program/helpers.js";
 import { CronCliError } from "./cron-cli-error.js";
@@ -82,7 +83,7 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--fallbacks <list>", "Fallback model list for agent jobs")
     .option(
       "--timeout-seconds <n>",
-      "Timeout seconds for agent or command jobs (non-negative integer; 0 disables scheduler timeout)",
+      `Whole seconds for agent jobs (minimum ${MIN_CRON_AGENT_TIMEOUT_SECONDS}) or command jobs (0 disables the scheduler timeout)`,
     )
     .option("--no-output-timeout-seconds <n>", "No-output timeout seconds for command jobs")
     .option("--output-max-bytes <n>", "Maximum captured stdout/stderr bytes for command jobs")

@@ -448,7 +448,7 @@ describe("requester continuation persisted automation management", () => {
             name: "Must not be created",
             schedule: { kind: "every", everyMs: 60_000 },
             sessionTarget: "current",
-            payload: { kind: "agentTurn", message: "Check status", timeoutSeconds: 0 },
+            payload: { kind: "agentTurn", message: "Check status" },
             delivery: { mode: "none" },
           },
         }),

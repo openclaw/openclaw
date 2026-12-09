@@ -7,13 +7,43 @@ import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  captureCronCreatorSession,
+  normalizeCronAddRequest,
+  normalizeCronUpdateRequest,
+} from "./cron-input-validation.js";
 import { createHistoryJob } from "./cron-read.test-support.js";
 import { cronHandlers } from "./cron.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
 import type { RespondFn } from "./types.js";
 
 describe("cron request validation", () => {
+  describe.each(["cron.add", "cron.update"] as const)("%s timeout requests", (method) => {
+    it.each(["agentTurn", "systemEvent"] as const)("%s", (kind) => {
+      for (const timeoutSeconds of [undefined, -1, 0, 119, 120, 121]) {
+        const payload = {
+          kind,
+          ...(kind === "agentTurn" ? { message: "hello" } : { text: "hello" }),
+          ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+        };
+        const normalize = () =>
+          method === "cron.add"
+            ? normalizeCronAddRequest({ payload, schedule: { kind: "every", everyMs: 60_000 } })
+                .candidate
+            : normalizeCronUpdateRequest({ id: "cron-1", patch: { payload } }).normalizedPatch;
+        if (kind === "agentTurn" && timeoutSeconds !== undefined && timeoutSeconds < 120) {
+          expect(normalize).toThrow("at least 120 seconds");
+        } else {
+          expect(normalize()).toMatchObject({
+            payload: kind === "agentTurn" ? payload : { kind, text: "hello" },
+          });
+          if (kind === "systemEvent" || timeoutSeconds === undefined) {
+            expect(normalize()).not.toHaveProperty("payload.timeoutSeconds");
+          }
+        }
+      }
+    });
+  });
   it.each(["cron.add", "cron.update"] as const)(
     "%s reports the requested stream shape before any mutation",
     async (method) => {

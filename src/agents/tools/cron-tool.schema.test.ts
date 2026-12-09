@@ -345,6 +345,40 @@ describe("cron shorthand and schedule recovery", () => {
     return (action: string, details: unknown) => present?.({ action }, { content: [], details });
   }
 
+  describe.each(["add", "update"] as const)("%s timeout validation", (action) => {
+    it.each(["agentTurn", "systemEvent"] as const)("%s payload", async (kind) => {
+      for (const timeoutSeconds of [undefined, 0, 119, 120, 121]) {
+        callGatewayMock.mockClear();
+        const payload = {
+          ...(kind === "agentTurn" ? job.payload : { kind, text: "work" }),
+          ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+        };
+        const pending = execute({
+          action,
+          jobId: "job",
+          job: action === "add" ? { ...job, payload } : { payload },
+        });
+        if (kind === "agentTurn" && timeoutSeconds !== undefined && timeoutSeconds < 120) {
+          await expect(pending).rejects.toThrow("at least 120 seconds");
+          expect(callGatewayMock).not.toHaveBeenCalled();
+        } else {
+          await pending;
+          const forwarded = gatewayCalls().find(([method]) => method === `cron.${action}`)?.[2] as {
+            payload?: unknown;
+            patch?: { payload?: unknown };
+          };
+          const sent = action === "add" ? forwarded.payload : forwarded.patch?.payload;
+          expect(sent).toMatchObject({ kind });
+          if (kind === "systemEvent" || timeoutSeconds === undefined) {
+            expect(sent).not.toHaveProperty("timeoutSeconds");
+          } else {
+            expect(sent).toHaveProperty("timeoutSeconds", timeoutSeconds);
+          }
+        }
+      }
+    });
+  });
+
   describe("cron shorthand recovery", () => {
     it.each(
       (["factory", "host-bound"] as const).flatMap((caller) =>

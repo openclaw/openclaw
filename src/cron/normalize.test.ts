@@ -3,7 +3,11 @@ import {
   validateCronAddParams,
   validateCronUpdateParams,
 } from "../../packages/gateway-protocol/src/index.js";
-import { normalizeCronJobCreate, normalizeCronJobPatch } from "./normalize.js";
+import {
+  normalizeCronJobCreate,
+  normalizeCronJobInput,
+  normalizeCronJobPatch,
+} from "./normalize.js";
 import { mergeCronPayload } from "./service/payload-merge.js";
 import type { CronPayload } from "./types.js";
 
@@ -340,9 +344,9 @@ it("defaults command jobs while retaining argv bytes and normalizing execution o
   expect(validateCronAddParams(normalized)).toBe(true);
 });
 
-it("normalizes negative agentTurn timeouts without inventing no-timeout", () => {
-  expect(createDefaulted({ ...AGENT_TURN, timeoutSeconds: -5 }).payload).not.toHaveProperty(
-    "timeoutSeconds",
+it("rejects negative agentTurn timeouts without treating a top-level field as a payload override", () => {
+  expect(() => createDefaulted({ ...AGENT_TURN, timeoutSeconds: -5 })).toThrow(
+    "at least 120 seconds",
   );
   expect(createDefaulted(AGENT_TURN, { timeoutSeconds: -5 }).payload).not.toHaveProperty(
     "timeoutSeconds",
@@ -351,7 +355,7 @@ it("normalizes negative agentTurn timeouts without inventing no-timeout", () => 
 
 it("promotes implicit text payloads with agentTurn hints to agentTurn create jobs", () => {
   const options = {
-    timeoutSeconds: 45,
+    timeoutSeconds: 145,
     lightContext: true,
     skipIfScratchEmpty: true,
     includeReasoning: false,
@@ -418,7 +422,11 @@ const payloads = [
 
 it.each(payloads)("sets, preserves, and clears a $kind timeout", (payload) => {
   const existing = { ...payload, timeoutSeconds: 30 };
-  for (const timeout of [{}, { timeoutSeconds: 15 }, { timeoutSeconds: null }]) {
+  for (const timeout of [
+    {},
+    { timeoutSeconds: payload.kind === "agentTurn" ? 120 : 15 },
+    { timeoutSeconds: null },
+  ]) {
     const patch = normalizeCronJobPatch({ payload: { kind: payload.kind, ...timeout } });
     expect(patch?.payload).toEqual({ kind: payload.kind, ...timeout });
     expect(validateCronUpdateParams({ id: "timeout-job", patch })).toBe(true);
@@ -430,6 +438,19 @@ it.each(payloads)("sets, preserves, and clears a $kind timeout", (payload) => {
     );
   }
 });
+
+it.each([0, 1, 119])(
+  "preserves a stored %is agent timeout on an unrelated edit",
+  (timeoutSeconds) => {
+    const payload = { kind: "agentTurn" as const, message: "before", timeoutSeconds };
+    expect(normalizeCronJobInput({ payload })?.payload).toEqual(payload);
+    const patch = normalizeCronJobPatch({ payload: { kind: "agentTurn", message: "after" } });
+    if (!patch?.payload) {
+      throw new Error("expected payload patch");
+    }
+    expect(mergeCronPayload(payload, patch.payload)).toEqual({ ...payload, message: "after" });
+  },
+);
 
 it.each(payloads)("omits a cleared timeout when replacing the payload with $kind", (payload) => {
   const patch = normalizeCronJobPatch({ payload: { ...payload, timeoutSeconds: null } });

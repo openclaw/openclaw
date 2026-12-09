@@ -1404,7 +1404,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "Timeout seconds (0 = none); null restores the default on update (omission preserves it)"
+                      "description": "Timeout seconds (agentTurn: minimum 120; command: 0 disables). On update, null restores the default and omission preserves the saved value."
                     },
                     "toolBudget": {
                       "description": "Maximum script tool calls",
