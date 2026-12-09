@@ -427,14 +427,15 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
     return item && optionElements.get(`${item.category}:${item.id}`);
   };
   const optionIds = new WeakMap<Element, string>();
-  // Keyboard navigation owns the selection; a scroll that slides another row
-  // under a resting pointer must not re-select it. Only real pointer movement
-  // moves the highlight.
   const adoptPointerRow = (event: PointerEvent) => {
-    const option = (event.target as Element | null)?.closest?.('[role="option"]');
+    if (event.pointerType === "touch") {
+      return;
+    }
+    const option = event.target instanceof Element ? event.target.closest('[role="option"]') : null;
     const id = option ? optionIds.get(option) : undefined;
-    if (id && id !== current().activeId) {
-      current().onActiveIdChange(id);
+    const palette = readCurrent();
+    if (id && id !== palette.activeId) {
+      palette.onActiveIdChange(id);
     }
   };
   const pointerMoves = nativeListener("pointermove", adoptPointerRow, true);

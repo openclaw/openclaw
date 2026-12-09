@@ -185,6 +185,49 @@ it("adopts a hovered row after the pointer actually moves", async () => {
   expect(title()).toBe("zzmoving agent 02");
 });
 
+it("keeps keyboard selection when a finger drag starts over another row", async () => {
+  const { gateway } = createGateway(true, {
+    methods: ["skills.status"],
+    request: async (method) => (method === "skills.status" ? { skills: [] } : { models: [] }),
+  });
+  const context = createContext(gateway);
+  context.agents.ensureList = async () => ({
+    defaultId: "main",
+    mainKey: "main",
+    scope: "per-sender",
+    agents: Array.from({ length: 10 }, (_, index) => ({
+      id: `touch-${index}`,
+      name: `zztouch agent ${String(index).padStart(2, "0")}`,
+    })),
+  });
+  const { palette, provider } = await mountPalette(context);
+  onTestFinished(() => {
+    provider.remove();
+    vi.useRealTimers();
+  });
+  palette.openPalette();
+  await palette.updateComplete;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const input = palette.querySelector<HTMLTextAreaElement>("textarea")!;
+  input.focus();
+  await userEvent.keyboard("zztouch");
+  await vi.advanceTimersByTimeAsync(200);
+  await expect.poll(() => palette.querySelectorAll('[role="option"]').length).toBe(10);
+  const rows = [...palette.querySelectorAll<HTMLElement>('[role="option"]')];
+  const title = () =>
+    palette.querySelector('[role="option"][aria-selected="true"] .cmd-palette__item-title')
+      ?.textContent ?? null;
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  await palette.updateComplete;
+  expect(title()).toBe("zztouch agent 02");
+  rows[5]!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "touch" }));
+  await palette.updateComplete;
+  expect(title()).toBe("zztouch agent 02");
+  rows[5]!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+  await palette.updateComplete;
+  expect(title()).toBe("zztouch agent 05");
+});
+
 it("keeps an idle search settled across usage updates and still accepts command changes", async () => {
   let skillName = "zzidlequery old skill";
   let modelName = "zzidlequery old model";
