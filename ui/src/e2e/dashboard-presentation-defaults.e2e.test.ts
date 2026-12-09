@@ -104,7 +104,7 @@ suite.define(() => {
         __mockError: { code: "UNAVAILABLE", message: "Synthetic dashboard save refusal" },
       });
       const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
-        hasText: "Couldn’t save the dashboard default.",
+        hasText: "OpenClaw couldn’t confirm the dashboard default was saved.",
       });
       await toast.waitFor();
       const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
