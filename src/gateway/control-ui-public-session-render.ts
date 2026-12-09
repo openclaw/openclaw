@@ -195,7 +195,11 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     returning={link:target,saved,top:saved.top,retire,pending:true,align:false,
       scrollY:window.scrollY,documentTop:target.getBoundingClientRect().top+window.scrollY};
     const opts={capture:true,signal:cancel.signal};
-    for(const type of ["pointerdown","wheel"])window.addEventListener(type,retire,opts);
+    window.addEventListener("pointerdown",event=>{
+      if(event.pointerType==="mouse"&&(event.button===3||event.button===4))return;
+      retire();
+    },opts);
+    window.addEventListener("wheel",retire,opts);
     window.addEventListener("focusin",event=>{if(event.target!==target)retire()},opts);
     window.addEventListener("pagehide",()=>{
       const state=window.history.state;

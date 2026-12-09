@@ -139,6 +139,11 @@ function fixture(
     response,
     replaceWith,
     event,
+    pointerdown: (pointerType: string, button: number) => {
+      document.body.dispatchEvent(
+        new dom.window.PointerEvent("pointerdown", { pointerType, button, bubbles: true }),
+      );
+    },
     keydown: (key: string, modifiers: KeyboardEventInit = {}) => {
       dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, ...modifiers }));
     },
@@ -300,6 +305,37 @@ it.each([
     expect(second.selected.getBoundingClientRect().top).toBe(first.top);
   },
 );
+
+it.each([3, 4])("restores the exact opener again after mouse history button %s", (button) => {
+  const { f, selected, top, reopen } = bookmarkedReader();
+  f.scroll(800);
+  f.pageShow();
+  expect(f.document.activeElement).toBe(selected);
+  f.pointerdown("mouse", button);
+  f.event("pagehide");
+
+  const rebuilt = reopen(f);
+  rebuilt.f.resize(460);
+  rebuilt.f.scroll(800);
+  rebuilt.f.pageShow();
+  expect(rebuilt.f.document.activeElement).toBe(rebuilt.selected);
+  expect(rebuilt.selected.getBoundingClientRect().top).toBe(top);
+});
+
+it.each([
+  ["mouse", 0],
+  ["mouse", 1],
+  ["mouse", 2],
+  ["touch", 0],
+  ["pen", 2],
+] as const)("cancels return on subsequent %s pointer button %s", (pointerType, button) => {
+  const { f } = bookmarkedReader();
+  f.scroll(800);
+  f.pointerdown(pointerType, button);
+  f.pageShow();
+  expect(f.document.activeElement).toBe(f.document.body);
+  expect(f.window.scrollY).toBe(800);
+});
 
 it.each([
   ["reload", false],
