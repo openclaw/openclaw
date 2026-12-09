@@ -84,7 +84,7 @@ final class ChatMermaidSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private func trace(_ event: String, resource: Resource? = nil) {
         #if DEBUG
-        guard ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode") else { return }
+        guard ChatMermaidTrace.isEnabled else { return }
         var record: [String: Any] = [
             "event": event, "document": self.traceDocumentID.uuidString,
             "documentElapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.traceStartedAt) * 1000),
@@ -98,12 +98,14 @@ final class ChatMermaidSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-/// Temporary, content-free evidence for the screenshot renderer incident.
 @MainActor
 enum ChatMermaidTrace {
+    #if DEBUG
+    static let isEnabled = ProcessInfo.processInfo.arguments.contains("--openclaw-mermaid-screenshot-trace")
+    #endif
+
     static func write(_ record: [String: Any]) {
         #if DEBUG
-        guard ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode") else { return }
         var record = record
         record["pid"] = ProcessInfo.processInfo.processIdentifier
         record["at"] = Date().timeIntervalSince1970

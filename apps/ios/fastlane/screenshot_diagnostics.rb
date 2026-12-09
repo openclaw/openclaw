@@ -32,8 +32,10 @@ class ScreenshotDiagnostics
     end
   end
 
-  def retain_mermaid_trace(udid, app_identifier, log_path)
-    # One bounded query after capture; no streaming process competes with XCTest.
+  def self.retain_mermaid_trace(udid, app_identifier, log_path, capture_log_path:)
+    failed_case = "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testReleaseChatScreenshot]' failed ("
+    return unless File.file?(capture_log_path) && File.foreach(capture_log_path).any? { |line| line.start_with?(failed_case) }
+
     Tempfile.create("openclaw-mermaid-container-") do |output|
       pid = Process.spawn("xcrun", "simctl", "get_app_container", udid, app_identifier, "data",
         out: output, err: File::NULL, pgroup: true)

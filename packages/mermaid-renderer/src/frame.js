@@ -101,6 +101,9 @@
         if (result.length > maxSvgLength) {
           throw new Error("Mermaid diagram output is too large.");
         }
+        try {
+          globalThis.webkit?.messageHandlers.OpenClawMermaidProbe?.postMessage("iframe-rendered");
+        } catch {}
         port.postMessage({ id, svg: result });
       } catch (error) {
         port.postMessage({

@@ -808,6 +808,18 @@ module UI
 end
 SNAPSHOT_STATUS_BAR_ARGUMENTS = "fixture"
 APP_STORE_APP_IDENTIFIER = "fixture.app"
+class ScreenshotDiagnostics
+  def self.retain_mermaid_trace(udid, app_identifier, log_path, capture_log_path:)
+    calls << [udid, app_identifier, log_path, capture_log_path]
+  end
+  def self.calls
+    @calls ||= []
+  end
+end
+def bundle_identifier_for_product(path)
+  raise "unexpected screenshot product" unless path == "fixture products/Debug-iphonesimulator/OpenClaw.app"
+  APP_STORE_APP_IDENTIFIER
+end
 ${screenshotArguments}
 ${[
   "archive_snapshot_test_result!",
@@ -849,6 +861,7 @@ end
 rows = %w[capture result missing success].map do |scenario|
   Dir.mktmpdir("openclaw-capture-") do |root|
     @scenario, @calls, @checks = scenario, 0, 0
+    ScreenshotDiagnostics.calls.clear
     @result_path = File.join(root, "current.xcresult")
     archive = File.join(root, "archive")
     logs = File.join(root, "logs")
@@ -882,6 +895,9 @@ rows = %w[capture result missing success].map do |scenario|
       attempts: JSON.parse(File.read(ledger)).fetch("attempts"),
       ledgerKeys: JSON.parse(File.read(ledger)).keys.sort,
       evidenceEntries: Dir.children(archive).sort,
+      mermaidTraceCalls: ScreenshotDiagnostics.calls.map { |udid, app, trace, capture|
+        [udid, app, trace.delete_prefix(root + "/"), capture.delete_prefix(root + "/")]
+      },
       log: File.read(File.join(logs, "fixture-device.log")),
       archived: File.read(File.join(archive, "fixture-device-attempt-1.xcresult", "result")) }
   end
@@ -901,6 +917,7 @@ puts JSON.generate(rows)
       ledgerKeys: string[];
       archived: string;
       evidenceEntries: string[];
+      mermaidTraceCalls: string[][];
       log: string;
     }[];
     expect(
@@ -947,6 +964,18 @@ puts JSON.generate(rows)
         "fixture-device-attempt-1.xcresult",
       ]);
       expect(row.log).toBe("native capture log");
+      expect(row.mermaidTraceCalls).toEqual(
+        row.scenario === "success"
+          ? []
+          : [
+              [
+                "fixture-udid",
+                "fixture.app",
+                "logs/fixture-device-mermaid.log",
+                "logs/fixture-device.log",
+              ],
+            ],
+      );
     }
   });
 
@@ -988,8 +1017,22 @@ puts JSON.generate(rows)
 
     for (const [testName, targetName] of releaseTests) {
       const releaseTest = swiftFunctionBody(snapshotUITest, testName);
-      expect(releaseTest).toContain(`self.captureReleaseScreenshot(Self.${targetName})`);
+      if (testName === "testReleaseChatScreenshot") {
+        expect(releaseTest).toMatch(
+          /self\.captureReleaseScreenshot\(\s*Self\.chatScreenshotTarget,\s*additionalArguments: \["--openclaw-mermaid-screenshot-trace"\]\)/,
+        );
+      } else {
+        expect(releaseTest).toContain(`self.captureReleaseScreenshot(Self.${targetName})`);
+      }
     }
+    expect(snapshotUITest.match(/--openclaw-mermaid-screenshot-trace/g)).toHaveLength(1);
+    expect(captureHelper).toContain(
+      "launchApp(for: target, additionalArguments: additionalArguments)",
+    );
+    expect(launchHelper).toContain("additionalArguments: additionalArguments");
+    expect(swiftFunctionBody(snapshotUITest, "configuredApp")).toContain(
+      "app.launchArguments += additionalArguments",
+    );
     const captureSteps = captureHelper.match(
       /\b(?:launchApp|waitForReleaseScreenshotTarget|snapshot)(?=\()/g,
     );
@@ -1915,15 +1958,24 @@ Dir.mktmpdir("openclaw-screenshot-diagnostics-") do |root|
   trace = File.join(container, "tmp", "mermaid-renderer.log")
   File.write(trace, '{"event":"watchdog-expired","phase":"loading"}')
   retained = File.join(root, "retained.log")
-  diagnostics.retain_mermaid_trace("owned-simulator", "fixture.app", retained)
+  chat = "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testReleaseChatScreenshot]'"
+  settings = "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testReleaseSettingsScreenshot]'"
+  ignored = ["#{chat} passed (1.000 seconds).", "#{settings} failed (1.000 seconds).", "Simulator failed to boot"].map.with_index do |line, index|
+    File.write(log, line)
+    target = File.join(root, "ignored-#{index}.log")
+    ScreenshotDiagnostics.retain_mermaid_trace("owned-simulator", "fixture.app", target, capture_log_path: log)
+    File.exist?(target)
+  end
+  File.write(log, "#{chat} failed (1.000 seconds).")
+  ScreenshotDiagnostics.retain_mermaid_trace("owned-simulator", "fixture.app", retained, capture_log_path: log)
   first_trace = JSON.parse(File.read(retained))
   File.write(trace, (File.read(trace) + "\\n") * 2000 + '{"event":"finished-timed-out"}')
-  diagnostics.retain_mermaid_trace("owned-simulator", "fixture.app", retained)
+  ScreenshotDiagnostics.retain_mermaid_trace("owned-simulator", "fixture.app", retained, capture_log_path: log)
   tail = File.readlines(retained).map { |line| JSON.parse(line) }
   File.write(xcrun, "#!/bin/sh\\nexit 1\\n")
   unavailable = File.join(root, "unavailable.log")
-  diagnostics.retain_mermaid_trace("owned-simulator", "fixture.app", unavailable)
-  puts JSON.generate({ events: JSON.parse(saved), error: error, trace: first_trace,
+  ScreenshotDiagnostics.retain_mermaid_trace("owned-simulator", "fixture.app", unavailable, capture_log_path: log)
+  puts JSON.generate({ events: JSON.parse(saved), error: error, trace: first_trace, ignored: ignored,
     tailOutcome: tail.last, boundedTrace: File.size(retained) <= 65536,
     unavailableTrace: File.exist?(unavailable) })
 end
@@ -1936,6 +1988,7 @@ end
       error: "original capture failed",
       trace: { event: "watchdog-expired", phase: "loading" },
       tailOutcome: { event: "finished-timed-out" },
+      ignored: [false, false, false],
       boundedTrace: true,
       unavailableTrace: false,
       events: [

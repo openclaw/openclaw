@@ -135,9 +135,10 @@ extension OpenClawSnapshotUITests {
 
     func captureReleaseScreenshot(
         _ target: ScreenshotTarget,
+        additionalArguments: [String] = [],
         beforeCapture: ((XCUIApplication) -> Void)? = nil)
     {
-        self.launchApp(for: target)
+        self.launchApp(for: target, additionalArguments: additionalArguments)
         self.waitForReleaseScreenshotTarget(target)
         guard let app = self.app else {
             XCTFail("OpenClaw is not running for screenshot target \(target.name)")

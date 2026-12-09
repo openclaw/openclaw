@@ -232,7 +232,10 @@ final class OpenClawSnapshotUITests: XCTestCase {
     }
 
     func testReleaseChatScreenshot() {
-        self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
+        self.captureReleaseScreenshot(
+            Self.chatScreenshotTarget,
+            additionalArguments: ["--openclaw-mermaid-screenshot-trace"])
+        { app in
             let diagram = app.buttons["Mermaid diagram"]
             XCTAssertTrue(diagram.waitForExistence(timeout: 8))
             XCTAssertTrue(diagram.isHittable)

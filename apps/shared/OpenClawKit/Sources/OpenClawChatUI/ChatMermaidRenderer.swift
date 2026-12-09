@@ -51,7 +51,9 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var documentReady = false
     #if DEBUG
+    private static let traceBridgeName = "OpenClawMermaidProbe"
     private var traceDocumentID: UUID?
+    private var remainingTraceMessages = 0
     #endif
 
     override init() {
@@ -158,6 +160,16 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         let handler = try ChatMermaidSchemeHandler(directory: directory)
         configuration.setURLSchemeHandler(handler, forURLScheme: ChatMermaidResources.scheme)
         configuration.userContentController.add(Bridge(owner: self), contentWorld: .page, name: Self.bridgeName)
+        #if DEBUG
+        self.traceDocumentID = handler.traceDocumentID
+        if ChatMermaidTrace.isEnabled {
+            configuration.userContentController.add(
+                Bridge(owner: self),
+                contentWorld: .page,
+                name: Self.traceBridgeName)
+            self.trace("bridge-handler-registered")
+        }
+        #endif
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 1), configuration: configuration)
         webView.navigationDelegate = self
         webView.allowsLinkPreview = false
@@ -168,9 +180,6 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         #endif
         self.documentReady = false
         self.webView = webView
-        #if DEBUG
-        self.traceDocumentID = handler.traceDocumentID
-        #endif
         self.trace("document-created")
         webView.load(URLRequest(url: ChatMermaidResources.documentURL))
     }
@@ -184,7 +193,8 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         self.trace("javascript-started", job: job)
         #if DEBUG
         // Return only an entry timestamp; keep the render promise's existing lifetime.
-        let functionBody = if ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode") {
+        self.remainingTraceMessages = 12
+        let functionBody = if ChatMermaidTrace.isEnabled {
             "const enteredAtMs = Date.now(); void window.renderMermaid(job); return enteredAtMs;"
         } else {
             "void window.renderMermaid(job);"
@@ -212,6 +222,24 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func receive(_ message: WKScriptMessage) {
+        #if DEBUG
+        if message.name == Self.traceBridgeName {
+            guard let webView = self.webView, message.webView === webView, message.world == .page,
+                  webView.url == ChatMermaidResources.documentURL, self.remainingTraceMessages > 0,
+                  let stage = message.body as? String
+            else { return }
+            if message.frameInfo.isMainFrame {
+                guard message.frameInfo.request.url == ChatMermaidResources.documentURL,
+                      stage == "image-decoded" || stage == "result-post-attempt"
+                else { return }
+            } else {
+                guard stage == "iframe-rendered" else { return }
+            }
+            self.remainingTraceMessages -= 1
+            self.trace(stage)
+            return
+        }
+        #endif
         if message.webView === self.webView { self.trace("bridge-received") }
         // WebKit exposes handlers to all frames. Accept results only from the
         // exact current top-level document; the opaque diagram frame has no authority.
@@ -351,6 +379,11 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         self.webView = nil
         #if DEBUG
         self.traceDocumentID = nil
+        if ChatMermaidTrace.isEnabled {
+            webView.configuration.userContentController.removeScriptMessageHandler(
+                forName: Self.traceBridgeName,
+                contentWorld: .page)
+        }
         #endif
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(
@@ -410,7 +443,6 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         if let active { self.finish(active, result: .failure(.unavailable)) }
     }
 
-    /// Temporary incident trace for Debug screenshot fixtures; never retain diagram content or error descriptions.
     private func trace(
         _ event: String,
         job: Job? = nil,
@@ -418,9 +450,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
         javascriptEnteredAtMs: Double? = nil)
     {
         #if DEBUG
-        guard ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode"),
-              let job = job ?? self.active
-        else { return }
+        guard ChatMermaidTrace.isEnabled, let job = job ?? self.active else { return }
         var record: [String: Any] = [
             "event": event, "job": job.id.uuidString,
             "elapsedMs": Int((ProcessInfo.processInfo.systemUptime - job.startedAt) * 1000),

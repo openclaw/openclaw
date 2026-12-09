@@ -12,15 +12,27 @@ export type NativeMermaidWindow = Window & {
   renderMermaid: (job: NativeMermaidJob) => Promise<void>;
   ChatMermaidBridge?: { postMessage: (message: string) => void };
   webkit?: {
-    messageHandlers: { ChatMermaidBridge?: { postMessage: (message: string) => void } };
+    messageHandlers: {
+      ChatMermaidBridge?: { postMessage: (message: string) => void };
+      OpenClawMermaidProbe?: { postMessage: (event: string) => void };
+    };
   };
 };
 
 // These bridges belong to the standalone native Mermaid document, not every Window.
 declare const window: NativeMermaidWindow;
 
+function trace(event: "image-decoded" | "result-post-attempt") {
+  try {
+    window.webkit?.messageHandlers.OpenClawMermaidProbe?.postMessage(event);
+  } catch {}
+}
+
 function postResult(result: object) {
   const bridge = window.ChatMermaidBridge ?? window.webkit?.messageHandlers.ChatMermaidBridge;
+  if (bridge) {
+    trace("result-post-attempt");
+  }
   // Hosts accept native results only from this top-level local document.
   // Diagram input and Mermaid execute in the opaque child frame.
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Native bridges accept one JSON string, not Window.postMessage arguments.
@@ -68,6 +80,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
         );
       }),
     ]);
+    trace("image-decoded");
     image.width = width;
     image.height = height;
     image.style.objectFit = "contain";
