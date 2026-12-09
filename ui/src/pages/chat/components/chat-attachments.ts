@@ -186,7 +186,6 @@ function recoverDroppedTextPaste(e: ClipboardEvent, text: string) {
   }, 0);
 }
 
-/** One native edit, so the deletion is undoable and reaches the composer as user input. */
 function deleteSelection(field: HTMLTextAreaElement) {
   const { selectionStart: start, selectionEnd: end } = field;
   const editor = readComposerEditor(field);
@@ -232,7 +231,6 @@ export function handleChatAttachmentPaste(
     imageFiles.push(pasted.file);
   }
   if (imageFiles.length === 0) {
-    // A paste replaces the selected text, so only draft text outside the selection keeps a card.
     const field = e.target instanceof HTMLTextAreaElement && !e.target.readOnly ? e.target : null;
     const selected = field ? field.selectionEnd - field.selectionStart : 0;
     if (
