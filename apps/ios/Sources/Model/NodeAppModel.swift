@@ -753,6 +753,10 @@ final class NodeAppModel {
     @ObservationIgnored private var preparedWatchJournal: OpenClawWatchMessageJournal?
     @ObservationIgnored private let appleReviewDemoChatTransport = LocalFixtureChatTransport(fixture: .appleReviewDemo)
     @ObservationIgnored private var clientDatabases: OpenClawClientDatabases?
+    @ObservationIgnored private var clientDatabasePreparation:
+        (id: UUID, task: Task<OpenClawClientDatabases?, Never>)?
+    private(set) var hasPreparedClientDatabases = false
+    private var isResettingClientDatabases = false
     @ObservationIgnored private var chatTranscriptCachesByGatewayID:
         [GatewayStableIdentifier.Key: OpenClawChatSQLiteTranscriptCache] = [:]
     @ObservationIgnored var chatSessionRoutingRestoreTask: Task<Void, Never>?
@@ -979,10 +983,7 @@ final class NodeAppModel {
               let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               !self.quarantinedChatOfflineGatewayIDs.contains(gatewayKey)
         else { return nil }
-        if self.clientDatabases == nil {
-            self.clientDatabases = Self.makeClientDatabases()
-        }
-        guard let clientDatabases else { return nil }
+        guard !self.isResettingClientDatabases, let clientDatabases else { return nil }
         // The durable marker is authoritative across task suspension and app
         // relaunch. Never expose even an existing facade while cleanup can
         // still delete rows written through it.
@@ -1024,10 +1025,12 @@ final class NodeAppModel {
         #if DEBUG
         self.testChatSessionRoutingRestoreRequestHandler?()
         #endif
+        guard !Task.isCancelled, !self.isLocalGatewayFixtureEnabled else { return }
+        let owner = self.chatSessionRoutingRestoreOwner
+        if self.clientDatabases == nil { await self.prepareClientDatabases() }
         guard !Task.isCancelled,
-              !self.isLocalGatewayFixtureEnabled,
               self.chatSessionRoutingContract == nil,
-              let owner = self.chatSessionRoutingRestoreOwner
+              let owner, self.chatSessionRoutingRestoreOwner == owner
         else { return }
         let restore: ChatSessionRoutingRestore
         if let pending = self.chatSessionRoutingRestore, pending.owner == owner {
@@ -1074,7 +1077,7 @@ final class NodeAppModel {
         agentID: String?) async -> [OpenClawChatSessionEntry]
     {
         guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
-              let cache = self.makeChatOfflineStore(),
+              let cache = await self.prepareChatOfflineStore(),
               GatewayStableIdentifier.matches(cache.gatewayID, gatewayID)
         else { return [] }
         let confirmed = await self.loadConfirmedSidebar()
@@ -1100,8 +1103,8 @@ final class NodeAppModel {
         agentID: String?) async
     {
         guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
+              let cache = await self.prepareChatOfflineStore(),
               self.chatDeliveryAgentId == agentID,
-              let cache = self.makeChatOfflineStore(),
               GatewayStableIdentifier.matches(cache.gatewayID, gatewayID)
         else { return }
         await cache.storeSessions(sessions, agentID: agentID)
@@ -1119,12 +1122,9 @@ final class NodeAppModel {
         return usage
     }
 
-    private func requireChatCacheDatabases() throws -> OpenClawClientDatabases {
-        if self.clientDatabases == nil {
-            self.clientDatabases = Self.makeClientDatabases()
-        }
-        guard let clientDatabases else { throw CocoaError(.fileReadUnknown) }
-        return clientDatabases
+    private func requireChatCacheDatabases() async throws -> OpenClawClientDatabases {
+        guard let databases = await self.prepareClientDatabases() else { throw CocoaError(.fileReadUnknown) }
+        return databases
     }
 
     /// Delete one forgotten gateway's cache and durable state, or both
@@ -1136,10 +1136,7 @@ final class NodeAppModel {
         }
         #endif
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID) else { return false }
-        if self.clientDatabases == nil {
-            self.clientDatabases = Self.makeClientDatabases()
-        }
-        guard let clientDatabases else { return false }
+        guard let clientDatabases = await self.prepareClientDatabases() else { return false }
         do {
             // Account for any old-app source before Forget makes its deletion irreversible.
             self.preparedWatchJournal = nil
@@ -1211,9 +1208,14 @@ final class NodeAppModel {
             return self.commitChatOfflineDataRemoval(gatewayID: gatewayID)
         }
 
+        guard !self.isResettingClientDatabases else { return false }
         self.invalidateChatSessionRoutingRestore()
-        // Full reset retires every open handle before removing SQLite sidecars,
-        // so deleted transcript bytes cannot survive in WAL or journal pages.
+        self.isResettingClientDatabases = true
+        self.hasPreparedClientDatabases = false
+        defer { self.isResettingClientDatabases = false }
+        if let preparation = self.clientDatabasePreparation {
+            self.clientDatabases = await preparation.task.value
+        }
         await self.watchReplyCoordinator?.stopAndWait()
         self.retireWatchMessageJournal()
         for cache in self.chatTranscriptCachesByGatewayID.values {
@@ -1247,6 +1249,8 @@ final class NodeAppModel {
     private func closeClientDatabases() throws {
         defer {
             self.clientDatabases = nil
+            self.clientDatabasePreparation = nil
+            self.hasPreparedClientDatabases = false
             self.chatTranscriptCachesByGatewayID.removeAll()
             self.quarantinedChatOfflineGatewayIDs.removeAll()
             self.chatTranscriptCacheGeneration &+= 1
@@ -1283,14 +1287,58 @@ final class NodeAppModel {
         }
     }
 
-    private static func makeClientDatabases() -> OpenClawClientDatabases? {
-        guard let directoryURL = chatDatabaseDirectoryURL() else { return nil }
-        let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
+    func prepareChatOfflineStore() async -> OpenClawChatSQLiteTranscriptCache? {
+        guard let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
+        guard await self.prepareClientDatabases() != nil else { return nil }
+        guard !Task.isCancelled,
+              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID) else { return nil }
+        return self.makeChatOfflineStore()
+    }
+
+    @discardableResult
+    func prepareClientDatabases() async -> OpenClawClientDatabases? {
+        guard !self.isResettingClientDatabases else { return nil }
+        if let clientDatabases { return clientDatabases }
+        let generation = self.chatTranscriptCacheGeneration
+        let preparation: (id: UUID, task: Task<OpenClawClientDatabases?, Never>)
+        if let pending = self.clientDatabasePreparation {
+            preparation = pending
+        } else {
+            let directoryURL = Self.chatDatabaseDirectoryURL()
+            let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
+            let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+            preparation = (UUID(), Task.detached(priority: .userInitiated) {
+                Self.makeClientDatabases(
+                    directoryURL: directoryURL,
+                    legacyDirectories: legacyDirectories,
+                    registeredGatewayIDs: registeredGatewayIDs)
+            })
+            self.clientDatabasePreparation = preparation
+        }
+        let databases = await preparation.task.value
+        guard !self.isResettingClientDatabases, self.chatTranscriptCacheGeneration == generation else { return nil }
+        guard self.clientDatabasePreparation?.id == preparation.id else { return self.clientDatabases }
+        self.clientDatabasePreparation = nil
+        self.clientDatabases = databases
+        if self.hasPreparedClientDatabases, databases != nil {
+            self.settingsAccountDiskMemo = nil
+            self.chatTranscriptCacheGeneration &+= 1
+        }
+        self.hasPreparedClientDatabases = true
+        return databases
+    }
+
+    private nonisolated static func makeClientDatabases(
+        directoryURL: URL?,
+        legacyDirectories: [URL],
+        registeredGatewayIDs: [String]) -> OpenClawClientDatabases?
+    {
+        guard let directoryURL else { return nil }
         do {
             return try OpenClawClientDatabases(
                 directoryURL: directoryURL,
                 legacyDirectoryURLs: legacyDirectories,
-                registeredGatewayIDs: GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID))
+                registeredGatewayIDs: registeredGatewayIDs)
         } catch {
             clientDatabaseLogger.error(
                 "client databases unavailable: \(error.localizedDescription, privacy: .public)")
@@ -1545,7 +1593,7 @@ final class NodeAppModel {
             self.isBackgrounded = false
             // Permission prompts and Settings changes return through activation.
             self.refreshMediaAuthorizationSnapshot()
-            if let clientDatabases {
+            if let clientDatabases, !self.isResettingClientDatabases {
                 let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
                 clientDatabases.resolvePendingGatewayRemovals(registeredGatewayIDs: registeredGatewayIDs)
                 let recoveredGatewayIDs = self.quarantinedChatOfflineGatewayIDs.filter {
@@ -1557,10 +1605,9 @@ final class NodeAppModel {
                 }
                 clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
             } else {
-                // Opening the owner already resolves removals before importing legacy state.
-                // Do not repeat that recovery (and its registry read) in this activation.
-                // Still open after forgetting the final gateway: no chat facade may remain.
-                self.clientDatabases = Self.makeClientDatabases()
+                Task { [weak self] in
+                    await self?.prepareClientDatabases()
+                }
             }
             self.endBackgroundConnectionGracePeriod(reason: "scene_foreground")
             self.clearBackgroundReconnectSuppression(reason: "scene_foreground")
@@ -2017,7 +2064,7 @@ final class NodeAppModel {
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
         do {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
-                  let sourceStore = self.makeChatOfflineStore(),
+                  let sourceStore = await self.prepareChatOfflineStore(),
                   GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID),
                   let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
             else { return }
@@ -6863,8 +6910,7 @@ extension NodeAppModel {
         var databaseOwner = self.clientDatabases
         do {
             guard UIApplication.shared.isProtectedDataAvailable else { throw WatchMessagingError.admissionUnavailable }
-            if self.clientDatabases == nil { self.clientDatabases = Self.makeClientDatabases() }
-            databaseOwner = self.clientDatabases
+            databaseOwner = await self.prepareClientDatabases()
             guard let databases = databaseOwner else { throw WatchMessagingError.admissionUnavailable }
             let journal = databases.watchMessages
             if self.preparedWatchJournal !== journal {
