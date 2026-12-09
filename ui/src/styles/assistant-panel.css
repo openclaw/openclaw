@@ -101,6 +101,17 @@ openclaw-assistant-panel {
   font-weight: 600;
 }
 
+.assistant-panel-go {
+  display: inline-flex;
+  min-height: var(--rail-header-action-size);
+  align-items: center;
+  padding-inline: 6px;
+  color: var(--text);
+  font-size: var(--rail-header-title-size);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .assistant-panel[hidden] {
   display: none;
 }

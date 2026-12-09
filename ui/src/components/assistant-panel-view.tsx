@@ -1,4 +1,5 @@
 import {
+  createMemo,
   createSignal,
   Errored,
   For,
@@ -14,6 +15,7 @@ import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
 } from "../app/stale-chunk-reload.ts";
+import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
@@ -41,6 +43,9 @@ export function AssistantPanelView(props: {
   const [phone, setPhone] = createSignal(media.matches);
   onSettled(() => listen(media, "change", () => setPhone(media.matches)));
   const waitingForHome = () => state().destination() === "home" && !state().homeStarted();
+  const homePage = createMemo(() =>
+    visible() && state().destination() === "home" ? state().homePage() : undefined,
+  );
   const contentActive = () => visible() && !waitingForHome();
   const session = () => {
     const destination = state().destination();
@@ -84,52 +89,60 @@ export function AssistantPanelView(props: {
       </Show>
       <header class="rail-header assistant-panel-header" onMouseDown={beginNativeWindowDrag}>
         <div class="assistant-panel-title">
-          <openclaw-mascot
-            mood={
-              state().destination() === "custodian" && state().props.store?.sending
-                ? "thinking"
-                : "idle"
-            }
-            prop:size={16}
-          />
-          {session() ? (
-            <button
-              type="button"
-              class="assistant-panel-tab rail-header__title"
-              aria-pressed="true"
-              title={session()?.label}
-            >
-              {session()?.label}
-            </button>
-          ) : undefined}
-          <For each={["home", "custodian"] as const}>
-            {(destination) => (
-              <>
-                {" "}
-                {state().availableFor(destination) ? (
-                  <button
-                    type="button"
-                    class="assistant-panel-tab"
-                    aria-pressed={state().destination() === destination ? "true" : "false"}
-                    onClick={() => state().openDestination(destination)}
-                  >
-                    {destination === "home" ? t("assistantPanel.home") : askBrandLabel(t)}
-                  </button>
-                ) : undefined}{" "}
-              </>
-            )}
-          </For>
+          {state().destination() === "home" ? (
+            <span class="rail-header__title" title={homePage()?.title}>
+              {homePage()?.title ?? t("assistantPanel.home")}
+            </span>
+          ) : (
+            <>
+              <openclaw-mascot
+                mood={
+                  state().destination() === "custodian" && state().props.store?.sending
+                    ? "thinking"
+                    : "idle"
+                }
+                prop:size={16}
+              />
+              {session() ? (
+                <button
+                  type="button"
+                  class="assistant-panel-tab rail-header__title"
+                  aria-pressed="true"
+                  title={session()?.label}
+                >
+                  {session()?.label}
+                </button>
+              ) : undefined}
+              <For each={["home", "custodian"] as const}>
+                {(destination) => (
+                  <>
+                    {" "}
+                    {state().availableFor(destination) ? (
+                      <button
+                        type="button"
+                        class="assistant-panel-tab"
+                        aria-pressed={state().destination() === destination ? "true" : "false"}
+                        onClick={() => state().openDestination(destination)}
+                      >
+                        {destination === "home" ? t("assistantPanel.home") : askBrandLabel(t)}
+                      </button>
+                    ) : undefined}{" "}
+                  </>
+                )}
+              </For>
+            </>
+          )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
           {state().destination() === "home" ? (
-            <button
-              class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
-              type="button"
-              aria-label={t("assistantPanel.openHome")}
-              onClick={() => state().openHomePage()}
+            <a
+              class="assistant-panel-go"
+              href={homePage()?.href}
+              aria-label={t("assistantPanel.goToSession")}
+              onClick={(event) => handleNavigationClick(event, () => state().openHomePage())}
             >
-              <Icon name="maximize" />
-            </button>
+              {t("assistantPanel.go")}
+            </a>
           ) : undefined}
           <button
             class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"

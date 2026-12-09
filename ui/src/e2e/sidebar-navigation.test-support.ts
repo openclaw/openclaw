@@ -6,8 +6,8 @@ import { openProgressHomeDock } from "./session-progress-home.test-support.ts";
 /** Home can focus its existing page directly or first open the dock on another conversation. */
 export async function openHomeFullPage(page: Page, agentId = "main"): Promise<void> {
   const pathname = controlUiSessionPath("agent:" + agentId + ":main");
-  const pageAction = page.locator(".assistant-panel").getByRole("button", {
-    name: "Open Home full page",
+  const pageAction = page.locator(".assistant-panel").getByRole("link", {
+    name: "Go to session",
     exact: true,
   });
   if (!(await pageAction.isVisible())) {

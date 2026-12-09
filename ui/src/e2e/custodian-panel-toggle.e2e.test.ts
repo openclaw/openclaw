@@ -78,7 +78,7 @@ suite.define(() => {
             {
               key: homeKey,
               kind: "main",
-              label: "Home",
+              label: "Release planning",
               updatedAt: 1,
               hasActiveRun: active,
               activeRunIds: active ? ["home-release-notes"] : [],
@@ -139,7 +139,11 @@ suite.define(() => {
           .toContainEqual({ sessionKey: homeKey });
         expect(await home.locator(".chat-prs, .agent-chat__progress-float").count()).toBe(0);
 
-        await panel.getByRole("button", { name: "Open Home full page", exact: true }).click();
+        const link = panel.getByRole("link", { name: "Go to session", exact: true });
+        expect(await link.getAttribute("href")).toBe("/chat/main");
+        expect(await panel.locator(".rail-header__title").textContent()).toBe("Release planning");
+        expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
+        await link.click();
         await home.waitFor({ state: "hidden" });
         await page.getByText(transcript, { exact: true }).waitFor();
         // The mock acknowledges subscriptions but does not send the initial snapshot.
@@ -158,7 +162,7 @@ suite.define(() => {
   it("keeps Home available without an OpenClaw tab when openclaw.chat is not advertised", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { gateway, panel } = await openHome(page, { featureMethods: chatMethods });
-      await panel.getByRole("button", { name: "Home", exact: true }).waitFor();
+      await panel.getByRole("link", { name: "Go to session", exact: true }).waitFor();
       expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
         0,
       );
@@ -172,7 +176,7 @@ suite.define(() => {
       const { panel } = await openHome(page, custodianScenario);
       const background = (selector: string) =>
         page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
-      await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).waitFor();
+      await panel.getByRole("link", { name: "Go to session", exact: true }).waitFor();
       expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
       await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).click();
       expect(await background(".assistant-panel-header")).toBe(
@@ -193,15 +197,17 @@ suite.define(() => {
     });
   });
 
-  it("opens the same OpenClaw conversation from Home and the palette", async () => {
+  it("keeps system setup out of Home while allowing access through Settings and the palette", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);
-      const openClawTab = panel.getByRole("button", { name: "Ask OpenClaw", exact: true });
-      await openClawTab.click();
-      await panel.getByText("Channel repaired.").waitFor();
-
-      await panel.getByRole("button", { name: "Close assistant sidebar", exact: true }).click();
-      await panel.getByText("Channel repaired.").waitFor({ state: "hidden" });
+      await panel.getByRole("link", { name: "Go to session", exact: true }).waitFor();
+      expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
+        0,
+      );
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator(".settings-sidebar").getByRole("link", { name: "Ask OpenClaw" }).click();
+      await page.getByText("Channel repaired.").waitFor();
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
 
       await page.locator(".sidebar-brand__search").click();
       await page

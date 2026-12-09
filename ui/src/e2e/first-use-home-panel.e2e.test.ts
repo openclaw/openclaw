@@ -170,7 +170,7 @@ suite.define(() => {
 
         // Reopening restores the established choice.
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
-        await dock.getByRole("button", { name: "Home", exact: true }).waitFor();
+        await dock.getByRole("link", { name: "Go to session", exact: true }).waitFor();
         await expect.poll(() => dock.isVisible()).toBe(true);
       });
     },
@@ -185,9 +185,7 @@ suite.define(() => {
       await expectClosed(page, dock);
       await page.keyboard.press("ControlOrMeta+Shift+KeyH");
       await expect.poll(() => dock.isVisible()).toBe(true);
-      expect(
-        await dock.getByRole("button", { name: "Home", exact: true }).getAttribute("aria-pressed"),
-      ).toBe("true");
+      await dock.getByRole("link", { name: "Go to session", exact: true }).waitFor();
     });
   });
 });
