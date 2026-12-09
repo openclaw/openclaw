@@ -156,7 +156,6 @@ enum ChatActivitySheetMetrics {
 private struct ChatActivityGoalPage: View {
     let viewModel: OpenClawChatViewModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @State private var controls = (update: false, clear: false)
     @State private var confirmsDelete = false
     @State private var editingGoal: OpenClawChatSessionGoal?
@@ -220,16 +219,9 @@ private struct ChatActivityGoalPage: View {
                                 .accessibilityIdentifier("chat-activity-goal-objective")
                         }
                     }
-                    .font(OpenClawChatTypography.settingsBody)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 15)
+                    .chatReadingText()
                 }
-                .background(
-                    Color(uiColor: self.colorScheme == .dark
-                        ? .tertiarySystemGroupedBackground : .secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 26))
-                .clipShape(.rect(cornerRadius: 26))
+                .chatSectionSurface()
                 if let budget {
                     self.progress(budget, for: goal)
                         .fixedSize(horizontal: false, vertical: true)
