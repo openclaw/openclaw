@@ -285,7 +285,9 @@ describe("write-cli-startup-metadata", () => {
 
   it("fails command help rendering when stderr emits a stream error", async (context) => {
     vi.useFakeTimers();
-    context.onTestFinished(() => vi.useRealTimers());
+    context.onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const streamName = "stderr";
     const child = createSpawnTextChild();
     const spawnProcess = vi.fn(() => child as unknown as ReturnType<typeof spawn>);
