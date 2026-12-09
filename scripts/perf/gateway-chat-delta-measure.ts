@@ -130,10 +130,15 @@ for (const clientCount of clientList.split(",").map(Number)) {
     const frames: string[] = [];
     received.push(frames);
     peer.on("message", (data) => {
-      const frame = data.toString();
+      assert(Buffer.isBuffer(data));
+      const frame = data.toString("utf8");
       if (frame.includes('"event":"chat"')) {
-        if (capture) frames.push(frame);
-        if (frame.includes('"state":"final"') && --pendingFinal === 0) finish?.();
+        if (capture) {
+          frames.push(frame);
+        }
+        if (frame.includes('"state":"final"') && --pendingFinal === 0) {
+          finish?.();
+        }
       }
     });
     await once(peer, "open");
@@ -220,7 +225,9 @@ for (const clientCount of clientList.split(",").map(Number)) {
       }
       const golden = JSON.stringify(received);
       writeFileSync(resolve(root, `${label}-${name}.frames.json`), golden);
-      for (const frames of received) frames.length = 0;
+      for (const frames of received) {
+        frames.length = 0;
+      }
       for (let warm = 0; warm < turns; warm++) {
         await replay(buildStream(size, mixed));
       }
@@ -273,9 +280,13 @@ for (const clientCount of clientList.split(",").map(Number)) {
   }
   await handler.dispose();
   state.clear();
-  for (const peer of peers) peer.terminate();
+  for (const peer of peers) {
+    peer.terminate();
+  }
   await new Promise<void>((done) => {
     server.close(() => done());
   });
 }
-if (mode === "alloc") inspector.disconnect();
+if (mode === "alloc") {
+  inspector.disconnect();
+}
