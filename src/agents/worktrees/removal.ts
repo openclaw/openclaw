@@ -33,6 +33,7 @@ import {
   worktreePreservationReason,
 } from "./removal-errors.js";
 import {
+  assertCheckoutDeletable,
   assertExactStateOwner,
   prepareSnapshotBranchDeletion,
   removeManagedCheckout,
@@ -419,6 +420,9 @@ async function removeSettledManagedWorktree(
         );
         return { removed: false };
       }
+    }
+    if (params.requireLossless) {
+      await assertCheckoutDeletable(record.path, params.signal);
     }
     if (snapshot) {
       await archiveSnapshot?.(snapshot);

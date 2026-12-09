@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { constants as fsConstants, type Dirent, lstatSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -25,7 +25,7 @@ import {
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
 import { canonicalPathKey } from "./orphan-paths.js";
-import { WorktreeBranchMovedError } from "./removal-errors.js";
+import { isWorktreePermissionError, WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -94,6 +94,51 @@ function missingPathOrThrow(error: unknown): undefined {
     throw error;
   }
   return undefined;
+}
+
+export async function assertCheckoutDeletable(
+  checkout: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await assertDirectoryDeletable(Buffer.from(path.dirname(checkout)), false, signal);
+  await assertDirectoryDeletable(Buffer.from(checkout), true, signal);
+}
+
+async function assertDirectoryDeletable(
+  directory: Buffer,
+  walk: boolean,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  let entries: Dirent<Buffer>[] = [];
+  try {
+    if (walk) {
+      entries = await fs.readdir(directory, { withFileTypes: true, encoding: "buffer" });
+    }
+    if (!walk || entries.length) {
+      await fs.access(directory, fsConstants.W_OK | fsConstants.X_OK);
+    }
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return;
+    }
+    if (isWorktreePermissionError(error)) {
+      throw new Error(
+        `Permission denied: cannot delete entries in ${directory.toString()}; checkout and Git metadata preserved. Restore read, write and search access for the Gateway user, then retry removal.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      await assertDirectoryDeletable(
+        Buffer.concat([directory, Buffer.from(path.sep), entry.name]),
+        true,
+        signal,
+      );
+    }
+  }
 }
 
 export async function requireManagedWorktreeHead(

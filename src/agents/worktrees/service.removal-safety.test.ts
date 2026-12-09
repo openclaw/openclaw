@@ -191,6 +191,35 @@ describe("managed removal custody", () => {
     expect(await read(created.path)).toBe("hidden change\n");
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps Git metadata when a read-only directory blocks lossless removal",
+    async () => {
+      const created = await materialize("read-only");
+      await git(created.path, "push", "-q", "-u", "origin", created.branch);
+      const admin = await git(created.path, "rev-parse", "--absolute-git-dir");
+      const locked = path.join(created.path, ".openclaw", "tmp", "ro");
+      await fs.mkdir(locked, { recursive: true });
+      await fs.writeFile(path.join(created.path, ".openclaw", ".gitignore"), "*\n");
+      await fs.writeFile(path.join(locked, "f"), "");
+      await fs.mkdir(path.join(created.path, ".openclaw", "empty"), { mode: 0o555 });
+      const parent = path.dirname(created.path);
+      try {
+        for (const blocked of [locked, parent]) {
+          await fs.chmod(blocked, 0o555);
+          await expect(service.removeIfLossless(created.id)).rejects.toThrow(/permission denied/i);
+          await expect(fs.stat(path.join(admin, "HEAD"))).resolves.toBeDefined();
+          expect(await read(created.path)).toBe("base\n");
+          await fs.chmod(blocked, 0o755);
+        }
+      } finally {
+        await fs.chmod(parent, 0o755);
+        await fs.chmod(locked, 0o755).catch(() => undefined);
+      }
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+      await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
   it.each(["local", "promisor", "noop", "unavailable", "corrupt"])(
     "removal (%s)",
     async (state) => {
