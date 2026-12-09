@@ -8,7 +8,7 @@ import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const MCP_LOOPBACK_LOG_PREFIX = "mcp-loopback";
 
-export type McpToolSchemaMeta = {
+type McpToolSchemaMeta = {
   "anthropic/maxResultSizeChars": number;
 };
 

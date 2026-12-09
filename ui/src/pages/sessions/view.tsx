@@ -81,6 +81,7 @@ export function SessionsView(props: SessionsProps) {
     PHONE_LAYOUT_QUERY,
     globalThis.matchMedia?.(PHONE_LAYOUT_QUERY).matches ?? false,
   );
+  const [pinnedCollapsed, setPinnedCollapsed] = createSignal(false);
   const [selecting, setSelecting] = createSignal(false);
   const rows = createMemo(() => props.result?.sessions ?? []);
   const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
@@ -105,7 +106,9 @@ export function SessionsView(props: SessionsProps) {
     return null;
   });
   const projection = createSessionsProjection(props);
-  const visible = createMemo(() => limitSessionList(projection(), props.visibleRows));
+  const visible = createMemo(() =>
+    limitSessionList(projection(), props.visibleRows, pinnedCollapsed()),
+  );
   const stopSelecting = () => {
     setSelecting(false);
     props.onDeselectAll();
@@ -181,6 +184,7 @@ export function SessionsView(props: SessionsProps) {
           readRoster={roster}
           projection={visible()}
           selecting={selecting()}
+          onTogglePinned={() => setPinnedCollapsed((collapsed) => !collapsed)}
           onRevealMore={() => props.onShowMore(visible().hiddenCount === 0)}
         />
       </section>
@@ -427,9 +431,11 @@ function SessionsListArea(
     projection: ReturnType<typeof limitSessionList>;
     selecting: boolean;
     onRevealMore: () => void;
+    onTogglePinned: () => void;
   },
 ) {
-  const empty = () => props.projection.groups.every((group) => group.rows.length === 0);
+  const empty = () =>
+    props.projection.groups.every((group) => !group.collapsed && group.rows.length === 0);
   const emptyBecauseFiltered = () =>
     (props.result?.sessions.length ?? 0) === 0 &&
     (normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
@@ -473,7 +479,7 @@ function SessionsListArea(
       <Loading fallback={!props.result ? <SkeletonRows /> : null}>
         <ListStatus />
       </Loading>
-      <SessionList {...props} projection={props.projection} selecting={props.selecting} />
+      <SessionList {...props} />
       <Show
         when={
           props.projection.hiddenCount > 0 ||

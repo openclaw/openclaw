@@ -239,6 +239,30 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertFalse(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
     }
 
+    func testGenericRosterWritesOnlyUntilSidebarRosterIsConfirmed() async throws {
+        let model = NodeAppModel()
+        model.connectedGatewayID = UUID().uuidString
+        model.gatewayDefaultAgentId = "main"
+        let cache = try XCTUnwrap(model.makeChatOfflineStore())
+        let rows = (0..<2000).map { index in
+            OpenClawChatSessionEntry(key: "agent:main:session-\(index)", kind: "direct", updatedAt: Double(index))
+        }
+        await cache.storeSessions(rows, agentID: "main")
+        let unconfirmed = await cache.loadSessions(agentID: "main")
+        let expected = rows.suffix(OpenClawChatSQLiteTranscriptCache.maxCachedSessions).reversed()
+        XCTAssertEqual(unconfirmed.map(\.key), expected.map(\.key))
+
+        let pin = rows[0]
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "viewer", credentialBinding: "test-binding", pinKeys: [pin.key])
+        await cache.storeSidebarSessions([pin], agentID: "main", roster: roster)
+        await cache.storeSessions(rows, agentID: "main")
+        let retained = await cache.loadSidebarSessions(
+            agentID: "main", credentialBinding: roster.credentialBinding, profileID: roster.profileID)
+        XCTAssertEqual(retained?.rows.map(\.key), [pin.key])
+        XCTAssertEqual(retained?.roster.pinKeys, [pin.key])
+    }
+
     func testAgentSwitchRestoresCachedPinsOfflineAndShowsPartialResultsOnline() async throws {
         let gateway = UUID().uuidString
         let model = NodeAppModel()
