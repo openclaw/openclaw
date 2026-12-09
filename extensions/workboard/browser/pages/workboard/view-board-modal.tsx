@@ -277,7 +277,7 @@ export function BoardModal(props: {
     if (!props.client || !props.canWrite || busy || !draft().name.trim()) {
       return;
     }
-    void setValidationError(undefined);
+    setValidationError(undefined);
     const invalid = columns().find((c) => !c.label.trim() || !c.description.trim());
     if (invalid) {
       openDetail({ columnId: invalid.id, invalid: true }, addButton);
