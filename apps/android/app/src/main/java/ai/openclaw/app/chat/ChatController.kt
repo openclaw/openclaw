@@ -3996,7 +3996,8 @@ class ChatController internal constructor(
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
         val session = currentSelectedSession()
         val advertised = advertisedRunIds(session)
-        stopQueuedWorker = session?.swarmGroupId != null && session.status == "queued" && advertised.size == 1
+        stopQueuedWorker =
+          session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued" && advertised.size == 1
         if (stopQueuedWorker) return@synchronized snapshot to advertised
         val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertised
         snapshot to
