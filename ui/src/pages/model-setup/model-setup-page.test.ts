@@ -387,35 +387,40 @@ describe("ModelSetupPage catalog icons", () => {
     expect(replacementRequest).not.toHaveBeenCalled();
   });
 
-  it("keeps verified provider sign-in visible with restart and config refresh warnings", async () => {
-    const refreshError = "config.get failed after model commit";
-    const { context, client, request } = createFirstRunContext(refreshError);
-    const modelActivation = {
-      modelRef: "provider/verified",
-      gatewayRestartRequired: true as const,
-    };
-    mockRequests(request, {
-      "openclaw.setup.auth.start": () => ({
-        sessionId: "warning-auth",
-        done: false,
-        status: "running",
-      }),
-      "wizard.next": () => activated(modelActivation.modelRef, modelActivation),
-    });
-    const { page } = await mountSettings(context, client, {
-      authOptions: [authOption("provider-auth")],
-    });
-    authButton(page, "provider-auth")?.click();
-    await waitForFast(() => {
-      expect(page.textContent).toContain("Model verified");
-      const warning = page.querySelector(".model-setup-success__warning")?.textContent;
-      for (const expected of ["Gateway restart required.", refreshError]) {
-        expect(warning).toContain(expected);
-      }
-      expect(page.textContent).not.toContain("You can start chatting now.");
-      expect(page.querySelector(".model-setup-success .btn.primary")?.textContent?.trim()).toBe(
-        "Back to Models",
-      );
-    });
-  });
+  it.each([".btn.primary", ".oc-dialog__close"])(
+    "dismisses verified settings activation with %s after showing its warnings",
+    async (dismiss) => {
+      const refreshError = "config.get failed after model commit";
+      const { context, client, request } = createFirstRunContext(refreshError);
+      const modelActivation = {
+        modelRef: "provider/verified",
+        gatewayRestartRequired: true as const,
+      };
+      mockRequests(request, {
+        "openclaw.setup.auth.start": () => ({
+          sessionId: "warning-auth",
+          done: false,
+          status: "running",
+        }),
+        "wizard.next": () => activated(modelActivation.modelRef, modelActivation),
+      });
+      const { page } = await mountSettings(context, client, {
+        authOptions: [authOption("provider-auth")],
+      });
+      authButton(page, "provider-auth")?.click();
+      await waitForFast(() => {
+        expect(page.textContent).toContain("Model verified");
+        const warning = page.querySelector(".model-setup-success__warning")?.textContent;
+        for (const expected of ["Gateway restart required.", refreshError]) {
+          expect(warning).toContain(expected);
+        }
+        expect(page.textContent).not.toContain("You can start chatting now.");
+        expect(page.querySelector(".model-setup-success .btn.primary")?.textContent?.trim()).toBe(
+          "Back to Models",
+        );
+      });
+      pageButton(page, ".model-setup-success " + dismiss)?.click();
+      await waitForFast(() => expect(page.querySelector(".model-setup-success")).toBeNull());
+    },
+  );
 });

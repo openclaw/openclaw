@@ -28,6 +28,7 @@ import {
   resolveConfigMutation,
   providerConfig,
   expandProvider,
+  openCatalogAddAccount,
 } from "./model-providers.test-support.ts";
 
 const chromiumExecutablePath = resolvePlaywrightChromiumExecutablePath(chromium.executablePath());
@@ -152,7 +153,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       ).toHaveLength(0);
       expect(await gateway.getRequests("models.list")).toHaveLength(2);
 
-      await page.locator('[data-models-catalog-provider="openai"] button').click();
+      await openCatalogAddAccount(page, "openai");
       await page.locator(".model-provider-login").waitFor();
       expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
     } finally {

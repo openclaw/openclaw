@@ -534,9 +534,35 @@
   flex: none;
 }
 
-/* "Show all" stays a quiet text action under the catalog rows. */
-.model-providers__catalog-more {
-  justify-self: center;
+.model-providers__local-section {
+  display: contents;
+}
+
+.model-providers__catalog-group {
+  min-width: 0;
+}
+
+.model-providers__catalog-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.model-providers__catalog-heading h3 {
+  margin-block: 0;
+  margin-inline: 0 auto;
+  font: inherit;
+  font-weight: 600;
+}
+
+.model-providers__catalog-connected {
+  color: var(--ok);
+}
+
+.model-providers__catalog-detected {
+  color: var(--warn);
 }
 
 .model-providers__agent-icon {

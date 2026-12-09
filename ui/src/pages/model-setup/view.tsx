@@ -505,6 +505,8 @@ function FirstRunSummary(props: ModelSetupViewProps) {
 }
 
 export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
+  // The route supplies this view once; scan receipts only update its props.
+  const InlineCatalog = props.inlineCatalog;
   const checkAgainVisible = () =>
     props.page.phase === "ready" &&
     props.activation.phase !== "success" &&
@@ -578,6 +580,29 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
   const wizardOpen = () => props.wizard.phase !== "idle" || props.activation.phase === "success";
   return (
     <>
+      {InlineCatalog ? <InlineCatalog {...props} /> : undefined}
+      <Show when={props.inlineCatalog && !props.discoveryOpen}>
+        <Show keyed when={props.detectionIdentity()}>
+          <Errored
+            fallback={(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {formatModelSetupError(error())}{" "}
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={props.detecting || props.actionsDisabled}
+                  onClick={() => props.onDetect()}
+                >
+                  {t("modelSetup.retry")}
+                </button>
+              </InlineAlert>
+            )}
+          >
+            <Loading>{detection()}</Loading>
+          </Errored>
+        </Show>
+        <ActivationNotices {...props} />
+      </Show>
       <Show when={props.firstRun}>
         <FirstRunSummary {...props} />
       </Show>

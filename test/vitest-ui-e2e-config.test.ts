@@ -39,6 +39,7 @@ const serialGatewayFiles =
     .concat(
       "required-human-action",
       "model-provider-remove-offline",
+      "model-providers-cold-layout",
       "model-setup-agent",
       "provider-browser-login-first-model",
       "provider-browser-login-leave",

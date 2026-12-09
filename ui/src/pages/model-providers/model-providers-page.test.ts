@@ -137,7 +137,7 @@ describe("ModelProvidersPage agent scope", () => {
     page.loaderPending = true;
     await page.updateComplete;
     expect(page.view.props.authStatus).toBe(data);
-    expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.querySelector("[data-provider-id]")).toBe(row);
 
     page.loaderPending = false;
@@ -680,7 +680,16 @@ describe("ModelProvidersPage agent scope", () => {
     });
     const page = appendPage(context);
     await waitForProviders(page);
-    await openApiKeyProvider(page, "anthropic");
+    if (ownStatus === "ready") {
+      // Already-connected providers add another account from their management row.
+      const row = await expandProvider(page, "anthropic");
+      row.querySelector<HTMLButtonElement>('[data-models-connect-provider="anthropic"]')!.click();
+      await page.updateComplete;
+      page.querySelector<HTMLButtonElement>("[data-models-login-api-key]")?.click();
+      await page.updateComplete;
+    } else {
+      await openApiKeyProvider(page, "anthropic");
+    }
     page.view.props.onAddProviderKeyChange("new-provider-key");
     await page.updateComplete;
     page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary")!.click();
@@ -1050,7 +1059,7 @@ it("finishes loading with a system-only roster and keeps global defaults editabl
     await runtimeConfig.ensureLoaded();
     await page.updateComplete;
     expect(selection.state.selectedId).toBeNull();
-    expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
     expect(page.renderRoot.textContent).toContain("No agents");
 
     const groups = page.querySelectorAll(
