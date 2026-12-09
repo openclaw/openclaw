@@ -105,7 +105,17 @@
           }
         ]
       }
-    }
+    },
+    "suppressions": [
+      {
+        "provider": "nace",
+        "model": "drex-max-v1.1",
+        "reason": "Nace retired Drex Max v1.1 on 2026-11-25; use nace/drex-max-v1.2.",
+        "retirement": {
+          "replacedBy": "drex-max-v1.2"
+        }
+      }
+    ]
   },
   "configSchema": {
     "type": "object",

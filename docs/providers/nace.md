@@ -78,7 +78,9 @@ rejects oversized requests; OpenClaw does not truncate or split the evidence.
 
 The selected model is pinned to `drex-max-v1.2`; this adapter does not substitute
 `drex-latest` or retired aliases. Nace retired `drex-max-v1.1` on 2026-11-25 and
-answers requests that name it with `drex-max-v1.2`. Nace documents that model
+answers requests that name it with `drex-max-v1.2`. A saved `nace/drex-max-v1.1`
+Decision selection no longer runs; [`openclaw doctor --fix`](/cli/doctor) rewrites
+it to `nace/drex-max-v1.2`. Nace documents that model
 availability can vary by environment and API key. A catalog entry does not
 establish access.
 
