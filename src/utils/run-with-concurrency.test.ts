@@ -184,8 +184,12 @@ it("waits for in-flight tasks before returning stopped results", async ({ signal
   const error = new Error("task failed");
   const failed = createDeferred();
   const queued = vi.fn(async () => 30);
+  const rejectAfterStart = async () => {
+    await running.started;
+    throw error;
+  };
   const run = runTasksWithConcurrency({
-    tasks: [running.run, failTask(error), queued],
+    tasks: [rejectAfterStart, running.run, queued],
     limit: 2,
     errorMode: "stop",
     onTaskError: () => failed.resolve(),
@@ -204,6 +208,6 @@ it("waits for in-flight tasks before returning stopped results", async ({ signal
   expect(hasError).toBe(true);
   expect(firstError).toBe(error);
   expect(results).toHaveLength(3);
-  expect(results).toEqual([10, undefined, undefined]);
+  expect(results).toEqual([undefined, 10, undefined]);
   expect(queued).not.toHaveBeenCalled();
 });
