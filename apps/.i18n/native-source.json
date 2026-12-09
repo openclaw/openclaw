@@ -6588,6 +6588,7 @@
     {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.a30a097b71a7e24e","source":"Paste setup code"},
     {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.1926c479f013f7b8","source":"Reset"},
     {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.71b86d9584a37a82","source":"Save"},
+    {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.af35dc940df676d1","source":"Scan QR"},
     {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.3dcb38c6f7bf4de6","source":"Setup code"},
     {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.8aa22edeadcac052","source":"This disconnects, clears saved Gateway credentials, and restarts onboarding."},
     {"path":"apps/ios/Sources/Design/SettingsProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4e46dbbbbaa9aca9","source":"Connection"},
