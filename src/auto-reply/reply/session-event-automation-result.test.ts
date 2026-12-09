@@ -317,6 +317,7 @@ it.for([
   { result: "failed" },
   { result: "thrown" },
   { result: "progress", notification: "none" },
+  { result: "progress", notification: "stale" },
   { result: "progress", notification: "conversation" },
   { result: "no_change", notification: "conversation" },
   { result: "progress", notification: "unavailable" },
@@ -338,7 +339,8 @@ it.for([
     const conversationOnly = notification === "conversation" || nativeOnly || otherConversation;
     const notificationDisabled = notification === "none";
     const unavailable = notification === "unavailable";
-    const deliveryFails = unavailable || nativeOnly || otherConversation;
+    const stale = notification === "stale";
+    const deliveryFails = stale || unavailable || nativeOnly || otherConversation;
     const alias = "alias" in scenario ? scenario.alias : undefined;
     const globalScope = alias === "global-main";
     const result = progress ? { outcome: "progress", summary } : { outcome: "no_change" };
@@ -402,6 +404,9 @@ it.for([
                 ? "agent:main:primary"
                 : "agent:main:automation-result",
         };
+        if (stale) {
+          scope.sessionKey = "agent:main:main";
+        }
         const sessionId = "automation-result-session";
         const route = { channel: "telegram", to: "-100001", accountId: "default" };
         await replaceSessionEntry(scope, {
@@ -457,6 +462,13 @@ it.for([
           }),
           sourceConversation: alias ? undefined : source,
         };
+        if (stale) {
+          const started = Date.now();
+          const due = started - 4 * 60 * 60_000;
+          job.sessionTarget = "main";
+          job.schedule = { kind: "at", at: new Date(due).toISOString() };
+          job.state = { runningAtMs: started, nextRunAtMs: due };
+        }
         let automationRunId: string | undefined;
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
@@ -558,7 +570,11 @@ it.for([
               summary,
               delivered: !notificationDisabled && !deliveryFails,
             });
-            expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+            if (stale) {
+              expect(outcome.deliveryError).toContain("started 240m late");
+            } else {
+              expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+            }
             expect(
               resolveAdmittedCronCompletionStatus(
                 job,
