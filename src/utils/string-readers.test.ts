@@ -27,7 +27,7 @@ describe("string readers", () => {
   });
 
   it.each([false, 0, "", null])("keeps the first defined parsed alias when it is %j", (parsed) => {
-    const fields = { first: "raw", later: "fallback" };
+    const fields = { later: "fallback", first: "raw" };
     const parse = (value: unknown) => (value === "raw" ? parsed : value);
 
     expect(readParsedField(fields, ["missing", "first", "later"], parse)).toBe(parsed);
