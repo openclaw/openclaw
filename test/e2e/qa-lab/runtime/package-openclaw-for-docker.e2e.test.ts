@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -16,6 +17,7 @@ import { DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV } from "../../../../scripts/lib/bu
 import { PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH } from "../../../../scripts/lib/package-dist-inventory-contract.mts";
 import { writePackageDistInventoryForPublish } from "../../../../scripts/lib/package-dist-inventory.ts";
 import { collectPackageRootModules } from "../../../../scripts/lib/package-root-modules.mts";
+import { restorePrepackArtifacts } from "../../../../scripts/openclaw-postpack.mjs";
 import {
   preparePackageDocsMap,
   restorePackageDocsMap,
@@ -29,6 +31,8 @@ import {
   packOpenClawPackageForDocker,
   parseArgs,
   prepareBundledAiRuntimePackage,
+  recoverInterruptedBundledAiRuntimePackage,
+  type InterruptedBundledAiRuntimeRecovery,
   runCaptureForTest,
   runCommandForTest,
   writePackageInventoryForDocker,
@@ -1510,6 +1514,286 @@ describe("package-openclaw-for-docker", () => {
       fs.rmSync(outputDir, { recursive: true, force: true });
     }
   });
+
+  async function interruptedAiFixture(prepareInChild = false) {
+    const sourceDir = fs.realpathSync(tempDirs.make("openclaw-ai-recovery-source-"));
+    const outputDir = fs.realpathSync(tempDirs.make("openclaw-ai-recovery-output-"));
+    const packagePath = path.join(sourceDir, "package.json");
+    const original =
+      JSON.stringify({
+        name: "openclaw",
+        version: "2026.8.1",
+        type: "module",
+        dependencies: { "@openclaw/ai": "workspace:*", "dep-a": "workspace:1.2.3" },
+        devDependencies: { "@openclaw/test": "workspace:*" },
+      }) + "\n";
+    fs.mkdirSync(path.join(sourceDir, "packages/ai"), { recursive: true });
+    fs.mkdirSync(path.join(sourceDir, "node_modules/@openclaw"), { recursive: true });
+    fs.mkdirSync(path.join(sourceDir, "docs"));
+    fs.writeFileSync(path.join(sourceDir, "docs/docs_map.md"), "# Docs map\n");
+    fs.writeFileSync(packagePath, original);
+    const packedManifest =
+      JSON.stringify({
+        name: "@openclaw/ai",
+        version: "2026.8.1",
+        dependencies: { "dep-a": "1.2.3" },
+      }) + "\n";
+    fs.writeFileSync(path.join(sourceDir, "packages/ai/package.json"), packedManifest);
+    fs.symlinkSync("../../packages/ai", path.join(sourceDir, "node_modules/@openclaw/ai"), "dir");
+    await preparePackageDocsMap(sourceDir);
+    await preparePackageManifest(sourceDir);
+    const manifestReceipt = fs.readFileSync(
+      path.join(sourceDir, ".artifacts/package-manifest/package.json.prepack-backup"),
+      "utf8",
+    );
+    const archiveRoot = tempDirs.make("openclaw-ai-recovery-archive-");
+    fs.mkdirSync(path.join(archiveRoot, "package"));
+    fs.writeFileSync(path.join(archiveRoot, "package/package.json"), packedManifest);
+    fs.writeFileSync(path.join(archiveRoot, "package/runtime.js"), "export {};\n");
+    const tarball = path.join(outputDir, "openclaw-ai-2026.8.1.tgz");
+    if (prepareInChild) {
+      const owner = pathToFileURL(path.resolve("scripts/package-openclaw-for-docker.mts")).href;
+      const script = `
+        import { prepareBundledAiRuntimePackage } from ${JSON.stringify(owner)};
+        import * as tar from ${JSON.stringify(import.meta.resolve("tar/raw"))};
+        await prepareBundledAiRuntimePackage(${JSON.stringify(sourceDir)}, ${JSON.stringify(outputDir)}, async () => {
+          await tar.create({ cwd: ${JSON.stringify(archiveRoot)}, file: ${JSON.stringify(tarball)}, gzip: true }, ["package"]);
+          return "";
+        }, { extractAiRuntime: async (file, destination) => {
+          await tar.extract({ file, cwd: destination, strip: 1 });
+        }});
+      `;
+      await runCommandForTest(
+        process.execPath,
+        ["--import", tsxImport, "--input-type=module", "--eval", script],
+        process.cwd(),
+      );
+    } else {
+      await prepareBundledAiRuntimePackage(
+        sourceDir,
+        outputDir,
+        async () => {
+          await tar.create({ cwd: archiveRoot, file: tarball, gzip: true }, ["package"]);
+          return "";
+        },
+        {
+          extractAiRuntime: async (file, destination) => {
+            await tar.extract({ file, cwd: destination, strip: 1 });
+          },
+        },
+      );
+    }
+    const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+    const identity = (file: string) => {
+      const st = fs.lstatSync(file);
+      return { dev: st.dev, ino: st.ino, mode: st.mode & 0o777 };
+    };
+    const installed = path.join(sourceDir, "node_modules/@openclaw/ai");
+    const backup = path.join(sourceDir, "node_modules/@openclaw/.openclaw-ai-package-backup");
+    const entries: InterruptedBundledAiRuntimeRecovery["expected"]["stagedRuntime"]["entries"] = [];
+    const walk = (relative: string) => {
+      for (const name of fs.readdirSync(path.join(installed, relative)).toSorted()) {
+        const key = path.posix.join(relative, name),
+          file = path.join(installed, key),
+          st = fs.lstatSync(file);
+        entries.push({
+          ...identity(file),
+          path: key,
+          kind: st.isDirectory() ? "directory" : "file",
+          ...(st.isFile() ? { sha256: digest(fs.readFileSync(file)) } : {}),
+        });
+        if (st.isDirectory()) {
+          walk(key);
+        }
+      }
+    };
+    walk("");
+    const input: InterruptedBundledAiRuntimeRecovery = {
+      sourceDir,
+      outputDir,
+      expected: {
+        sourceIdentity: identity(sourceDir),
+        outputIdentity: identity(outputDir),
+        manifestReceipt,
+        selectedManifestSha256: digest(original),
+        lifecycleReceiptSha256: digest(
+          fs.readFileSync(path.join(sourceDir, ".artifacts/package-docs-map/receipt.json")),
+        ),
+        packedAiManifest: packedManifest,
+        bundledManifestSha256: digest(fs.readFileSync(packagePath)),
+        originalWorkspaceLink: { ...identity(backup), target: fs.readlinkSync(backup) },
+        stagedRuntime: { ...identity(installed), entries },
+        packedTarballs: [
+          {
+            ...identity(tarball),
+            name: path.basename(tarball),
+            sha256: digest(fs.readFileSync(tarball)),
+          },
+        ],
+      },
+    };
+    return {
+      input,
+      original,
+      packagePath,
+      installed,
+      backup,
+      tarball,
+      prepared: JSON.parse(manifestReceipt).prepared as string,
+    };
+  }
+
+  it("reacquires a real interrupted AI pack and preserves ordinary postpack ownership", async () => {
+    const f = await interruptedAiFixture(true);
+    await expect(restorePackageManifest(f.input.sourceDir)).rejects.toThrow(
+      "changed after prepack",
+    );
+    await expect(recoverInterruptedBundledAiRuntimePackage(f.input)).resolves.toEqual({
+      state: "restored",
+    });
+    expect(fs.readFileSync(f.packagePath, "utf8")).toBe(f.prepared);
+    expect(fs.readlinkSync(f.installed)).toBe("../../packages/ai");
+    expect(fs.existsSync(f.backup)).toBe(false);
+    expect(fs.existsSync(f.tarball)).toBe(false);
+    await expect(recoverInterruptedBundledAiRuntimePackage(f.input)).resolves.toEqual({
+      state: "already-restored",
+    });
+    await restorePrepackArtifacts(f.input.sourceDir);
+    expect(fs.readFileSync(f.packagePath, "utf8")).toBe(f.original);
+    await expect(recoverInterruptedBundledAiRuntimePackage(f.input)).resolves.toEqual({
+      state: "already-restored",
+    });
+  });
+
+  it.each(["manifest", "stage", "backup", "tarball"] as const)(
+    "recovers after an interrupted %s settlement",
+    async (step) => {
+      const f = await interruptedAiFixture();
+      const write = fsPromises.writeFile,
+        remove = fsPromises.rm,
+        rename = fsPromises.rename;
+      let injected = false;
+      const failure = () => Object.assign(new Error("interrupted settled step"), { code: "EIO" });
+      const spies = [
+        vi.spyOn(fsPromises, "writeFile").mockImplementation(async (...args) => {
+          await write(...args);
+          if (step === "manifest" && args[0] === f.packagePath && !injected) {
+            injected = true;
+            throw failure();
+          }
+        }),
+        vi.spyOn(fsPromises, "rm").mockImplementation(async (...args) => {
+          await remove(...args);
+          if (
+            ((step === "stage" && args[0] === f.installed) ||
+              (step === "tarball" && args[0] === f.tarball)) &&
+            !injected
+          ) {
+            injected = true;
+            throw failure();
+          }
+        }),
+        vi.spyOn(fsPromises, "rename").mockImplementation(async (...args) => {
+          await rename(...args);
+          if (step === "backup" && args[0] === f.backup && !injected) {
+            injected = true;
+            throw failure();
+          }
+        }),
+      ];
+      try {
+        await expect(recoverInterruptedBundledAiRuntimePackage(f.input)).rejects.toThrow(
+          "Package cleanup failed",
+        );
+        expect(injected).toBe(true);
+      } finally {
+        for (const spy of spies) {
+          spy.mockRestore();
+        }
+      }
+      await recoverInterruptedBundledAiRuntimePackage(f.input);
+      expect(fs.readlinkSync(f.installed)).toBe("../../packages/ai");
+      expect(fs.existsSync(f.backup)).toBe(false);
+      expect(fs.existsSync(f.tarball)).toBe(false);
+      await restorePrepackArtifacts(f.input.sourceDir);
+      expect(fs.readFileSync(f.packagePath, "utf8")).toBe(f.original);
+    },
+  );
+
+  it.each([
+    "manifest",
+    "stage-content",
+    "stage-link",
+    "missing-backup",
+    "wrong-backup",
+    "archive",
+    "outside-archive",
+    "source-link",
+    "receipt-link",
+  ] as const)("refuses changed recovery %s before effects", async (kind) => {
+    const f = await interruptedAiFixture();
+    if (kind === "manifest") {
+      fs.appendFileSync(f.packagePath, " ");
+    }
+    if (kind === "stage-content") {
+      fs.appendFileSync(path.join(f.installed, "runtime.js"), "changed");
+    }
+    if (kind === "stage-link") {
+      fs.unlinkSync(path.join(f.installed, "runtime.js"));
+      fs.symlinkSync(f.packagePath, path.join(f.installed, "runtime.js"));
+    }
+    if (kind === "missing-backup") {
+      fs.unlinkSync(f.backup);
+    }
+    if (kind === "wrong-backup") {
+      fs.unlinkSync(f.backup);
+      fs.symlinkSync("../../wrong", f.backup, "dir");
+    }
+    if (kind === "archive") {
+      fs.appendFileSync(f.tarball, "changed");
+    }
+    if (kind === "outside-archive") {
+      f.input.expected.packedTarballs[0]!.name = "../openclaw-ai-2026.8.1.tgz";
+    }
+    if (kind === "source-link") {
+      f.input.sourceDir = path.join(f.input.sourceDir, "..");
+    }
+    if (kind === "receipt-link") {
+      const q = path.join(
+        f.input.sourceDir,
+        ".artifacts/package-manifest/package.json.prepack-backup",
+      );
+      fs.renameSync(q, q + ".saved");
+      fs.symlinkSync(q + ".saved", q);
+    }
+    const before = fs.readFileSync(f.packagePath);
+    const tarBefore = fs.readFileSync(f.tarball);
+    await expect(recoverInterruptedBundledAiRuntimePackage(f.input)).rejects.toThrow();
+    expect(fs.readFileSync(f.packagePath)).toEqual(before);
+    expect(fs.readFileSync(f.tarball)).toEqual(tarBefore);
+  });
+
+  it.each(["EACCES", "EIO"])(
+    "retains all recovery obligations on %s admission failure",
+    async (code) => {
+      const f = await interruptedAiFixture(),
+        read = fsPromises.readFile;
+      const spy = vi.spyOn(fsPromises, "readFile").mockImplementation(async (...args) => {
+        if (args[0] === f.packagePath) {
+          throw Object.assign(new Error(code), { code });
+        }
+        return read(...args);
+      });
+      try {
+        await expect(recoverInterruptedBundledAiRuntimePackage(f.input)).rejects.toThrow(code);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(fs.existsSync(f.backup)).toBe(true);
+      expect(fs.existsSync(f.tarball)).toBe(true);
+      await recoverInterruptedBundledAiRuntimePackage(f.input);
+    },
+  );
 
   it("keeps real AI runtime pack failures visible for installer diagnostics", async () => {
     const sourceDir = tempDirs.make("openclaw-docker-ai-failure-source-");

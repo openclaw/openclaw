@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds the canonical OpenClaw package artifact used by Docker E2E.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -500,6 +501,383 @@ function runPackageTar(
   );
 }
 
+type AiRuntimeCleanup = {
+  packageJsonPath: string;
+  originalPackageJson: string;
+  aiRuntimePath: string;
+  aiRuntimeBackupPath: string;
+  packedAiTarballs: string[];
+  packageJsonChanged: boolean;
+  originalAiRuntimeMoved: boolean;
+  stagedAiRuntimeCreated: boolean;
+};
+
+// Preparation and post-exit recovery settle the same obligations. A failed step
+// stays pending; in particular, never rename the original over an unsettled stage.
+async function settleBundledAiRuntime(state: AiRuntimeCleanup) {
+  const errors: unknown[] = [];
+  const attempt = async (action: () => Promise<void>) => {
+    try {
+      await action();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
+  if (state.packageJsonChanged) {
+    await attempt(async () => {
+      await fs.writeFile(state.packageJsonPath, state.originalPackageJson);
+      state.packageJsonChanged = false;
+    });
+  }
+  if (state.stagedAiRuntimeCreated) {
+    await attempt(async () => {
+      await fs.rm(state.aiRuntimePath, { force: true, recursive: true });
+      state.stagedAiRuntimeCreated = false;
+    });
+  }
+  if (state.originalAiRuntimeMoved && !state.stagedAiRuntimeCreated) {
+    await attempt(async () => {
+      await fs.rename(state.aiRuntimeBackupPath, state.aiRuntimePath);
+      state.originalAiRuntimeMoved = false;
+    });
+  }
+  if (!state.packageJsonChanged && !state.stagedAiRuntimeCreated && !state.originalAiRuntimeMoved) {
+    for (const filename of state.packedAiTarballs) {
+      await attempt(async () => {
+        await fs.rm(filename, { force: true });
+        state.packedAiTarballs = state.packedAiTarballs.filter((entry) => entry !== filename);
+      });
+    }
+  }
+  if (errors.length) {
+    throw new AggregateError(errors, "Package cleanup failed.");
+  }
+}
+
+type PackageFileIdentity = { dev: number; ino: number; mode: number };
+type PackageTreeEntry = PackageFileIdentity & {
+  path: string;
+  kind: "directory" | "file";
+  sha256?: string;
+};
+export type InterruptedBundledAiRuntimeRecovery = {
+  sourceDir: string;
+  outputDir: string;
+  expected: {
+    sourceIdentity: PackageFileIdentity;
+    outputIdentity: PackageFileIdentity;
+    manifestReceipt: string;
+    selectedManifestSha256: string;
+    lifecycleReceiptSha256: string;
+    packedAiManifest: string;
+    bundledManifestSha256: string;
+    originalWorkspaceLink: PackageFileIdentity & { target: string };
+    stagedRuntime: PackageFileIdentity & { entries: PackageTreeEntry[] };
+    packedTarballs: Array<PackageFileIdentity & { name: string; sha256: string }>;
+  };
+};
+
+const packageDigest = (bytes: string | Uint8Array) =>
+  createHash("sha256").update(bytes).digest("hex");
+
+function composeAiRuntimePackage(original: string, packed: string) {
+  const root = JSON.parse(original) as MutableJsonRecord & {
+    dependencies: Record<string, string>;
+    bundleDependencies?: unknown;
+  };
+  const ai = JSON.parse(packed) as {
+    version?: unknown;
+    dependencies?: Record<string, unknown>;
+    peerDependencies?: Record<string, unknown>;
+    peerDependenciesMeta?: Record<string, unknown>;
+  };
+  if (typeof ai.version !== "string" || !ai.version) {
+    throw new Error("packed @openclaw/ai package must declare a version");
+  }
+  for (const [name, version] of validateBundledPackageDependencyAlignment({
+    bundledDependencies: ai.dependencies,
+    bundledPackageLabel: "packed @openclaw/ai",
+    rootDependencies: root.dependencies,
+  })) {
+    root.dependencies[name] = version;
+  }
+  const bundles = root.bundleDependencies ?? [];
+  if (!Array.isArray(bundles)) {
+    throw new Error("root package.json bundleDependencies must be an array when present");
+  }
+  // Root owns aligned dependencies; the staged workspace package must not
+  // recursively bundle another copy or turn required root edges into peers.
+  delete ai.dependencies;
+  for (const peer of ["@opentelemetry/api", ...Object.keys(root.dependencies)]) {
+    delete ai.peerDependencies?.[peer];
+    delete ai.peerDependenciesMeta?.[peer];
+  }
+  root.dependencies[AI_RUNTIME_PACKAGE] = ai.version;
+  root.bundleDependencies = [...new Set([...bundles, AI_RUNTIME_PACKAGE])];
+  return {
+    rootManifest: `${JSON.stringify(root, null, 2)}\n`,
+    stagedManifest: `${JSON.stringify(ai, null, 2)}\n`,
+  };
+}
+
+async function packageLstat(filename: string) {
+  try {
+    return await fs.lstat(filename);
+  } catch (error) {
+    if (hasErrorCode(error, "ENOENT")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function samePackageIdentity(actual: PackageFileIdentity, expected: PackageFileIdentity) {
+  return (
+    actual.dev === expected.dev &&
+    actual.ino === expected.ino &&
+    (actual.mode & 0o777) === expected.mode
+  );
+}
+
+async function exactPackageFile(root: string, relative: string) {
+  if (path.isAbsolute(relative) || relative.split(/[\\/]/u).includes("..")) {
+    throw new Error(`Package recovery path escapes its owner: ${relative}`);
+  }
+  const filename = path.join(root, relative);
+  for (let parent = path.dirname(filename); parent !== root; parent = path.dirname(parent)) {
+    const entry = await fs.lstat(parent);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) {
+      throw new Error(`Package recovery ancestor is not a directory: ${parent}`);
+    }
+  }
+  const entry = await fs.lstat(filename);
+  if (!entry.isFile() || entry.isSymbolicLink()) {
+    throw new Error(`Package recovery input is not a regular file: ${filename}`);
+  }
+  return fs.readFile(filename);
+}
+
+/** Reacquires only an independently captured, exact interrupted AI pack generation. */
+export async function recoverInterruptedBundledAiRuntimePackage({
+  sourceDir,
+  outputDir,
+  expected,
+}: InterruptedBundledAiRuntimeRecovery): Promise<{ state: "restored" | "already-restored" }> {
+  for (const [directory, identity] of [
+    [sourceDir, expected.sourceIdentity],
+    [outputDir, expected.outputIdentity],
+  ] as const) {
+    const entry = await fs.lstat(directory);
+    if (
+      !entry.isDirectory() ||
+      entry.isSymbolicLink() ||
+      path.resolve(directory) !== directory ||
+      (await fs.realpath(directory)) !== directory ||
+      !samePackageIdentity(entry, identity)
+    ) {
+      throw new Error(`Package recovery root changed: ${directory}`);
+    }
+  }
+  const receipt = JSON.parse(expected.manifestReceipt) as {
+    original?: unknown;
+    prepared?: unknown;
+  };
+  if (
+    Object.keys(receipt).toSorted().join(",") !== "original,prepared" ||
+    typeof receipt.original !== "string" ||
+    typeof receipt.prepared !== "string" ||
+    packageDigest(receipt.original) !== expected.selectedManifestSha256
+  ) {
+    throw new Error("Invalid captured package manifest receipt");
+  }
+  const { rootManifest: bundled, stagedManifest } = composeAiRuntimePackage(
+    receipt.prepared,
+    expected.packedAiManifest,
+  );
+  if (packageDigest(bundled) !== expected.bundledManifestSha256) {
+    throw new Error("Captured AI bundle does not match its source manifest");
+  }
+  const packageJsonPath = path.join(sourceDir, "package.json");
+  const current = (await exactPackageFile(sourceDir, "package.json")).toString("utf8");
+  if (![receipt.original, receipt.prepared, bundled].includes(current)) {
+    throw new Error("Package recovery manifest changed after preparation");
+  }
+  const aiRuntimePath = path.join(sourceDir, "node_modules", "@openclaw", "ai");
+  const aiRuntimeBackupPath = path.join(
+    sourceDir,
+    "node_modules",
+    "@openclaw",
+    AI_RUNTIME_BACKUP_DIR,
+  );
+  for (const directory of [
+    path.join(sourceDir, "node_modules"),
+    path.dirname(aiRuntimePath),
+    path.join(sourceDir, "packages"),
+    path.join(sourceDir, "packages", "ai"),
+  ]) {
+    const entry = await fs.lstat(directory);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) {
+      throw new Error(`Package recovery directory changed: ${directory}`);
+    }
+  }
+  if (
+    expected.originalWorkspaceLink.target !==
+    path.relative(path.dirname(aiRuntimePath), path.join(sourceDir, "packages", "ai"))
+  ) {
+    throw new Error("Package recovery original link is not the selected AI workspace");
+  }
+  if (
+    expected.stagedRuntime.entries.find((entry) => entry.path === "package.json")?.sha256 !==
+    packageDigest(stagedManifest)
+  ) {
+    throw new Error("Captured staged AI manifest does not match its archive");
+  }
+  const installed = await packageLstat(aiRuntimePath);
+  const backup = await packageLstat(aiRuntimeBackupPath);
+  const originalLink = async (filename: string, entry: NonNullable<typeof installed>) =>
+    entry.isSymbolicLink() &&
+    samePackageIdentity(entry, expected.originalWorkspaceLink) &&
+    (await fs.readlink(filename)) === expected.originalWorkspaceLink.target;
+  const restored = installed !== null && (await originalLink(aiRuntimePath, installed));
+  if (backup && !(await originalLink(aiRuntimeBackupPath, backup))) {
+    throw new Error("Package recovery original AI backup changed");
+  }
+  if (
+    (!backup && !restored) ||
+    (backup && restored) ||
+    (current === receipt.original && (!restored || backup))
+  ) {
+    throw new Error("Package recovery cannot establish original AI ownership");
+  }
+  if (current !== receipt.original) {
+    const actualReceipt = await exactPackageFile(
+      sourceDir,
+      ".artifacts/package-manifest/package.json.prepack-backup",
+    );
+    const lifecycle = await exactPackageFile(sourceDir, ".artifacts/package-docs-map/receipt.json");
+    if (
+      actualReceipt.toString("utf8") !== expected.manifestReceipt ||
+      packageDigest(lifecycle) !== expected.lifecycleReceiptSha256
+    ) {
+      throw new Error("Package recovery lifecycle receipt changed");
+    }
+  }
+  const staged = installed !== null && !restored;
+  if (staged) {
+    if (
+      !backup ||
+      !installed.isDirectory() ||
+      installed.isSymbolicLink() ||
+      !samePackageIdentity(installed, expected.stagedRuntime)
+    ) {
+      throw new Error("Package recovery staged AI root changed");
+    }
+    const entries = new Map(expected.stagedRuntime.entries.map((entry) => [entry.path, entry]));
+    if (
+      entries.size !== expected.stagedRuntime.entries.length ||
+      [...entries.keys()].some(
+        (name) => !name || path.isAbsolute(name) || name.split(/[\\/]/u).includes(".."),
+      )
+    ) {
+      throw new Error("Invalid captured staged AI tree");
+    }
+    const seen = new Set<string>();
+    const visit = async (relative: string): Promise<void> => {
+      for (const name of (await fs.readdir(path.join(aiRuntimePath, relative))).toSorted()) {
+        const key = path.posix.join(relative, name);
+        const entry = await fs.lstat(path.join(aiRuntimePath, key));
+        const wanted = entries.get(key);
+        if (
+          !wanted ||
+          !samePackageIdentity(entry, wanted) ||
+          entry.isSymbolicLink() ||
+          (wanted.kind === "directory" ? !entry.isDirectory() : !entry.isFile())
+        ) {
+          throw new Error(`Package recovery staged AI entry changed: ${key}`);
+        }
+        seen.add(key);
+        if (entry.isDirectory()) {
+          await visit(key);
+        } else if (
+          packageDigest(await fs.readFile(path.join(aiRuntimePath, key))) !== wanted.sha256
+        ) {
+          throw new Error(`Package recovery staged AI content changed: ${key}`);
+        }
+      }
+    };
+    await visit("");
+    if (current === bundled && seen.size !== entries.size) {
+      throw new Error("Package recovery AI tree is incomplete before settlement");
+    }
+  } else if (!restored && (current !== receipt.prepared || !backup)) {
+    throw new Error("Package recovery missing staged AI generation");
+  }
+  const packedAiTarballs: string[] = [];
+  for (const tarball of expected.packedTarballs) {
+    if (path.basename(tarball.name) !== tarball.name || !isPackedAiRuntimeTarball(tarball.name)) {
+      throw new Error("Package recovery archive path changed");
+    }
+    const filename = path.join(outputDir, tarball.name);
+    const entry = await packageLstat(filename);
+    if (!entry) {
+      if (!restored || current === bundled) {
+        throw new Error("Package recovery archive missing before settlement");
+      }
+      continue;
+    }
+    if (
+      !entry.isFile() ||
+      entry.isSymbolicLink() ||
+      !samePackageIdentity(entry, tarball) ||
+      packageDigest(await fs.readFile(filename)) !== tarball.sha256
+    ) {
+      throw new Error("Package recovery archive changed");
+    }
+    const { list } = await import("tar/raw");
+    let manifest: string | undefined;
+    await list({
+      file: filename,
+      async onEntry(archiveEntry) {
+        if (archiveEntry.path !== "package/package.json") {
+          return;
+        }
+        if (manifest !== undefined) {
+          throw new Error("Duplicate packed AI manifest");
+        }
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of archiveEntry.body) {
+          chunks.push(chunk);
+        }
+        manifest = Buffer.concat(chunks).toString("utf8");
+      },
+    });
+    if (manifest !== expected.packedAiManifest) {
+      throw new Error("Packed AI manifest differs from captured source");
+    }
+    packedAiTarballs.push(filename);
+  }
+  if (expected.packedTarballs.length !== 1) {
+    throw new Error("Expected one captured AI archive");
+  }
+  const state: AiRuntimeCleanup = {
+    packageJsonPath,
+    originalPackageJson: receipt.prepared,
+    aiRuntimePath,
+    aiRuntimeBackupPath,
+    packedAiTarballs,
+    packageJsonChanged: current === bundled,
+    originalAiRuntimeMoved: backup !== null,
+    stagedAiRuntimeCreated: staged,
+  };
+  await settleBundledAiRuntime(state);
+  return {
+    state:
+      restored && current !== bundled && packedAiTarballs.length === 0
+        ? "already-restored"
+        : "restored",
+  };
+}
+
 export async function prepareBundledAiRuntimePackage(
   sourceDir: string,
   outputDir: string,
@@ -562,38 +940,22 @@ export async function prepareBundledAiRuntimePackage(
     }
   }
 
-  let packedAiTarballs: string[] = [];
-  let packageJsonChanged = false;
-  let originalAiRuntimeMoved = false;
-  let stagedAiRuntimeCreated = false;
-  const cleanup = async (): Promise<void> => {
-    let cleanupError: unknown;
-    const attempt = async (action: () => Promise<unknown>): Promise<void> => {
-      try {
-        await action();
-      } catch (error) {
-        cleanupError ??= error;
-      }
-    };
-    if (packageJsonChanged) {
-      await attempt(async () => await fs.writeFile(packageJsonPath, originalPackageJson));
-    }
-    if (stagedAiRuntimeCreated) {
-      await attempt(async () => await fs.rm(aiRuntimePath, { force: true, recursive: true }));
-    }
-    if (originalAiRuntimeMoved) {
-      await attempt(async () => await fs.rename(aiRuntimeBackupPath, aiRuntimePath));
-    }
-    await attempt(async () => {
-      await Promise.all(packedAiTarballs.map((filename) => fs.rm(filename, { force: true })));
-    });
-    packageJsonChanged = false;
-    stagedAiRuntimeCreated = false;
-    originalAiRuntimeMoved = false;
-    packedAiTarballs = [];
-    if (cleanupError) {
-      packageOptions.onCleanupFailure?.(cleanupError);
-      throw toErrorObject(cleanupError, "Package cleanup failed.");
+  const cleanupState: AiRuntimeCleanup = {
+    packageJsonPath,
+    originalPackageJson,
+    aiRuntimePath,
+    aiRuntimeBackupPath,
+    packedAiTarballs: [],
+    packageJsonChanged: false,
+    originalAiRuntimeMoved: false,
+    stagedAiRuntimeCreated: false,
+  };
+  const cleanup = async () => {
+    try {
+      await settleBundledAiRuntime(cleanupState);
+    } catch (error) {
+      packageOptions.onCleanupFailure?.(error);
+      throw error;
     }
   };
 
@@ -632,67 +994,36 @@ export async function prepareBundledAiRuntimePackage(
     if (packError) {
       throw packError;
     }
-    packedAiTarballs = (await fs.readdir(outputDir))
+    cleanupState.packedAiTarballs = (await fs.readdir(outputDir))
       .filter(isPackedAiRuntimeTarball)
       .map((filename) => path.join(outputDir, filename));
-    if (packedAiTarballs.length !== 1) {
+    if (cleanupState.packedAiTarballs.length !== 1) {
       throw new Error(
-        `expected one packed @openclaw/ai tarball in ${outputDir}, found ${packedAiTarballs.length}`,
+        `expected one packed @openclaw/ai tarball in ${outputDir}, found ${cleanupState.packedAiTarballs.length}`,
       );
     }
 
     try {
       await fs.lstat(aiRuntimePath);
       await fs.rename(aiRuntimePath, aiRuntimeBackupPath);
-      originalAiRuntimeMoved = true;
+      cleanupState.originalAiRuntimeMoved = true;
     } catch (error) {
       if (!hasErrorCode(error, "ENOENT")) {
         throw error;
       }
     }
     await fs.mkdir(aiRuntimePath, { recursive: true });
-    stagedAiRuntimeCreated = true;
-    await extractAiRuntime(packedAiTarballs[0]!, aiRuntimePath);
+    cleanupState.stagedAiRuntimeCreated = true;
+    await extractAiRuntime(cleanupState.packedAiTarballs[0]!, aiRuntimePath);
 
     const stagedPackageJsonPath = path.join(aiRuntimePath, "package.json");
-    const stagedPackageJson = JSON.parse(
+    const composed = composeAiRuntimePackage(
+      originalPackageJson,
       await fs.readFile(stagedPackageJsonPath, "utf8"),
-    ) as MutableJsonRecord & {
-      dependencies?: Record<string, unknown>;
-      peerDependencies?: Record<string, unknown>;
-      peerDependenciesMeta?: Record<string, unknown>;
-      version?: unknown;
-    };
-    if (typeof stagedPackageJson.version !== "string" || !stagedPackageJson.version) {
-      throw new Error("packed @openclaw/ai package must declare a version");
-    }
-    const alignedDependencies = validateBundledPackageDependencyAlignment({
-      bundledDependencies: stagedPackageJson.dependencies,
-      bundledPackageLabel: "packed @openclaw/ai",
-      rootDependencies: packageJson.dependencies,
-    });
-    for (const [name, version] of alignedDependencies) {
-      packageJson.dependencies![name] = version;
-    }
-    // Root owns these exact dependencies. Removing them from the staged copy keeps npm from
-    // recursively bundling duplicate packages alongside the one private workspace runtime.
-    delete stagedPackageJson.dependencies;
-    // npm may omit required dependencies when the bundled copy also declares them as peers.
-    // Root owns composed dependencies; the Anthropic SDK also requires the API transitively.
-    for (const peer of ["@opentelemetry/api", ...Object.keys(packageJson.dependencies!)]) {
-      delete stagedPackageJson.peerDependencies?.[peer];
-      delete stagedPackageJson.peerDependenciesMeta?.[peer];
-    }
-    await fs.writeFile(stagedPackageJsonPath, `${JSON.stringify(stagedPackageJson, null, 2)}\n`);
-
-    packageJson.dependencies![AI_RUNTIME_PACKAGE] = stagedPackageJson.version;
-    const bundleDependencies = packageJson.bundleDependencies ?? [];
-    if (!Array.isArray(bundleDependencies)) {
-      throw new Error("root package.json bundleDependencies must be an array when present");
-    }
-    packageJson.bundleDependencies = [...new Set([...bundleDependencies, AI_RUNTIME_PACKAGE])];
-    packageJsonChanged = true;
-    await fs.writeFile(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
+    );
+    await fs.writeFile(stagedPackageJsonPath, composed.stagedManifest);
+    cleanupState.packageJsonChanged = true;
+    await fs.writeFile(packageJsonPath, composed.rootManifest);
     return cleanup;
   } catch (error) {
     await cleanup();
