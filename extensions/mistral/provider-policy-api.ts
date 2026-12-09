@@ -7,17 +7,6 @@ export const MISTRAL_MEDIUM_3_5_ID = "mistral-medium-3-5";
 
 const ADAPTIVE_EFFORT = "high";
 
-const MISTRAL_REASONING_EFFORT_MAP: Readonly<Record<string, string>> = {
-  off: "none",
-  minimal: "none",
-  low: "high",
-  medium: "high",
-  high: "high",
-  xhigh: "high",
-  adaptive: "high",
-  max: "high",
-};
-
 export type MistralReasoningModel = {
   id?: string;
   reasoning?: boolean;
@@ -89,14 +78,5 @@ export function resolveMistralReasoningCompat(
   if (bundled) {
     return { supportsReasoningEffort: true, reasoningEffortMap: bundled };
   }
-  if (compat?.supportsReasoningEffort === true) {
-    return { supportsReasoningEffort: true };
-  }
-  if (model.reasoning === true) {
-    return {
-      supportsReasoningEffort: true,
-      reasoningEffortMap: { ...MISTRAL_REASONING_EFFORT_MAP },
-    };
-  }
-  return { supportsReasoningEffort: false };
+  return { supportsReasoningEffort: compat?.supportsReasoningEffort === true };
 }
